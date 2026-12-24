@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain import finding_causes
-from packages.domain.rota_summary import cause_summary
+from packages.domain.rota_summary import cause_summary, rota_summary
 from packages.domain.validation import evaluate, finding_observations
 from .test_finding_causes import away, cause_data, cause_snapshot, finding, policy, quota, type_definition, uid  # noqa: F401
 from .test_hotfix_placement_seniority import _four_tier_cross_location_world, _id
@@ -256,11 +256,18 @@ def test_each_open_earlier_place_has_one_card_whatever_later_places_are_used():
     _fill(second[2], 2)
     world['shifts'] = first + second
     world['focus_ids'] = [s['id'] for s in world['shifts']]
-    cards = [g for g in cause_summary(evaluate(world))['cause_groups'] if g['code'] == 'allocation_order_skipped']
+    check = evaluate(world)
+    cards = [g for g in cause_summary(check)['cause_groups'] if g['code'] == 'allocation_order_skipped']
     prefills = [[hint['prefill'] for hint in card['fix_hints']] for card in cards]
     assert [(card['count'], [(p['service_ids'], p['shift_ids'], p['starts_on']) for p in shown]) for card, shown in zip(cards, prefills)] == [
         (3, [([_id('svc-1')], [first[0]['id']], '2027-01-04')]),
         (1, [([_id('svc-2')], [second[1]['id']], '2027-01-15')])]
+    # Every later place keeps its own finding, and the Fix list leads to all of them and to the open ones.
+    used = [*first[1:], second[2]]
+    assert {f['shift_id'] for f in check['findings'] if f['code'] == 'ALLOCATION_ORDER'} == {s['id'] for s in used}
+    [entry] = [c for c in rota_summary(check, world['shifts'])['fix_list']['causes'] if set(c['shift_ids']) & {s['id'] for s in used}]
+    assert set(entry['shift_ids']) == {first[0]['id'], second[1]['id'], *(s['id'] for s in used)}
+    assert entry['meta'] == '4–16 Jan 2027'
 
 
 CASES = {'no_candidate_sessions': _no_sessions, 'no_eligible_people': _not_eligible, 'capacity_short': _capacity_short,

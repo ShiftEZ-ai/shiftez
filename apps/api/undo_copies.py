@@ -43,6 +43,7 @@ def content(copy):
     require(copy.get('_form') == FORM and isinstance(rows, list) and isinstance(shared, dict)
             and shared.keys() == set(SHARED_PARTS)
             and all(isinstance(parts, list) for parts in shared.values())
+            and all(isinstance(row, dict) for row in rows)
             and all(type(row[key]) is int and 0 <= row[key] < len(shared[key])
                     for row in rows for key in SHARED_PARTS if key in row),
             'UNDO_COPY_UNKNOWN', 'This edit was saved in a form that this version cannot read. Nothing was changed.', 409)

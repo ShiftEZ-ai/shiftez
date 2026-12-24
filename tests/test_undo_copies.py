@@ -56,13 +56,14 @@ def damaged(change):
     lambda copy: copy.pop('_form'),
     lambda copy: copy.pop('_shared'),
     lambda copy: copy.pop('shifts'),
+    lambda copy: copy['shifts'].append(7),
     lambda copy: copy['_shared'].pop('series_snapshot'),
     lambda copy: copy['_shared'].update(location=[]),
     lambda copy: copy['shifts'][2].update(type_snapshot=99),
     lambda copy: copy['shifts'][2].update(type_snapshot=-1),
     lambda copy: copy['shifts'][2].update(type_snapshot=True),
     lambda copy: copy['shifts'][2].update(type_snapshot={'name': 'Ward'}),
-], ids=['newer form', 'no form', 'no parts', 'no sessions', 'part missing', 'part unknown', 'position too high',
+], ids=['newer form', 'no form', 'no parts', 'no sessions', 'session not an object', 'part missing', 'part unknown', 'position too high',
         'position negative', 'position not a number', 'part in place'])
 def test_a_copy_that_does_not_fit_a_known_form_is_refused(writing, change):
     with pytest.raises(Problem) as refused:

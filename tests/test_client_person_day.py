@@ -7,7 +7,8 @@ NAMES = {'me': 'Synthetic Person', 'rank': 'Resident', 'other': 'Consultant', 'e
 
 
 def run(client_modules, expr, data):
-    script = (f"const m=await import({json.dumps((client_modules/'person_day.js').as_uri())});const [i,names]=JSON.parse(process.argv[1]);const name=(k,id)=>names[id]||id;"
+    # rule_catalogue first, as the app loads them: these modules import one another.
+    script = (f"await import({json.dumps((client_modules/'rule_catalogue.js').as_uri())});const m=await import({json.dumps((client_modules/'person_day.js').as_uri())});const [i,names]=JSON.parse(process.argv[1]);const name=(k,id)=>names[id]||id;"
               f"console.log(JSON.stringify({expr}));")
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([data, NAMES])], capture_output=True, text=True, check=True, timeout=30)
     return json.loads(out.stdout)

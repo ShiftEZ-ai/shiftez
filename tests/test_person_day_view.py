@@ -54,8 +54,10 @@ def test_the_check_says_the_same_without_the_lines_that_have_no_effect(h):
     lines = [limit(1), limit(2, where=clinic), limit(3, who=mine, where=clinic)]
     spacing = [rest(20), rest(8, who=mine), rest(12, who=tree(among('category_ids', h.seed['category'])))]
     records = [approve(h, propose(h, entry, rows, catalogue_version=2)['record']) for entry, rows in (('workload_limit', lines), ('duty_spacing', spacing))]
-    idle = {row['line_id'] for row in view(h, a, MONDAY)['lines'] if row['state'] == 'no_effect'}
-    assert idle == {lines[1]['id'], lines[2]['id'], spacing[1]['id'], spacing[2]['id']}
+    found = states(view(h, a, MONDAY))
+    idle = {line_id for line_id, (state, _) in found.items() if state == 'no_effect'}
+    # The person's own number at the clinic replaces the clinic's, and neither can decide anything beside one a week.
+    assert idle == {lines[2]['id'], spacing[1]['id'], spacing[2]['id']} and found[lines[1]['id']][0] == 'replaced'
     w = h.shift(h.workspace(), people=[a])['workspace']
     data = h.snapshot(w)
     less = deepcopy(data)

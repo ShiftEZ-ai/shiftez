@@ -2,32 +2,33 @@ changelog:
   exclude:
     labels:
       - ignore-for-release
-      - chore
-      - dependencies
+      - kind:ci
+      - kind:test
     authors:
       - dependabot[bot]
       - renovate[bot]
   categories:
-    - title: Security
+    - title: Safety
       labels:
-        - security
-        - vulnerability
-    - title: Breaking & Upgrade Notes
+        - kind:safety
+    - title: Privacy & Security
       labels:
-        - breaking
-        - breaking-change
-        - migration
-        - upgrade
-    - title: Added
-      labels:
-        - feat
-        - feature
-        - enhancement
+        - kind:privacy
     - title: Fixed
       labels:
-        - bug
-        - fix
-        - bugfix
+        - kind:bug
+    - title: Added & Completed
+      labels:
+        - kind:gap
+    - title: Performance
+      labels:
+        - kind:perf
+    - title: Design
+      labels:
+        - kind:design
+    - title: Data
+      labels:
+        - kind:data
     - title: Other Changes
       labels:
         - "*"

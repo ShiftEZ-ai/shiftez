@@ -273,11 +273,87 @@ def test_a_finish_that_waits_for_the_lock_of_all_saves_again_and_again_shows_a_l
             busy.close()
 
     monkeypatch.setattr(worker, 'prepare_generation_finish', prepared)
+    looks = SimpleNamespace(monotonic=run.clock.monotonic, sleep=lambda seconds: run.offset.__setitem__(0, run.offset[0] + seconds))
+    monkeypatch.setattr(database, 'time', looks)  # within a try, each look at the lock takes its own short time
     monkeypatch.setattr(run.clock, 'sleep', waited)
     with busy:
         assert worker.process_one(engine)
     assert len(tries) == 5 and len(run.finishes) == 1 and get_ident() not in run.renewals
     assert longest_silence(signs, tries[0], tries[-1]) < SILENT
+    assert_delivered(run.h, run.job_id, run.rows())
+
+
+@pytest.fixture
+def waiting_finish(run, monkeypatch):
+    """One finish try that finds the lock of all saves taken: `until(seconds)` says when it is free again.
+
+    Every look at the lock moves the clock by its real interval. `looks` has the time of each and what the page could see."""
+    prepare, looks, busy, free_after = worker.prepare_generation_finish, [], ExitStack(), []
+
+    def prepared(*args, **kwargs):
+        ready = prepare(*args, **kwargs)
+        connection = busy.enter_context(run.engine.connect())
+        connection.execute(select(func.pg_advisory_xact_lock(database.WRITE_LOCK_KEY)))
+        look()
+        return ready
+
+    def look():
+        with transaction(run.engine) as db:
+            looks.append((run.clock.monotonic(), db.get(m.WorkerHeartbeat, worker.WORKER_ID).passes,
+                          db.get(m.Job, run.job_id).heartbeat_at))
+
+    def between_looks(seconds):
+        if not looks or looks[-1][0] - looks[0][0] >= free_after[0]:
+            return
+        run.offset[0] += seconds
+        look()
+        if looks[-1][0] - looks[0][0] >= free_after[0]:
+            busy.close()
+
+    monkeypatch.setattr(worker, 'prepare_generation_finish', prepared)
+    monkeypatch.setattr(run.clock, 'sleep', between_looks)
+    engine = run.engine.execution_options(rota_write_wait_callback=worker._touch_alive_file)  # as the real worker's
+    with busy:
+        yield SimpleNamespace(engine=engine, looks=looks, until=free_after.append)
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_one_long_wait_for_the_lock_of_all_saves_shows_a_living_worker(run, waiting_finish):
+    waiting_finish.until(SILENT + 20)
+    assert worker.process_one(waiting_finish.engine)
+    looks = waiting_finish.looks
+    signs = [time for (time, passes, _), (_, before, _) in zip(looks[1:], looks) if passes > before]
+    assert longest_silence(signs, looks[0][0], looks[-1][0]) < 30
+    assert len({renewed for _, _, renewed in looks}) == 1 and len(run.finishes) == 1  # a single try, and no renewal
+    assert_delivered(run.h, run.job_id, run.rows())
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_sign_that_cannot_be_written_does_not_keep_the_finish_from_a_free_lock(run, waiting_finish, monkeypatch, caplog):
+    """Nobody asks for the lock while the sign is tried, so that is short: here its row is really locked."""
+    finish, begun, prepare = worker.finish_job, [], worker.prepare_generation_finish
+    engine = waiting_finish.engine.execution_options(  # only the sign's own limit ends it, not the one for any row
+        rota_write_settings=replace(run.h.settings, command_lock_timeout_ms=30_000))
+    waiting_finish.until(12)  # the first sign is due after 10 s, so the lock is free when it has failed
+    with run.engine.connect() as other:
+        def finished(*args, **kwargs):
+            failed = sum(record.getMessage() == 'worker_heartbeat_failed' for record in caplog.records)
+            begun.append((run.clock.monotonic(), failed))
+            other.rollback()
+            return finish(*args, **kwargs)
+
+        def prepared(*args, **kwargs):
+            ready = prepare(*args, **kwargs)
+            assert other.execute(select(m.WorkerHeartbeat.worker_id).with_for_update()).all()
+            return ready
+
+        monkeypatch.setattr(worker, 'finish_job', finished)
+        monkeypatch.setattr(worker, 'prepare_generation_finish', prepared)
+        assert worker.process_one(engine)
+    (start, failed), = begun
+    assert failed == 1  # while it waited
+    waited = start - waiting_finish.looks[0][0]
+    assert waited < 12 + 2 + 2.5  # until the lock is free, one look at it, and one short attempt at the sign
     assert_delivered(run.h, run.job_id, run.rows())
 
 

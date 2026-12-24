@@ -7,7 +7,7 @@
  *  - Merge into rota… previews a three-way merge (base, rota now, draft) and applies the chosen changes at once
  *    (`workspace.merge.preview` / `workspace.merge.apply`, P2-BE). Merging shares the draft and archives it. Both run as
  *    worker jobs (PERF-5): waited for in the panel, cancelled with job.cancel; a failed one keeps the draft and choices. */
-import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,command,sessionChanged,awaitJob,ApiError} from './api.js';
+import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
 import {elapsed,working} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
@@ -95,16 +95,41 @@ function mergeFailed(j:Row){const code=String(j.error_code||j.status.toUpperCase
     :/STALE|MERGE_RULE_CHANGED/.test(code)?'The draft or the rota changed meanwhile. Preview the merge again.'
     :code==='MERGE_CONFLICT'?'Merging would add or worsen a must-fix cause. Preview the merge again.'
     :`The merge could not finish. Reference: ${code}`,409);}
+/** An applied merge followed to its end, whatever page is open: a page left, a lost connection or a new sign-in only
+ *  interrupts the reading. Null once `held()` says its account signed out; throws when the job cannot be read any more. */
+async function followMerge(job:Row,seen:(j:Row)=>void,held:()=>boolean):Promise<Row|null>{
+  for(let every=1000;held();){
+    try{const last=await awaitJob(job,{seen,every});if(last)return last;}
+    catch(e){
+      if(!(e instanceof ApiError)||e.status>=400&&e.status<500&&![401,408,429].includes(e.status))throw e;
+      if(e.status===401)await new Promise<void>(done=>{const off=onSessionChange(()=>{off();done();});});
+      else every=Math.min(every*2,10_000);
+    }
+  }
+  return null;
+}
 /** A merge command queued as a worker job (PERF-5): its wait shown (Waiting to start, then its stage, with the elapsed
- *  time and Cancel), its result the former command reply. Null when `stop()` ends the wait; a failed job throws.
+ *  time and Cancel), its result the former command reply. Null when `stop()` ends the wait (a preview) or its account
+ *  signed out (an apply); a failed job throws. An apply holds the rota's steps until the job has ended, its panel open or
+ *  closed, with the same Cancel beside them.
  *  shortcut: a reload during the wait does not reattach to the job; a preview is asked again, an apply's outcome shows in the rota. */
 async function mergeJob<T>(kind:string,payload:Record<string,unknown>,rota:Row,revision:number,show:(line:HTMLElement)=>void,stop?:()=>boolean):Promise<T|null>{
-  const job=(await command<{job:Row}>(kind,payload,rota.id,revision)).job,since=Date.now();let said='';
-  const cancel=()=>void command('job.cancel',{reason:'Cancelled the merge'},job.id).catch(e=>{if(!sessionChanged(e))reportError(e);});
-  const seen=(j:Row)=>{const t=j.status==='queued'?'Waiting to start':STAGE[j.progress?.stage]||STAGE.checking;if(t!==said){said=t;show(elapsed(t,since,cancel));}};
-  seen(job);const last=await awaitJob(job,{seen,stop});if(!last)return null;
-  if(last.status!=='succeeded')throw mergeFailed(last);
-  return (await get<{job:{result:T}}>('/api/jobs/'+job.id)).job.result;
+  const job=(await command<{job:Row}>(kind,payload,rota.id,revision)).job;
+  const since=Date.now();let said='';
+  const cancel=()=>command('job.cancel',{reason:'Cancelled the merge'},job.id).catch(e=>{if(!sessionChanged(e))reportError(e);});
+  const hold=kind==='workspace.merge.apply'?beginSaveHold(kind,[String(rota.id)],{words:'Drafts are being merged.',label:'Cancel merge',run:cancel}):null;
+  try{
+    const seen=(j:Row)=>{const t=j.status==='queued'?'Waiting to start':STAGE[j.progress?.stage]||STAGE.checking;if(t!==said){said=t;show(elapsed(t,since,cancel));}};
+    seen(job);
+    const last=hold?await followMerge(job,seen,hold.held).catch(()=>{hold.unconfirm();throw new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);})
+      :await awaitJob(job,{seen,stop});
+    if(!last)return null;
+    if(last.status!=='succeeded')throw mergeFailed(last);
+    if(!hold)return (await get<{job:{result:T}}>('/api/jobs/'+job.id)).job.result;
+    // Merged, whatever becomes of this read (an app read: leaving the page does not abort it).
+    const result=await background<{job:{result:T}}>('/api/jobs/'+job.id).then(r=>r.job.result,()=>({} as T));
+    return hold.held()?result:null;
+  }finally{hold?.();}
 }
 
 export interface MergeHooks{rota:Row;time:(iso:string)=>string;day:(iso:string)=>string;ring:(shiftIds:string[])=>void;done:(rotaId:string)=>unknown;
@@ -160,15 +185,28 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
         disclose,
         el('footer',{class:'form-footer merge-foot'},go,dismiss,el('span',{class:'grow'}),slot));
       label();
-      async function apply(){go.disabled=true;dismiss.hidden=true;body.querySelector('.merge-error')?.remove();
+      async function apply(){
+        const blocked=stepSaveBlock(String(h.rota.id))||stepSaveBlock(String(w.id));
+        if(blocked){
+          const err=new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
+          body.querySelector('.merge-error')?.remove();
+          body.querySelector('.merge-foot')?.before(el('div',{class:'merge-error'},note(err.message,'error',err)));
+          return;
+        }
+        go.disabled=true;dismiss.hidden=true;body.querySelector('.merge-error')?.remove();
         // The changes that fit and the conflicts taken as yours; every conflict's choice is sent.
         const ids=[...fits.map(b=>b.id),...look.filter(b=>chosen.get(b.id)==='yours').map(b=>b.id)];
         const payload={merge_id:p.id,bundle_ids:ids,choices:Object.fromEntries(chosen),reason:`Merge ${w.name} into ${h.rota.name}`};
         try{const result=await mergeJob('workspace.merge.apply',payload,h.rota,p.target_revision,line=>slot.replaceChildren(line));
+          if(!result)return;  // signed out meanwhile
           // The job's result is the merge's reply: announced as the command's was (the rota's list row, the toast's delta).
-          window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'workspace.merge.apply',payload,result}}));
-          closeDock();notify(`${plural(merging(),'change')} merged into ${h.rota.name}. ${w.name} is archived.`);await h.done(h.rota.id);}
-        catch(e){label();dismiss.hidden=false;slot.replaceChildren(UNDO);
+          // Its panel closed meanwhile, the person stays where they are: that page only reads again (`replayed`).
+          const open=body.isConnected;
+          window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'workspace.merge.apply',payload,result,replayed:!open}}));
+          if(open)closeDock();notify(`${plural(merging(),'change')} merged into ${h.rota.name}. ${w.name} is archived.`);if(open)await h.done(h.rota.id);}
+        catch(e){
+          if(!body.isConnected){if((e as ApiError).code==='CANCELLED')notify((e as Error).message,'info');else notify((e as Error).message,'error',undefined,e);return;}
+          label();dismiss.hidden=false;slot.replaceChildren(UNDO);
           // Said where the button is; the draft and these choices stay, and a new preview keeps them.
           if(!sessionChanged(e))body.querySelector('.merge-foot')?.before(el('div',{class:'merge-error'},note((e as Error).message,'error',e),
             el('div',{class:'actions'},button('Preview again',()=>again(chosen),'secondary small'))));}}

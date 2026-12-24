@@ -10,7 +10,7 @@ from apps.api.db import transaction
 from apps.api.models import CalendarFeed
 
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, navigate, fill_sign_in  # noqa: F401
+from .test_browser import wait_held, browser, live_server, sign_in, navigate, fill_sign_in  # noqa: F401
 from .test_browser import reconnect, whole_list
 from .test_browser_requests import PHONE, day, leave, published, new_request, rows
 from .test_browser_sign_out import NEUTRAL_MARKER
@@ -669,7 +669,8 @@ def test_live_57_decline_dialog_guards_and_closes_once_saved(browser, live_serve
         held = []
         page.route('**/api/requests/all*', lambda route: held.append(route))
         dialog.get_by_role('button', name='Decline', exact=True).click()
-        expect(dialog).to_have_count(0)  # closed while the list still reloads behind it
+        expect(dialog).to_have_count(0)
+        wait_held(page, held)  # closed while the list still reloads behind it
         for route in held:
             route.continue_()
         page.unroute('**/api/requests/all*')

@@ -4,7 +4,7 @@
 import {brand} from './brand.js';
 import {cssToken} from './theme.js';
 import {working} from './loading.js';
-import {el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
+import {pageListFailed,el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
   formatDate,formatTime,select,field,holders,setProblemReporter,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
 import {ApiError,readOutcome,request,get,command,newest} from './api.js';
 import {dataTable,renderMorePager,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
@@ -19,7 +19,7 @@ import {theme} from './theme.js';
 import {parseRoute} from './routes.js';
 import {personName,personRef} from './person_label.js';
 import type {Me} from './types.js';
-import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {segmented,formButton} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {alive,readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 
 type Kind=typeof FEEDBACK_KINDS[number];type Status=typeof FEEDBACK_STATUSES[number];
@@ -315,6 +315,8 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   // The search and its options (JSON `search_options`) go to the server: they span every report before it counts and pages.
   const load=newest((page:number,q:string,so?:SearchOptions)=>{const opts=searchParam(so);
     return get<FeedbackList>(`/api/feedback?${new URLSearchParams({...(o.mine?{mine:'true'}:{}),page:String(page),...(q?{q}:{}),...(opts?{search_options:opts}:{})})}`);});
+  // Read again in place and refused: the page's to draw (dom.ts pageListFailed).
+  const again=(...asked:Parameters<typeof load>)=>load(...asked).catch(e=>{if(pageListFailed(e,target))return undefined;throw e;});
   const tableId=o.mine?'feedback-mine':'feedback';
   if(o.triage&&!o.mine&&!o.query.has('open'))openFiltered(tableId,{status:['New','Triaged','In progress']},tableSearch(tableId));
   // The first read asks for the search the list shows (kept across a redraw or a phone/desktop switch), as other server lists do.
@@ -345,12 +347,12 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
     show:data.total>rows.length,
     label:`Show ${Math.min(PAGE,data.total-rows.length)} more`,
     onMore:async()=>{
-      const next=await load(page+1,q,so);if(!next)return;
+      const next=await again(page+1,q,so);if(!next)return;
       page++;data=next;rows.push(...next.rows.filter(n=>!rows.some(r=>r.id===n.id)));redraw(false);
     },
   });
   const table=dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,serverTotal:()=>data.total,
-    searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return load(1,q,so).then(next=>{if(next){data=next;rows.splice(0,rows.length,...next.rows);redraw(true);}},e=>{reportError(e);return false;});},
+    searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return again(1,q,so).then(next=>{if(next){data=next;rows.splice(0,rows.length,...next.rows);redraw(true);}},e=>{reportError(e);return false;});},
     defaults:{sort:['sent','desc'],hidden:o.mine?['occurrences','version','reporter']:[]},
     views:o.triage?()=>[{label:'Open',filters:{status:['New','Triaged','In progress']}},{label:'New',filters:{status:['New']}},{label:'All reports',filters:{status:[]}}]:undefined,
     empty:o.mine?['No feedback yet',myFeedbackEmptyCopy()]:['No feedback yet',`Reports people send from inside ${brand().short_name} appear here.`],
@@ -359,7 +361,7 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   });
   function redraw(resetScroll=false){table.refresh(resetScroll);paintMore();}
   paintMore();
-  target.append(o.mine?sectionHead('My feedback','',button('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
+  target.append(o.mine?sectionHead('My feedback','',formButton('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
     el('section',{class:'panel fb-panel'},table.root,more));
   const open=o.query.get('open');
   if(open){

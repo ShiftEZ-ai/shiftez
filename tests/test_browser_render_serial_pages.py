@@ -12,6 +12,7 @@ from .test_browser import browser, live_server, sign_in, navigate, expect_loaded
 
 pytestmark = pytest.mark.browser
 CATALOGUES = re.compile(r'/api/catalogues(\?|$)')
+REFUSED = {'error': {'code': 'FORBIDDEN', 'message': 'Not available for your role.'}}
 CAPABILITIES = re.compile(r'/api/policies/capabilities(\?|$)')
 BULK_SETTINGS = re.compile(r'/api/bulk/settings(\?|$)')
 FRAMES = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
@@ -136,6 +137,37 @@ def test_an_overtaken_auto_schedule_draw_leaves_the_guard_to_the_page_shown(brow
         context.close()
 
 
+def test_a_rule_line_link_opens_its_line_when_a_live_refresh_was_on_its_way(browser, live_server, h):
+    """A live refresh is reading the lists when the person opens a link to a rule's line: the refresh draws the rule, and
+    the person's own draw, overtaken, builds nothing any more. The line's panel opens on the page shown."""
+    from .test_browser_rule_catalogue import catalogue_rule, flag, line
+    flag(h)
+    rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 4, 'level': 'mandatory'}}, note='Synthetic line')])
+    link = f"rules/duties_per_week/{rule['definition']['rule']['lines'][0]['id']}"
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        someone_changed, settled = live_changes(page)
+        navigate(page, 'planner')
+        settled()
+        held = []
+        page.route(CATALOGUES, lambda route: held.append(route))
+        someone_changed('people')
+        wait_held(page, held)
+        with page.expect_response(re.compile('/api/rules/')):
+            page.evaluate('link => {location.hash = link;}', link)
+            page.evaluate(FRAMES)
+            page.unroute(CATALOGUES)
+            for route in held:
+                route.continue_()
+        expect_loaded(page, 'rules')
+        settled()
+        expect(page.locator('.rc-line-panel').get_by_role('button', name='Close panel', exact=True)).to_be_visible()
+        assert page.evaluate('location.hash') == '#' + link
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_a_background_redraw_leaves_the_guard_with_the_page_shown(browser, live_server):
     """A live change redraws Department settings in the background: the clean form stays on screen and usable while the
     new draw reads. A change typed into it meanwhile is guarded: going to People asks first. Once the new draw is ready
@@ -211,4 +243,187 @@ def test_a_refused_background_redraw_keeps_unsaved_department_settings_and_shows
     finally:
         for route in held:
             route.continue_()
+        context.close()
+
+
+def grade(rows):
+    rows.filter(has_text='Fictional grade').get_by_role('button', name='Edit', exact=True).click()
+
+
+def person(rows):
+    rows.filter(has_text='Staff 01').get_by_text('Staff 01').first.click()
+    rows.page.get_by_role('button', name=re.compile('^Edit Staff 01')).click()
+
+
+def refused_while_open(page, someone_changed, address, edit, fill):
+    """The lists are read again; meanwhile the person opens a form of that page and types; then the read answers 403."""
+    held = []
+    navigate(page, address)
+    page.route(CATALOGUES, lambda route: held.append(route))
+    someone_changed('catalogue')
+    wait_held(page, held)
+    edit(page.locator('#main .dt-body tbody tr'))
+    form = page.locator('dialog[open] form')
+    fill(form)
+    held[0].fulfill(status=403, json=REFUSED)
+    expect(page.locator('#main')).to_have_text('Not available for your role.')
+    return page.get_by_role('dialog', name='What you typed', exact=True)
+
+
+def test_a_form_that_came_filled_in_gives_each_changed_field_back_whole(browser, live_server, h):
+    h.configure('categories', {'name': 'Fictional grade', 'description': 'Please call', 'starts_on': '2020-01-01'})
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        someone_changed, _ = live_changes(page)
+
+        def fill(form):
+            form.get_by_label('Name', exact=True).press('ControlOrMeta+a')
+            page.keyboard.type('Late grade')
+            form.get_by_label('Description', exact=True).press('ControlOrMeta+End')
+            page.keyboard.type(' Please')
+        given = refused_while_open(page, someone_changed, 'configuration/categories', grade, fill)
+        expect(given).to_be_visible()
+        assert given.get_by_role('textbox').evaluate_all('n => n.map(x => x.value)') == ['Late grade', 'Please call Please']  # nothing untouched
+    finally:
+        context.close()
+
+
+def test_a_persons_record_gives_back_only_what_was_added(browser, live_server, h):
+    """Their name came with the page, so it goes with it."""
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        someone_changed, _ = live_changes(page)
+
+        def fill(form):
+            form.get_by_label('Display name', exact=True).press('ControlOrMeta+End')
+            page.keyboard.type(' (nights)')
+        given = refused_while_open(page, someone_changed, 'people', person, fill)
+        expect(given.get_by_role('textbox')).to_have_value('(nights)')
+        expect(page.locator('body')).not_to_contain_text('Staff 01')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('ends', ['saved', 'not answered'])
+def test_a_page_refused_while_a_save_is_on_its_way_says_how_that_ended(browser, live_server, h, ends):
+    h.configure('categories', {'name': 'Fictional grade', 'starts_on': '2020-01-01'})
+    context, page = sign_in(browser, live_server, 'admin')
+    saves = []
+    try:
+        someone_changed, settled = live_changes(page)
+
+        def fill(form):
+            form.get_by_label('Name', exact=True).press('ControlOrMeta+a')
+            page.keyboard.type('Late grade')
+            page.route('**/api/commands', lambda route: saves.append(route))
+            form.get_by_role('button', name='Save', exact=False).last.click()
+            wait_held(page, saves)
+        given = refused_while_open(page, someone_changed, 'configuration/categories', grade, fill)
+        expect(given.locator('.dialog-body [role=status]')).to_have_text('The change you were saving is still being saved.')
+        expect(given.get_by_role('textbox')).to_have_value('Late grade')
+        expect(page.get_by_text('not saved')).to_have_count(0)  # not known, so not said
+        if ends == 'saved':
+            page.route(CATALOGUES, lambda route: route.fulfill(status=403, json=REFUSED))
+            with page.expect_response(CATALOGUES):  # read again after the save, and refused again: the window stays
+                saves[0].continue_()
+            settled()
+            expect(given.locator('.dialog-body [role=status]')).to_have_text('The change you were saving was saved.')
+            expect(given.get_by_role('textbox')).to_have_value('Late grade')
+        else:
+            page.route('**/api/**', lambda route: route.abort('connectionreset'))
+            saves[0].abort('connectionreset')
+            for _ in range(42):  # it is asked for again for three minutes, and says so meanwhile
+                page.clock.run_for(5000)
+                page.evaluate(FRAMES)
+            expect(given.locator('.dialog-body [role=status]')).to_have_text('It is not known whether the change you were saving was saved. Check the page.')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('held_first', [False, True], ids=['one_update', 'with_one_held_back'])
+def test_a_refusal_before_the_redraw_is_told_like_one_in_it(browser, live_server, held_first):
+    """Someone else changes people: the refresh reads the lists before it draws, and that read is refused. The person
+    sees the reason beside their form, keeps what they typed and is asked before leaving, as when the redraw is refused.
+    The refused lists are not asked for again: a second answer that fails for a moment would hide the reason."""
+    context, page = sign_in(browser, live_server, 'admin')
+    held, again = [], []
+
+    def lists(route):
+        if held:
+            again.append(route.request.url)
+            route.fulfill(status=503, json={})
+        else:
+            held.append(route)
+    try:
+        someone_changed, settled = live_changes(page)
+        navigate(page, 'configuration/department')
+        name = page.get_by_label('Department name', exact=True)
+        if held_first:
+            name.focus()
+            someone_changed('settings')
+            name.evaluate('el => el.blur()')
+        page.route(CATALOGUES, lists)
+        someone_changed('people')
+        wait_held(page, held)
+        name.fill('Fictional unsaved department')
+        held[0].fulfill(status=403, json=REFUSED)
+        settled()
+        notice = page.locator('#main > .redraw-failed')
+        expect(notice).to_contain_text('Not available for your role.')
+        assert again == []
+        page.unroute(CATALOGUES)
+        expect(notice).to_have_attribute('role', 'status')
+        expect(page.locator('#main > .stale-banner')).to_have_count(0)
+        expect(name).to_have_value('Fictional unsaved department')
+        leave_asks(page, 'department')
+        expect(name).to_have_value('Fictional unsaved department')
+        bar = page.get_by_role('region', name='Unsaved changes', exact=True)
+        bar.get_by_role('button', name='Discard', exact=True).click()
+        bar.get_by_role('button', name='Discard?', exact=True).click()
+        settled()
+        expect(notice).to_have_count(0)
+        expect(name).not_to_have_value('Fictional unsaved department')
+    finally:
+        context.close()
+
+
+def test_a_refusal_for_a_page_left_meanwhile_stays_off_the_page_opened_since(browser, live_server):
+    """Someone else changes people while Configuration is open; the person opens Messages before that read is refused.
+    (Home keeps what it shows whatever a redraw meets, so it would not tell.)"""
+    context, page = sign_in(browser, live_server, 'admin')
+    held = []
+    try:
+        someone_changed, settled = live_changes(page)
+        navigate(page, 'configuration/department')
+        page.route(CATALOGUES, lambda route: held.append(route))
+        someone_changed('people')
+        wait_held(page, held)
+        navigate(page, 'inbox')
+        assert len(held) == 1
+        page.locator('#main > *').first.evaluate("el => { el.dataset.testSame = 'yes'; }")
+        held[0].fulfill(status=403, json=REFUSED)
+        settled()
+        expect(page.get_by_text('Not available for your role.')).to_have_count(0)
+        expect(page.locator('#main > .stale-banner, #main > .redraw-failed')).to_have_count(0)
+        expect(page.locator('#main > [data-test-same]')).to_have_count(1)
+    finally:
+        context.close()
+
+
+def test_a_refresh_that_could_not_read_is_made_up_by_the_next_update_of_another_kind(browser, live_server):
+    """The account could not be read when someone else changed the settings: the next update, of the rules, reads it."""
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        someone_changed, settled = live_changes(page)
+        navigate(page, 'configuration/department')
+        page.route('**/api/me', lambda route: route.fulfill(status=503, json={}))
+        someone_changed('settings')
+        expect(page.locator('#main > .stale-banner')).to_contain_text('Couldn’t refresh')
+        page.unroute('**/api/me')
+        settled()
+        with page.expect_response(lambda r: r.url.endswith('/api/me') and r.ok):
+            someone_changed('rules')
+        settled()
+        expect(page.locator('#main > .stale-banner')).to_have_count(0)
+    finally:
         context.close()

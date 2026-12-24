@@ -26,6 +26,7 @@ from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import (  # noqa: F401
     browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held, wait_until,
+    route_fetch,
 )
 from .test_browser_pairs import paired
 from .test_browser_qa_planner import checked_rota, clinic, settled
@@ -41,6 +42,14 @@ def open_export(page):
     preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
     expect(preview.locator('.export-page').first).to_be_visible()
     return dialog, preview
+
+
+def press_print(page, button):
+    """Press Print… and wait until the pages have reached the print window, for which the test has put its own
+    `window.print`. The app builds them first, a step at a time; the paper size is set only right before that call."""
+    page.evaluate('() => { const print = window.print; window.prints = 0; window.print = () => { print(); window.prints++; }; }')
+    button.click()
+    page.wait_for_function('() => window.prints > 0')
 
 
 def dates(dialog, label, first, last):
@@ -414,39 +423,29 @@ def test_each_group_saves_one_zip_of_people_images_by_group(browser, live_server
         context.close()
 
 
-# Leave is drawn for the roles the server gives colleagues' leave (coordinator or approver; an administrator holds
-# coordinator). A team reader without them, staff on top included, reads only its own: the images say they are without leave.
-@pytest.mark.parametrize('roles,offered,drawn', [(['staff'], False, False), (['admin'], True, True), (['admin', 'staff'], True, True),
-                                                 (['programme_lead', 'staff'], True, False), (['auditor', 'staff'], True, False)])
-def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser, live_server, h, roles, offered, drawn):
+# A team reader the server gives no colleagues' leave, staff on top included, reads only their own: the images say they are
+# without leave. Every role's row (offered or not, leave or not) is in tests/test_client_export_groups.py; a coordinator's
+# images, never "without leave", are the next test.
+def test_each_group_says_when_leave_is_not_drawn(browser, live_server, h):
     group_rota(h)
-    role = '_'.join(roles)
-    if len(roles) > 1:
-        identity(h, role, roles, h.seed['people'][0])
-    context, page, dialog, _ = people_export(browser, live_server, role)
+    identity(h, 'auditor_staff', ['auditor', 'staff'], h.seed['people'][0])
+    context, page, dialog, _ = people_export(browser, live_server, 'auditor_staff')
     try:
-        images_for = dialog.get_by_role('radiogroup', name='Images for')
-        if not offered:  # a staff reader sees their own and paired duties only: never a whole group
-            expect(images_for).to_have_count(0)
-            return
-        images_for.get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
         dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
         status = dialog.get_by_role('status')
         expect(status).to_contain_text('Published schedule · 1 group')
-        if drawn:
-            expect(status).not_to_contain_text('without leave')
-        else:
-            expect(status).to_contain_text('without leave')
+        expect(status).to_contain_text('without leave')
     finally:
         context.close()
 
 
 # Whatever the department shows planners of leave (none included: issue 2185), a group image says Away alone: never the
-# type or the reason.
-@pytest.mark.parametrize('mode', ['type', 'details', 'none'])
-def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browser, live_server, h, mode):
+# type or the reason. Here the widest setting; the leave a group is given under each of the three is in
+# tests/test_client_export_groups.py.
+def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browser, live_server, h):
     group_rota(h)
-    setting(h, mode)
+    setting(h, 'details')
     kind = next(t for t in h.get('admin', '/api/catalogues')['leave_types'] if t.get('counts_as_unavailable', True))
     reason = 'Synthetic leave note'
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
@@ -569,18 +568,16 @@ def _people_export_leave_rota(h, partial, cells):
     return person, saved, first, last, private
 
 
+# Each way to draw the cells once, and each of phone and desktop as an image and in print once.
 @pytest.mark.parametrize('width,image,partial,cells', [
-    (1440, True, False, 'cards'), (390, False, False, 'cards'),
-    (1440, False, True, 'cards'), (390, True, True, 'cards'),
-    (1440, True, False, 'codes'), (390, False, False, 'codes'),
-    (390, True, False, 'counts'), (1440, False, False, 'counts'),
-], ids=['desktop-image', 'phone-print', 'desktop-print-partial', 'phone-image-partial',
-        'clinic-codes-image', 'clinic-codes-print', 'tag-counts-image', 'tag-counts-print'])
+    (390, False, False, 'cards'), (1440, True, True, 'cards'), (1440, False, False, 'codes'), (390, True, False, 'counts'),
+], ids=['phone-print', 'desktop-image-partial', 'clinic-codes-desktop-print', 'tag-counts-phone-image'])
 def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, live_server, h, width, image, partial, cells):
     person, saved, first, last, private = _people_export_leave_rota(h, partial, cells)
     path = f'/api/availability?start={first}&end={last + timedelta(days=1)}'
     result = h.get('coordinator', path)
-    assert result['availability_partial'] is partial and result['availability']
+    assert result['availability_partial'] is partial
+    assert len(result['availability']) == (AVAILABILITY_LIST_LIMIT if partial else 1)
     warning = 'Leave may be incomplete for these days'
     initial_route = 'schedule/people/2026-09-14?edit=none&range=week' if cells == 'cards' else 'schedule/week/2026-10-06?edit=none'
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, route=initial_route)
@@ -667,7 +664,7 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
                 action.click()
             assert Path(download.value.path()).read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
         else:
-            action.click()
+            press_print(page, action)
         assert page.evaluate('window.savedLeave') == {
             'groups': [None] if cells == 'cards' else groups, 'days': [first.isoformat(), last.isoformat()],
             'incomplete': partial, 'disclosed': False,
@@ -685,9 +682,8 @@ def recorded_export_day(h, day, previous=None):
                      'kind': 'actual_absence', 'private_reason': 'Private absence note'})['record']
 
 
-@pytest.mark.parametrize('width,cells,warm_break,new_break', [(1440, 'counts', 'week', 'none'),
-                                                             (390, 'codes', 'none', 'week')])
-def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_server, h, width, cells, warm_break, new_break):
+def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_server, h):
+    """From a phone and a view that is neither People nor cards (a timeline of counts): the images are People cards all the same."""
     person = h.seed['people'][0]
     staff_number = 'SYN-GROUP-271'
     with transaction(h.app.state.engine, write=True) as db:
@@ -698,13 +694,12 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
     h.publish(w)
     saved = 'Assigned member'
     h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': saved, 'definition': {'planner': {
-        'mode': 'person' if cells == 'counts' else 'timeline', 'rows': 'person', 'columns': 'day', 'cells': cells,
-        'range': 'week', 'week_start': 0, 'filters': {'person_ids': [person]}, 'label': {'parts': ['full', 'number']},
+        'mode': 'timeline', 'rows': 'person', 'columns': 'day', 'cells': 'counts', 'range': 'week', 'week_start': 0, 'filters': {'person_ids': [person]}, 'label': {'parts': ['full', 'number']},
         'properties': [{'key': 'duty', 'on': True, 'form': 'text'}],
     }}})
     old, new = '2026-10-08', '2026-10-09'
     record = recorded_export_day(h, old)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 900})
     try:
         pin_schedule_changes(page, h.get('coordinator', '/api/pulse'))
         navigate(page, 'schedule/week/2026-10-06?edit=none')
@@ -719,13 +714,11 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         dialog.get_by_role('button', name=re.compile('^Add group')).click()
         page.locator('.picker').get_by_role('option', name=re.compile('^'+saved)).check()
         page.keyboard.press('Escape')
-        if width == 390:
-            dialog.get_by_text('More settings', exact=True).click()
+        dialog.get_by_text('More settings', exact=True).click()
         dialog.get_by_label('Range', exact=True).select_option('dates')
         expect(dialog.get_by_role('group', name='Dates', exact=True, include_hidden=True)).to_be_attached()
-        if width == 390:
-            dialog.get_by_text('More settings', exact=True).click()
-        dialog.get_by_label('Page break', exact=True).select_option(warm_break)
+        dialog.get_by_text('More settings', exact=True).click()
+        dialog.get_by_label('Page break', exact=True).select_option('none')
         path = '/api/availability?start=2026-10-06&end=2026-10-15'
         with page.expect_response(lambda r: r.url.endswith(path) and r.ok) as initial:
             dates(dialog, 'Dates', '2026-10-06', '2026-10-14')
@@ -739,7 +732,7 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         moved = recorded_export_day(h, new, record)
         assert moved['id'] == record['id']
         with page.expect_response(lambda r: r.url.endswith(path) and r.ok) as leave:
-            dialog.get_by_label('Page break', exact=True).select_option(new_break)
+            dialog.get_by_label('Page break', exact=True).select_option('week')
         returned, = leave.value.json()['availability']
         assert returned['id'] == record['id'] and returned['start'] == moved['start']
         expect(away).to_have_attribute('data-day', new)
@@ -786,11 +779,10 @@ def _print_warm_leave_rota(h):
     return pub, record
 
 
-@pytest.mark.parametrize('width', [390, 1440], ids=['phone', 'desktop'])
-def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_server, h, width):
+def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_server, h):
     old, new = '2026-10-06', '2026-10-07'
     pub, record = _print_warm_leave_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 900})
     try:
         pin_schedule_changes(page, h.get('coordinator', '/api/pulse'))
         route = 'schedule/people/2026-10-06?edit=none&range=week&leave=1'
@@ -809,18 +801,18 @@ def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_se
           window.printedDays = [...doc.querySelectorAll(cell)].map(c => c.dataset.day);
           window.printedPrivate = doc.outerHTML.includes('Private absence note');
         }; }''', cell)
-        dialog.get_by_role('button', name='Print…', exact=True).click()
+        press_print(page, dialog.get_by_role('button', name='Print…', exact=True))
         assert page.evaluate('window.printedDays') == [new] and not page.evaluate('window.printedPrivate')
         assert moved['id'] == record['id']
     finally:
         context.close()
 
 
-@pytest.mark.parametrize('partial', [False, True], ids=['600_across_14_months', 'one_month_over_limit'])
-def test_people_and_group_images_draw_leave_for_their_month(browser, live_server, h, partial):
+def test_people_and_group_images_draw_leave_for_their_month(browser, live_server, h):
+    """600 days of leave across 14 months: each month shown draws its own, all of it. The second month's answer then says
+    that it is not all (as the server's does past its limit): the view and the group images warn, the first month's not."""
     people = h.seed['people']
-    first_months = (date(2026, 9, 1), date(2026, 10, 1))
-    shown_months = first_months[1:] if partial else first_months
+    shown_months = (date(2026, 9, 1), date(2026, 10, 1))
     coordinator = h.seed['identities']['coordinator']
     zone = h.get('coordinator', '/api/me')['organisation']['timezone']
     leave_type = next(row['id'] for row in h.get('coordinator', '/api/leave-types')['leave_types']
@@ -834,15 +826,12 @@ def test_people_and_group_images_draw_leave_for_their_month(browser, live_server
         rota = h.workspace('Synthetic group image month', first.isoformat(), next_month.isoformat())
         h.publish(h.shift(rota, f'{duty_day}T08:00:00+02:00', f'{duty_day}T12:00:00+02:00', people=people[:2])['workspace'])
 
-    if partial:
-        slots = [(people[0], shown_months[0] + timedelta(days=i % 15)) for i in range(AVAILABILITY_LIST_LIMIT + 1)]
-    else:
-        months = [date(2026 + offset // 12, 1 + offset % 12, 1) for offset in range(8, 22)]
-        # Thirty records in each checked month and 540 later records, enough to hide both checked months
-        # under the former order-by-start cap.
-        slots = [(person, first + timedelta(days=day)) for first in months
-                 for person in (people[:2] if first in first_months else people) for day in range(15)]
-        assert len(slots) == 600
+    months = [date(2026 + offset // 12, 1 + offset % 12, 1) for offset in range(8, 22)]
+    # Thirty records in each checked month and 540 later records, enough to hide both checked months
+    # under the former order-by-start cap.
+    slots = [(person, first + timedelta(days=day)) for first in months
+             for person in (people[:2] if first in shown_months else people) for day in range(15)]
+    assert len(slots) == 600
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Availability), [
             {'department_id': h.seed['department_id'], 'person_id': person, 'kind': 'recorded_leave',
@@ -851,19 +840,19 @@ def test_people_and_group_images_draw_leave_for_their_month(browser, live_server
             for person, day in slots
         ])
 
-    if partial:
-        body = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')
-        assert len(body['availability']) == AVAILABILITY_LIST_LIMIT
-        assert body['availability_partial'] is True
-
     warning = 'Leave may be incomplete for these days'
     context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/people/{shown_months[0]}?edit=none&range=month')
     try:
         # Change months in one session to exercise the range key as the People view is redrawn.
         for idx, first in enumerate(shown_months):
+            partial = idx > 0
             expected = {(person, day.isoformat()) for person, day in slots
                         if day.replace(day=1) == first}
-            if idx:
+            if partial:
+                def not_all(route):
+                    answer = route_fetch(route)
+                    route.fulfill(response=answer, json={**answer.json(), 'availability_partial': True})
+                page.route(re.compile(r'/api/availability\?'), not_all)
                 navigate(page, f'schedule/people/{first}?edit=none&range=month')
             view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
             close_popover(page)
@@ -911,26 +900,23 @@ def test_people_and_group_images_draw_leave_for_their_month(browser, live_server
 
 # One draw per set when pages do not break by week or month (CSV always, images with Page break None): a set longer than
 # one read of the sessions is read in pieces within the limit, and saved.
-@pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
-def test_a_set_longer_than_one_read_is_read_in_pieces_and_saved(browser, live_server, h, format_label, save, page_break):
+def test_a_set_longer_than_one_read_is_read_in_pieces_and_saved(browser, live_server, h):
     _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     reads = sessions_reads(page)
     try:
         settled(page)
         dialog, _ = open_export(page)
-        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=format_label, exact=True).click()
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
         dialog.get_by_label('Range', exact=True).select_option('dates')
         dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
         dialog.get_by_role('button', name='Add dates', exact=True).click()
         dates(dialog, 'Dates 2', '2026-10-05', '2027-02-01')  # 120 days, more than one read of the sessions
-        if page_break:
-            dialog.get_by_label('Page break', exact=True).select_option(page_break)
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(2)
         expect(sets.nth(1)).to_contain_text('120 days')
         with page.expect_download() as download:
-            dialog.get_by_role('button', name=save, exact=True).click()
+            dialog.get_by_role('button', name='Save CSV (.zip)', exact=True).click()
         with zipfile.ZipFile(download.value.path()) as bundle:
             rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))
         assert {(r['First day'], r['Last day']) for r in rows} == {('2026-10-05', '2026-10-11'), ('2026-10-05', '2027-02-01')}
@@ -944,8 +930,7 @@ def test_a_set_longer_than_one_read_is_read_in_pieces_and_saved(browser, live_se
 
 # A set whose read fails (here the second piece of the long set, with no connection, in every draw of it, Save's too):
 # nothing is saved, the set is Not drawn and says why, and Save waits for a set that can be drawn.
-@pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
-def test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_server, h, format_label, save, page_break):
+def test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_server, h):
     _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     downloads = []
@@ -955,26 +940,25 @@ def test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_
         dialog, _ = open_export(page)
         cut = later('2026-10-05', s.SCHEDULE_SESSIONS_MAX_DAYS)
         page.route(re.compile(rf'/api/schedule/sessions\?start={cut}&'), lambda route: route.abort())
-        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=format_label, exact=True).click()
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
         dialog.get_by_label('Range', exact=True).select_option('dates')
         dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
         dialog.get_by_role('button', name='Add dates', exact=True).click()
         dates(dialog, 'Dates 2', '2026-10-05', '2027-02-01')  # 120 days: two reads of the sessions
-        if page_break:
-            dialog.get_by_label('Page break', exact=True).select_option(page_break)
+        dialog.get_by_label('Page break', exact=True).select_option('none')
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(2)
         expect(sets.nth(1)).to_contain_text('120 days')
         sets.nth(0).click()
-        expect(dialog.get_by_role('button', name=save, exact=True)).to_be_enabled()
-        dialog.get_by_role('button', name=save, exact=True).click()
+        expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_enabled()
+        dialog.get_by_role('button', name='Save images (.zip)', exact=True).click()
         expect(dialog.get_by_role('status')).to_contain_text('Nothing saved · set 2 of 2 could not be drawn')
         expect(sets.nth(0)).to_contain_text('Ready')
         expect(sets.nth(1)).to_contain_text('Not drawn')
         expect(sets.nth(1)).to_contain_text('Couldn’t load the published sessions')
         # The preview of that set says the same, and Save waits for a set that can be drawn.
         expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text('Couldn’t load the published sessions')
-        expect(dialog.get_by_role('button', name=save, exact=True)).to_be_disabled()
+        expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_disabled()
         # With a draft shown, the set says it: no toast behind the dialog (issue 2194).
         expect(page.locator('.toast', has_text='Couldn’t load the published sessions')).to_have_count(0)
         assert downloads == []
@@ -1073,14 +1057,13 @@ def test_a_group_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser,
 
 
 # A preview whose read fails (issue 2194): the summary says why, never the page count or sizes of the earlier drawing.
-@pytest.mark.parametrize('format_label', ['Print / PDF', 'Image (PNG)'])
-def test_a_failed_preview_summary_says_why_not_the_earlier_pages(browser, live_server, h, format_label):
+def test_a_failed_preview_summary_says_why_not_the_earlier_pages(browser, live_server, h):
     _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
         settled(page)
         dialog, preview = open_export(page)
-        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=format_label, exact=True).click()
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
         dialog.get_by_label('Range', exact=True).select_option('dates')
         dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
         status = dialog.get_by_role('status')

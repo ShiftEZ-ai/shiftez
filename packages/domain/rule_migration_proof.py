@@ -175,10 +175,11 @@ def _solve(before, after, seconds, *, cancelled=None):
         'greedy': lambda d: generation.generate(copy.deepcopy(d), seconds, cancelled=cancelled, deterministic=True),
     }
     out = {}
-    strict = [generation.requires_weekly_solver(d) for d in (before, after)]
+    # The same selection dispatch uses (generation.effective_engine): strict weekly rounds or ranked fair turns.
+    strict = [generation.requires_strict_proof(d) for d in (before, after)]
     for name, run in solvers.items():
         if name == 'greedy' and all(strict):
-            # Both engine choices use the same constraint scheduler for strict weeks.
+            # Both engine choices use the same constraint scheduler for a strict proof.
             out[name] = {**out['cp_sat'], 'effective_engine': 'cp_sat'}
             continue
         a, b = (run(d) for d in (before, after))

@@ -13,8 +13,8 @@ from tests.test_rule_catalogue_api import approve, line, person as person_scope,
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
 def captured(request, monkeypatch):
+    h = request.getfixturevalue(request.param)  # before the clock stops: a first use builds the shared template
     freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
-    h = request.getfixturevalue(request.param)
     duty_type = extra_type(h)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')

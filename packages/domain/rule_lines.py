@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -40,8 +40,9 @@ def read_quality_for(value):
     return quality if quality is not None else {}
 
 
-def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
-    """Legacy catalogues require conversion; verified default replacement lineages stay exempt."""
+def older_rules(policies, *, default_actor_id=None, lineage=()):
+    """The active rules in the older form, which make a department author the first catalogue: switched off, ended or not
+    yet begun ones too, as each can still be opened and changed. Verified default replacement lineages stay exempt."""
     policies = list(policies)
     by_id = {p['id']: p for p in [*lineage, *policies]}
 
@@ -63,11 +64,14 @@ def department_catalogue_version(policies, *, default_actor_id=None, lineage=())
             policy = previous
         return False
 
-    return 1 if any(
-        p.get('status') == 'active'
-        and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
-        and not (p['kind'] != 'catalogue' and seeded_default(p))
-        for p in policies) else 2
+    return [p for p in policies if p.get('status') == 'active'
+            and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
+            and not (p['kind'] != 'catalogue' and seeded_default(p))]
+
+
+def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
+    """Legacy catalogues require conversion: 1 while the department has an older rule, otherwise 2."""
+    return 1 if older_rules(policies, default_actor_id=default_actor_id, lineage=lineage) else 2
 
 
 def scoring_default_id(department_id, key):
@@ -2063,7 +2067,8 @@ def inherited(policy, would=None):
     counts the same thing there (`_group`: where, days, hours and the measure the number would write on this line; the
     nearest tier that sets it, covering its people today when `would` — line id → people — is given), as the resolver
     applies them. A broader explicit None leaves nothing to take; a broader line measuring something else (a daily
-    limit beside a block quota) is not inherited — it applies on its own."""
+    limit beside a block quota) is not inherited — it applies on its own. So does a number beside a line that only
+    applies something else, such as "no duties before leave": that line has no such number to leave blank."""
     from .conditions import effective_severity
 
     rule = policy['definition']['rule']
@@ -2093,8 +2098,9 @@ def inherited(policy, would=None):
     for n, line in enumerate(lines):
         mine = (would or {}).get(line['id'])
         keys = [k for k in (line.get('numbers') or {}) if k in entry['numbers']]
+        only = _slot(entry, 'apply', rule, line, keys)['kind'] if keys == ['apply'] else None
         for k in possible:
-            if k in (line.get('numbers') or {}):
+            if k in (line.get('numbers') or {}) or only and _slot(entry, k, rule, line, keys + [k])['kind'] != only:
                 continue
             group = _group(rule, line, k, keys + [k])  # what this number would count on this line
             for t in range(tiers[n] - 1, 0, -1):  # the nearest tier that sets it; within it, the first line
@@ -2345,6 +2351,11 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         body.pop('count', None)
     if not stored_goal and body.get('trainee_place') is not None and level == 'mandatory':
         raise ValueError('Ranked trainee rounds are scored in order. Choose an advisory strength.')
+    if kind == 'balance_goal' and body.get('aim') == RANKED_TURNS:
+        # A strict order has no strength: any level it inherits becomes the order itself, never a weighted score.
+        if level == 'off':
+            raise ValueError('Ranked fair turns are a strict order and cannot be turned off by strength')
+        level = 'mandatory'
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
@@ -2412,6 +2423,18 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                                                              if kind != 'block_quota' or k not in ('target_amount', 'target_strength')}},
             'template_line': {'id': line.get('_source_identity', line['id']), 'line': line.get('_source_index', n),
                               'slot': '+'.join(k for _, _, k in numbers)}}
+
+
+def unlimited_copies(policy, seen):
+    """Reach only: a line that sets no limit (every number an explicit None) writes no copy for checks, yet it names
+    people and sessions. One copy without a number for each line of `policy` whose id is not in `seen`."""
+    rule = policy['definition']['rule']
+    return [{**policy, 'starts_on': _later(policy.get('starts_on'), line.get('starts_on')),
+             'ends_on': _earlier(policy.get('ends_on'), line.get('ends_on')), '_unlimited': True,
+             'definition': {**policy['definition'], 'scope': scope_of(line), 'rule': {
+                 'kind': next(iter(sorted(_kinds(rule, line))), 'catalogue')}},
+             'template_line': {'id': line['id'], 'line': n, 'slot': '+'.join(line.get('numbers') or {})}}
+            for n, line in enumerate(rule.get('lines') or []) if line['id'] not in seen]
 
 
 def overtime_offer_context(data):
@@ -2527,16 +2550,27 @@ def _fix(kind, recommended=False, ops=(), **more):
 
 
 def _ranked(fixes):
-    """The recommended fix first (exactly one is)."""
+    """The recommended fix first. A mandatory limit the app ends has none: a person decides."""
     return sorted(fixes, key=lambda f: not f['recommended'])
 
 
-def attention(rows, would, today, findings=(), soon=30):
+ENDING_DAYS = 30
+
+
+def ending_facts(line, day):
+    """A line's last day, and the days from `day` until then: negative once it is over."""
+    from datetime import date, timedelta
+    last = date.fromisoformat(str(line['ends_on'])) - timedelta(days=1)
+    return {'last_day': str(last), 'days': (last - date.fromisoformat(str(day))).days}
+
+
+def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
     """Issues in the catalogue rules in force, each with a recommended fix and alternatives, in a stable order (kind,
     then the rule's catalogue order, then its lines). Read through the same checks as propose: `both_apply`,
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
     shadowed (every number replaced for everyone today), both (equal tiers both apply), duplicate,
-    ending (its last day within `soon` days), nobody (valid today, holds for no one: keep, as dated memberships may change),
+    ending (its last day within `soon` days; also a mandatory limit the app ends that is over, or that a rota being
+    planned outlasts: `planned`, the day after the last of them), nobody (valid today, holds for no one: keep, as dated memberships may change),
     blocks (mandatory lines have errors in rotas being planned, one issue per set of lines with
     the drafts inside: `findings` carry `workspace_id`, `workspace` and the validator's `rule_id`, `detail.line`).
     Words are the client's: an issue carries facts and line ids only."""
@@ -2555,6 +2589,7 @@ def attention(rows, would, today, findings=(), soon=30):
         index = {i: n for n, i in enumerate(ids)}
         people = [would.get(i, set()) for i in ids]
         active = [line_validity(row, line, today)['effective'] == 'active' for line in lines]
+        running_out = limits_running_out(row, today, max(today + timedelta(days=soon + 2), planned or today))
 
         def issue(kind, at, facts=None, fixes=(), count=None, key=''):
             return {'id': f"{kind}:{row['id']}:{key or '+'.join(ids[n] for n in at)}", 'kind': kind, 'rule_id': row['id'],
@@ -2593,9 +2628,16 @@ def attention(rows, would, today, findings=(), soon=30):
                 out.append(issue('counting_ends', [n], {key: counting_ends[n][key] for key in ('counting_end', 'validity_end')},
                                  fixes=[_fix('acknowledge', True)]))
             end = end and date.fromisoformat(str(end))
-            if end and today < end and (end - today).days - 1 <= soon:
-                out.append(issue('ending', [n], {'last_day': str(end - timedelta(days=1)), 'days': (end - today).days - 1}, fixes=[
-                    _fix('acknowledge', True), _fix('extend', False, [{'line_id': ids[n], 'ends_on': str(end + timedelta(days=365))}])]))
+            soon_over = end and today < end and (end - today).days - 1 <= soon
+            if n in running_out or soon_over and not (one_block(rule, line) and _continued(lines, n, today)):
+                if one_block(rule, line):  # a block is a year at most, so its end cannot move: the limit goes on in a new line
+                    # From the day it ended, so no day is left out; a year that would be over by now begins today.
+                    first = end if (today - end).days < BLOCK_YEAR else today
+                    more = _fix('renew', False, [{'line_id': ids[n], 'renew': {'starts_on': str(first), 'ends_on': str(first + timedelta(days=BLOCK_YEAR))}}])
+                else:
+                    more = _fix('extend', False, [{'line_id': ids[n], 'ends_on': str(end + timedelta(days=365))}])
+                keep = _fix('acknowledge', n not in running_out)
+                out.append(issue('ending', [n], ending_facts(line, today), fixes=[more, keep]))
             valid = (not start or str(start) <= str(today)) and (not end or today < end)
             if valid and within(row, today) and not people[n]:
                 # Named people may join or return later, just as a group can gain members after today.
@@ -2658,6 +2700,65 @@ def undated_quota(rule, line):
         return False
     return (any(_slot(entry, k, rule, line, keys)['kind'] == 'block_quota' for k in keys)
             and not (line.get('starts_on') and line.get('ends_on')) and not (block.get('starts_on') and block.get('ends_on')))
+
+
+BLOCK_YEAR = 365  # days a limit counted over one block holds when nobody gives it an end
+
+
+def _quota_block(rule, line):
+    return {**catalogue_entry(rule['id'], rule.get('catalogue_version', 1))['default_settings'].get('block_quota', {}),
+            **_settings(rule, line).get('block_quota', {})}
+
+
+def _repeats(block):
+    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month') or bool(block.get('window_days'))
+
+
+def one_block(rule, line):
+    """Whether a line is a quota counted over its own dates, once, instead of over weeks, months or runs of days."""
+    return undated_quota(rule, {**line, 'ends_on': None}) and not _repeats(_quota_block(rule, line))
+
+
+def ends_after_block_year(rule, line):
+    """Whether a line has the end `with_blocks` writes when nobody gives one. A person can choose the same dates, and nothing
+    stored tells the two apart."""
+    from datetime import date
+    start, end = line.get('starts_on'), line.get('ends_on')
+    return bool(start and end) and (date.fromisoformat(str(end)) - date.fromisoformat(str(start))).days == BLOCK_YEAR and one_block(rule, line)
+
+
+def _continued(lines, n, day):
+    """Whether another line sets the same limit (for whom, where, when and what it counts; its number may differ) after line n
+    ends, from that day or `day`, the later one."""
+    def same(line):
+        settings = {**(line.get('settings') or {})}
+        if 'block_quota' in settings:  # the dates of a block belong to its own line
+            settings['block_quota'] = {key: value for key, value in settings['block_quota'].items() if key not in ('starts_on', 'ends_on')}
+        return [line.get(key) for key in ('who', 'where', 'weekdays', 'start_time', 'end_time')], settings
+    line, end = lines[n], str(lines[n]['ends_on'])
+    return any(k != n and same(other) == same(line) and _binding(line) <= _binding(other)
+               and (not other.get('ends_on') or str(other['ends_on']) > end)
+               and (not other.get('starts_on') or str(other['starts_on']) <= max(end, str(day))) for k, other in enumerate(lines))
+
+
+def _binding(line):
+    return {key for key, number in (line.get('numbers') or {}).items() if number.get('value') is not None and number.get('level', 'mandatory') == 'mandatory'}
+
+
+def limits_running_out(row, day, until):
+    """The places of a rule's mandatory lines that the app itself ends, before `until`, with nothing to take over from them on
+    `day`. A line that a person ended on another day is that person's decision, as is the end of the whole rule. A damaged
+    rule is not judged here, and never stops the pages that list the others."""
+    try:
+        rule = row['definition']['rule']
+        if rule['kind'] != 'catalogue' or not rule.get('on', True) or row['definition'].get('workspace_id'):
+            return []  # one of a single rota has no place under Needs attention, where a limit is renewed or let go
+        lines = rule.get('lines') or []
+        return [n for n, line in enumerate(lines) if line.get('ends_on') and str(line['ends_on']) < str(until) and _binding(line)
+                and ends_after_block_year(rule, line) and not (row.get('ends_on') and str(row['ends_on']) <= str(line['ends_on']))
+                and not _continued(lines, n, day)]
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return []
 
 
 def issues(definition):

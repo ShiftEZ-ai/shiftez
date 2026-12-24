@@ -19,16 +19,28 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .conftest import grant_branding_editor
 from .governance_support import identity
+from .legend_guard import KEY_FITTED
 from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, fonts_ready  # noqa: F401
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
 GUARD = Path(__file__).with_name('overflow_guard.js').read_text(encoding='utf-8')
+# What fits itself to its room does so in the frame after a size report, all through the client's one observer (loading.ts
+# observeSize). A report needs a drawn frame, while the tests' clock runs requestAnimationFrame as a 16 ms timer (two can
+# pass before one is drawn): so the guard asks for a report of its own, which comes after the client's, then gives a frame;
+# twice, as one fit can resize another part. A live refresh can still put in a new bar or key after that: these carry a
+# mark once fitted (data-fitted, the key's width), waited for right before measuring. What never gets it is measured too.
 GUARD_SETTLED = (
     "async (args) => {\n"
-    "  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\n"
+    "  const frame = () => new Promise(r => requestAnimationFrame(r));\n"
+    "  const reported = () => new Promise(r => { const own = new ResizeObserver(() => { own.disconnect(); r(); });\n"
+    "    own.observe(document.documentElement); });\n"
+    "  for (let n = 0; n < 2; n++) { await reported(); await frame(); }\n"
+    "  const fitted = " + KEY_FITTED + ";\n"
+    "  const refitDue = () => [...document.querySelectorAll('.view-legend')].some(k => k.clientWidth && !fitted(k)) ||\n"
+    "    [...document.querySelectorAll('.planner-bar,.page-actions')].some(b => b.clientWidth && !b.dataset.fitted);\n"
     "  const run = (\n" + GUARD + "\n  );\n"
-    "  const found = run(args);\n"
+    "  const found = await run({...args, due: refitDue});\n"
     "  if (args.focus) document.querySelector('.sidebar')?.dispatchEvent(new MouseEvent('mouseleave'));\n"
     "  return found;\n"
     "}"

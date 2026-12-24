@@ -1,4 +1,4 @@
-import {bidi,el,button,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability} from './dom.js';
+import {bidi,el,button,formButton,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability} from './dom.js';
 import {get,command,download,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {pillList} from './table_menu.js';
@@ -12,6 +12,8 @@ import type {Row} from './types.js';
 const has=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const canPeople=(ctx:Context)=>has(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),canCredentials=(ctx:Context)=>has(ctx,CAPABILITY.CREDENTIALER);
 const nameOf=(ctx:Context,kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
+/** The name in the sheet; a row whose details were removed shows the person it was applied to. */
+const rowName=(ctx:Context,r:Row)=>String(r.data.display_name||nameOf(ctx,'people',r.person.id));
 /** A planned clinic, skill, rank or programme. Its state is in words for everyone. */
 const chip=(ctx:Context,kind:string,id:string,add:boolean,key:Legend)=>{
   const words=add?'Will be added':'Already current';
@@ -35,7 +37,7 @@ export async function staffImportSection(target:HTMLElement,ctx:Context):Promise
   },'Preview');
   // Credentialers apply only the clinics and skills part (services/staff_import.apply); a coordinator applies the rest.
   target.append(sectionHead('Staff spreadsheet',canPeople(ctx)?'':'Add clinics and skills from one sheet. People, ranks and programmes are applied by a coordinator.',
-    button('Download template',()=>download('/api/staff-imports/template.csv'),'secondary'),button('Upload staff CSV',upload,'primary')));
+    button('Download template',()=>download('/api/staff-imports/template.csv'),'secondary'),formButton('Upload staff CSV',upload,'primary')));
   target.append(el('section',{class:'panel'},dataTable<Row>({id:'staff-imports',noun:['staff import','staff imports'],rows:data.batches,rowId:r=>r.id,
     searchLabel:'Search staff imports',searchPlaceholder:'Import name',empty:['No staff imports yet','Fill in the CSV template with one row per person, then upload it.'],defaults:{sort:['created','desc']},
     columns:[
@@ -101,10 +103,10 @@ export async function staffImportReview(ctx:Context,batchId:string){
         dataTable<Row>({id:'staff-import-rows',noun:['row','rows'],rows,rowId:r=>String(r.row_number),searchLabel:'Search rows',searchPlaceholder:'Name, rank or clinic',pageSize:50,
           columns:[
             {key:'row',label:'Row',num:true,sort:r=>r.row_number,cell:r=>String(r.row_number)},
-            {key:'person',label:'Person',text:r=>`${r.data.display_name} ${r.data.staff_number||''} ${r.data.short_code||''}`,sort:r=>String(r.data.display_name),
-              facet:r=>Object.keys(r.errors).length?'Has problems':r.person.left?'Left · unchanged':r.person.action==='new'?'New person':r.person.action==='update'?'Person updated':'No person change',
-              cell:r=>el('div',{},el('strong',{},r.data.display_name||nameOf(ctx,'people',r.person.id)),' ',
-                r.person.left?badge('Left · unchanged','info'):r.person.action==='new'?badge('New','info'):r.person.action==='update'?badge('Updated','warn','',{tip:Object.entries(r.person.changes).map(([k,v])=>`${k.replaceAll('_',' ')}: ${JSON.stringify((v as unknown[])[0])} → ${JSON.stringify((v as unknown[])[1])}`).join('\n')}):'',
+            {key:'person',label:'Person',text:r=>`${rowName(ctx,r)} ${r.data.staff_number||''} ${r.data.short_code||''}`,sort:r=>rowName(ctx,r),
+              facet:r=>Object.keys(r.errors).length?'Has problems':r.person.action==='removed'?'Details removed':r.person.left?'Left · unchanged':r.person.action==='new'?'New person':r.person.action==='update'?'Person updated':'No person change',
+              cell:r=>el('div',{},el('strong',{},rowName(ctx,r)),' ',
+                r.person.action==='removed'?badge('Details removed','info'):r.person.left?badge('Left · unchanged','info'):r.person.action==='new'?badge('New','info'):r.person.action==='update'?badge('Updated','warn','',{tip:Object.entries(r.person.changes).map(([k,v])=>`${k.replaceAll('_',' ')}: ${JSON.stringify((v as unknown[])[0])} → ${JSON.stringify((v as unknown[])[1])}`).join('\n')}):'',
                 r.person.by&&r.person.by!=='import'?el('div',{class:'muted cell-note'},'Matched by '+r.person.by.replaceAll('_',' ').replace('display name','name')):'',...problems(r,'person'))},
             {key:'rank',label:'Rank',search:'related',text:r=>r.rank?nameOf(ctx,'categories',r.rank.category_id):'',facet:r=>r.rank?.action==='add'?'Rank change':'No rank change',
               cell:r=>el('div',{},r.rank?chip(ctx,'categories',r.rank.category_id,r.rank.action==='add',key):'',r.rank?.action==='add'?el('div',{class:'muted cell-note'},'From '+formatDate(r.rank.starts_on)+(r.rank.ends.length?' · ends '+r.rank.ends.map((id:string)=>nameOf(ctx,'categories',id)).join(', '):'')):'',...problems(r,'rank'))},

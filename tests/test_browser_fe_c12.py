@@ -575,7 +575,7 @@ def test_operations_opens_failed_jobs_names_events_and_counts_the_whole_outbox(b
     w = h.workspace('Failed run rota')
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Job), [{'id': 'ops-failed-run', 'department_id': h.seed['department_id'], 'workspace_id': w['id'],
-            'requested_by': h.seed['identities']['coordinator'], 'kind': 'generation', 'status': 'failed', 'error_code': 'WORKER_LOST',
+            'requested_by': h.seed['identities']['coordinator'], 'kind': 'generation', 'status': 'failed', 'error_code': 'WORKER_LEASE_EXPIRED',
             'input_fingerprint': 'ops', 'created_at': datetime(2026, 10, 2, 8, tzinfo=timezone.utc), 'input_snapshot': {'generation_engine': 'cp_sat'}}])
 
     def more(route):
@@ -592,7 +592,7 @@ def test_operations_opens_failed_jobs_names_events_and_counts_the_whole_outbox(b
         page.locator('.ops-queues').get_by_role('button', name=re.compile('failed')).click()
         pop = page.locator('.popover')
         expect(pop).to_contain_text('Interrupted before it finished — run again')
-        expect(pop).not_to_contain_text('WORKER_LOST')
+        expect(pop).not_to_contain_text('WORKER_LEASE_EXPIRED')
         expect(pop.get_by_role('button', name='Run details')).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.locator('#main').get_by_text('Absence approved', exact=True).first).to_be_visible()
@@ -649,6 +649,13 @@ def test_operations_never_offers_run_details_the_server_refuses(browser, live_se
     failed-jobs popover lists the failed run without Run details. GET /api/jobs refuses an auditor, so an auditor (who
     reads Operations) sees the failed count as a status badge that opens nothing and never asks for the jobs."""
     _incompatible_run(h, 'Incompatible rule rota')
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.worker.main import _record_attempt
+    with transaction(h.app.state.engine, write=True) as db:  # as the worker records the attempt that failed
+        row = db.get(m.Job, 'ops-incompatible-run')
+        row.attempts, row.worker_id, row.started_at, row.completed_at = 1, 'synthetic-worker', row.created_at, row.created_at
+        _record_attempt(row)
     context, page = sign_in(browser, live_server, role, DESKTOP)
     jobs_reads = []
     page.on('request', lambda r: jobs_reads.append(r.url) if '/api/jobs' in r.url else None)
@@ -669,6 +676,11 @@ def test_operations_never_offers_run_details_the_server_refuses(browser, live_se
             failed.click()
             listed = pop.get_by_role('listitem').filter(has_text='A rule can’t be scheduled automatically')
             expect(listed).to_have_count(1)
+            expect(pop).not_to_contain_text('SOLVER_RULE_INCOMPATIBLE')
+            attempts = listed.locator('details.ops-job')
+            expect(attempts.get_by_text('Attempt 1')).to_be_hidden()
+            attempts.locator('summary').click()
+            expect(attempts.get_by_text(re.compile(r'^Attempt 1 · failed · .* · A rule can’t be scheduled automatically$'))).to_be_visible()
             expect(pop).not_to_contain_text('SOLVER_RULE_INCOMPATIBLE')
             expect(pop.get_by_role('button', name='Run details')).to_have_count(0)
             assert any('/api/jobs?status=failed' in url for url in jobs_reads)  # the listener sees the jobs read

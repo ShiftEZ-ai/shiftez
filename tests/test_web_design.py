@@ -264,7 +264,10 @@ def test_rules_conflict_action_wraps_and_page_tabs_share_scroll_fade_cues():
     assert '\n.page-tabs.fade-end{' in css
     assert '\n.page-tabs.fade-start{' in css
     assert '\n.page-tabs.fade-start.fade-end{' in css
-    assert '.person-panel .page-tabs.fade-' not in css
+    # The panel's row is the only one that stays while text scrolls behind it: the same classes, but its tabs fade into its
+    # own ground, because a mask would let that text show through (issue 4269).
+    assert '.person-panel .page-tabs{position:sticky' in css
+    assert '.person-panel .page-tabs:is(.fade-start,.fade-end){--fade:56px;-webkit-mask-image:none;mask-image:none}' in css
     assert 'export function syncTabStripFade(' in dom
     assert "classList.toggle('fade-start'" not in person_profile
     assert "classList.toggle('fade-end'" not in person_profile
@@ -722,3 +725,42 @@ def test_home_card_header_links_wrap_within_narrow_phone_cards():
     assert aside_links.get('white-space') == 'normal', aside_links
     assert links.get('flex-wrap') == 'wrap', links
     assert links.get('max-width') == '100%', links
+
+
+def test_no_entrance_starts_invisible():
+    """A busy browser may go on painting an animation's first frame, so what it brings in must be readable there: an
+    entrance starts at opacity .4 or more, never scaled away or moved by more than half its own size (a box that
+    clips would hide it), and what floats over other content is never see-through. What leaves is removed, so it may."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    starts = {}
+    for name, frames in re.findall(r'@keyframes\s+([\w-]+)\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}', css):
+        for at, body in re.findall(r'([^{}]+)\{([^{}]*)\}', frames):
+            if {'from', '0%'} & {a.strip() for a in at.split(',')}:
+                starts[name] = body
+    assert {'fade-in', 'pop', 'pv-pop', 'sheet-in'} <= set(starts), starts.keys()
+    for path in SRC.glob('*.ts'):  # element.animate([first frame, …])
+        for i, frame in enumerate(re.findall(r'\.animate\(\s*\[\s*\{([^{}]*)\}', path.read_text(encoding='utf-8'))):
+            starts[f'{path.name} {i + 1}'] = frame
+    hidden = {name: body for name, body in starts.items()
+              if any(float(v) < .4 for v in re.findall(r'(?:opacity\s*:|scale\()\s*([\d.]+)', body)) or 'visibility:hidden' in body
+              or any(float(v) > 50 for move in re.findall(r'translate[XY3d]*\(([^)]*)\)', body) for v in re.findall(r'([\d.]+)%', move))}
+    assert not hidden, hidden
+    floating = {'pop', 'pop-up', 'arrow-in', 'arrow-up', 'sheet-in', 'rk-in', 'rk-up', 'sel-in'}
+    assert floating <= set(starts) and not [n for n in floating if 'opacity' in starts[n]]
+
+
+def test_the_live_grid_is_true_without_its_animations():
+    """Auto-schedule's live grid: a chip has its name from the start and one that leaves goes at once. Neither waits
+    for an animation, which a busy browser may hold back."""
+    live = (SRC / 'autoschedule_live.ts').read_text(encoding='utf-8')
+    assert not re.findall(r"""textContent\s*=\s*(?:''|""|``)|el\(['"](?:b|span)['"],\s*\{[^{}]*\},\s*(?:''|"")\)\)""", live)
+    ends = re.findall(r'\b(?:onfinish|oncancel)\s*=(?!=)\s*([^;]+);', live)
+    assert ends and not [e for e in ends if '.remove()' in e or 'textContent' in e], ends
+    assert not re.findall(r'''\.finished\b|addEventListener\(\s*['"`](?:finish|cancel|animationend|transitionend)''', live)
+    assert 'transition' not in ''.join(re.findall(r'\.asl-(?:bar|step)[^{}]*\{([^{}]*)\}', (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')))
+    # Paper finishes script animations where they are made: a second module that starts any needs the same.
+    assert [p.name for p in SRC.glob('*.ts') if '.animate(' in p.read_text(encoding='utf-8')] == ['autoschedule_live.ts']
+    # Small text in boxes that clip: strong and nearly in place from the first frame, or half a line is all there is to read.
+    starts = re.findall(r'\.animate\(\s*\[\s*\{([^{}]*)\}', live)
+    assert starts and not [f for f in starts if any(float(v) < .6 for v in re.findall(r'opacity\s*:\s*([\d.]+)', f))
+                           or any(float(v) > 20 for v in re.findall(r'([\d.]+)%', f))], starts

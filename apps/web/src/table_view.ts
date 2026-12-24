@@ -13,7 +13,7 @@ import {setTriState,triStateOf} from './check_tree.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
 import {skeleton,observeSize,delayed,say,unsay,WAIT_WORDS} from './loading.js';
 import {filteredWords,findReferences,kindLabel,normalSearch,ownKind,recordMatcher,searchCollection,searchWords,serverCapability,type SearchCapability,type SearchEntityKind,type SearchOptions,type SearchScope} from './search.js';
-import {SEARCH_MODES,SEARCH_SCOPES} from './generated.js';
+import {SEARCH_MODES,SEARCH_SCOPES,WEB_KEPT_READS} from './generated.js';
 import {openPicker} from './picker.js';
 import {timelineSettings,timelineWindow,plusMonths,type Layer,type Zoom} from './timeline.js';
 import type {TimelineViewSettings} from './generated.js';
@@ -100,7 +100,7 @@ export interface EditSpec<T>{
   /** No "saved" message: the edit goes to a local draft that is saved later (a rule's lines). */
   quiet?:boolean;
 }
-export interface RowAction{label:string;icon:IconName;run:()=>unknown;danger?:boolean;/** Same-button confirm, only for an action that cannot be undone (D42). */armed?:boolean}
+export interface RowAction{label:string;icon:IconName;run:()=>unknown;danger?:boolean;/** Same-button confirm, only for an action that cannot be undone (D42). */armed?:boolean;/** It opens a form or another dialog. */form?:boolean}
 export interface TableSpec<T>{
   id:string;noun:[string,string];rows:T[];rowId:(row:T)=>string;columns:Column<T>[];
   /** The count's own words for every row shown (unfiltered), in place of "N <noun>". */countWords?:(rows:T[])=>string;
@@ -406,10 +406,11 @@ export function conditionFilter(o:{fields:()=>ConditionField[];get:()=>FilterSta
 const views=new Map<string,View>();
 /** A named view saved on the server for one list (or the planner): its owner's, or (Schedule) shared with the department,
  *  which only coordinators and admins change (`can_edit`). */
-export type SavedView<D>={id:string;revision:number;name:string;definition:D;scope?:'personal'|'department';can_edit?:boolean};
+export type SavedView<D>={id:string;revision:number;name:string;definition:D;scope?:'personal'|'department';can_edit?:boolean;
+  /** Somebody else changed it while it is on screen (keepShown): `revision` is still the one shown, this is the newest. */latest?:number};
 // Saved views are read once per list and account: a page redraw (after any save) does not ask again; a saved-view
-// change (table_view.*) or another account reads afresh.
-type ViewRead={session:number;list:Promise<SavedViewList<unknown>>;views:Promise<unknown[]>;got?:unknown[]};
+// change (table_view.*) or another account reads afresh, and so does viewsNow.
+type ViewRead={session:number;at:number;list:Promise<SavedViewList<unknown>>;views:Promise<unknown[]>;got?:unknown[]};
 const viewCache=new Map<string,ViewRead>();
 /** Each list's default choices (personal → department → built-in), as last read or set (an Undo included). */
 const viewDefaults=new Map<string,TableViewDefaults>();
@@ -427,9 +428,26 @@ const readViewList=(key:string):ViewRead=>{
     const defaults=r.defaults||{};if(turn===defaultsSet)viewDefaults.set(key,defaults);
     if(account&&account===tableAccount)try{const k=datedKey(account,key);if((defaultView(key,r.views)?.definition as {as_of?:string}|undefined)?.as_of)localStorage.setItem(k,'1');else localStorage.removeItem(k);}catch{/* not persisted */}
     return {views:r.views,defaults};}),views=list.then(r=>r.views);
-  const entry:ViewRead={session:sessionKey(),list,views};viewCache.set(key,entry);
+  const entry:ViewRead={session:sessionKey(),at:Date.now(),list,views};viewCache.set(key,entry);
   views.then(r=>{entry.got=r;missedViewErrors.delete(key);},e=>{viewCache.delete(key);if(!sessionChanged(e))missedViewErrors.set(key,e);});return entry;};
 export const fetchViews=<D>(key:string):Promise<SavedView<D>[]>=>readViewList(key).views as Promise<SavedView<D>[]>;
+/** A list's saved views asked for again: a colleague may have shared, changed or removed one. One read, none when the last
+ *  is only seconds old; a read that fails leaves the list that was known. */
+export function viewsNow<D>(key:string):Promise<SavedView<D>[]>{
+  const known=viewCache.get(key);
+  if(known?.session===sessionKey()&&Date.now()-known.at<WEB_KEPT_READS.fresh_ms)return known.views as Promise<SavedView<D>[]>;
+  viewCache.delete(key);const {views}=readViewList(key);
+  views.catch(()=>{if(known?.session===sessionKey()&&!viewCache.has(key)){viewCache.set(key,known);missedViewErrors.delete(key);}});
+  return views as Promise<SavedView<D>[]>;
+}
+/** `next` as just read, while the view `shown` is on screen as it was in `last`. If somebody else changed what it shows, it
+ *  keeps the revision it was shown with: saving over it is refused until it is chosen again (takeView). */
+export const keepShown=<D>(next:SavedView<D>[],last:SavedView<D>[],shown:string):SavedView<D>[]=>{
+  const had=last.find(x=>x.id===shown);
+  return next.map(x=>had&&x.id===shown&&x.revision!==had.revision&&(had.latest||JSON.stringify(x.definition)!==JSON.stringify(had.definition))?{...x,revision:had.revision,latest:x.revision}:x);};
+/** The view is put on screen as it is now. */
+export const takeView=<D>(saved:SavedView<D>[],id:string):SavedView<D>[]=>
+  saved.map(({latest,...x})=>x.id===id&&latest?{...x,revision:latest}:latest?{...x,latest}:x);
 /** fetchViews' one read (cached per session, cleared by any saved-view change) with the defaults it brought. */
 export const fetchViewList=<D>(key:string):Promise<SavedViewList<D>>=>readViewList(key).list as Promise<SavedViewList<D>>;
 /** Explicit read outcome for a list's saved views: never collapses a failed read into an empty list. */
@@ -525,6 +543,9 @@ const leads=()=>bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
 export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
   const t=o.thing||'view',T=t[0].toUpperCase()+t.slice(1);
   const found=o.saved.find(x=>x.id===o.activeId),active=found?.can_edit===false?undefined:found;  // a read-only shared view: Save as new only
+  // Changed by somebody else since it was put on screen: said, never saved over.
+  const unlessChanged=<A extends unknown[]>(run:(...a:A)=>unknown)=>async(...a:A):Promise<void>=>{
+    if(found?.latest)notify(`“${found.name}” was changed by someone else. Choose it again to see it as it is now, or save what you see as a new ${t}.`,'warning');else await run(...a);};
   // A saved view shown before the saved views have loaded is named by its id: the defaults name it too (never the first
   // built-in in its place), and once loaded its own scope decides which defaults it offers.
   const loading=!found&&!!o.activeId;
@@ -552,9 +573,9 @@ export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
     followDepartment:own.set?setDefault('personal',true):null,
     // A copy of what is on screen now (unsaved changes included), opened at once.
     duplicate:found?()=>named(`Duplicate ${t}`,`A new ${t} with the same settings; the original stays as it was.`,`${found.name} copy`,'Duplicate',async name=>{await create(name);notify(`${T} duplicated.`);}):null,
-    rename:active?(name?:string)=>name!==undefined?renameTo(active,name):named(`Rename ${t}`,'Only the name changes; the settings stay as saved.',active.name,'Rename',name=>renameTo(active,name)):null,
-    update:active?async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:o.current()},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}:null,
-    remove:active?async()=>{await command('table_view.delete',{},active.id,active.revision);o.done(o.saved.filter(x=>x!==active),'');notify(`${T} deleted.`);}:null};
+    rename:active?unlessChanged((name?:string)=>name!==undefined?renameTo(active,name):named(`Rename ${t}`,'Only the name changes; the settings stay as saved.',active.name,'Rename',name=>renameTo(active,name))):null,
+    update:active?unlessChanged(async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:o.current()},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}):null,
+    remove:active?unlessChanged(async()=>{await command('table_view.delete',{},active.id,active.revision);o.done(o.saved.filter(x=>x!==active),'');notify(`${T} deleted.`);}):null};
   async function renameTo(view:SavedView<D>,name:string){
     if(!name.trim()||name.trim()===view.name)return;
     const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:name.trim(),definition:view.definition},view.id,view.revision);
@@ -688,7 +709,7 @@ export interface ToolbarSpec{
     /** What the settings show now, for the button's accessible name (the Schedule: "Calendar, Week"). */label?:()=>string;
     /** The tooltip (the Schedule lists what its settings hold). */tip?:string};
   /** Named views: the button shows the active view's name, with a dot when it has unsaved changes. */
-  saved?:{name:()=>string;dirty:()=>boolean;items:(close:()=>void)=>HTMLElement[];
+  saved?:{name:()=>string;dirty:()=>boolean;items:(close:()=>void)=>HTMLElement[];/** The menu was opened: a chance to ask for the views again. */opened?:()=>void;
     /** The shown view's count, and a warning that stays on the button ("2 waiting for you"). */
     warn?:()=>string;/** What the button says when no named view is shown (else "Default view"). */defaultName?:()=>string;
     /** Explicit unavailable state when saved views failed to load: shown on the button and inside the menu with Retry. */
@@ -1004,6 +1025,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       panel.append(el('div',{class:'dt-pop-label'},'Layout'),group);}
     o.build?.(panel,sync,close);});}
   if(savedBtn){const o=spec.saved!;pop(savedBtn,'Saved views',(panel,close)=>{
+    o.opened?.();
     const statusSlot=el('div',{class:'dt-views-status'});
     const paintStatus=()=>{const u=o.unavailable?.()||null;statusSlot.hidden=!u;
       statusSlot.replaceChildren(...(u?[unavailableNote('saved views',u.error,{retry:u.retry,what:'saved views',compact:true,stale:true})]:[]));};
@@ -1186,6 +1208,11 @@ function roveRows(tbody:HTMLElement){
   return ()=>sync();  // rows appended later join the one Tab stop
 }
 function save(id:string,v:View){if(!tableAccount)return;try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
+/** What a page that draws its own list keeps beside the tables' states: account-scoped in memory and on this device,
+ *  and gone with them at sign-out. Null: nothing kept. */
+const pageStates=new Map<string,string>();
+export function keepPageState(id:string,state:unknown){if(!tableAccount)return;const raw=JSON.stringify(state);pageStates.set(id,raw);try{localStorage.setItem('rota.table.'+tableAccount+'page:'+id,raw);}catch{/* private mode: this visit only */}}
+export const keptPageState=<T>(id:string):T|null=>{if(!tableAccount)return null;const raw=pageStates.get(id)??(()=>{try{return localStorage.getItem('rota.table.'+tableAccount+'page:'+id);}catch{return null;}})();if(!raw)return null;try{return JSON.parse(raw) as T;}catch{return null;}};
 /** Keeps a list's whole state as it is now (in memory and on this device) and returns how to put it back exactly, as often
  *  as asked: a passing change (Print or export's Columns) never stays with the list. The same View, no second schema. */
 export function holdTableState(id:string):()=>void{
@@ -1243,7 +1270,7 @@ export const sameColumns=(id:string,c:Partial<TableColumns>|undefined)=>JSON.str
 /** The list's columns become `c`'s (none: the defaults, every column shown in its own order, one line, natural widths). */
 export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){const n=columnsOf(id,c),next={...n,widths:n.widths||{}};
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
-const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();};
+const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();pageStates.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
 onSessionReset(clearTableMemory);
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt

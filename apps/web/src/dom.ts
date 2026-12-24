@@ -3,14 +3,15 @@ import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from 
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
+import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
+import {PRIVATE} from './feedback_capture.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
-import {brand,brandImage,paintWordmark} from './brand.js';
+import {brand,brandKnown,brandImage,paintWordmark} from './brand.js';
 const iconPaths = {
   // Something deviates from the general rule here (an exception, an override, a rota-only change).
   fork:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9',
@@ -485,38 +486,59 @@ let legendSeq=0;
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string;said?:boolean};
 /** The words of `n` a person sees: nothing kept for screen readers only. */
 const seenText=(n:Node):string=>(n as Element).closest?.('.sr-only,[hidden]')?'':n.childNodes?.length?[...n.childNodes].map(seenText).join(''):n.textContent||'';
-const legendFits=new WeakMap<Element,()=>void>();
-function fitLegends(scope:ParentNode){
-  for(const key of scope.querySelectorAll('.view-legend')){
-    sizeMounted(key);
-    legendFits.get(key)?.();
+const legendFits=new WeakMap<Element,(force?:boolean)=>void>();
+function fitLegends(scope:ParentNode,force=false){
+  sizeMounted();
+  for(const key of scope.querySelectorAll('.view-legend'))legendFits.get(key)?.(force);
+}
+let legendEventsWired=false;
+const isPrintMedia=()=>typeof matchMedia==='function'&&!!matchMedia('print')?.matches;
+function wireLegendEvents(){
+  if(legendEventsWired)return;
+  legendEventsWired=true;
+  if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+    window.addEventListener('beforeprint',()=>fitLegends(document,true));
+    window.addEventListener('afterprint',()=>fitLegends(document,true));
   }
+  if(typeof matchMedia==='function')matchMedia('print')?.addEventListener?.('change',()=>fitLegends(document,true));
+  if(typeof document!=='undefined'&&document.fonts?.ready)document.fonts.ready.then(()=>fitLegends(document,true));
 }
 // What a key lists is chosen in its collection's one View settings (Properties, Colour by, Layers): the key has no
 // settings button of its own (D-163: one View settings per collection).
 export function legend(label='Legend'){
+  wireLegendEvents();
   const id='k'+(++legendSeq);
   const root=el('ul',{class:'view-legend','aria-label':label,'data-lg-key':id});root.hidden=true;
   // `said`: the view itself says what the mark means, by a stamped element that reads the entry's own words (a duty's row
   // with its name in its colour) or as an obvious one (LegendUse): the key lists only what a person could not guess.
-  const items=new Map<string,{mark:HTMLElement;label:string;order:number;use?:LegendUse;said?:boolean}>();let queued=false,fresh:[string,Element][]=[];
-  const entry=(i:{mark:HTMLElement;label:string;use?:LegendUse}):Node[]=>{
+  type LegendEntry={mark:HTMLElement;label:string;order:number;use?:LegendUse;said?:boolean};
+  const items=new Map<string,LegendEntry>();
+  const live=new Map<string,LegendEntry>();
+  let queued=false,fresh:[string,Element][]=[];
+  const syncLive=()=>{live.clear();for(const [k,v] of items)if(!v.said)live.set(k,v);};
+  const schedule=()=>{if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}};  // painted already when a successor asked first
+  const entry=(k:string,i:LegendEntry):Node[]=>{
     const words=[i.mark,el('span',{class:'lg-words'},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
     if(!u?.hover&&!u?.act)return words;
     const b=el('button',{type:'button',class:'lg-act',...(u.aria?{'aria-label':u.aria}:{})},...words);
-    if(u.hover)for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){b.addEventListener(on,()=>u.hover!(true));b.addEventListener(off,()=>u.hover!(false));}
-    if(u.act)b.addEventListener('click',u.act);
+    for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){
+      b.addEventListener(on,()=>live.get(k)?.use?.hover?.(true));
+      b.addEventListener(off,()=>live.get(k)?.use?.hover?.(false));
+    }
+    b.addEventListener('click',()=>live.get(k)?.use?.act?.());
     return [b];};
   /** Settles which entries the marks drawn since the last look say themselves; true when one more does. */
   const settleSaid=()=>{let more=false;for(const [k,n] of fresh){const i=items.get(k);if(i&&!i.said&&!i.use?.act&&!i.use?.hover&&(i.use?.said||seenText(n).includes(i.label)))more=i.said=true;}
     fresh=[];return more;};
-  const paint=()=>{queued=false;settleSaid();
-    const listed=[...items.entries()].filter(([,i])=>!i.said);
-    root.dataset.lgSaid=[...items.entries()].filter(([,i])=>i.said).map(([k])=>`${id}:${k}`).join(' ');root.hidden=!listed.length;
-    root.replaceChildren(...listed.sort(([ka,a],[kb,b])=>a.order-b.order||(a.order>1?ka.localeCompare(kb):0)).map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(i))));fit();};
+  const markSig=(n:Element):string=>typeof n.outerHTML==='string'
+    ?n.outerHTML
+    :`${n.tagName}:${n.className}:${n.getAttribute('aria-label')||''}:${n.textContent}:[${[...n.children].map(markSig).join(',')}]`;
+  const sortedEntries=()=>[...items.entries()].filter(([,i])=>!i.said).sort(([ka,a],[kb,b])=>a.order-b.order||(a.order>1?ka.localeCompare(kb):0));
+  const signatureOf=(ordered:[string,LegendEntry][])=>JSON.stringify(ordered.map(([key,item])=>[
+    key,item.label,item.order,markSig(item.mark),item.use?.note||'',item.use?.aria||'',!!(item.use?.hover||item.use?.act)]));
   // One line below its view reviewed: the entries that don't fit, the last first, go behind the one "+N",
   // which lists every entry. The first entry always stays; print shows them all (app.css).
-  let width=-1;
+  let width=-1,renderedSignature:string|null=null,wasVisible=false,wasPrint=false;
   // D-057: an open "+N" list stays open when its key is refitted or redrawn. It moves to the "+N" of the key now in its
   // place (this one, or the same key of an area redrawn under the same data-redraw-key: the Schedule's rota, view and
   // period) and lists that key's entries; it closes when nothing is hidden there any more.
@@ -528,25 +550,62 @@ export function legend(label='Legend'){
       if(!next)return null;
       if(!next.querySelector(':scope>.lg-more'))legendFits.get(next)?.();  // a key drawn but not painted or fitted yet
       return next.querySelector<HTMLElement>(':scope>.lg-more>button');};};
-  const fit=()=>plannerPutBack.fit(()=>{
-    width=root.hidden||!root.isConnected?0:root.clientWidth;
-    // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
-    root.dataset.lgWidth=String(width);
-    if(!width)return;
-    root.querySelector(':scope>.lg-more')?.remove();
-    const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
-    const list=()=>lis.map(l=>{const i=items.get(l.dataset.lgK||'');return i?el('span',{class:'lg-pop'},...entry({...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
-    let keep:(()=>HTMLElement|null)|undefined;
-    for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>root.clientWidth+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
-      const more=overflowMore(n,['legend item','legend items'],{all:lis.length,title:label,list,keep:keep??=successor()});
-      more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
-      root.append(el('li',{class:'lg-more'},more));}});
-  legendFits.set(root,()=>queued?paint():fit());
-  observeSize(root,()=>{if(root.clientWidth!==width)fit();});
+  const paint=(force=false)=>{
+    queued=false;settleSaid();
+    root.dataset.lgSaid=[...items.entries()].filter(([,i])=>i.said).map(([k])=>`${id}:${k}`).join(' ');
+    const ordered=sortedEntries(),nextSignature=signatureOf(ordered);
+    const willBeHidden=!ordered.length,printing=isPrintMedia();
+    const visible=root.isConnected&&!willBeHidden;
+    syncLive();
+    if(!force&&!printing&&!wasPrint&&renderedSignature!==null&&nextSignature===renderedSignature&&visible===wasVisible){
+      const currentWidth=visible?root.clientWidth:0;
+      if(currentWidth===width&&(currentWidth>0||!visible))return;
+    }
+    root.hidden=willBeHidden;
+    root.replaceChildren(...ordered.map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(k,i))));
+    renderedSignature=nextSignature;
+    fit(undefined,true);
+  };
+  const fit=(measuredWidth?:number,force=false)=>{
+    const visible=root.isConnected&&!root.hidden,printing=isPrintMedia();
+    if(!force&&!visible&&wasVisible){wasVisible=false;width=0;root.dataset.lgWidth='0';}
+    const newlyVisible=visible&&!wasVisible;
+    const printChanged=printing||wasPrint;
+    if(!force&&!newlyVisible&&!printChanged&&measuredWidth!==undefined&&measuredWidth===width)return;
+    plannerPutBack.fit(()=>{
+      const nextWidth=measuredWidth??(visible?root.clientWidth:0);
+      if(!force&&!newlyVisible&&!printChanged&&nextWidth===width)return;
+      width=nextWidth;wasVisible=visible&&width>0;wasPrint=printing;
+      // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
+      root.dataset.lgWidth=String(width);
+      if(!width)return;
+      root.querySelector(':scope>.lg-more')?.remove();
+      const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
+      const list=()=>lis.map(l=>{const k=l.dataset.lgK||'',i=live.get(k);return i?el('span',{class:'lg-pop'},...entry(k,{...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
+      let keep:(()=>HTMLElement|null)|undefined;
+      for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>width+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
+        const more=overflowMore(n,['legend item','legend items'],{all:live.size,title:label,list,keep:keep??=successor()});
+        more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
+        root.append(el('li',{class:'lg-more'},more));}
+    });
+  };
+  legendFits.set(root,(force=false)=>queued||force?paint(force):fit(undefined,false));
+  observeSize(root,(_element,size)=>{if(size.width!==width)fit(size.width);});
   const add=(key:string,mark:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse)=>{
-    if(items.has(key))return;
+    const existing=items.get(key);
+    if(existing){
+      if(use!==undefined){
+        const changed=(existing.use?.note||'')!==(use.note||'')||(existing.use?.aria||'')!==(use.aria||'')
+          ||!!(existing.use?.hover||existing.use?.act)!==!!(use.hover||use.act);
+        existing.use=use;
+        const liveEntry=live.get(key);
+        if(liveEntry)liveEntry.use=use;
+        if(changed)schedule();
+      }
+      return;
+    }
     items.set(key,{mark:typeof mark==='string'?el('span',{class:'lg-swatch '+mark,'aria-hidden':'true'}):mark,label:text,order,use});
-    if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}  // painted already when a successor asked first
+    schedule();
   };
   // Read once the view is drawn (paint): a mark is stamped before its words are put in it.
   const told=(key:string,node:Element)=>{if(items.get(key)?.said)return;if(!fresh.length&&!queued)queueMicrotask(()=>{if(!queued&&settleSaid())paint();});fresh.push([key,node]);};
@@ -557,6 +616,7 @@ export function legend(label='Legend'){
   const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse):T=>{
     const was=(node.getAttribute('data-lg')||'').split(' ').filter(Boolean),me=`${id}:${key}`;
     if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),[key,swatch,text,order,use]]);}
+    else{const list=stamps.get(node);if(list){const i=list.findIndex(a=>a[0]===key);if(i>=0)list[i]=[key,swatch,text,order,use];}}
     add(key,swatch,text,order,use);told(key,node);return node;};
   // No general `add`: an entry exists only through the mark it explains (`mark`), so a key never lists what is not drawn.
   return {root,mark,
@@ -570,7 +630,7 @@ export function legend(label='Legend'){
       return mark(node,item.kind+':'+item.key,legendSymbol(item),item.label,LEGEND_KIND_ORDER.indexOf(item.kind)+(item.order??0)/100);
     },
     /** Forget every entry (a view that redraws part of itself in place). */
-    clear(){items.clear();fresh=[];paint();},
+    clear(){items.clear();fresh=[];schedule();},
     /** Views that redraw, page, group, append, search or collapse on their own (a table, the Fix list): the key follows
      *  what they show now, rebuilt from their stamped nodes after each change, including one hidden or shown in place
      *  (`shown`: which count; by default none inside [hidden]). Returns the key's root. */
@@ -774,6 +834,18 @@ export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>
   if(retry)n.firstChild!.after(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
   return n;
 };
+/** A page's own list read again in place (a live change, a search, Show more) failed: app.ts draws a refusal as the whole
+ *  page's, so nothing of it stays, and says over the page that a live read got no answer. True once the page says it. */
+export const pageListFailed=(e:unknown,list:HTMLElement,live=false):boolean=>typeof window.dispatchEvent==='function'
+  &&!window.dispatchEvent(new CustomEvent('page-list-failed',{cancelable:true,detail:{error:e,list,live}}));
+/** The one note above a list that keeps its rows when it could not be read again. Refused (403, 404) it keeps nothing:
+ *  the page goes (pageListFailed), or `part`, a list that is only a part of one; `again` draws that part anew (`retry`
+ *  only fills a list that is still there). */
+export function keptListFailed(status:HTMLElement,name:string,e:unknown,retry:()=>void,o:{part?:HTMLElement;again?:()=>void;live?:boolean}={}){
+  if(!o.part&&pageListFailed(e,status,o.live))return;
+  if(notReadable(e)){(o.part||status.parentElement||status).replaceChildren(readFailed(name,e,o.again,name));return;}
+  status.replaceChildren(readFailed(name,e,retry,name,'The list has not been updated.'));
+}
 export interface UnavailableOptions{
   /** Retry handler (omitted when the read cannot be retried). */
   retry?:()=>void;
@@ -910,7 +982,8 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
 export function latestReading(source:{value:string}){let turn=0,text='';
   return {start:()=>{text=source.value;return ++turn;},current:(t:number)=>t===turn&&text===source.value};}
 /** Change a button's text without losing its icon. */
-export function relabel(b:HTMLElement,text:string){const l=b.querySelector('.label');if(l){l.textContent=text;if(b.dataset.ctip)b.dataset.ctip=text;b.setAttribute('aria-label',text);}else b.textContent=text;}
+export function relabel(b:HTMLElement,text:string){const l=b.querySelector('.label');if(l){l.textContent=text;if(b.dataset.ctip)b.dataset.ctip=text;b.setAttribute('aria-label',text);return;}
+  b.textContent=text;if(b.hasAttribute('aria-busy')&&b.hasAttribute('aria-label'))b.setAttribute('aria-label',text);}  // busy: its label gave way to the spinner (loading.ts), its name did not
 /** A button's attributes. A disabled button always says why: `disabled` needs `why`, the type
  *  refuses one without it (tests/test_web_rules_review_shared.py). Later changes go through `disabledWhy`. */
 export type ButtonAttrs=Record<string,unknown>&({disabled?:undefined;why?:undefined}|{disabled:boolean;why:string});
@@ -965,6 +1038,9 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
       restoreFocus();}});
   return b;
 }
+/** The button opens a form or another dialog, which a screen reader then says. (A menu or popover: opens, below.) */
+export const opensForm=<T extends HTMLElement>(b:T):T=>{b.setAttribute('aria-haspopup','dialog');return b;};
+export const formButton=(...made:Parameters<typeof button>)=>opensForm(button(...made));
 /** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
 /** A text button with a leading icon (the one way buttons get icons). */
 export const withIcon=(node:HTMLButtonElement,name:IconName)=>{node.prepend(icon(name));return node;};
@@ -977,7 +1053,7 @@ export function iconButton(label: string, name: IconName, action: (event: MouseE
 /** Decorative beside the app's name (the link or heading it sits in names it). */
 export const brandEmblem=()=>brandImage('brand-mark brand-emblem',brand().emblem_url,brand().emblem_alt);
 /** The product's short name in a heading drawn before the branding may have answered: it follows the branding. */
-export const brandShort=()=>el('span',{'data-brand-short':''},brand().short_name);
+export const brandShort=()=>el('span',{'data-brand-short':''},brandKnown()?brand().short_name:'The rota');
 /** The start-up screen's mark (index.html draws the same before the app runs; failures keep it): the emblem, centred. */
 export const bootEmblem=()=>brandImage('boot-emblem brand-emblem',brand().emblem_url,brand().emblem_alt);
 /** The app's name with an optional wordmark on sign-in, account linking and department selection. */
@@ -1016,6 +1092,8 @@ export function signedOutCard(deployment?:string|null,...children:Child[]):HTMLE
   return card;
 }
 let openPopover: {node: HTMLElement; anchor: HTMLElement; close: () => void; tryClose: () => void; key?: string; place: () => void; rehome: () => boolean} | null = null;
+/** Whether a menu or popover is open that a redraw of the page would close: one with a key moves to its button drawn again. */
+export const popoverWouldClose=()=>!!openPopover&&!openPopover.key;
 /** The bottom edge of the usable viewport: the status footer's top (its height is --status-footer-height).
  *  Every popover, menu and picker treats it as the screen's bottom, so nothing opens under the footer. */
 export const viewportBottom=()=>innerHeight-(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--status-footer-height'))||0);
@@ -1421,34 +1499,142 @@ function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLE
   reasons.set(b,{why,more,at,quiet});sayReason(b);return b;
 }
 /** Each held control's reason now: a press says the words it is described with at that moment. */
-const heldWhy=new WeakMap<HTMLElement,string>();
-/** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
- *  focus and its tip, with `why` as its description; a press only says why again and never runs later. A field is
- *  read-only meanwhile. A temporary button hold can be released in place. */
-export function notYet<T extends HTMLElement>(n:T,why:string,shown=false):T{
+const heldWhy=new WeakMap<HTMLElement,{why:string;more?:Child[];action?:{label:string;run:()=>unknown}}>();
+function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
   // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
   // (a rota step waiting for its check), never in a live region.
-  if(!n.matches('[role^=menuitem]')){sayWhy(n,why);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
+  if(!n.matches('[role^=menuitem]')){sayWhy(n,why,more);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
-  const held=heldWhy.has(n);heldWhy.set(n,why);if(held)return n;
+  const held=heldWhy.has(n);heldWhy.set(n,{why,more,action});if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
-  n.addEventListener('click',e=>{const why=heldWhy.get(n);if(!why)return;e.preventDefault();e.stopImmediatePropagation();notify(why,'info');},true);
+  n.addEventListener('click',e=>{const h=heldWhy.get(n);if(!h?.why)return;e.preventDefault();e.stopImmediatePropagation();notify(h.why,'info',h.action);},true);
   return n;
 }
-/** Releases a temporary hold without replacing the control or its focus. */
-export function releaseHold(n:HTMLButtonElement,tip:string){
-  heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
+function applyReleaseHold(n:HTMLElement,tip:string){
+  heldWhy.set(n,{why:''});n.removeAttribute('aria-disabled');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
+}
+/** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
+ *  focus and its tip, with `why` as its description; a press only says why again and never runs later. A field is
+ *  read-only meanwhile. A temporary button hold can be released in place. */
+export function notYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
+  const map=stepHoldsMap.get(n);
+  if(map&&map.size){
+    map.set('existing',{why,shown,more,action,priority:100});
+    syncStepHolds(n);
+    return n;
+  }
+  return applyNotYet(n,why,shown,more,action);
+}
+/** Releases a temporary hold without replacing the control or its focus. */
+export function releaseHold(n:HTMLElement,tip:string){
+  const map=stepHoldsMap.get(n);
+  if(map&&map.size){
+    stepHoldBaseTip.set(n,tip);
+    map.delete('existing');
+    syncStepHolds(n);
+    return;
+  }
+  applyReleaseHold(n,tip);
 }
 /** A button drawn again while the press of the one it replaced is still at work (`run`, from joinRun): it takes over the
  *  busy look and `words`, a press says them, and it is itself again when the run ends or is given up. */
 export function holdPress(b:HTMLButtonElement,run:Promise<unknown>|undefined,words=b.dataset.busy||'Checking…'):HTMLButtonElement{
   if(!run||b.disabled||b.getAttribute('aria-disabled')==='true')return b;  // held for a reason of its own: that one is said
-  const was=[...b.childNodes],tip=b.dataset.tip||'';
-  notYet(b,words).classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),words);
-  const free=()=>{b.replaceChildren(...was);b.classList.remove('is-busy');b.removeAttribute('aria-busy');releaseHold(b,tip);};
+  const was=[...b.childNodes];
+  b.classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),words);
+  addStepHold(b,'press',{why:words,shown:false,priority:80});
+  const free=()=>{b.replaceChildren(...was);b.classList.remove('is-busy');b.removeAttribute('aria-busy');removeStepHold(b,'press');};
   void run.then(free,free);return b;
+}
+/** Named composable hold reasons on a rota-step control (Submit, Approve, Publish, Merge).
+ *  Each caller adds and removes ONLY its own named reason; the button unlocks only when its hold-reasons set is empty,
+ *  and pressing while held always announces the active reason in words (never silently swallowed). */
+export type StepHoldEntry={
+  why:string;
+  /** Whether the reason is shown visibly beside the control (`false` matches `notYet`: tip + click announcement only). */
+  shown?:boolean;
+  more?:Child[];
+  action?:{label:string;run:()=>unknown};
+  /** Lower number wins when multiple reasons are active (defaults: unconfirmed=10, saving=20, checking=30, manual-check=40, whole-loading=50, redraw=60, press=80). */
+  priority?:number;
+  /** Optional check-clock start timestamp (ms) for a ticking 'checking' hold. */
+  checkSince?:number;
+  /** Optional caller metadata (e.g. `{speculative:true}` for a save-started check hold). */
+  meta?:Record<string,unknown>;
+  /** Set true only when adopting a pre-existing `aria-disabled` hold into `reason` (rather than layering on top of it). */
+  adopt?:boolean;
+};
+const STEP_HOLD_PRIORITY:Readonly<Record<string,number>>={unconfirmed:10,saving:20,checking:30,'manual-check':40,'whole-loading':50,redraw:60,press:80};
+const stepHoldsMap=new WeakMap<HTMLElement,Map<string,StepHoldEntry>>();
+const stepHoldBaseTip=new WeakMap<HTMLElement,string>();
+const saidHold=new WeakMap<HTMLElement,StepHoldEntry>();
+let stepHoldActiveOverride:((b:HTMLElement,map:ReadonlyMap<string,StepHoldEntry>,picked:string)=>string)|null=null;
+let stepHoldSyncHook:((b:HTMLElement,activeReason:string|null,activeEntry:StepHoldEntry|null)=>void)|null=null;
+export function configureStepHolds(hooks:{
+  pick?:(b:HTMLElement,map:ReadonlyMap<string,StepHoldEntry>,picked:string)=>string;
+  onSync?:(b:HTMLElement,activeReason:string|null,activeEntry:StepHoldEntry|null)=>void;
+}){
+  stepHoldActiveOverride=hooks.pick??null;
+  stepHoldSyncHook=hooks.onSync??null;
+}
+function syncStepHolds(b:HTMLElement){
+  const map=stepHoldsMap.get(b);
+  if(!map||!map.size){
+    delete b.dataset.stepHolds;
+    const hadTip=stepHoldBaseTip.has(b),tip=stepHoldBaseTip.get(b)||'';
+    stepHoldsMap.delete(b);saidHold.delete(b);
+    stepHoldBaseTip.delete(b);
+    if(hadTip)applyReleaseHold(b,tip);
+    stepHoldSyncHook?.(b,null,null);
+    return;
+  }
+  b.dataset.stepHolds=[...map.keys()].join(',');
+  let picked='',best=Infinity;
+  for(const [reason,entry] of map){
+    const p=entry.priority??STEP_HOLD_PRIORITY[reason]??60;
+    if(p<best){best=p;picked=reason;}
+  }
+  if(stepHoldActiveOverride)picked=stepHoldActiveOverride(b,map,picked);
+  const entry=map.get(picked)!;
+  // The reason on show stays as it is while another one comes or goes behind it: drawn again, its button beside this one
+  // (Cancel merge) would lose the focus, or the press it is held with.
+  if(saidHold.get(b)!==entry){saidHold.set(b,entry);applyNotYet(b,entry.why,entry.shown??false,entry.more,entry.action);}
+  stepHoldSyncHook?.(b,picked,entry);
+}
+export function addStepHold(b:HTMLElement,reason:string,entry:string|StepHoldEntry):void{
+  const normalized:StepHoldEntry=typeof entry==='string'?{why:entry}:entry;
+  let map=stepHoldsMap.get(b);
+  if(!map||!map.size){
+    map=new Map();stepHoldsMap.set(b,map);
+    stepHoldBaseTip.set(b,normalized.adopt?(b.dataset.stepTip||''):(b.dataset.stepTip||b.dataset.tip||''));
+    // Preserve any pre-existing non-step-hold aria-disabled reason (e.g. sessionsHeld on .primary) unless adopting it.
+    if(!normalized.adopt&&b.getAttribute('aria-disabled')==='true'&&b.getAttribute('aria-busy')!=='true'){
+      const prev=heldWhy.get(b);
+      const shown=!!whyOf.get(b)&&!whyOf.get(b)!.classList.contains('sr-only');
+      map.set('existing',{why:prev?.why||b.dataset.tip||'',shown,more:prev?.more,action:prev?.action,priority:100});
+    }
+  }
+  map.set(reason,normalized);
+  syncStepHolds(b);
+}
+export function removeStepHold(b:HTMLElement,reason:string):void{
+  const map=stepHoldsMap.get(b);
+  if(!map||!map.delete(reason))return;
+  syncStepHolds(b);
+}
+export function hasStepHold(b:HTMLElement,reason?:string):boolean{
+  const map=stepHoldsMap.get(b);
+  if(!map||!map.size)return false;
+  return reason===undefined?true:map.has(reason);
+}
+export function stepHoldReasons(b:HTMLElement):string[]{
+  const map=stepHoldsMap.get(b);
+  return map?[...map.keys()]:[];
+}
+export function stepHoldEntry(b:HTMLElement,reason:string):StepHoldEntry|undefined{
+  return stepHoldsMap.get(b)?.get(reason);
 }
 /** A disabled control's reason is referenced by aria-describedby (visible beside it by default, or sr-only with a hover
  *  tip when `quiet` is set for compact controls such as row selection checkboxes). */
@@ -1468,7 +1654,7 @@ export function roleMenuAction(item:MenuItem,may:boolean,stake:boolean,why:strin
 }
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
-export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean};
+export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean;/** It opens a form or another dialog. */form?:boolean};
 export type MenuEntry=MenuItem|HTMLElement|'separator'|{group:string;items:(MenuItem|HTMLElement)[]};
 let childMenu:{node:HTMLElement;anchor:HTMLElement;close:(back:boolean)=>void}|null=null,openAtEnd=false;
 const menuSources=new WeakMap<Element,(anchor:HTMLElement,close:()=>void)=>MenuEntry[]>();
@@ -1534,7 +1720,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   }:undefined;
   const item=(x:MenuItem,close:()=>void,group='')=>{
     const m:HTMLElement=menuItem(x.label,x.icon,()=>{
-      close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{})},x.hint||'');
+      close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{}),...(x.form?{'aria-haspopup':'dialog'}:{})},x.hint||'');
     return x.armed?armed(m,'Confirm?',undefined,armPrefix?`${armPrefix}${group}\0${x.label}`:undefined):m;};
   // A group is named in words above its items (role=group; the visible name is its accessible name).
   const list=(close:()=>void)=>(typeof items==='function'?items(close):items).map(x=>
@@ -1716,6 +1902,9 @@ let pointer:{x:number;y:number}|null=null;
 /** After a click or opening a side panel shifts layout under a resting mouse, require real pointer movement before
  *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
 let suppressHoverAt:{x:number;y:number}|null=null;
+/** The mouse rests on this element, or it holds the focus: also when it was drawn anew under them a moment ago, before
+ *  the browser says :hover of it. */
+export const underHand=(n:Element|null)=>!!n&&(n.contains(document.activeElement)||!!pointer&&n.contains(document.elementFromPoint(pointer.x,pointer.y)));
 const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
 export const restingHover=(e:PointerEvent)=>!!suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY);
 export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}
@@ -1879,7 +2068,7 @@ export function enhanceTooltips(){
   }},true);
   window.addEventListener('resize',()=>{dismiss();restackToasts();});
   window.addEventListener('scroll',e=>{
-    const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);
+    const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)scheduleStackToasts(tray);
     if(e.target instanceof Node&&hoverNode?.contains(e.target))return;
     // Focus or a hover can scroll its control into view before help opens (the scroll event comes a frame later). Keep
     // that pending help only while the control is still focused or under the pointer, and visible.
@@ -1914,7 +2103,7 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -1932,10 +2121,13 @@ export function notify(message: string, tone = 'success', action?: {label:string
   const tray = document.querySelector('#toast-tray') || document.body.appendChild(el('div',{id:'toast-tray','aria-live':'polite'}));
   if (!tray.hasAttribute('role')) { tray.setAttribute('role','region'); tray.setAttribute('aria-label','Messages'); }
   placeTray(tray as HTMLElement);
-  const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status'},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message));
+  // On a phone two messages of one kind (`group`) cover a card's buttons: the newest takes the other's place and says how many more there are.
+  const group=options?.group,old=group&&phoneQuery.matches?tray.querySelector<HTMLElement>(`:scope>[data-group="${group}"]`):null,more=old?Number(old.dataset.more||0)+1:0;
+  if(old)whenPressEnds(tray,()=>toastDismiss.get(old)?.(false));  // not from under a finger that holds its button
+  const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status',...(group?{'data-group':group,'data-more':more}:{})},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message,more?` · ${more} more`:null));
   let timer = 0;
   // WCAG 2.4.3: a message closing (Undo, Dismiss, its timeout) with focus in it gives focus back to where it came from.
-  const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)stackToasts(tray);if(had)backFromTray();};
+  const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)scheduleStackToasts(tray);if(had)backFromTray();};
   toastDismiss.set(item,done);
   // Report this problem captures the page with this message still on it, then the message goes.
   // maintenance: an action that saves (`saves`; every Undo and Redo) keeps its message open, saying what the footer says
@@ -1965,17 +2157,17 @@ export function notify(message: string, tone = 'success', action?: {label:string
       if (!labels.some(isUndoRedoAction)) continue;
       if (options?.supersedesUndo || labels.includes('Redo')) {
         const close = toastDismiss.get(t);
-        if (close) close(false); else t.remove();
+        whenPressEnds(tray, () => { if (t.classList.contains('working')) return; if (close) close(false); else t.remove(); });
       }
     }
   }
   // The same message again (a redraw, a repeated refusal) replaces the one showing instead of stacking a copy.
-  if (!action) for (const t of tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.with-action)')) if (t.className === item.className && t.textContent === item.textContent) t.remove();
-  tray.prepend(item); stackToasts(tray); followLayout(tray as HTMLElement);
+  if (!action) for (const t of tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.with-action)')) if (t.className === item.className && t.textContent === item.textContent) whenPressEnds(tray, () => t.remove());
+  tray.prepend(item); scheduleStackToasts(tray); followLayout(tray as HTMLElement);
   // WCAG 2.2.1 (timing adjustable): the time left pauses while the pointer is over the message or focus is in it.
   let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), paused = false;
   // Behind a phone's open keyboard nobody can read it: it stays until the keyboard has closed.
-  const expire = () => { if (keyboardOpen()) timer = window.setTimeout(expire, 3000); else done(); };
+  const expire = () => { if (keyboardOpen()) timer = window.setTimeout(expire, 3000); else whenPressEnds(tray, () => { if (!working) done(); }); };
   if (options?.stay) return done;
   timer = window.setTimeout(expire, left);
   const pause = () => { if (paused) return; paused = true; window.clearTimeout(timer); left -= Date.now() - since; };
@@ -2002,12 +2194,12 @@ function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog
 let trayWatch:MutationObserver|null=null;
 function placeTray(tray:HTMLElement){
   const host=trayHost();if(tray.parentElement===host)return;
-  trayWatch?.disconnect();trayWatch=null;host.append(tray);
+  trayWatch?.disconnect();trayWatch=null;host.append(tray);for(const p of presses.values())if(tray.contains(p.node))p.moved=true;
   // F18: on a phone a sheet fills the screen, so a plain message about the page behind it ("Swap offered") would only
   // cover the sheet's fields; it goes. Messages with an action (Undo) stay.
   if(host!==document.body&&phoneQuery.matches)for(const t of tray.querySelectorAll(':scope>.toast:not(.with-action)'))t.remove();
   // Moved into or out of a dialog: lift it above that host's own bottom bars (a dialog's form footer), not the last host's.
-  stackToasts(tray);
+  scheduleStackToasts(tray);
   if(host===document.body||!host.parentElement)return;
   trayWatch=new MutationObserver(()=>{if(!host.isConnected||!(host as HTMLDialogElement).open)placeTray(tray);});
   trayWatch.observe(host.parentElement,{childList:true});trayWatch.observe(host,{attributes:true,attributeFilter:['open']});
@@ -2041,6 +2233,9 @@ export function settledWords(e:unknown):string|null{
 /** Newest toast on top, at most 2 (phone; 1 when a keyboard leaves it short) or 3 showing. Older plain messages go; older Undo toasts wait, hidden,
  *  until they expire or a slot frees up. The tray sits above any bar pinned to the bottom of the screen. */
 function stackToasts(tray:Element){
+  if(pressing(tray)){whenPressEnds(tray,replaceTray);return;}  // a message never moves under a held button
+  // One that lands on a button held down on the page lets its release through to that button.
+  if(pressing(document.body)){(tray as HTMLElement).style.setProperty('pointer-events','none');whenPressEnds(document.body,takePresses);}
   const max=phoneQuery.matches?innerHeight<480?1:2:3,items=[...tray.children] as HTMLElement[];
   let shown=0;
   // The message focus is in stays shown (WCAG 2.2.1), even when newer ones arrive.
@@ -2094,7 +2289,7 @@ function stackToasts(tray:Element){
 }
 /** Room at the end of what the messages lie over on a phone (issue 4121): its last control can always be scrolled clear of
  *  them. Nothing already on the screen moves: the room is added below it (a dialog or panel keeps its height and scrolls),
- *  and taken away only once that no longer pulls the content (someone scrolled up). */
+ *  and taken away only once that no longer pulls the content (someone scrolled up), never while a button is held down. */
 const rooms=new Map<HTMLElement,number>();
 const scrolls=(n:Element)=>/auto|scroll/.test(getComputedStyle(n).overflowY);
 function makeRoom(box:HTMLElement|null,size:number,tray:Element){
@@ -2111,6 +2306,7 @@ function makeRoom(box:HTMLElement|null,size:number,tray:Element){
   for(const [b,had] of [...rooms]){
     const want=b===box?size:0,frame=b.closest<HTMLElement>('dialog,.side-panel')||(b.id==='main'?null:b);
     if(!b.isConnected||want===had){if(!want||!b.isConnected)rooms.delete(b);continue;}
+    if(pressing(document.body)){whenPressEnds(document.body,replaceTray);continue;}
     if(want<had){
       let s:Element|null=b;while(s&&!(s.scrollHeight>s.clientHeight&&scrolls(s)))s=s.parentElement;
       s||=document.scrollingElement;
@@ -2123,17 +2319,34 @@ function makeRoom(box:HTMLElement|null,size:number,tray:Element){
   }
 }
 const replaceTray=()=>{const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);};
+const takePresses=()=>document.querySelector<HTMLElement>('#toast-tray')?.style.removeProperty('pointer-events');
 /** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
-export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}
+let stackFrame=0,pendingStackTray:Element|null=null;
+const scheduleStackToasts=(tray:Element)=>{
+  pendingStackTray=tray;
+  if(stackFrame)return;
+  if(typeof requestAnimationFrame!=='function'){
+    pendingStackTray=null;stackToasts(tray);return;
+  }
+  stackFrame=requestAnimationFrame(()=>{
+    stackFrame=0;
+    const next=pendingStackTray;pendingStackTray=null;
+    if(next?.isConnected)stackToasts(next);
+  });
+};
+export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)scheduleStackToasts(tray);}
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
 let layoutWatch:MutationObserver|null=null;
 let layoutResize:(()=>void)|null=null;
 function followLayout(tray:HTMLElement){
-  if(layoutWatch)return;let queued=false;
-  const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
+  if(layoutWatch)return;
+  const schedule=(records?:MutationRecord[]|Event)=>{
+    const changes=Array.isArray(records)?records:null;
+    if(changes?.length&&changes.every(r=>r.type==='attributes'&&r.target===tray&&r.attributeName==='style'))return;
     if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;if(layoutResize){window.removeEventListener('resize',layoutResize);document.removeEventListener('scroll',layoutResize,true);layoutResize=null;}return;}
-    stackToasts(tray);});};
-  layoutWatch=new MutationObserver(schedule);
+    scheduleStackToasts(tray);
+  };
+  layoutWatch=new MutationObserver(records=>schedule(records));
   // A page's own panel opens by losing its hidden attribute or changing class/style, not only by being added.
   layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','style']});
   layoutResize=schedule;window.addEventListener('resize',schedule,{passive:true});
@@ -2280,38 +2493,145 @@ export function whenPageMounts(node:Node,run:()=>void,abandon?:()=>void){
  * pill the redraw replaced still acts, on the same control (`key`) drawn again under the pointer, whether or not the
  * browser still sends a click; and a control lent to the "+N" list keeps its action. */
 const footerActs=new WeakMap<Element,(e:MouseEvent)=>unknown>();
-let footerWired=false;
 export function footerAct<T extends HTMLElement>(b:T,key:string,act:(e:MouseEvent)=>unknown):T{
-  footerActs.set(b,act);b.dataset.footerAct=key;
-  if(!footerWired){footerWired=true;wireFooterActs();}
-  return b;
+  footerActs.set(b,act);b.dataset.footerAct=key;return b;
 }
-/** The buttons of any part that is redrawn under the person (the top bar's Submit, Publish, Approve…; a tray; a side
- *  panel): each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn
- *  again. Call it on every draw. `made`: what a press of the button is for (the rota and its status, the message), so the
- *  same words for something else are another button and never take the press. */
-export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string=()=>''){
-  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]'))b.dataset.footerAct=`press:${made(b)}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;
-  if(!footerWired){footerWired=true;wireFooterActs();}
+/** Every button, link and tick box held down now: one per finger or mouse, and one for the Space key. Its part of the page stays as
+ *  it is until it is let go (whenPressEnds), so the browser's own click reaches the very button pressed. What cannot wait
+ *  acts for it: the top bar and footer by `key` (keepPresses, footerAct), a message a dialog takes along by `moved`. */
+type Press={node:HTMLElement;key:string;box:DOMRect;page:string;moved?:boolean;late?:boolean;up?:boolean};
+const presses=new Map<number,Press>(),SPACE=-1;
+/** Nothing waits for a press longer than this: neither for one press, nor one part of the page for several in a row. */
+const HOLD_LIMIT=5000;
+/** What waits for the presses in one part of the page, since when, and its end. `redraw`: only the newest is drawn. */
+type Wait={since:number;end:ReturnType<typeof setTimeout>;runs:Set<()=>void>;redraw?:()=>void};
+const waits=new Map<Node,Wait>();
+/** The parts of the page that are known to be out of date, and since when: until each is drawn, the shell says so and
+ *  keeps Submit closed (app.ts holdBehind), so a status that stands still under a press never passes for the current one. */
+export const behind=new Map<Node,number>();
+const behindMoved=()=>window.dispatchEvent(new Event('page-behind'));
+export function setBehind(part:Node,on:boolean){if(on===behind.has(part))return;
+  if(on)behind.set(part,waits.get(part)?.since??Date.now());else behind.delete(part);behindMoved();}
+const live=(p:Press)=>!p.key&&!p.late,heldIn=(within:Node)=>[...presses.values()].filter(p=>live(p)&&within.contains(p.node));
+/** Whether a button inside `within` is held down (one with a key is drawn again at once: it needs no hold). A part that has
+ *  been waiting for as long as it may is drawn whatever is held down: those presses hold nothing from then on. */
+export function pressing(within:Node){
+  const since=waits.get(within)?.since??behind.get(within);
+  if(since!==undefined&&Date.now()-since>=HOLD_LIMIT)tooLate(within);
+  return heldIn(within).length>0;}
+const tooLate=(within:Node)=>{for(const p of heldIn(within))p.late=true;};
+function waitFor(within:Node){let w=waits.get(within);
+  if(!w){const since=behind.get(within)??Date.now();
+    waits.set(within,w={since,runs:new Set(),end:setTimeout(()=>{tooLate(within);releaseWaits();},Math.max(0,since+HOLD_LIMIT-Date.now()))});}
+  return w;}
+/** Runs `run`, which moves or removes the buttons in `within`: now, or once no press there is held down. */
+export function whenPressEnds(within:Node,run:()=>void){if(pressing(within))waitFor(within).runs.add(run);else run();}
+/** Draws `within`, a part that shows the rota's state: now, or once no press there is held down, and then only the newest
+ *  of the redraws asked for meanwhile. It counts as out of date until then. */
+export function redrawAfterPress(within:Node,run:()=>void){
+  if(!pressing(within)){run();return;}
+  waitFor(within).redraw=run;setBehind(within,true);}
+/** The same for a redraw that goes on by itself. `within` stays out of date until the caller has drawn it (setBehind). */
+export const pressEnds=(within:Node)=>new Promise<void>(done=>{if(!pressing(within)){done();return;}
+  waitFor(within).runs.add(done);setBehind(within,true);});
+/** `p`, a refresh whose end says why something was refused: that news never waits for a press to be let go. */
+export function orHeld(p:Promise<unknown>):Promise<unknown>{
+  if(behind.size)return Promise.race([p,Promise.resolve()]);
+  let told!:()=>void;const held=new Promise<void>(done=>{told=()=>done();});
+  window.addEventListener('page-behind',told,{once:true});
+  return Promise.race([p,held]).finally(()=>window.removeEventListener('page-behind',told));}
+function runWait(part:Node,w:Wait){clearTimeout(w.end);
+  if(w.redraw)setBehind(part,false);
+  for(const run of [...w.runs,...(w.redraw?[w.redraw]:[])])try{run();}catch(e){reportError(e);}}
+function releaseWaits(){
+  if(![...presses.values()].some(live)){pressWatch?.disconnect();pressWatch=null;}
+  for(const [part,w] of [...waits])if(waits.get(part)===w&&!pressing(part)){waits.delete(part);runWait(part,w);}
 }
-function wireFooterActs(){
+function endPress(id?:number){if(id===undefined)presses.clear();else presses.delete(id);releaseWaits();}
+/** Every hold ends now, without a word: the account, its access or its department changed (app.ts), and what it showed goes.
+ *  What waited goes on right after, when the new state stands. `here`: the same person goes on, so what is out of date
+ *  stays marked until it is drawn; otherwise nothing of the page is kept. */
+export function endPresses(here=false){
+  presses.clear();pressWatch?.disconnect();pressWatch=null;
+  const all=[...waits];waits.clear();for(const [,w] of all)clearTimeout(w.end);
+  if(!here&&behind.size){behind.clear();behindMoved();}
+  if(all.length)queueMicrotask(()=>{for(const [part,w] of all)runWait(part,w);});
+}
+/** A press whose button lies behind a dialog opened since, or is gone, will not be let go on it: it holds nothing back. */
+let pressWatch:MutationObserver|null=null;
+function watchPresses(){
+  if(pressWatch||typeof MutationObserver==='undefined')return;
+  pressWatch=new MutationObserver(()=>{const top=trayHost();let ended=false;
+    for(const [id,p] of [...presses]){if(!live(p)||p.moved)continue;
+      if(!p.node.isConnected)ended=p.late=true;  // kept until it is let go: it must not press what took its place
+      else if(!top.contains(p.node)&&!p.node.closest('#toast-tray')){presses.delete(id);ended=true;}}
+    if(ended)releaseWaits();});
+  pressWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
+}
+/** The buttons of a part that is redrawn at once, even while one is held down (the top bar's Submit, Publish, Approve…):
+ *  each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn again.
+ *  Call it on every draw. `made`: what a press of the button is for (the rota and its status), so the same words for
+ *  something else are another button and never take the press; a button it has no answer for ('') takes over no press. */
+export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string){
+  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]')){
+    const what=made(b);if(what)b.dataset.footerAct=`press:${what}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;else delete b.dataset.footerAct;}
+}
+const PRESS_GONE='The page changed while you pressed, so nothing was done.';
+/** `words`: what a press says instead when its button (`node`) is gone and nothing was done; nothing for the usual words.
+ *  A press is told once, here, whatever it was made with. */
+let lostWords:(node:HTMLElement)=>string|undefined=()=>undefined;
+export const pressLostWords=(words:typeof lostWords)=>{lostWords=words;};
+function wirePresses(){
   const at=(n:EventTarget|null)=>n instanceof Element?n.closest<HTMLElement>('[data-footer-act]'):null;
-  const run=(b:HTMLElement|null,e:MouseEvent)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
-    if(!act)return false;try{const r=act(e);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
-  // `ran`: the press already acted on pointer-up; the click the same input may still send (it follows in the same task) is not a second press.
+  const run=(b:HTMLElement|null,e:Event)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
+    if(!act)return false;try{const r=act(e as MouseEvent);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
   const page=()=>location.hash.split(/[/?]/)[0];
-  let down:{node:HTMLElement;key:string;box:DOMRect;page:string}|null=null,ran=false;
-  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||'',box:b.getBoundingClientRect(),page:page()}:null;},true);
-  document.addEventListener('pointerup',e=>{const d=down;down=null;if(!d||d.node.isConnected)return;
-    const b=at(document.elementFromPoint(e.clientX,e.clientY));
-    if(b?.dataset.footerAct!==d.key){
-      // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
-      if(d.key.startsWith('press:')&&d.page===page()&&e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom)
-        notify('The page changed while you pressed, so nothing was done.','info');
-      return;}
-    if(run(b,e)){ran=true;setTimeout(()=>{ran=false;});}else if(!footerActs.has(b))b.click();},true);  // its own listener (keepPresses)
-  document.addEventListener('click',e=>{if(ran&&e.isTrusted){ran=false;return;}run(at(e.target),e);});
+  const begin=(id:number,target:EventTarget|null)=>{const node=target instanceof Element?target.closest<HTMLElement>('[data-footer-act],button,a[href],summary,label,input:is([type=checkbox],[type=radio])'):null;
+    if(!node)return;
+    const press:Press={node,key:node.dataset.footerAct||'',box:node.getBoundingClientRect(),page:page()};presses.set(id,press);watchPresses();
+    setTimeout(()=>{if(presses.get(id)===press&&!press.late){press.late=true;releaseWaits();}},HOLD_LIMIT);};
+  /** A press let go over `over` (`here`: where it was made). True when it was settled here: the browser's click, if one
+   *  still comes, is not a second press, nor a press of what now lies there. */
+  const letGo=(d:Press,over:Element|null,here:boolean,e:Event)=>{
+    const locked=!!d.node.closest('[inert]');  // the page around it cannot be used while it is read again: no click comes
+    if(d.node.isConnected&&!locked){if(!d.moved||!here&&!d.node.contains(over))return false;d.node.click();return true;}
+    // Its button is gone, after the limit or because it could not stay: the press reaches nothing, least of all what lies
+    // there now or took its focus (another run's Apply), and says so. A finger is told too: the browser sends it no click.
+    if(!d.key){if((d.late||locked)&&here&&d.page===page())notify(lostWords(d.node)||PRESS_GONE,'info');return true;}
+    const b=at(over);
+    // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
+    if(b?.dataset.footerAct!==d.key){if(d.key.startsWith('press:')&&d.page===page()&&here)notify(PRESS_GONE,'info');}
+    else if(!run(b,e)&&!footerActs.has(b))b.click();  // its own listener (keepPresses)
+    return true;};
+  // The press settled above: the click the browser still sends for that finger or mouse, if any, is not a second one.
+  let settled:{id:number}|null=null;
+  document.addEventListener('pointerdown',e=>{if(settled?.id===e.pointerId)settled=null;endPress(e.pointerId);if(e.button===0)begin(e.pointerId,e.target);},true);
+  document.addEventListener('pointerup',e=>{const d=presses.get(e.pointerId),wait=e.pointerType==='mouse'?0:300;if(!d)return;
+    if(letGo(d,document.elementFromPoint(e.clientX,e.clientY),e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom,e)){const mine=settled={id:e.pointerId};setTimeout(()=>{if(settled===mine)settled=null;},wait);}
+    // The browser's click follows in the same task; after a touch it comes a little later, and ends the hold (below).
+    d.up=true;
+    setTimeout(()=>{if(presses.get(e.pointerId)===d)endPress(e.pointerId);},wait);},true);
+  document.addEventListener('pointercancel',e=>endPress(e.pointerId),true);
+  // The browser's own menu or a drag took the press: no click follows, and often no release either.
+  for(const taken of ['contextmenu','dragstart'])document.addEventListener(taken,()=>endPress(),true);
+  // Space presses a button when it is let go, on the button it went down on. In a text field it is a letter.
+  document.addEventListener('keydown',e=>{if(e.key===' '&&!e.repeat&&e.target instanceof Element&&e.target.matches('button,summary,[data-footer-act],input:is([type=checkbox],[type=radio])'))begin(SPACE,e.target);},true);
+  document.addEventListener('keyup',e=>{const d=e.key===' '?presses.get(SPACE):undefined;if(!d)return;
+    if(letGo(d,document.activeElement,true,e))e.preventDefault();
+    setTimeout(()=>{if(presses.get(SPACE)===d)endPress(SPACE);});},true);
+  // Focus moved on while Space is down: the browser gives the key to what has it now. (A message a dialog takes along keeps its press.)
+  document.addEventListener('focusout',e=>{const d=presses.get(SPACE);if(d&&!d.key&&d.node===e.target&&!d.node.closest('#toast-tray'))
+    setTimeout(()=>{if(presses.get(SPACE)===d&&d.node.isConnected&&!d.node.closest('[inert]')&&document.activeElement!==d.node)endPress(SPACE);});},true);  // locked, it is told when let go
+  // Let go outside the page, or in another tab.
+  if(typeof window!=='undefined')window.addEventListener('blur',()=>endPress());
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)endPress();});
+  document.addEventListener('click',e=>{const id=(e as PointerEvent).pointerId??-1;
+    if(settled&&e.isTrusted&&e.detail&&(id<0||id===settled.id)){settled=null;e.preventDefault();e.stopImmediatePropagation();return;}
+    // The hold ends with the click, once its handlers ran. Read here, before any of them can stop the event.
+    for(const [n,d] of presses)if(d.up&&d.node.contains(e.target as Node))setTimeout(()=>{if(presses.get(n)===d)endPress(n);});},true);
+  document.addEventListener('click',e=>{run(at(e.target),e);});
 }
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function')wirePresses();
 /** A screen's key in the footer: one "? Key" button that opens the explanation above it (never a long legend in the row).
  *  Status items that do not fit the footer also go behind it ("? +N", see fitFooter); without a key it is that only. */
 export function footerKey(build?:(panel:HTMLElement)=>void,label='Key'){
@@ -2445,7 +2765,7 @@ export function trackStatusFooter(footer:HTMLElement|null){
     document.documentElement.style.setProperty('--bottom-actions-height',`${Math.max(0,...bars.map(bar=>bar.getBoundingClientRect().height))}px`);
     document.documentElement.style.setProperty('--sticky-key-height',`${key?.isConnected?key.getBoundingClientRect().height:0}px`);
     document.documentElement.style.setProperty('--planner-toolbar-height',`${tools?.isConnected?tools.getBoundingClientRect().height:0}px`);
-    const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);});
+    const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);});
   // The observer's first report (after layout) places them; measuring now would force a layout of the whole new page.
   // Several boxes report in one frame: placed once, after them all.
   let owed=false;const placeOnce=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;place();});};
@@ -2532,9 +2852,18 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
   b.addEventListener('focusout', e => { if (!b.contains(e.relatedTarget as Node | null)) queueMicrotask(() => { if (b.isConnected) disarm(); }); });
   b.addEventListener('keydown', e => { if (e.key === 'Escape' && saved) { e.preventDefault(); e.stopPropagation(); disarm(); } });
   // Drawn after a redraw removed the armed button with this key: armed too, at its width and pointer position.
-  const was = key && armedNow?.key === key && !armedNow.b.isConnected && (!when || when()) ? armedNow : null;
-  if (was) { const pointer = was.at(), width = was.width; was.disarm(); arm(width); at = pointer; }
+  const takeOver = () => { const was = armedNow;
+    if (!was || was.key !== key || was.b === b || was.b.isConnected || when && !when()) return;
+    const pointer = was.at(), width = was.width; was.disarm(); arm(width); at = pointer; };
+  if (key) { b.dataset.armKey = key; takeOvers.set(b, takeOver); takeOver(); }
   return b;
+}
+const takeOvers = new WeakMap<HTMLElement, () => void>();
+/** A page built beside the one on screen has just replaced it: a confirm that was asking there goes on asking here, on
+ *  the button with the same key (the same action on the same thing), so its question never vanishes without a word. */
+export function passArmed() {
+  if (!armedNow || armedNow.b.isConnected) return;
+  for (const n of document.querySelectorAll<HTMLElement>('[data-arm-key]:not(:disabled,[aria-disabled="true"])')) if (n.dataset.armKey === armedNow?.key) takeOvers.get(n)?.();
 }
 /** The armed confirm that has a key (one at a time: a press anywhere else disarms it). */
 let armedNow: {key: string; b: HTMLElement; width: string; at: () => string; disarm: () => void} | null = null;
@@ -2566,6 +2895,9 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
  *  (search boxes and row selection do not count).
  *  A successful form save counts as its new starting point; unrelated commands never clear unsaved edits.
  *  `formsOnly` counts only what is inside a <form> (popovers whose other controls apply at once, like filters). */
+const guarded = new WeakMap<HTMLElement,() => boolean>();
+/** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
+export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
 export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
@@ -2597,7 +2929,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   });
   const saved=(e:Event)=>{e.stopPropagation();if(e.target instanceof Element)reset(e.target);};
   root.addEventListener('rota-form-saved',saved);
-  const dispose=()=>root.removeEventListener('rota-form-saved',saved);
+  const dispose=()=>{root.removeEventListener('rota-form-saved',saved);if(guarded.get(root)===dirty)guarded.delete(root);};
   const dirty = () => [...touched].some(t => !t.isConnected || !isControl(t) || !initial.has(t) || valueOf(t) !== initial.get(t));
   function tryCloseThen(next:()=>void) {
     afterClose=next;
@@ -2609,7 +2941,8 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
       () => { bar?.remove(); bar = null; const next=afterClose; afterClose=close; next(); });
     bar = made.bar; root.append(bar); made.keep.focus();
   }
-  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose};
+  root.dataset.guarded='';guarded.set(root,dirty);
+  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose, touch:()=>{touched.add(root);}};
 }
 /** The one unsaved-changes choice, for a dialog or panel (guard) and for leaving a page (leaveGuard): "Not saved." and
  *  what happens, Keep editing (first, focused) and Discard changes — or Leave, when what is unsaved is kept anyway. */
@@ -3055,9 +3388,9 @@ function watchPick(box:Element){
   unwatchPick.get(box)?.();watching.add(new WeakRef(box));unwatchPick.set(box,observeSize(box,refit));
 }
 // A web font can change the text widths without resizing their containers.
-if(typeof document!=='undefined')document.fonts?.addEventListener('loadingdone',()=>{
+if(typeof document!=='undefined')document.fonts?.addEventListener?.('loadingdone',()=>{
   document.querySelectorAll('.pick-values').forEach(b=>fits.get(b)?.());
-  fitLegends(document);
+  fitLegends(document,true);
   const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);});
 /** Plain data tables: numeric columns align right, and an empty table says so instead of showing bare headings. */
 export function table(headings: Child[], rows: Child[][], emptyText='Nothing to show yet.'): HTMLElement {
@@ -3106,8 +3439,41 @@ export function showDialog(title: string, description: string, build: (body:HTML
 /** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */
 export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
- *  runs now, before the next page reads the state). */
-export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
+ *  runs now, before the next page reads the state). `keepWords`: but not the window with someone's own words (showTyped). */
+export function closeDialogs(keepWords=false){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))if(!keepWords||!('typed' in d.dataset))closeDialog(d);}
+/** Text fields someone types in (never a pick from a list or a search), with what each held before they did and what it
+ *  held after their last touch: what the page filled in and nobody touched is not theirs. */
+const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])';
+type Typed={before:string;last:string;own:boolean};
+const typedIn=new WeakMap<Element,Typed>(),sameText=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();  // a code field writes capitals
+const typedField=(t:EventTarget|null):t is HTMLInputElement|HTMLTextAreaElement=>(t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD);
+/** What the field holds before it is touched, whatever is in it; the page may have filled it again since. */
+const beforeTyping=(e:Event)=>{const t=e.target;if(!typedField(t))return;const h=typedIn.get(t);
+  if(!h||!sameText(h.last,t.value))typedIn.set(t,{before:t.value,last:t.value,own:false});};
+for(const type of ['focusin','beforeinput'])globalThis.document?.addEventListener?.(type,beforeTyping,true);
+globalThis.document?.addEventListener?.('input',e=>{const t=e.target;if(!typedField(t)||!e.isTrusted&&t!==document.activeElement)return;
+  const h=typedIn.get(t)||{before:'',last:'',own:false};typedIn.set(t,{...h,last:t.value,own:true});},true);
+/** Fields whose filled-in part may be somebody else's matter: the private ones (feedback_capture.ts PRIVATE: reasons and
+ *  notes) and a person's own record ([data-of-person]: their names and codes). Only what was added comes back from them. */
+const OTHERS_TEXT=`${PRIVATE},[data-of-person] :is(input,textarea)`;
+/** The words added to `before`: between its unchanged start and end, less those of its words that were left there. */
+export function addedWords(before:string,value:string):string{
+  let from=0,to=0;const most=Math.min(before.length,value.length);
+  while(from<most&&before[from]===value[from])from++;
+  while(to<most-from&&before[before.length-1-to]===value[value.length-1-to])to++;
+  const left=before.slice(from,before.length-to).split(/\s+/);
+  return value.slice(from,value.length-to).split(/(\s+)/).filter(w=>{const at=w.trim()?left.indexOf(w):-1;if(at<0)return true;left.splice(at,1);return false;}).join('').trim();
+}
+/** What was typed in the fields of these windows or panels, before they close without asking: each field as it stood. */
+export const typedWords=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
+  .map(f=>{const h=typedIn.get(f);if(!h?.own||h.before===f.value||!sameText(h.last,f.value))return '';
+    return h.before&&f.matches(OTHERS_TEXT)?addedWords(h.before,f.value):f.value.trim();}).filter(Boolean);
+/** Gives them back once the form around them had to go: the words alone. */
+export function showTyped(why:string,words:string[]):HTMLDialogElement{
+  const {dialog}=showDialog('What you typed',why+' The form you had open was closed. Copy what you still need.',body=>
+    body.append(...words.map(w=>{const box=el('textarea',{readonly:true,rows:Math.min(8,w.split('\n').length+1),'aria-label':'What you typed'});box.value=w;return box;})));
+  dialog.dataset.typed='';return dialog;
+}
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
  *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */
@@ -3124,7 +3490,10 @@ export function askDirtyDialog(then?:()=>void){
 /** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button,
  *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
  *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
- *  first other control is taken only once that moment has passed. */
+ *  first other control is taken only once that moment has passed.
+ *  It opens at its beginning (issue 4253): only a field is scrolled to. A button or link further down than the first
+ *  screen would take the reader past the text before it, so the text itself has the focus then: the arrow keys scroll it,
+ *  and Tab goes on to its first control. */
 const FIRST_FIELD='input:not([type=hidden]):not([disabled]):not(.file-input-native),select:not([disabled]),textarea:not([disabled]),.pick-button,.file-input-trigger:not([disabled])';
 const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
@@ -3136,7 +3505,12 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
     ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
   const settle=(any:boolean)=>{if(!dialog.open)return false;const target=pick(any);if(!target)return false;
-    if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
+    if(document.activeElement!==close&&dialog.contains(document.activeElement)&&document.activeElement!==dialog)return true;
+    if(target.matches(FIRST_FIELD)||target.hasAttribute('autofocus')){target.focus();return true;}
+    const room=body.getBoundingClientRect(),at=target.getBoundingClientRect();
+    if(at.top>=room.top&&(at.bottom<=room.bottom||at.top<room.bottom&&at.height>room.height))target.focus({preventScroll:true});
+    else{body.tabIndex=-1;body.focus({preventScroll:true});}
+    return true;};
   if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
 /** Who opened a dialog or sheet, noted when it opens: a weak ref to the control (so redraws can collect old views),
@@ -3202,6 +3576,10 @@ function focusRegion(from:Element|null):HTMLElement|null{
   for(let n=from?.parentElement||null;n;n=n.parentElement)if(n.hasAttribute('tabindex')&&restable(n))return n;
   return document.querySelector<HTMLElement>('#main');
 }
+/** A redraw put a fresh #main in place of the one that held the focus: the new one holds it (WCAG 2.4.3), never the
+ *  document. The person moved nothing, so a focus still on its way back to a redrawn opener (returnFocus) stays on it. */
+let mainRedrawn=false;
+export function focusRedrawnMain(main:HTMLElement){mainRedrawn=true;try{main.focus({preventScroll:true});}finally{mainRedrawn=false;}}
 export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   if(!o){
     if(fallbackEl&&restable(fallbackEl)){focusBack(fallbackEl);return;}
@@ -3229,13 +3607,15 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
   const watch=new MutationObserver(()=>{if(!lost())return;const t=pick();if(!t)return;watch.disconnect();focusBack(t);});
-  watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});window.setTimeout(()=>watch.disconnect(),15000);
-  document.addEventListener('focusin',()=>watch.disconnect(),{once:true});
+  watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});
+  const stop=()=>{watch.disconnect();document.removeEventListener('focusin',moved);};
+  const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
+  document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
 }
 /** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
 export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
-/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue). */
-const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue'];
+/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
+const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
 export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
@@ -3243,13 +3623,24 @@ export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role'
 const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
- *  instead of dropping it to the page. A text field keeps its caret. */
+ *  instead of dropping it to the page. A text field keeps its caret; a cause row without controls keeps its cause. */
 export function keepFocus(old:Element,swap:()=>void){
-  const a=document.activeElement as HTMLElement|null,had=a&&a.matches?.(FOCUS_CONTROLS)&&old.contains(a)?a:null;
+  const a=document.activeElement as HTMLElement|null,inside=!!a&&old.contains(a),had=inside&&a.matches?.(FOCUS_CONTROLS)?a:null;
+  const causeId=inside?a.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null:null;
   const key=had&&controlKey(had),caret=textInput(had)?(()=>{try{return had.selectionStart;}catch{return null;}})():null;
   swap();
-  if(!had||had.isConnected||document.activeElement&&document.activeElement!==document.body)return;
-  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)],next=found[sameControl(key!,found.map(controlKey))];
+  const cur=document.activeElement;
+  if((!had&&!causeId)||a?.isConnected||(cur&&cur!==document.body&&cur!==a))return;
+  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
+  let next=had?found[sameControl(key!,found.map(controlKey))]:undefined;
+  if(!next&&causeId){
+    const row=[...old.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId)
+      ||[...document.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId);
+    if(row){
+      next=[...row.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)].find(c=>!c.closest('[hidden]')&&!(c as HTMLButtonElement).disabled);
+      if(!next){if(!row.hasAttribute('tabindex'))row.setAttribute('tabindex','-1');next=row;}
+    }
+  }
   if(!next)return;dismissedHover=next;returningFocus=true;try{next.focus({preventScroll:true});}finally{returningFocus=false;}
   if(caret!==null&&textInput(next))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
 }
@@ -3343,6 +3734,22 @@ export function markFields(root:HTMLElement){
     for(const c of r.controls)c.setAttribute('aria-describedby',[c.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));
   }
 }
+/** The same person signed in again over the page they left: a form that said the session had ended says how to go on. */
+export function sessionBack(){
+  for(const said of document.querySelectorAll<HTMLElement>('[data-session-ended]')){
+    const save=said.closest('form')?.querySelector('button[type=submit]')?.textContent?.trim();  // its words can change with the form
+    said.replaceWith(note(`You are signed in again, and what you entered is still here. Press “${save||'Save'}” to save it.`,'info'));
+  }
+}
+/** Forms that settle an unconfirmed save by themselves, against the rota's revision (draft_impact.ts). */
+export const settlesItself=new WeakSet<HTMLFormElement>();
+/** What every field of a form holds now. `without`: a field judged apart. */
+export const formValues=(form:HTMLElement,without?:Element)=>JSON.stringify([...form.querySelectorAll<HTMLInputElement&HTMLSelectElement>('input,select,textarea')]
+  .filter(c=>c!==without).map(c=>[c.value,c.checked,[...c.selectedOptions||[]].map(o=>o.value)]));
+/** A list the form needs did not load (needed_read.ts). `again` reads it once more, and never saves. */
+export class NotLoaded extends Error{constructor(message:string,readonly again:()=>Promise<unknown>){super(message);}}
+/** Tells a form that such a list is there now, whoever asked for it again. */
+export const nowLoaded=(form:Element|null|undefined)=>form?.dispatchEvent(new Event('needed-read'));
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
     const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
@@ -3352,12 +3759,42 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     form.append(error,el('div',{class:'form-footer span-2'},button('Cancel',tryClose,'secondary'),submit));
     if(!buildSteps(form))addStepRail(form,body);
     form.addEventListener('input',()=>error.replaceChildren());
-    form.addEventListener('change',()=>error.replaceChildren());
+    // A field typed in before the message appeared reports its change only when it is left, often by pressing Save. That is no
+    // new edit: clearing the message then would move Save away from under the press.
+    let typing:{field:HTMLInputElement;value:string}|undefined;
+    form.addEventListener('change',e=>{
+      const was=typing;typing=undefined;
+      if(!was||e.target!==was.field||was.field.value!==was.value)error.replaceChildren();
+    });
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
+    // The list a save waited for in vain is there after all: the refusal goes, and the save is the person's to press again.
+    form.addEventListener('needed-read',()=>{if(error.querySelector('[data-not-loaded]')){
+      error.replaceChildren(note(`Loaded. Press “${submit.textContent?.trim()}” to save.`,'info'));
+      if(document.activeElement===document.body)submit.focus({preventScroll:true});}});
     // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
     // input already cleared it) answers none: finishing just after Save, it wiped the refusal Save had just said.
     form.addEventListener('impact-calculated',e=>{if((e as CustomEvent<{asked?:boolean}|null>).detail?.asked!==false)error.replaceChildren();});
+    // A save that ended without an answer may be stored. The same values again are the same command (api.ts keeps its key),
+    // so the server answers them with that save. Other values would be a second record, and so would the same ones of a bulk
+    // change, whose new preview makes it another command. So that press first asks for the first save's receipt.
+    let unsure:{error:unknown;values:string}|undefined,touched=false;
+    const values=()=>formValues(form);
+    // A choice kept outside such a field (a picker's list) says so on its own element. A field that is only left is no edit.
+    for(const type of ['input','change'])form.addEventListener(type,e=>{if(!(e.target as Element).matches?.('input,select,textarea'))touched=true;});
+    /** True: the press ends here, and the form says why. */
+    const settled=async()=>{
+      const first=unsure,kind=first&&maybeSavedKind(first.error);
+      if(!first||!kind){unsure=undefined;return false;}  // none, or a refusal of the same values has settled it since
+      const edited=touched||values()!==first.values;
+      if(!edited&&kind!=='bulk.apply')return false;
+      unsure=undefined;  // asked once: the next press is the person's answer
+      if(!await savedAfterAll(first.error)){error.replaceChildren(note(STILL_UNCONFIRMED,'warning'));return true;}
+      const said=edited?SAVED_WITHOUT_EDITS:SAVED_AFTER_ALL;
+      form.dataset.submitReason=said;error.replaceChildren(note(said,'warning'));
+      if(!edited)form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));  // nothing here is unsaved
+      return true;
+    };
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
       if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
@@ -3365,17 +3802,27 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
       // The form says any refusal itself (its error line below): the app's generic conflict message stays quiet (ownErrors).
-      try {await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
+      const sentBefore=ownSavesSent();let sentValues='';
+      try {if(unsure&&await settled())return;
+        if(!settlesItself.has(form)){sentValues=values();touched=false;}
+        await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
+        // Several saves from one press have no single receipt: such a form stays as it was. A refusal of this press, an ended
+        // session above all, says nothing about an earlier one: that is still asked about.
+        if(ownSavesSent()===sentBefore+1&&!settlesItself.has(form)&&maybeSavedKind(e))unsure={error:e,values:sentValues};
         // The rota moved on (returned, reopened, decided elsewhere): this decision no longer applies, so the dialog closes
         // and one message says what happened (the page redraws in the new state: app.ts rota-conflict).
         if(settledWords(e)){close();reportError(e);return;}
         if(e instanceof UnavailableChange)form.dataset.submitReason=e.message;
         if((e as Error).message){const said=note(refusalWords(e,form),'error',e);
+          if(e instanceof ApiError&&(e.status===401||e.code==='CSRF_FAILED'))said.setAttribute('data-session-ended','');
           // D-4: a refusal the server marks recoverable (the rota moved during preparation) is one press away: Retry sends
           // this form again, with everything entered kept.
           if((e as {details?:{recoverable?:boolean}}).details?.recoverable)said.append(' ',button('Retry',()=>form.requestSubmit(),'secondary small'));
+          if(e instanceof NotLoaded){said.setAttribute('data-not-loaded','');said.append(' ',button('Try again',e.again,'secondary small'));}
           const action=refusalAction?.(e,close);
           if(action)said.append(' ',action);
+          const field=document.activeElement as HTMLInputElement|null;
+          typing=field?.matches?.('input,textarea')?{field,value:field.value}:undefined;
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
@@ -3516,11 +3963,14 @@ export function formatDutyDays(start:string,end:string,zone=departmentTimeZone()
   const a=toLocal(start,zone).slice(0,10),b=toLocal(end,zone).slice(0,10),crossYear=a.slice(0,4)!==b.slice(0,4);
   return a===b?formatDay(start,zone,year):`${formatDay(start,zone,year||crossYear)} – ${formatDay(end,zone,year||crossYear)}`;
 }
+/** Whether an instant is the first moment of its local day: 00:00, or the first time after a clock change that skips it. */
+export const startsDay=(value:string,zone:string):boolean=>{const at=toLocal(value,zone);
+  return at.slice(11)==='00:00'||toLocal(new Date(Date.parse(value)-60_000).toISOString(),zone).slice(0,10)<at.slice(0,10);};
 /** When a finding applies: "4 Oct 2026 08:00–12:00"; whole days (midnight to midnight) as a date range, "4–10 Oct 2026". */
 export function spanLabel(start:string,end:string|undefined|null,zone:string):string{
   const a=toLocal(start,zone),b=end?toLocal(end,zone):'';
   if(!b)return formatDate(start,zone)+' '+formatTime(start,zone);
-  if(a.slice(11)==='00:00'&&b.slice(11)==='00:00'&&b>a){
+  if(b>a&&startsDay(start,zone)&&startsDay(end!,zone)){
     return dayRange(a.slice(0,10),lastIncludedDate(b));
   }
   return a.slice(0,10)===b.slice(0,10)?`${formatDate(start,zone)} ${formatTime(start,zone)}–${formatTime(end!,zone)}`

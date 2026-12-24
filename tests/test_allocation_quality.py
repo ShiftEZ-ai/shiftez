@@ -17,6 +17,7 @@ from .governance_support import retire_rule
 from .test_generation_apply_scale import completed_proposal
 from .test_generation_population import apply as apply_population, scope
 from .test_rule_catalogue_api import approve, entry, line, person, propose
+from .test_stored_check_after_apply import assert_check_current
 
 
 def target(h, maximum, *, previous=None, **changes):
@@ -308,6 +309,7 @@ def later_quota_pass(h, monkeypatch, request):
     applied = apply_population(h, workspace, first)
     assert applied['reconciliation']['status'] == 'applied'
     workspace = applied['workspace']
+    assert_check_current(h, workspace)
     assert h.snapshot(workspace)['applied_planning_population'] == [other]
 
     generation_scope = scope('person_ids', counted, protection='rebalance_selected')
@@ -541,6 +543,24 @@ def test_order_limit_checks_the_selected_subset_and_linked_draft(cp_sat_engine, 
         assert receipt['addition_indexes'] == [] and h.snapshot(earlier) == before and h.snapshot(later) == waiting
     else:
         assert receipt['status'] == 'applied' and receipt['addition_indexes'] == [0]
+        assert_check_current(h, reply['workspace'])
+
+
+def test_a_run_for_chosen_people_with_an_order_limit_stores_the_rotas_own_check(cp_sat_engine, monkeypatch):
+    """The limit is measured with the run's people. The stored check is the whole rota's, for everyone."""
+    h = cp_sat_engine
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    approve(h, propose(h, 'allocation_order', [order_line(1)], catalogue_version=2)['record'])
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    person = h.seed['people'][0]
+    seat = min(h.snapshot(workspace)['shifts'], key=lambda shift: shift['start'])
+    job = completed_proposal(h, workspace, [{'shift_id': seat['id'], 'participant': {
+        'person_id': person, 'start': seat['start'], 'end': seat['end']}}], generation_scope=scope('person_ids', person))
+    applied = apply_population(h, workspace, job)
+    receipt = applied['reconciliation']
+    assert receipt['status'] == 'applied' and [row['scope'] for row in receipt['allocation_quality']] == ['allocation_round']
+    assert_check_current(h, applied['workspace'])
 
 
 def supervised_round(h, limit, *, place=1, count='places', lines=None, single_trainee=False, minimum=1):
@@ -2387,6 +2407,7 @@ def test_round_apply_solved_companion_pair(cp_sat_engine, monkeypatch, subset):
     receipt = reply['reconciliation']
     assert receipt['status'] == 'applied' and receipt['addition_indexes'] == indexes
     assert receipt['allocation_quality'] == expected and not receipt['removal_indexes']
+    assert_check_current(h, reply['workspace'])
     duty, later = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
     assigned = {p['person_id']: p for p in duty['participants']}
     assert second['person_id'] in assigned

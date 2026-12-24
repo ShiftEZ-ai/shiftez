@@ -49,12 +49,14 @@ def test_g5_g7_g12b_g13_css_guards():
     assert '.dn-panel>.table-scroll>.dn-table th{position:relative;top:auto}' in css
     assert '.dt[data-scroll=page] .dt-table th{top:auto}' in css
 
-    # G5-5: Narrow rule-line table headings reserve space for the 24px .dt-resize handle in @layer utilities.
+    # G5-5: The heading's button never covers the 24px .dt-resize handle. The room is the cell's own padding, which a
+    # column's least width counts; a width on the button is not counted, and headings then broke inside words (issue 4407).
     util_rules = [(sel, decls) for layer, _, sel, decls in rules if layer == 'utilities']
     heading = '[data-table=rule-line-db] .dt-table th:has(>.dt-resize)'
-    assert not any('padding-right' in d for sel, d in util_rules if sel == heading + ':has(>.dt-sort)')
+    cell = [d for sel, d in util_rules if sel == heading + ':has(>.dt-sort)']
+    assert cell and cell[-1].get('padding-inline-end') == 'var(--target-min)', cell
     sort = [d for sel, d in util_rules if sel == heading + '>.dt-sort']
-    assert sort and sort[-1].get('width') == 'calc(100% - var(--target-min))', sort
+    assert sort and not any('width' in d for d in sort), sort
     assert sort[-1].get('display') == 'flex'  # Right-aligned numeric headers must leave the same space.
     assert any(sel == '.dt-resize' and d.get('width') == 'var(--target-min)' for sel, d in util_rules)
 
@@ -91,7 +93,7 @@ def test_g5_g7_g12b_g13_css_guards():
     assert any(sel == '.page-planner .side-panel' and '--planner-toolbar-height' in d.get('max-height', '') for sel, d in phone_sheets), phone_sheets
     assert any(sel == '.page-planner .wk-panel' and '--planner-toolbar-height' in d.get('max-height', '') for sel, d in phone_sheets), phone_sheets
     app_src = (WEB_SRC / 'app.ts').read_text(encoding='utf-8')
-    assert "compact(button('Add session'" in app_src and "compact(button('New rota'" in app_src
+    assert "compact(button('Add session'" in app_src and "compact(formButton('New rota'" in app_src
 
     # G12b: Requests .table-scroll participates in both `collection` and `requests-table` container queries.
     assert '.requests .table-scroll{container:collection requests-table/inline-size}' in css

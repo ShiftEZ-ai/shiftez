@@ -11,14 +11,14 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, retry_write, transaction
+from .db import DatabaseWriteTimeout, inputs_moved, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
 from .serialization import bulk_result_rows, compact_reply, json_value, without_round_evidence
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
-from .services import duty_staffing, staff_import
+from .services import duty_staffing, former_staff, staff_import
 from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 
@@ -886,6 +886,8 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
     from .services import bulk_staged
     result = (bulk_staged.receipt_reply(db, actor, result, receipt=receipt) if db is not None else
               bulk_staged.receipt_result(result))
+    if kind.startswith("staff_import."):
+        result = staff_import.receipt_result(result, db=db, actor=actor)
     if kind == "policy.restore":
         if db is not None:
             result = policies.restore_receipt_reply(db, actor, result)
@@ -907,6 +909,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
+        result = former_staff.of_job_reply(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':
@@ -943,7 +946,7 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, invite_guard=None, generation_step=None, deadline=None):
+             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1190,7 +1193,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     changed_department = []
 
     def operation(db):
-        nonlocal fresh_activation
+        nonlocal fresh_activation, prepared_edit
         writer_started = time.monotonic() if activation_command else None
         require_current_schema(db)
         if command.kind == 'department.sessions' and db.get_bind().dialect.name == 'sqlite':
@@ -1207,6 +1210,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if assignment_reply and command.kind == 'shift.update':
             # The edit writes draft assignments, leaving the shared catalogue inputs intact.
             db.info['_assignment_reply_inputs'] = {}
+            # Taken once: a retried transaction reads and evaluates everything itself.
+            db.info['_prepared_edit'] = prepared_edit
+            prepared_edit = None
         if planning_plan is not None:
             planning_preparation.bind(db, planning_plan, replay=True)
         if generation_queue:
@@ -1267,7 +1273,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             require(db.info['_planning_preparation']['next_check'] == len(planning_plan['checks']), 'STALE_INPUTS',
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
         # The reply is no longer mutated below its root; retain ready branches instead of copying them again.
-        result = {**json_value(compact_reply(reply), copy_containers=False)}
+        result = {**former_staff.of_job_reply(db, actor, json_value(compact_reply(reply), copy_containers=False))}
         edited_ids = planning.seat_workspaces(result) if planning.has_seats(result) else None
         if edited_ids:
             loaded = {row.id: row for row in db.identity_map.values()
@@ -1319,6 +1325,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 command.kind == "bulk.apply" and authorizations and all(
                     is_department_content_write(**value) for value in authorizations)):
             result["activity"] = live.activity(db, actor.department_id)
+        # The sender's page need not read again for revisions its own save raised, and only then (app.ts, onPulse).
+        result["inputs_moved"] = inputs_moved(db, actor.organisation_id)
         if activation_command:
             timings = dict(policies.activation_phase_timings(db))
             timings['serialized_writer'] = time.monotonic() - writer_started
@@ -1441,6 +1449,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {}),
+                                                       **({'rule_changes': result['rule_changes']}
+                                                          if result.get('rule_changes') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
                                                        **({'closed_shift_ids': result['closed_shift_ids'],
@@ -1558,9 +1568,13 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     actor = None
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
+    # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
+    editing, prepared_edit = command.kind == 'shift.update', None
     try:
         # Refuse obvious forbidden roles before queuing for the department writer.
-        with transaction(engine, deadline=deadline) as db:
+        with transaction(engine, deadline=deadline, snapshot=editing) as db:
+            if editing:
+                db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
@@ -1577,6 +1591,11 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             automatic_check = command.kind == 'workspace.validate' and command.payload.get('automatic') is True
             if automatic_check:
                 planning.validation_workspace(db, actor, command)
+            if assignment_reply and editing:
+                try:
+                    prepared_edit = planning.prepare_assignment_edit(db, actor, command)
+                except (Problem, OperationalError):
+                    db.rollback()  # the save decides, and reports, on its own
         if automatic_check and engine.dialect.name == 'postgresql':
             # The workerless fallback shares CPU work across API processes too. Hold only this rota's lock;
             # the next reader starts its fresh snapshot after the first result has committed.
@@ -1593,7 +1612,8 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
-                        assignment_reply=assignment_reply, invite_guard=invite_guard, deadline=deadline)
+                        assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
+                        deadline=deadline)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

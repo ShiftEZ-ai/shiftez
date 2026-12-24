@@ -158,7 +158,10 @@ def test_none_only_catalogue_line_checks_resolved_tags_before_admission(h, monke
         tag['id']: {'name': tag['name'], 'members': {'services': [f'c{n}' for n in range(count)]}}})
     line = catalogue('people_per_session', where=tree(condition('service_ids', [tag['id']], count='each')))['rule']['lines'][0]
     line['numbers']['min']['value'] = None
-    reply = h.command('coordinator', 'rule.propose', {'catalogue_id': 'people_per_session', 'lines': [line],
+    # Alone it would limit nothing and be refused: everyone's own minimum stands beside it.
+    everywhere = catalogue('people_per_session')['rule']['lines'][0]
+    everywhere['id'] = '00000000-0000-4000-8000-00000000beef'
+    reply = h.command('coordinator', 'rule.propose', {'catalogue_id': 'people_per_session', 'lines': [line, everywhere],
                                                     'reason': 'Synthetic None-only budget'}, status=422 if count > 500 else 200)
     if count > 500:
         assert reply['error']['code'] == 'SOLVER_RULE_INCOMPATIBLE'

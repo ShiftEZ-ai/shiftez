@@ -76,7 +76,7 @@ import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar} from './selection_bar.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
-import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
+import {dataTable,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
@@ -2364,6 +2364,7 @@ function openPage():Promise<void>{
     if(error){pageReadsFrom=-1;refreshFailed=true;showStale(true,error);readAgain(error);return;}  // the kept replies are the page's data
     if(shiftLink?.serial===serial&&!routeShift)routeShift=shiftLink.id;  // re-resolved against the fresh replies
     if(readerBusy()){redrawOwed=true;return;}
+    accessRead=null;  // Access keeps one read for the visit: the one just found out of date
     // Its reads were just checked: the redraw is drawn from them (a further change waits for the live update).
     void keptReads(renderPage,()=>{});});
 }
@@ -3272,6 +3273,8 @@ type PlannerSettings=PlannerViewSettings;
 // `print`: the print settings last used from the view (Print starts with them).
 type PlannerSaved={planner:PlannerSettings;conditions?:Conditions|null;print?:PrintSettings|null}&Partial<TableColumns>;
 let plannerViewId='',plannerPreset='';
+/** Takes the saved views as just read into the Schedule on screen. */
+let scheduleViews:((next:SavedView<PlannerSaved>[])=>void)|null=null;
 weekView.onWidth=()=>scheduleSync?.();
 // Views saved before ranges existed: "month" is the calendar layout over a month; people and list showed the whole rota
 // ("rota"), which now opens on the layout's own range.
@@ -4833,6 +4836,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const work:Row[]=[...page.workspaces];
   const initialViews=await savedViewsOutcome;
   if(initialViews.status!=='unavailable'){
+    // The address names a view not in the list: somebody may have shared it since the list was read.
+    if(routeView&&!initialViews.data.some(x=>x.id===routeView))initialViews.data=await viewsNow<PlannerSaved>('planner').catch(()=>initialViews.data)||[];
+    initialViews.data=keepShown(initialViews.data,plannerViewsLast,plannerViewId);
+    if(routeView)initialViews.data=takeView(initialViews.data,routeView);
     plannerViewsLast=initialViews.data;
     if(routeView){const saved=initialViews.data.find(x=>x.id===routeView);if(saved){applyPlannerView(saved.definition.planner,saved.definition.conditions,routeQuery);setTableColumns('planner-list',saved.definition);plannerViewId=saved.id;plannerPreset='';if(routeQuery.has('person'))schedFilters={...schedFilters,person_ids:[routeQuery.get('person')||'']};}routeView='';}
     // The Schedule's first opening this session shows its default view (the person's, else the department's), if chosen.
@@ -5845,6 +5852,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     done:(next:SavedView<PlannerSaved>[],id:string)=>{plannerSaved=next;plannerViewsLast=next;plannerViewsError=null;views.saved=next;views.activeId=id;if(plannerMemo)plannerMemo.views=next;plannerViewId=id;if(id)plannerPreset='';
       // The address names the view at once (a reload before the redraw ends opens it, collapsed groups included: SI-35).
       writeRoute();void redraw();}};
+  const listViews=(next:SavedView<PlannerSaved>[])=>{plannerSaved=next;plannerViewsLast=next;views.saved=next;if(plannerMemo)plannerMemo.views=next;};
+  // Asked again when the menu opens. What is on screen stays: a view changed by somebody else is only named and marked as
+  // changed, and one that is gone leaves its settings without a name.
+  scheduleViews=next=>{const of=(l:SavedView<PlannerSaved>[])=>l.map(x=>x.id+' '+(x.latest||x.revision)).join();
+    if(!alive(tbar.root)||plannerViewsError||of(next)===of(plannerSaved))return;
+    listViews(keepShown(next,plannerSaved,plannerViewId));
+    if(plannerViewId&&!activeView()){plannerViewId=views.activeId='';writeRoute();}
+    tbar.sync();};
   const retryPlannerViews=()=>{void readViews<PlannerSaved>('planner',plannerSaved).then(outcome=>{
     if(mySerial!==renderSerial||!alive(tbar.root))return;
     if(outcome.status==='unavailable'){plannerViewsError=outcome.error;tbar.sync();return;}
@@ -5961,7 +5976,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     view:{label:()=>viewLabel,active:()=>false,tip:'View settings (layout, range, properties, colour, layers)',build:settings},
     saved:{name:()=>activeView()?.name||plannerPresetOn,dirty:()=>!!activeView()&&views.dirty(activeView()!.definition),
       unavailable:()=>plannerViewsError?{error:plannerViewsError,retry:retryPlannerViews}:null,
-      items:close=>savedViewItems<PlannerSaved>({...views,close,reset:resetView,apply:x=>{plannerPreset='';applyPlannerView(x?.definition.planner,x?.definition.conditions);setTableColumns('planner-list',x?.definition);plannerViewId=x?.id||'';void redraw();}})}});
+      opened:()=>void viewsNow<PlannerSaved>('planner').then(next=>scheduleViews?.(next),()=>{/* the list known stays */}),
+      items:close=>savedViewItems<PlannerSaved>({...views,close,reset:resetView,apply:x=>{plannerPreset='';if(x)listViews(takeView(plannerSaved,x.id));applyPlannerView(x?.definition.planner,x?.definition.conditions);setTableColumns('planner-list',x?.definition);plannerViewId=x?.id||'';void redraw();}})}});
   tbar.root.classList.add('planner-toolbar','planner-options');toolbarSlot.replaceWith(tbar.root);
   // A grid's resized row headings, days or cells belong to the view: its saved-view button shows the change.
   scheduleSync=()=>tbar.sync();
@@ -13314,7 +13330,8 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
     return async()=>{const from=dateValue(f.from),until=dateValue(f.until)||null,clash=grantOverlap(held(f.role.value),from,until);
       if(clash)throw new Error(clash==='covered'?`${who.display_name} already has the ${roleLabel(f.role.value)} role for these dates.`
         :`${who.display_name} has a ${roleLabel(f.role.value)} grant overlapping these dates. Check Role history and choose a period that does not overlap.`);
-      await command('role.grant',{identity_id:who.id,role:f.role.value,starts_on:from,ends_on:until,reason:f.reason.value});
+      await command('role.grant',{identity_id:who.id,role:f.role.value,starts_on:from,ends_on:until,reason:f.reason.value}).catch(e=>{
+        if(e instanceof ApiError&&e.code==='DUPLICATE_ROLE')throw new Error(`${who.display_name} already has the ${roleLabel(f.role.value)} role for some of these dates: someone else has just given it. Close this form to see it.`);throw e;});
       notify(`${roleLabel(f.role.value)} role given to ${who.display_name}.`);await refresh();};
   },'Give role');
   // The person a sign-in acts as (own duties, requests, swaps, calendar): linked, changed or removed, with Undo.
@@ -14136,6 +14153,7 @@ onUndone(async(done:Undone)=>{
       const definition=restoredView.definition as PlannerSaved;
       applyPlannerView(definition.planner,definition.conditions);setTableColumns('planner-list',definition);
       plannerViewId=restoredView.id;plannerPreset='';plannerMemo=null;
+      plannerViewsLast=plannerViewsLast.filter(x=>x.id!==restoredView.id);  // on screen as it is now: nobody else changed it (keepShown)
     }
   }
   if(!current())return;

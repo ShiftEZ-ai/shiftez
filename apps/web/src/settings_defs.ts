@@ -101,7 +101,7 @@ export const SETTINGS={
   },
   // Keyed by where the value sits in generation_defaults; extension_minutes is a department run control beside them.
   auto_schedule:{
-    'scoring.weights':{label:'Priorities',group:G.most,tab:'decides',words:'score weights coverage rules targets fairness preferences stability important balance fair order auto schedule'},
+    'scoring.weights':{label:'Priorities',group:G.most,tab:'decides',more:'How the schedule score weighs its five parts. Anything that must be fixed caps the score, whatever the mix. A run can use another mix.',words:'score weights coverage rules targets fairness preferences stability important balance fair order auto schedule'},
     balance_measure:{label:'Balance workload by',group:G.most,tab:'decides',words:'fair fairness equal hours count duties share even',more:'How work is counted where a Fair share rule applies.'},
     mode:{label:'Existing assignments',group:G.change,tab:'decides',words:'keep move rebalance fill gaps replace overwrite people already assigned default for each run'},
     on_conflict:{label:STOP.on_conflict.title,group:G.change,tab:'decides',words:'clash impossible infeasible broken rule stop continue'},

@@ -4,10 +4,10 @@
 people. In every line it leaves a rule that limits nobody. The catalogue says which numbers are limits; preferences,
 goals and rules that are only on or off need none."""
 from packages.contracts.rule_catalogue import CATALOGUE_MAPPING, catalogue_entry, slot_for_number
-from packages.contracts.schemas import DUTY_RELATIVE_BLOCKED, NO_NUMBER, NO_NUMBER_FIX
+from packages.contracts.schemas import ADVICE_ONLY, ADVICE_ONLY_FIX, DUTY_RELATIVE_BLOCKED, NO_NUMBER, NO_NUMBER_FIX
 
 from .conditions import effective_severity
-from .rule_lines import _earlier, _later, fact_policy, has_value, when
+from .rule_lines import _earlier, _later, fact_policy, has_value, tier, when
 
 
 def _entry(rule):
@@ -23,12 +23,15 @@ def _limit(entry, rule, line, key):
     return bool(slot['field']) and not slot['advisory'] and effective_severity(slot['kind'], level) == 'mandatory'
 
 
+def _with_defaults(rule):
+    return [row for line in rule.get('lines') or [] for row in (line, line.get('source_default')) if row]
+
+
 def _last_number(rule, *, amount=False):
     """The first day on which no line has a number any more: '' when none ever has, None when one always has. `amount`: "No
     duties" is no number then."""
-    lines = [row for line in rule.get('lines') or [] for row in (line, line.get('source_default')) if row]
     last = ''
-    for line in lines:
+    for line in _with_defaults(rule):
         if any(has_value(line, key) and not (amount and key == 'apply') for key in line.get('numbers') or {}):
             if (end := when(rule, line)[1]) is None:
                 return None
@@ -92,9 +95,9 @@ def over(rule, day):
 
 def lacks_number(rule, day):
     """Whether this mandatory limit has no number from `day` on. One that ended together with its number has one: its time
-    is over."""
+    is over, and so is that of one whose lines have all ended."""
     missing = missing_from(rule)
-    return missing is not None and missing <= str(day) and not (missing and over(rule, missing))
+    return missing is not None and missing <= str(day) and not (missing and (over(rule, missing) or over(rule, day)))
 
 
 def lines_limit_nothing(rule, day):
@@ -111,6 +114,42 @@ def takes_limit_away(rule, day, replaced):
     limits = {slot['kind'] for slots in entry['numbers'].values() for slot in slots if slot['field'] and not slot['advisory']}
     return any((_entry(old['definition']['rule']) is not None or old['definition']['rule']['kind'] in limits) and _must_hold(old, day)
                for old in replaced)
+
+
+def _binds(entry, rule, line, key):
+    """Whether what a line sets under this key must hold, "No duties" and other rules without an amount included."""
+    if not has_value(line, key) or key not in entry['numbers']:
+        return False
+    slot, level = slot_for_number(entry, key, rule, line, list(line['numbers'])), line['numbers'][key].get('level') or 'mandatory'
+    return not slot['advisory'] and effective_severity(slot['kind'], level) == 'mandatory'
+
+
+def only_recommends(rule):
+    """(first day, day after the last, day from which no number that must hold is left) of the time in which a rule says a
+    mandatory "No limit" and every number it still has is advice, or None. "No limit" for some people beside a broader line's
+    advice is an exception to that advice, and says nothing about the rule."""
+    entry, lines = _entry(rule), rule.get('lines') or []
+    if entry is None or not rule.get('on', True):
+        return None
+
+    broadest = {}  # per number: the broadest line that has one
+    for line in lines:
+        for key in line.get('numbers') or {}:
+            if has_value(line, key):
+                broadest[key] = min(tier(line), broadest.get(key, tier(line)))
+
+    none = [when(rule, line) for line in lines for key, number in (line.get('numbers') or {}).items()
+            if not has_value(line, key) and number.get('level') and _limit(entry, rule, line, key)
+            and broadest.get(key, tier(line)) >= tier(line)]
+    if not none or (missing := _last_number(rule)) == '':
+        return None
+    binding = [when(rule, line)[1] for line in _with_defaults(rule) if any(_binds(entry, rule, line, key) for key in line.get('numbers') or {})]
+    if None in binding:
+        return None
+    bound = max(map(str, binding), default='')
+    first = _later(bound or None, None if any(start is None for start, _ in none) else min(str(start) for start, _ in none))
+    last = _earlier(missing, None if any(end is None for _, end in none) else max(str(end) for _, end in none))
+    return None if first and last and str(first) >= str(last) else (first, last, bound)
 
 
 def same_idea(rule, other):
@@ -150,9 +189,27 @@ def notice(record):
             or waiting and not rule.get('lines')):
         return None
     start, end = _later(policy.get('starts_on'), missing or None), _earlier(policy.get('ends_on'), _end(rule))
+    return _said(policy, start, end, missing, effect='no_number', mandatory=True, correction=NO_NUMBER_FIX,
+                 message=f'{NO_NUMBER} {DUTY_RELATIVE_BLOCKED}' if waiting else NO_NUMBER)
+
+
+def _said(policy, start, end, missing, **words):
     return {'rule_id': policy['id'], 'name': policy.get('name'), 'status': policy.get('status'),
             'source_kind': 'fact' if policy.get('_fact_source') else 'policy', 'person_id': policy.get('_fact_person_id'),
-            'workspace_id': policy['definition'].get('workspace_id'), 'catalogue_id': rule['id'], 'line': None, 'line_id': None,
-            'effect': 'no_number', 'mandatory': True, 'starts_on': start and str(start), 'ends_on': end and str(end),
-            'message': f'{NO_NUMBER} {DUTY_RELATIVE_BLOCKED}' if waiting else NO_NUMBER,
-            'correction': NO_NUMBER_FIX, 'missing_from': missing}
+            'workspace_id': policy['definition'].get('workspace_id'), 'catalogue_id': policy['definition']['rule']['id'],
+            'line': None, 'line_id': None, 'starts_on': start and str(start), 'ends_on': end and str(end),
+            'missing_from': missing, **words}
+
+
+def advice_notice(policy):
+    """What is said about one stored rule in force that only recommends, or None. A waiting one can be approved: its check
+    tells the approver. A damaged one is not judged. `missing_from`: until then a number that must hold is in force or still
+    to come."""
+    try:
+        days = only_recommends(policy['definition']['rule']) if policy.get('status', 'active') == 'active' and policy.get('active', True) else None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        days = None
+    if days is None:
+        return None
+    return _said(policy, _later(policy.get('starts_on'), days[0]), _earlier(policy.get('ends_on'), days[1]), days[2],
+                 effect='advice_only', mandatory=False, message=ADVICE_ONLY, correction=ADVICE_ONLY_FIX)

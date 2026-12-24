@@ -88,8 +88,9 @@ def department_notices(db, department_id, day, *, waiting=True, ended=False):
     an older rota opens: `ended`), and so is a rule of one rota. With the rules that have no number (rule_numbers.py)."""
     dated, numberless, rules = _said(db, department_id, ('active', 'proposed') if waiting else ('active',))
     running_out = _running_out(db, department_id, rules, {'': (day, day + timedelta(days=ENDING_DAYS + 2))}, lambda: day)['']
-    return [notice for notice in [*(notice for notice in dated if ended or within(notice, day)),
-                                  *rule_numbers.true_on(numberless, day, ended=ended), *running_out] if notice['workspace_id'] is None]
+    return [notice for notice in rule_numbers.one_each([
+        *(notice for notice in dated if ended or within(notice, day)), *rule_numbers.true_on(numberless, day, ended=ended), *running_out])
+        if notice['workspace_id'] is None]
 
 
 def rota_notices(db, department_id, workspaces):
@@ -100,7 +101,7 @@ def rota_notices(db, department_id, workspaces):
     running_out = _running_out(db, department_id, rules, {
         workspace.id: (workspace.starts_on, workspace.ends_on) for workspace in workspaces if workspace.status in LIVE},
                                lambda: independence.today(db, department_id))
-    return {workspace.id: [notice for notice in [
+    return {workspace.id: [notice for notice in rule_numbers.one_each([
         *(notice for notice in dated if within(notice, workspace.starts_on, workspace.ends_on)),
-        *rule_numbers.true_on(numberless, workspace.starts_on, workspace.ends_on), *running_out.get(workspace.id, [])]
+        *rule_numbers.true_on(numberless, workspace.starts_on, workspace.ends_on), *running_out.get(workspace.id, [])])
         if notice['workspace_id'] in (None, workspace.id)] for workspace in workspaces}

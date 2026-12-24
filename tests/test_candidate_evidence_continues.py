@@ -1,10 +1,11 @@
 """Candidate rows that were not all stored ahead are completed before the finish takes the lock every save needs."""
+from contextlib import ExitStack
 from threading import Semaphore, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import delete, event, update
+from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.exc import OperationalError
 
 from apps.api import db as database, models as m
@@ -160,26 +161,30 @@ def test_a_run_whose_rows_cannot_be_stored_ends_with_its_lease(run, monkeypatch)
     """No progress, no renewal, no finish: the lock of all saves is never taken for rows that do not get in.
 
     The page then says that the scheduler gives no sign of life, and whoever takes the run up completes its saved schedule."""
-    def stuck(number, write):
-        if number == 1:
-            return write()
-        run.offset[0] += worker.EVIDENCE_PORTION_SECONDS
-        raise DatabaseWriteTimeout()
+    store, persist, monitored, starts = worker.persist_evidence_portion, worker.persist_generation_candidate, [], []
 
-    persist, monitored = worker.persist_generation_candidate, []
+    def stuck(*args, start, **kwargs):
+        starts.append(start)
+        if start:
+            run.offset[0] += worker.EVIDENCE_PORTION_SECONDS
+            raise DatabaseWriteTimeout()
+        run.offset[0] += worker.JOB_HEARTBEAT_SECONDS
+        return store(*args, start=start, **kwargs)
 
     def saved(*args, **kwargs):
         monitored.append(True)
         return persist(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        count = portions_that(patch, stuck)
+        patch.setattr(worker, 'persist_evidence_portion', stuck)
         patch.setattr(worker, 'persist_generation_candidate', saved)
         patch.setattr(run.clock, 'sleep', lambda seconds: run.offset.__setitem__(0, run.offset[0] + seconds))
         assert worker.process_one(run.engine)
     assert monitored and run.finishes == [] and run.written == ['ahead']
-    assert 1 < count[0] <= 2 * worker.JOB_LEASE_SECONDS / worker.EVIDENCE_PORTION_SECONDS
-    assert run.renewals[-1] != get_ident()  # only the monitor renewed it, while the run still worked on its result
+    # Each try reads the stored portion again and fails at the next. Only the first time was that reading progress.
+    assert starts == [place % 2 for place in range(len(starts))]  # the lease may end after either of them
+    assert 4 < len(starts) <= 2 * worker.JOB_LEASE_SECONDS / worker.EVIDENCE_PORTION_SECONDS
+    assert run.renewals.count(get_ident()) == 1
     with transaction(run.engine) as db:
         row = db.get(m.Job, run.job_id)
         assert row.status == 'running' and CANDIDATE_EVIDENCE_REF not in row.result
@@ -191,18 +196,57 @@ def test_a_run_whose_rows_cannot_be_stored_ends_with_its_lease(run, monkeypatch)
 
 
 @BOTH
-def test_rows_added_before_the_finish_keep_the_run_alive(run, monkeypatch):
-    """The monitor has ended by then. A run that makes progress prolongs its lease itself, however long it takes."""
+@pytest.mark.parametrize('stored', [0, 2])
+def test_each_new_portion_before_the_finish_keeps_the_run_alive(run, monkeypatch, stored):
+    """The monitor has ended by then. A run that makes progress prolongs its lease itself, however long it takes: also
+    while it only reads back what the advance has stored."""
+    kept = []
+
     def slow(number, write):
-        if number == 1:
+        if number == stored + 1:
             raise DatabaseWriteTimeout()
-        stored = write()
-        run.offset[0] += worker.JOB_LEASE_SECONDS * .6
-        return stored
+        written = write()
+        if number > stored:
+            kept.append(not written)
+            run.offset[0] += worker.JOB_LEASE_SECONDS * .6
+        return written
 
     portions_that(monkeypatch, slow)
     assert worker.process_one(run.engine)
+    assert kept == [True] * stored + [False] * (len(run.rows()) - stored)
     assert run.renewals.count(get_ident()) == len(run.rows())
+    assert_delivered(run.h, run.job_id, run.rows())
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_busy_lock_of_all_saves_does_not_silence_a_run_that_adds_rows(run, monkeypatch):
+    """The renewal needs that lock and is put off, as in the monitor. The worker's own sign does not, and the page takes
+    either (run_watch.ts). Once the lock is free, the next portion renews the lease."""
+    seen, busy = [], ExitStack()
+
+    def signs():
+        with transaction(run.engine) as db:
+            return (db.get(m.WorkerHeartbeat, worker.WORKER_ID).passes, db.get(m.Job, run.job_id).heartbeat_at)
+
+    def act(number, write):
+        if number == 1:
+            raise DatabaseWriteTimeout()
+        if number == 2:
+            connection = busy.enter_context(run.engine.connect())
+            connection.execute(select(func.pg_advisory_xact_lock(database.WRITE_LOCK_KEY)))
+        seen.append((*signs(), run.renewals.count(get_ident())))
+        if number == 4:
+            busy.close()
+        written = write()
+        run.offset[0] += 11  # seconds; the worker's sign is written every 10
+        return written
+
+    portions_that(monkeypatch, act)
+    with busy:
+        assert worker.process_one(run.engine)
+    (first, beat, _), (second, same, _), (third, still, renewals) = seen
+    assert first < second < third and beat == same == still and renewals == 0
+    assert run.renewals.count(get_ident()) == 1
     assert_delivered(run.h, run.job_id, run.rows())
 
 

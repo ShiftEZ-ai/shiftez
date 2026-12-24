@@ -2602,6 +2602,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         unconfirmed = threading.Event()
         pending_checkpoint = None
         encoded_preparation = None
+        evidence_reached = 0  # how many portions of the evidence rows the finish has found or stored
 
         def attempt_write(write, *args, **kwargs):
             """Run one of this attempt's job writes, never after an unconfirmed one.
@@ -2761,8 +2762,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             First this is only an advance: a portion that meets a busy row or an error is not tried again, so the time to
             store the result stays its own, and it ends once the lease was not renewed for EVIDENCE_SECONDS. The result
             then keeps its rows, and the finish calls this again (`finishing`) before it takes the lock every save needs:
-            portions already stored stay. The monitor has ended by then, so each portion written renews the lease here.
-            Without progress nothing does, and the finish gives up when the lease ends."""
+            portions already stored stay. The monitor has ended by then, so each portion this finish had not come to before
+            renews the lease here, read back or written. Going through the same ones again does not, and so a finish that
+            makes no progress gives up when the lease ends."""
+            nonlocal evidence_reached
             from . import generation_evidence
             evidence = (result or {}).get('candidate_evidence')
             if not (evidence and validated_proposal(result, claim.get('input_fingerprint'))):
@@ -2786,7 +2789,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     if written is None:
                         return result
                     stored += 1
-                    if finishing and written and time.monotonic() - renewed_at >= JOB_HEARTBEAT_SECONDS:
+                    if not finishing or stored <= evidence_reached:
+                        continue
+                    evidence_reached = stored
+                    if time.monotonic() - renewed_at >= JOB_HEARTBEAT_SECONDS:
+                        heartbeat(engine, deadline=lease_deadline)  # as the monitor: it needs no lock saves may hold
                         try:
                             if not renew_lease():
                                 return result

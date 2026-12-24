@@ -315,7 +315,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     if(reopen||saving||recovery||session?.problem()||!form.isConnected)return running||Promise.resolve();
     movedRounds=0;  // asked for anew
     if(running){again=true;return running;}
-    running=(async()=>{do{again=false;await run(prepared);prepared=undefined;}while(again&&!saving&&!session?.problem()&&form.isConnected);})().finally(()=>{running=null;});
+    running=(async()=>{do{again=false;await run(prepared);prepared=undefined;}while(again&&!saving&&form.isConnected);})().finally(()=>{running=null;});
     return running;};
   const calculate=button('Calculate draft impact',calc,'secondary');
   const stopForReopen=(message:string)=>{
@@ -432,7 +432,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
   let soon=()=>{};
   if(live){let timer=0;cancelLive=()=>{window.clearTimeout(timer);timer=0;};
-    soon=()=>{cancelLive();timer=window.setTimeout(async()=>{
+    const check=async()=>{
       if(saving||!form.isConnected||ready&&!ready()||!probeValidity(form))return;
       if(supervisorRefusal){
         // Only a different, ready proposal may resume automatic calculation.
@@ -445,12 +445,13 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         await calc({value,body});
         return;
       }
-      // A run of earlier values can still be on its way (a slow clock-time lookup), or its spinner still showing, with the
-      // button disabled: these values are checked right after it. A form that must be reopened checks nothing (calc).
-      if(running){if(checking!==epoch)again=true;}
+      // A run of earlier values can still be on its way (a slow clock-time lookup): these are checked once it has ended, if
+      // they can be by then and no later pause does it. Its spinner can still show, with the button disabled.
+      if(running){if(checking!==epoch)void running.then(()=>{if(!timer)void check();});}
       else if(calculate.disabled)void calc();
       else calculate.click();
-    },900);};
+    };
+    soon=()=>{cancelLive();timer=window.setTimeout(()=>{timer=0;void check();},900);};
     onEdit(soon);
     form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured)soon();});window.setTimeout(soon,50);}
   // participants-changed: a participant added or removed, or a people list that finished loading (a retry too). Only a

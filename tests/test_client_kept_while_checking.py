@@ -158,6 +158,19 @@ await tick(900);assert.equal(sent.length,1);
 """)
 
 
+def test_a_field_emptied_during_a_slow_lookup_is_not_pointed_out_by_the_check(client_modules):
+    """Nobody asked for that check: it waits until the form can be sent again, and never moves the focus to the field."""
+    run(client_modules, CHECKED_LATER + r"""
+let whole=true,pointed=0;form.checkValidity=()=>whole;form.reportValidity=()=>{if(!whole)pointed++;return whole;};
+draftImpact(form,ctx,read,true);
+slow=hold();const lookup=slow;
+edit('p1');await tick(900);slow=null;edit('p2');await tick(900);
+whole=false;edit();lookup.send();await settle();await tick(900);
+assert.equal(pointed,0);assert.deepEqual(sent,[]);
+whole=true;edit('p3');await tick(900);await settle();assert.deepEqual(sent,[['p3']]);
+""")
+
+
 def test_a_pause_that_ends_during_the_check_of_the_same_values_asks_nothing_more(client_modules):
     run(client_modules, CHECKED_LATER + r"""
 draftImpact(form,ctx,read,true);

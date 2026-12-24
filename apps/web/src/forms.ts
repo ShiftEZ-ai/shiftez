@@ -313,6 +313,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     let value:()=>Record<string,unknown>=()=>({name:name.input.value,description:description.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,active:active.input.checked});
     if(kind==='people'){
       const own=!!ctx.me.person_id&&row?.id===ctx.me.person_id;
+      if(!own)form.dataset.ofPerson='';  // somebody else's names and codes (dom.ts OTHERS_TEXT)
       const title=field('Job title','text',row?.title||'',{maxlength:160}),section=field('Directory section','text',row?.directory_section||'',{maxlength:160});
       const phoneLabel=legacyContactLabel('work_phone',(row?.contacts||[]) as VisibleContact[],all(ctx,'contact_types') as ContactTypeLabelSource[]);
       const phone=field(phoneLabel,'tel',row?.work_phone||'',{maxlength:80,autocomplete:contactAutocomplete('phone',own)}),extension=field('Office extension','text',row?.work_extension||'',{maxlength:80,autocomplete:contactAutocomplete('extension',own)});

@@ -370,7 +370,8 @@ def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_fam
     total = sum(counts.values()) if len(chosen) == 1 else sum(_by_mode(db, and_(*chosen)).values())
     return {"items": [_dependency(found) for found in rows[:limit]], "total": total,
             "limit": limit, "offset": offset, "has_more": len(rows) > limit,
-            "manifest": manifest_projection(manifest, counts, sum(counts.values())), "manifest_state": state}
+            "manifest": manifest_projection(manifest, counts, sum(counts.values())),
+            **({"manifest_state": state} if state else {})}
 
 
 def baseline_manifest_summary(baseline):

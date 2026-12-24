@@ -433,6 +433,8 @@ function textDigest(text:string){let h=0x811c9dc5;for(let i=0;i<text.length;i++)
 /** Bumped by every save as it starts, every write as it answers (command, changesPages) and every live change
  *  (forgetReads): a reply kept from before it is never shown as current, only read again (with its ETag: a conditional read). */
 let keptEpoch=0;
+/** The server's word that this is not the person's to read, or gone: no kept reply may stand in for it. */
+export const notReadable=(e:unknown)=>e instanceof ApiError&&(e.status===403||e.status===404);
 type KeptBatch={changed:boolean;error:unknown;checks:Promise<unknown>[];paths:Set<string>};
 let keptBatch:KeptBatch|null=null;
 /** Stale-while-revalidate for opening a page (navigation, Back): while `open` runs, each page read this tab has a reply
@@ -450,7 +452,7 @@ function keptReply<T>(path:string):Promise<T>|null{
   if(!batch||!k||k.epoch!==keptEpoch)return null;
   if(Date.now()-k.at>=WEB_KEPT_READS.fresh_ms&&!batch.paths.has(path)){batch.paths.add(path);
     // An app read: leaving the page does not abort it, so the kept reply is brought up to date either way.
-    batch.checks.push(read<T>(path,'app').then(r=>{if(r!==k.payload)batch.changed=true;},e=>{if(!sessionChanged(e))batch.error=e;}));}
+    batch.checks.push(read<T>(path,'app').then(r=>{if(r!==k.payload)batch.changed=true;},e=>{if(!sessionChanged(e)&&!notReadable(batch.error))batch.error=e;}));}  // a refusal is said whatever else fails
   return Promise.resolve(k.payload as T);
 }
 /** The newest revision of each rota this page has read or changed (a rota's detail, a command's reply). A command the
@@ -500,6 +502,9 @@ const unknownOutcome=(e:unknown)=>e instanceof ApiError&&(e.code==='NETWORK_UNCE
  *  answer discarded with the session it belonged to says nothing. A definite refusal, whatever its status, does rule it out. */
 const mayBeSaved=(e:unknown)=>e instanceof UnconfirmedSave||unknownOutcome(e)
   ||e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.status>=500&&!definiteRefusal(e.code));
+/** The server turned the request away before it looked at the command (busy, not ready, too many requests): that says
+ *  nothing about an earlier sending of the same one. */
+const turnedAway=(e:unknown)=>e instanceof ApiError&&[429,503].includes(e.status);
 const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // The first try with no answer by COMMAND_TIMEOUT_MS is abandoned and its outcome is unknown (confirmed as above), so
 // "Saving…" never hangs. A replay of a committed command answers at once with its receipt, so each replay gets only
@@ -858,7 +863,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   const body=JSON.stringify(value),id=await bodyId(body);
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
-  const key=pending.get(id)||crypto.randomUUID();
+  // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.
+  const unsettled=pending.has(id),key=pending.get(id)||crypto.randomUUID();
   pending.set(id,key);storePending();const release=()=>{if(pending.get(id)===key){pending.delete(id);storePending();}};
   const own=!automatic(kind,payload),blocks=isStepBlockingSave(kind,payload),rotas=commandRotas(kind,payload,target_id);
   const unconfirmed=()=>new UnconfirmedSave(kind,async current=>{
@@ -886,13 +892,17 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       const sent=request<T>('/api/commands',{method:'POST',body,headers:{'Idempotency-Key':key},signal:stop.signal});
       try{result=await (own?track(sent):sent);break;}
       // Abandoned at the timeout (sent() says PAGE_LEFT for an aborted request): as unknown as no answer at all.
-      catch(e){if(!stop.signal.aborted&&!unknownOutcome(e)){
+      // Once one answer for this key was unknown, being turned away cannot say "not saved" either: asked again.
+      catch(e){const unsure=checking||unsettled;if(!stop.signal.aborted&&!unknownOutcome(e)&&!(unsure&&turnedAway(e))){
           // D-139: a replay refused (STALE_REVISION: the rota moved on) may be refused BECAUSE the first try committed
           // after this replay was admitted. The receipt (GET /api/commands/{key}) is the answer: committed is saved.
-          const done=checking&&e instanceof ApiError&&e.status>=400&&e.status<500?await committedReceipt<T>(key):null;
+          // Without a receipt a conflict is final: the rota's version has moved on, so an earlier sending with the same old
+          // version can no longer be stored; had that sending moved it, its receipt would exist.
+          const done=unsure&&e instanceof ApiError&&e.status>=400?await committedReceipt<T>(key):null;
           if(done){result=done.result;break;}
-          // A replay refused after an unknown first try proves nothing unless the receipt was read: still unknown.
-          if(done===undefined)throw unconfirmed();
+          // A replay refused after an unknown first try proves nothing unless the receipt was read, and one that failed
+          // on the server proves nothing without a receipt: still unknown.
+          if(done===undefined||unsure&&(e as ApiError).status>=500)throw unconfirmed();
           throw e;}
         if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own&&generation===sessionGeneration)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload,target_id,rotas}}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
@@ -1425,7 +1435,7 @@ function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise
 export const get=<T=any>(path:string,o:{quiet?:boolean;fresh?:boolean}={}):Promise<T>=>read<T>(path,'page',!!o.quiet,!!o.fresh);
 /** A rota's metadata, revision, check summary, health and review state (`?view=compact`, a few KB at department scale):
  *  for a decision, a revision or a fingerprint. Never its sessions or findings: those are the full read (WorkspaceData). */
-type RotaMeta=Pick<WorkspaceData,'workspace'|'current_fingerprint'|'review_progress'>&{health:Record<string,any>};
+type RotaMeta=Pick<WorkspaceData,'workspace'|'current_fingerprint'|'review_progress'|'rule_changes'>&{health:Record<string,any>};
 const rotaPath=(id:string,view:Exclude<WorkspaceDetailView,'full'>)=>'/api/workspaces/'+encodeURIComponent(id)+'?view='+view;
 export const rotaMeta=(id:string,reader:typeof get=get)=>reader<RotaMeta>(rotaPath(id,'compact'));
 const wholePath=(id:string)=>rotaPath(id,'schedule');

@@ -513,7 +513,7 @@ and a desktop window narrowed below it gets the same rule at once.
   from, as does an Undo that turns its message into a saving note. Not F6 (the browser's move to its address bar).
 - A failed refresh (server error or offline) never presents saved data as current: a page showing data keeps its header,
   toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
-  `showStale`); a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
+  `showStale`); on a rota or its Fix list the footer says "May be out of date" too, and Submit, Approve and Publish wait for a read; a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
   running an older bundle than the pulse's `build`, that failure reloads once onto the new one ("Updated to the latest
   version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. A
   reload waits for a save of the person's own; one that was refused or not confirmed keeps the page and its reason. An
@@ -807,7 +807,7 @@ and a desktop window narrowed below it gets the same rule at once.
   strength, days, hours and dates. Settings a line sets for itself show in its panel ("Settings for this line", each
   with the rule's value, Edit… and "Use the rule's"); the rule's Settings say when they are only defaults. The reach
   popover names the rota and week it counts; a line whose numbers or settings changed shows a fresh preview, never the
-  old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "None" shows only where a number is set or inherited.
+  old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "No limit" ("No minimum", "No target") shows only where a number is set or inherited, and is the one wording for a number a line removes.
   A condition setting the contract limits offers only those fields (Companion cover's Who triggers cover: rank, role, tag); named trigger people show only where a rule keeps them, and Keep with conditions replaces them.
 - Collections share one toolbar (`collectionToolbar` in `table_view.ts`), always in this
   order: Saved view (a dropdown named after the view shown: views, New view, Update, Duplicate,

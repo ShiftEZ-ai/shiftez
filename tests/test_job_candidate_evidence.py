@@ -493,7 +493,7 @@ def _build_abnormal_clash_continuation(h):
     ('cancel_referenced', 'cancelled', None),
     ('revoke_queued', 'failed', 'ACCESS_REVOKED'),
     ('revoke_running', 'failed', 'ACCESS_REVOKED'),
-    ('lease_exhausted', 'failed', 'WORKER_LEASE_EXPIRED'),
+    ('lease_exhausted', 'failed', 'WORKER_ATTEMPTS_USED'),
 ])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request, backend, exit_path, status, error):
@@ -731,11 +731,12 @@ def department_generation_finish(scale_harness, monkeypatch):
     store_candidate, insert_evidence = worker.store_generation_candidate, generation_evidence._insert_evidence
     search, generate, dumps = cp_sat._search, cp_sat.generate, worker.json.dumps
 
-    def pause_evidence(*args, first, **kwargs):
-        store_portion(*args, first=first, **kwargs)
-        if first:  # its rows are written; its transaction stays open for a save, which must not need to wait for its end
+    def pause_evidence(*args, start, **kwargs):
+        written = store_portion(*args, start=start, **kwargs)
+        if not start:  # its rows are written; its transaction stays open for a save, which must not need to wait for its end
             storing_evidence.set()
             resume_evidence.wait(60)
+        return written
 
     def written_evidence(*args):
         evidence_phases.append(getattr(held, 'phase', None))

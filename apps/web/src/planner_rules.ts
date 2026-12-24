@@ -68,6 +68,7 @@ export interface RuleHooks{
   addRotaRule?:()=>unknown;    // a rule for this rota only (proposed and approved like any rule)
   refresh:()=>Promise<void>;
   onOpen?:()=>void;         // another side panel should close
+  leave?:(next:()=>void)=>void;  // asks about what is typed in the panel this one replaces, then goes on
 }
 type Item={rule:MapRule;why:'named'|'applies';number:Num|null;own?:Row;binding?:boolean;looser?:string;replacedBy?:string[];exception?:Row|null;state:string;errors:number;warnings:number;messages:string[];
   /** Several selected: how many of them the rule reaches. */hits?:number;of?:number};
@@ -508,7 +509,7 @@ function drawSpot(){
   const bar=el('div',{class:'rk-spot'+(locked?' locked':''),role:'region','aria-label':'Rule highlight'},el('span',{class:'rk-spot-icon','aria-hidden':'true'},icon('rules')),
     el('span',{class:'rk-spot-text'},el('strong',{class:'truncate'},'“'+r.name+'”'),el('span',{class:'rk-chip'},countText(r)),inView?el('span',{class:'muted rk-spot-view'},`${inView} highlighted in this view`):el('span',{class:'muted rk-spot-view'},'Nothing it applies to is in this view')),
     locked?el('span',{class:'muted rk-spot-hint'},touch.matches?'':'Esc to clear'):el('span',{class:'muted rk-spot-hint'},'Preview · open the rule to keep it highlighted'),
-    locked&&!pinned&&lastPinned?(()=>{const b=button('Rules',()=>{const p=lastPinned;lastPinned=null;if(p&&dataNow&&p.workspace===dataNow.workspace.id){pinned=p;hooksNow?.onOpen?.();drawPanel(true);drawSpot();}},'secondary small');b.prepend(icon('rules'));return b;})():'',locked?clear:'');
+    locked&&!pinned&&lastPinned?(()=>{const b=button('Rules',()=>replacing(()=>{const p=lastPinned;lastPinned=null;if(p&&dataNow&&p.workspace===dataNow.workspace.id){pinned=p;hooksNow?.onOpen?.();drawPanel(true);drawSpot();}}),'secondary small');b.prepend(icon('rules'));return b;})():'',locked?clear:'');
   main.prepend(bar);
 }
 function setLock(ruleId:string|null){lock=ruleId&&dataNow?{workspace:dataNow.workspace.id,rule:ruleId}:null;preview='';applyHighlight();
@@ -527,12 +528,13 @@ export function pin(t:Target,tab?:PanelTab,rule='',add=false){
     pinned!.sel=next;pinned!.target=next[0];pinned!.ticked=false;drawPanel();
     announce(next.length>1?`${next.length} selected`:`${next[0].label} selected`);return;}
   const from=document.activeElement instanceof HTMLElement&&!document.activeElement.closest('.rk-panel,.popover,.menu-list')?document.activeElement:null;
-  unpin(()=>{
+  replacing(()=>unpin(()=>{
     if(!dataNow)return;
     pinned={workspace:dataNow.workspace.id,target:t,q:'',tab:tab||(t.kind==='rota'?undefined:selectionKind([t])==='summary'?'rules':'details')};openRules=new Set(rule?[rule]:[]);opener=openerOf(from);
     hooksNow?.onOpen?.();drawPanel(true);
-  });
+  }));
 }
+const replacing=(go:()=>void)=>hooksNow?.leave?hooksNow.leave(go):go();
 export function unpin(next:()=>unknown=()=>{}){
   const leave=async()=>{if(pinned){pinned=null;selecting=false;drawPanel();markSelection();}await next();};
   const go=()=>{void leave().catch(reportError);};
@@ -1288,8 +1290,8 @@ export function openRotaRulesFor(rotaId:string,rule=''){
 // Esc clears a locked highlight, then the selection, when nothing else wants it.
 if(typeof window!=='undefined')window.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&!e.defaultPrevented&&!(lock||preview)&&selectionOf().length&&!document.querySelector('dialog[open],.popover,.hovercard')
-    &&!(e.target as Element)?.closest?.('.rk-panel,input,textarea,select')){pin({kind:'rota',label:'Rules in this rota'});return;}  // nothing selected: the rota's rules
+    &&!(e.target as Element)?.closest?.('.rk-panel,input,textarea,select')){e.preventDefault();pin({kind:'rota',label:'Rules in this rota'});return;}  // nothing selected: the rota's rules
   if(e.key!=='Escape'||e.defaultPrevented||!(lock||preview))return;
   if(document.querySelector('dialog[open],.popover,.hovercard')||(e.target as Element)?.closest?.('.rk-panel,input,textarea,select'))return;
-  lock=null;preview='';applyHighlight();
+  e.preventDefault();lock=null;preview='';applyHighlight();
 });

@@ -229,6 +229,7 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
         ('succeeded', {'status': 'implementation_error'}, None, False, 'report_problem'),
         ('succeeded', {'status': 'translation_error'}, None, False, 'report_problem'),
         ('failed', None, 'WORKER_LEASE_EXPIRED', False, 'run_again'),
+        ('failed', None, 'WORKER_ATTEMPTS_USED', False, 'do_first'),
         ('failed', None, 'STALE_SCHEDULER', False, 'run_again'),
         ('failed', None, 'ACCESS_REVOKED', False, 'do_first'),
         ('failed', None, 'BASELINE_INVALID', False, 'do_first'),

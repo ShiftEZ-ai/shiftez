@@ -343,6 +343,27 @@ class LivePulse(Schema):
     generation_progress: int | None = None
 
 
+class ReviewedRule(Schema):
+    id: ID | None
+    revision: int | None
+    name: str | None
+
+
+class ChangedRule(ReviewedRule):
+    change: Literal['changed', 'added', 'removed']
+
+
+RULES_NOT_KNOWN = 'Some rules this rota was checked with are not known.'
+
+
+class ReviewedRuleChanges(Schema):
+    """For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.
+    `same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known."""
+    state: Literal['same', 'changed', 'unknown']
+    changed: list[ChangedRule]
+    not_checked: list[ReviewedRule]
+
+
 class WorkspaceCompactDetail(Schema):
     view: Literal['compact'] = 'compact'
     workspace: dict[str, Any]
@@ -359,6 +380,7 @@ class WorkspaceCompactDetail(Schema):
     swap_id: ID | None
     approvals: list[dict[str, Any]]
     planning_context: dict[str, Any] | None = None
+    rule_changes: ReviewedRuleChanges | None = None
 
 
 class WorkspacePartQuery(Schema):
@@ -1818,6 +1840,10 @@ DUTY_RELATIVE_EFFECTS = {
 DUTY_RELATIVE_UNPROTECTED = 'This rule is not protecting anyone.'
 DUTY_RELATIVE_BLOCKED = 'It is waiting for approval and cannot be approved like this.'
 DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the week, or retire it.'
+# A mandatory limit without a number in any line (packages/domain/rule_numbers.py).
+NO_NUMBER = 'This rule has no number, so it limits nothing.'
+NO_NUMBER_FIX = 'Enter one, or retire the rule.'
+NO_NUMBER_RETURN = 'The earlier version has no number, so it would limit nothing. It does not come back.'
 
 
 def duty_relative_dates(node):
@@ -5459,6 +5485,8 @@ class ScoreReview(Schema):
     score: ScheduleScore
     total_lost_points: float = Field(ge=0)
     lines: list[ScoreReviewLine]
+    # A published rota whose rules are not all known (PUBLISHED_RULES_UNKNOWN), on a check made after publishing.
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
 
 
 class FindingObservationSummary(Schema):
@@ -5641,6 +5669,8 @@ class FixListLeanCause(Schema):
 class FixListLeanSummary(Schema):
     must: int = Field(ge=0)
     could: int = Field(ge=0)
+    # A published rota whose rules are not all known (PUBLISHED_RULES_UNKNOWN), on a check made after publishing.
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
     checking: bool = False
     check_status: CheckStatus | None = None
     check_queued_at: datetime | None = None
@@ -5677,7 +5707,8 @@ class RotaReviewItem(Schema):
 
 
 class DutyRelativeDateNotice(Schema):
-    """What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself."""
+    """What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory
+    limit without a number. It never blocks a rota by itself."""
     rule_id: str
     name: str | None = None
     status: str | None = None
@@ -5687,7 +5718,7 @@ class DutyRelativeDateNotice(Schema):
     catalogue_id: str | None = None
     line: int | None = Field(default=None, ge=0)
     line_id: str | None = None
-    effect: Literal[tuple(DUTY_RELATIVE_EFFECTS)]
+    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number')]
     mandatory: bool
     starts_on: date | None = None
     ends_on: date | None = None
@@ -5716,6 +5747,8 @@ class FixListDetail(Schema):
 class FixListSummary(Schema):
     submission_issue: RotaSubmissionIssue | None = None
     population_note: str | None = None
+    # A published rota whose rules are not all known (PUBLISHED_RULES_UNKNOWN), on a check made after publishing.
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
     must: int = Field(ge=0)
     could: int = Field(ge=0)
     checking: bool = False
@@ -6041,6 +6074,7 @@ LIVE_RECHECK_BASIS = "today's availability and safety rules"
 CURRENT_ASSESSMENT_LABEL = "Current safety assessment"
 ISSUED_ASSESSMENT_LABEL = "Issued assessment"
 ISSUED_ASSESSMENT_BASIS = "As issued at publication, from the publication record. Not re-run."
+PUBLISHED_RULES_UNKNOWN = RULES_NOT_KNOWN + ' Publish a change to it to check it again.'
 
 
 class JobPlanningContext(Schema):
@@ -7552,6 +7586,8 @@ class RulesExplainedResponse(Schema):
     who: str | None = None
     rules: list[ExplainedRule] = Field(default_factory=list, max_length=2000)
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
+    # A published rota from before its rules were kept with it, when they are not all known.
+    rules_note: str | None = Field(default=None, max_length=200)
 
 
 class RuleLineEffectInput(Schema):
@@ -9538,6 +9574,10 @@ _AGAIN_THEN_REPORT = '{Again}. If it happens again, report the problem.'
 _JOB_STOPS = (
     (('WORKER_LEASE_EXPIRED',), 'run_again', '{It} was interrupted and nothing was changed.', _AGAIN_THEN_REPORT,
      'Interrupted before it finished — run again'),
+    # Its worker was lost on every attempt. Why is not stored, so no cause is named, only what makes a run smaller.
+    (('WORKER_ATTEMPTS_USED',), 'do_first', '{It} stopped several times and was given up, and nothing was changed.',
+     'Choose a shorter period or fewer people, or ask an administrator for more memory for the scheduler, then {again}.',
+     'Given up after stopping several times — try a shorter period or fewer people'),
     # The answer lost may be the one to a save of the run's own record, so this speaks of the rota, which no run writes.
     (('DATABASE_UNAVAILABLE', COMMAND_WRITE_TIMEOUT), 'run_again',
      '{It} got no answer from the database in time, and the rota was not changed.', _AGAIN_THEN_REPORT,

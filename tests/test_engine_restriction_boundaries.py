@@ -8,6 +8,7 @@ from packages.domain.conditions import conditions_match
 from packages.domain.rule_lines import scope_of
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, restriction_blocks
+from .engine_runs import LEFT_OPEN, finished_run
 
 
 POLICY = "00000000-0000-4000-8000-000000000092"
@@ -161,10 +162,8 @@ def test_neither_engine_fills_a_quota_with_an_overnight_restricted_duty(h, engin
             candidate = copy.deepcopy(data)
             dated_scope(candidate, person, field, transition)
             candidate["policies"] = [quota, policy(candidate, {"kind": "restriction"}, selected_scope(field, nested))]
-            solved = (cp_sat_generate(candidate, 3, workers=1, feasibility_only=True) if engine == "cp_sat"
-                      else greedy_generate(candidate, 3))
-            assert not solved.get("additions"), (engine, field, transition, nested, solved)
-            assert solved["status"] != "candidate_feasible", (engine, field, transition, nested, solved)
+            generate, options = (cp_sat_generate, {"feasibility_only": True}) if engine == "cp_sat" else (greedy_generate, {})
+            finished_run(generate, candidate, 0, LEFT_OPEN, (field, transition), **options)
 
 
 @pytest.mark.parametrize("weekday,expected", [(6, (START, MIDNIGHT)), (0, (MIDNIGHT, END))])

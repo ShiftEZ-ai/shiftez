@@ -8,20 +8,21 @@ from contextlib import contextmanager
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server, navigate, open_config, open_rota, open_scheduling, pause_clock, reads_settled, reads_settled_in_press, reconnect, save_dialog, sign_in, step_clock, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, open_config, open_rota, open_scheduling, pause_clock, reads_settled, reads_settled_in_press, reconnect, route_fetch, save_dialog, sign_in, step_clock, wait_held, wait_until  # noqa: F401
 from .test_browser_autoschedule_budget import needs_more_time_job, needs_more_time_run
 from .test_browser_autoschedule_held_press import ENDS as PANEL_ENDS, FRAMES, INPUTS, Press, finished
 from .test_browser_autoschedule_state import one_pulse
 from .test_browser_autoschedule_review import _seed_sunday_and_monday
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_fe_c8 import end_permission, self_approval
-from .test_browser_message_room import SAY, box, on_phone
+from .test_browser_message_room import SAY, box, home_drawn, on_phone
 from .test_browser_others_changes import refusal, rota_reads, unlisted
 from .test_browser_panel_slot import open_session_panel
 from .test_browser_published_currency import NEWER, amending, duty, week  # noqa: F401
 from .test_browser_published_refresh import DAYS, FAILURES, my_duties, refusal as answers, settle
+from .test_browser_requests import day as on_day
 from .test_browser_publish_press import EVENTS, PULSE, live_change
-from .test_browser_session_address import desk, rota  # noqa: F401
+from .test_browser_session_address import FRAMES, desk, rota  # noqa: F401
 from .test_browser_typed_session import edit_first, edit_second
 
 pytestmark = pytest.mark.browser
@@ -749,8 +750,11 @@ def test_a_published_week_the_server_refuses_goes_at_once_whatever_is_held_down(
 @pytest.mark.parametrize('where', ['the page', 'the open panel'])
 def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draws_once(browser, live_server, h, where, pointer):
     """What is said about data that may be old goes in above the page and above an open panel. A button held down stays where
-    it is, and its press counts; the footer says it meanwhile. The refresh that succeeds, also during a press, draws once."""
+    it is, and its press counts; the footer says it meanwhile. The connection returns once: the week is read once and, after
+    the press, drawn once, though the live stream reopens and says its first message while that read is on its way."""
     with published_days(browser, live_server, h, pointer) as (page, duty, ask):
+        page.evaluate(FRAMES)
+        page.evaluate('() => {frames_.deaf = true}')  # a reopened stream is heard when the test says so: it starts a read too
         banner, old = page.locator('#main > .stale-banner'), page.locator('.app-footer [data-may-be-old]')
         button = duty
         if where == 'the open panel':
@@ -776,22 +780,28 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
         page.evaluate("""() => {window.draws = 0; const seen = new Set([document.querySelector('#main #schedule-view')]);
             new MutationObserver(() => {const n = document.querySelector('#main #schedule-view'); if (n && !seen.has(n)) {seen.add(n); window.draws++;}})
                 .observe(document.querySelector('#main'), {childList: true, subtree: true});}""")
-        pause_clock(page)  # stands still from here, but for `ask`: no check of the page's own comes in between
+        pause_clock(page)
         reads_settled_in_press(page)
         page.unroute(DAYS)
-        asked = []
-        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else None)
-        press = Press(page, pointer, duty)
-        reads_settled_in_press(page)
-        if not asked:  # the page may have asked by itself; a connection back after that rightly reads once more
+        asked, streams = [], []
+        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else streams.append(r) if '/api/events' in r.url else None)
+        with holding(page) as held:
+            held.hold(DAYS)
             reconnect(page)
-            wait_until(page, lambda: asked or step_clock(page), 'the page never read the week again')
+            page.evaluate('() => {frames_.updates.length = 0}')  # what the closed stream had said
+            wait_held(page, held[DAYS])
+            wait_until(page, lambda: streams or page.clock.run_for(500), 'the page never opened its stream again')
+            wait_until(page, lambda: page.evaluate('() => frames_.updates.length'), 'the stream said nothing')
+            press = Press(page, pointer, duty)
+            page.evaluate('() => frames_.hear()')
+            held.release(DAYS)
             reads_settled_in_press(page)
-        press.release()
-        page.clock.resume()
-        expect(banner).to_have_count(0)
-        settle(page)
-        settle(page)
+            assert page.evaluate('window.draws') == 0
+            press.release()
+            page.clock.resume()
+            expect(banner).to_have_count(0)
+            settle(page)
+            settle(page)
         assert (len(asked), page.evaluate('window.draws')) == (1, 1)
 
 
@@ -927,7 +937,7 @@ def test_a_message_that_lands_on_a_held_button_leaves_it_its_press(browser, live
     context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
     try:
         navigate(page, 'home')
-        reads_settled(page)
+        home_drawn(page)  # a card draws after its answer, and could still do so between the measure and the press
         acknowledge = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
         under_the_messages(page, acknowledge)
         acknowledge.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
@@ -946,6 +956,161 @@ def test_a_message_that_lands_on_a_held_button_leaves_it_its_press(browser, live
         page.locator('#toast-tray .toast').get_by_role('button', name='Dismiss message').click()
         expect(page.locator('#toast-tray .toast')).to_have_count(0)
         assert page.evaluate('window.clicks') == 1
+    finally:
+        context.close()
+
+
+CALENDAR, HOME = '**/api/calendar?*', '**/api/home'
+
+
+@contextmanager
+def late_home(browser, live_server, h, pointer, *late):
+    """A phone's Home whose `late` answers are held; below their cards a button, whose clicks are counted and do nothing."""
+    context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
+    try:
+        home_drawn(page)
+        with holding(page) as held:
+            for read in late:
+                held.hold(read)
+            page.reload()
+            for read in late:
+                wait_held(page, held[read])
+            button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+            expect(button).to_be_visible()
+            reads_settled(page, [route for read in late for route in held[read]])
+            page.clock.run_for(600)  # past the least a waiting state shows
+            button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation(); window.clicked?.();}, true);}")
+            expect(page.locator(WAITS)).to_have_count(len(late))
+            yield page, held, button
+    finally:
+        context.close()
+
+
+WAITS, DRAWN = '#main .home-card .loading', 'No other duties found.'
+
+
+def answer(held, read, **refused):
+    """The held answers of `read` reach the page: as the server gives them, or refused."""
+    for route in held[read]:
+        if refused:
+            route.fulfill(**refused)
+        else:
+            route.fulfill(response=route_fetch(route))
+    held[read].clear()
+    held.release(read)  # what the page asks next
+
+
+@pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
+@pytest.mark.parametrize('late', ['Coming up', 'Needs you', 'the offline line'])
+def test_a_home_card_that_arrives_late_never_moves_a_held_button(browser, live_server, h, pointer, late):
+    """Home's cards draw one by one, each when its answer is in, and move what is below them."""
+    reads = {'Coming up': [CALENDAR], 'Needs you': [HOME], 'the offline line': [CALENDAR, HOME]}[late]
+    with late_home(browser, live_server, h, pointer, *reads) as (page, held, button):
+        press = Press(page, pointer, button)
+        before = box(button)
+        pause_clock(page)
+        for read in reads:
+            answer(held, read, **(refusal(503, 'DATABASE_UNAVAILABLE') if late == 'the offline line' else {}))
+        reads_settled_in_press(page)
+        page.clock.run_for(100)
+        assert box(button) == before
+        press.release()
+        page.clock.resume()
+        page.wait_for_function('() => window.clicks')
+        expect(page.locator(WAITS)).to_have_count(0)
+        expect(page.locator('#main .home-offline')).to_have_count(1 if late == 'the offline line' else 0)
+        assert page.evaluate('window.clicks') == 1
+
+
+HOME_ENDS = {**{end: PAGE_ENDS[end] for end in ('the finger slid off', 'the window was left')},
+             'the press opened another page': ('mouse', lambda page, press: press.release())}
+
+
+@pytest.mark.parametrize('end', HOME_ENDS)
+def test_a_home_card_held_back_draws_the_newest_answer_however_the_press_ends(browser, live_server, h, end):
+    """The answer it waits with is older than the one a refresh brings during the same press."""
+    pointer, let_go = HOME_ENDS[end]
+    with late_home(browser, live_server, h, pointer, CALENDAR) as (page, held, button):
+        if end == 'the press opened another page':
+            page.evaluate("() => {window.clicked = () => {location.hash = '#inbox';};}")
+        press = Press(page, pointer, button)
+        pause_clock(page)
+        answer(held, CALENDAR)
+        reads_settled_in_press(page)
+        expect(page.locator(WAITS)).to_have_count(1)
+        w = h.workspace('Later rota', on_day(14), on_day(21))  # published by somebody else meanwhile
+        h.publish(h.shift(w, f'{on_day(15)}T08:00:00+02:00', f'{on_day(15)}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace'])
+        reconnect(page)
+        reads_settled_in_press(page)
+        let_go(page, press)
+        page.clock.resume()
+        if end == 'the press opened another page':
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'inbox')
+            navigate(page, 'home')
+        expect(page.locator('#main .home-duty-list > li')).to_have_count(1)  # the later duty, after the next one
+        home_drawn(page)
+        expect(page.locator('body.page-behind')).to_have_count(0)
+
+
+@pytest.mark.parametrize('what', ['five seconds passed', 'the card was refused', 'the session was ended'])
+def test_a_held_button_holds_a_home_card_five_seconds_at_most_and_a_refusal_never(browser, live_server, h, what):
+    """The button is never let go. Of what waits for it nothing waits longer than the limit; a refused card, and a page that is
+    no longer theirs, wait at no time: the page's clock hardly moves."""
+    with late_home(browser, live_server, h, 'keyboard', CALENDAR) as (page, held, button):
+        Press(page, 'keyboard', button)
+        pause_clock(page)
+        since, waits = page.evaluate('Date.now()'), page.locator(WAITS)
+        answer(held, CALENDAR, **(refusal(403, 'FORBIDDEN') if what == 'the card was refused' else {}))
+        reads_settled_in_press(page)
+        if what == 'five seconds passed':
+            expect(waits).to_have_count(1)
+            page.clock.run_for(5000)
+        elif what == 'the session was ended':
+            page.evaluate("dispatchEvent(new CustomEvent('session-expired', {detail: {code: 'ACCESS_REVOKED'}}))")
+        wait_until(page, lambda: not waits.count() or step_clock(page), 'the press still holds the card')
+        if what == 'five seconds passed':
+            expect(page.locator('#main .home-duties')).to_contain_text(DRAWN)
+        else:
+            assert page.evaluate('Date.now()') - since < 2000
+            expect(page.get_by_text(DRAWN)).to_have_count(0)
+
+
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(browser, live_server, h, pointer):
+    """"Needs you" reads itself again at a moment its answer names (a delegation that starts or ends). A good answer waits for
+    the button; the next one is refused and drawn at once. Letting go brings nothing of the older one back."""
+    context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
+    try:
+        needs, reads = page.locator('#main .home-needs'), []
+
+        def home(route):
+            reads.append(route)
+            if len(reads) == 3:
+                route.fulfill(**refusal(403, 'FORBIDDEN'))
+            else:
+                reply = route_fetch(route)
+                route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
+        page.route(HOME, home)
+        page.reload()
+        home_drawn(page)
+        expect(needs).to_contain_text('A required notice')
+        button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+        button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
+        press = Press(page, pointer, button)
+        pause_clock(page)
+        for count in (2, 3):  # the good one, then the refused one, while the button is held
+            wait_until(page, lambda: len(reads) >= count or page.clock.run_for(100), 'the card never read itself again')
+            reads_settled_in_press(page)
+        refused = needs.get_by_text('Not available for your role.')
+        wait_until(page, lambda: refused.count() or step_clock(page), 'the refusal waits for the press')
+        expect(needs).not_to_contain_text('A required notice')
+        press.release()
+        page.clock.resume()
+        page.wait_for_function('() => window.clicks')
+        page.clock.run_for(500)  # the press has ended for the page as well, and what waited for it has run
+        page.evaluate(FRAMES)
+        expect(refused).to_be_visible()
+        expect(needs).not_to_contain_text('A required notice')
     finally:
         context.close()
 

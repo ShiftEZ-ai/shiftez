@@ -5,7 +5,7 @@ import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {choiceBox,compareSessions,typedText} from './duty_choice.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {whenPressEnds,alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {whenPressEnds,formValues,nowLoaded,alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
@@ -22,6 +22,7 @@ import {attachEmptySetup,missingSetup,type SetupOpeners} from './setup_guide.js'
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import type {WorkspaceCompactDetail} from './generated.js';
 import {peoplePickerScope} from './people_picker.js';
+import {untilLoaded} from './needed_read.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
@@ -731,13 +732,17 @@ export function attributesForm(definitions:CustomField[],values:Record<string,un
 
 function draftContextField(startsOn:()=>string,value=''){
   const context=select('Earlier draft for checks',[],value,false,'Published rotas only');
-  let failure:HTMLElement|undefined;
+  let failure:HTMLElement|undefined,problem:unknown,reading:Promise<void>|undefined;
   let request=0,loadedDay='';
-  const load=async()=>{
+  const load=():Promise<void>=>{
     const day=startsOn();
-    if(day&&day===loadedDay)return;
+    if(day&&day===loadedDay)return reading??Promise.resolve();
+    const mine:Promise<void>=read(day).finally(()=>{if(reading===mine)reading=undefined;});
+    return reading=mine;
+  };
+  const read=async(day:string)=>{
     const id=++request,current=context.input.value||value;
-    loadedDay=day;
+    loadedDay=day;problem=undefined;
     failure?.remove();
     context.input.disabled=true;
     if(!day)return;
@@ -755,16 +760,20 @@ function draftContextField(startsOn:()=>string,value=''){
       context.input.replaceChildren(el('option',{value:''},'Published rotas only'),...choices);
       context.input.value=[...context.input.options].some(option=>option.value===current)?current:'';
       context.input.disabled=false;
-      value=context.input.value;
+      value=context.input.value;nowLoaded(context.wrap.closest('form'));
     }catch(error){
       if(id!==request||sessionChanged(error)||!alive(context.wrap))return;
-      loadedDay='';
+      loadedDay='';problem=error;
       failure=unavailableNote('earlier drafts',error,{what:'earlier drafts',retry:load,compact:true});
       context.wrap.append(failure);
     }
   };
   context.input.addEventListener('change',()=>{value=context.input.value;});
-  return {...context,load};
+  /** For a save that comes sooner than the drafts. */
+  const loaded=(form:HTMLFormElement)=>untilLoaded(form,{name:'earlier drafts',pending:()=>reading,again:load,
+    failed:()=>context.input.disabled?problem??new Error():undefined,
+    chosen:()=>formValues(form,context.input)+(context.input.value||(context.input.disabled?value:''))});
+  return {...context,load,loaded};
 }
 
 export function draftContextForm(workspace:Row,done:()=>unknown){
@@ -773,7 +782,7 @@ export function draftContextForm(workspace:Row,done:()=>unknown){
     form.append(context.wrap);
     void context.load();
     return async()=>{
-      if(context.input.disabled)throw new Error('Wait for the earlier drafts to load.');
+      await context.loaded(form);
       await command('workspace.context',{context_draft_id:context.input.value||null,reason:'Changed the earlier draft used for checks'},workspace.id,workspace.revision);
       await done();
     };
@@ -977,8 +986,8 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     form.append(baseline);
     // "Use all" with none active is an empty rota, never a choice to make; only a hand-picked empty list asks for one.
     return async()=>{if(!base&&setup.input.value==='patterns'&&!allTemplates.input.checked&&!templates.values().length)throw new Error('Choose at least one recurring session.');
+      if(context?.input.disabled&&context.input.value)await context.loaded(form);
       const fits=choice?.value();
-      if(context?.input.disabled&&context.input.value)throw new Error('Wait for the earlier drafts to load.');
       if(fits?.choice==='amend'){const p=(await get<{publications:Row[]}>('/api/publications')).publications.find(x=>x.id===fits.publication_id);if(p){form.closest('dialog')?.remove();return workspaceForm(ctx,p);}}
       const custom=customScope.input.checked,sources=scopeChecks.filter(f=>f.input.checked).map(f=>f.input.value);
       if(custom&&!sources.length){baseline.open=true;throw new Error('Choose at least one baseline group.');}
@@ -1079,7 +1088,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60,zone});
     // Each finished people list, a retry included, checks the draft again (participants-changed).
     const people=peoplePickerScope(ws.id,on=>peopleChoices(ctx,undefined,on),shift?.id,
-      ()=>{if(form.isConnected)form.dispatchEvent(new CustomEvent('participants-changed',{detail:{listSettled:true}}));});
+      ()=>{if(!form.isConnected)return;
+        form.dispatchEvent(new CustomEvent('participants-changed',{detail:{listSettled:true}}));
+        if(!people.failed())nowLoaded(form);});
     let customTiming=Boolean(base),lastStart=dateValue(start.input),shiftingEnd=false;
     // Exact instants, with a choice on clock-change days; the end must come after the start, said on the end field.
     const times=clockRange(start,end,shift&&{start:shift.start,end:shift.end},!!shift&&sessionsHeld(data));
@@ -1351,6 +1362,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
       &&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0)
       &&(!rows.length||(people.ready(sessionDay())&&rows.every(row=>row.person()))));};
+    // The choice between repeated clock times.
+    const clockPicks=()=>[start,end].map(f=>Array.from(f.wrap.querySelectorAll<HTMLInputElement>('input[type=hidden]'),i=>i.value));
     // One proposed shift and one decision at a time, independent of roster size.
     let proposal=0,inputs='';
     // The answer expired, but a list redraw with the same local inputs is still the same proposal.
@@ -1361,8 +1374,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       // Compare local inputs synchronously, including the choice between repeated clock times.
       // Only the resolved instants from shiftValues go to the server.
       const local=shiftAt({start:dateValue(start.input),end:dateValue(end.input)});
-      const key=JSON.stringify([local,previewReady(),rows.map(row=>[row.name(),row.replaced()]),
-        ...[start,end].map(f=>Array.from(f.wrap.querySelectorAll<HTMLInputElement>('input[type=hidden]'),i=>i.value))]);
+      const key=JSON.stringify([local,previewReady(),rows.map(row=>[row.name(),row.replaced()]),clockPicks()]);
       const changed=key!==inputs||event?.type==='credentials-changed';
       if(event&&!changed)return;
       inputs=key;
@@ -1422,6 +1434,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
     return async()=>{if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)
         throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
+      // Save pressed while the people list is on its way waits for it. A form that is held says why by itself.
+      if(rows.length&&reads.valid())await untilLoaded(form,{...people,name:'the people list',allowed:reads.requireAccess,
+        chosen:()=>JSON.stringify([shiftAt({start:dateValue(start.input),end:dateValue(end.input)}),clockPicks()])});
       const next=assignNext;assignNext='';const result=await save();
       d.clean();
       if(result.workspace_reread_required===true)return;

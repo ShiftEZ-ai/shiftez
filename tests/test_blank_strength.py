@@ -349,5 +349,17 @@ def test_no_limit_never_keeps_a_page_from_opening():
                     assert {(c['template_line']['line'], c['template_line']['slot']) for c in before if c['template_line']['line'] == 0} <= {
                         (c['template_line']['line'], c['template_line']['slot']) for c in copies}, (name, number, beside, value)
                     shown += any(c['template_line']['line'] == 1 and number in c['template_line']['slot'].split('+') for c in copies)
-    print('numbers tried', tried, 'strength shown', shown)
     assert tried > 60 and shown > tried / 2
+
+
+def test_a_rule_damaged_by_itself_is_not_hidden_behind_no_limit():
+    """The stand-in for "No limit" may be left out, never the refusal of a stored rule that cannot be read at all."""
+    from apps.api.services.rule_catalogue import _strength_copies
+    from packages.domain.rule_lines import expand
+    for damage in ({'numbers': {'max': {'value': -4, 'level': MUST}}}, {'numbers': {'max': {'value': 2.5, 'level': MUST}}},
+                   {'where': {'conditions': [{'field': 'no such field', 'values': ['x']}]}}):
+        policy = rule('duties a week', (MUST, BLANK), values=(3, None))
+        policy['definition']['rule']['lines'][0].update(damage)
+        for read in (_strength_copies, lambda row: expand(row, outrank=False)):
+            with pytest.raises(ValueError):
+                read(copy.deepcopy(policy))

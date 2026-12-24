@@ -102,3 +102,33 @@ def test_auto_schedule_reads_the_same_hours(working_data, zone, hours, slots, in
 def test_a_quota_period_begins_with_the_first_moment_of_its_day():
     period = {'definition': {'rule': {'starts_on': '2027-04-30', 'ends_on': '2027-05-07'}}}
     assert period_bounds(period, CAIRO) == (aware('2027-04-30T01:00:00+03:00'), aware('2027-05-07T00:00:00+03:00'))
+
+
+def test_a_check_stored_before_this_reading_is_renewed(h, monkeypatch):
+    """A quota from a skipped midnight never stopped a check: it was stored as "not counted". Its report must not stay."""
+    from apps.api import models as m, snapshots
+    from apps.api.db import transaction
+    from packages.domain import quotas, validation
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = CAIRO
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1, 'starts_on': '2027-04-30', 'ends_on': '2027-05-07'})
+    draft = h.workspace('Synthetic clock change', '2027-04-30', '2027-05-07')
+
+    def quota_codes(checked):
+        return {f['code'] for f in checked['validation']['findings'] if f['code'].startswith('QUOTA')}
+
+    def fresh(workspace):
+        read = h.detail(workspace)
+        return read['current_fingerprint'] == read['workspace']['validation']['fingerprint']
+
+    with monkeypatch.context() as before:
+        before.setattr(quotas, 'local_midnight', lambda day, zone: local_stamp(day, '00:00', zone))
+        for module in (validation, snapshots):
+            before.setattr(module, 'ENGINE_VERSION', 'manual-core-75')
+        stored = h.lifecycle(draft, 'validate')
+        assert 'QUOTA_TIME_AMBIGUOUS' in quota_codes(stored) and fresh(stored['workspace'])
+    assert not fresh(stored['workspace'])
+    renewed = h.lifecycle(h.detail(draft)['workspace'], 'validate')
+    assert 'QUOTA_TIME_AMBIGUOUS' not in quota_codes(renewed) and fresh(renewed['workspace'])
+    assert renewed['validation']['quota_report']['rows']

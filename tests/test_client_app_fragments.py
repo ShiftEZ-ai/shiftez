@@ -2075,12 +2075,14 @@ const updateAfter=failed=>{updateCalls++;return failed?updateResult:'none';};
 const dockDirty=()=>false,sheetStagedCount=()=>0;
 const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
 """ + drawn + "\n" + action + r"""
-function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false}){
+const gone=[],showTyped=(said,words)=>gone.push(...words),typedWords=()=>['My own words'],forgetRota=id=>gone.push(id),checkViewDraft=()=>'r1',frame=null;
+const dropHoverCard=()=>{},closePopover=()=>{},closeDialogs=()=>gone.push('windows'),closeDock=()=>gone.push('panel');
+function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, rota=false}){
   const form=el('div',{class:'config-layout'},'form-content');
   const main=new FakeEl('main');
   const body=new FakeEl('div');
   const shownBefore=hasShown?[form]:[];
-  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,view='configuration',routeParts=['department'],serial=1,sameRota=false,lostRota=null;
+  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,view='configuration',routeParts=['department'],serial=1,sameRota=false,lostRota=rota?error:null;
   const savedTitle=el('div',{class:'page-title'},'Configuration');
   const savedAction=el('button',{},'Save');
   const savedStatus=el('span',{},'Department');
@@ -2142,10 +2144,13 @@ const out={
   refusedNav: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:true, hasShown:false, dirty:false}),
   expiredUnsaved: runCase({error:new ApiError('SESSION_EXPIRED','Session expired.',401), waited:false, hasShown:true, dirty:true}),
   sessionChangedCase: runCase({error:new ApiError('SESSION_CHANGED','Account changed.',0), waited:false, hasShown:true, dirty:true}),
+  rotaRefused: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, rota:true}),
+  gone,
   serverError: runCase({error:new ApiError('SERVER_ERROR','Service had a problem.',500), waited:false, hasShown:true, dirty:true}),
 };
 console.log(JSON.stringify(out));""")
     # However a draw fails, the page stops counting as opening and stops listening for rules being rebuilt.
+    gone = got.pop('gone')
     assert {case: r['waiting'] for case, r in got.items()} == {case: [False, 0] for case in got}
 
     # 1. Background 403 refusal with unsaved form: keeps form, guard, frame, shows refusal notice (no duplicate on repeat).
@@ -2183,6 +2188,10 @@ console.log(JSON.stringify(out));""")
     # 6. sessionChanged: ignored cleanly (never marks pageFailed or shows notices or calls updateAfter).
     sc = got['sessionChangedCase']
     assert not sc['pageFailed'] and sc['noticeCount'] == 0 and sc['updateCalls'] == 0
+
+    # The rota itself was refused on its Fix list page: nothing of it stays; the typed words are given back alone (#4349).
+    assert not got['rotaRefused']['formKept'] and got['rotaRefused']['noticeCount'] == 0
+    assert gone == ['windows', 'panel', 'r1', 'My own words']
 
     # 7. Server error (500): keeps form under stale banner as before.
     se = got['serverError']

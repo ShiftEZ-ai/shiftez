@@ -129,7 +129,7 @@ await go(4_900);const early=tries.length;await go(200);console.log(JSON.stringif
     assert got[5] == [5, 14.5], got  # the next one: not the hour's rest, and never sooner than five seconds after the end
 
 
-@pytest.mark.parametrize('ends', ['answers', 'fails', 'a fault', 'refused', 'the reader is busy'])
+@pytest.mark.parametrize('ends', ['answers', 'fails', 'a fault', 'the reader is busy'])
 def test_a_change_during_a_try_is_read_once_more_and_not_at_once(client_modules, ends):
     """The shared refresh runs once more right after one it is asked for meanwhile (loading.ts flight): not after a try.
     What changed while that try was on its way is read by the next one, in full, however the try ended."""
@@ -147,3 +147,27 @@ readAgain({});await go(5_000);await go(1_000);againBack();finish();await tick();
 await go(4_900);const early=asked.length;await go(200);finish();await tick();await go(200);
 console.log(JSON.stringify([early,asked]));process.exit(0);""")
     assert got == [1, [[5, 'page'], [11, 'all']]], got
+
+
+@pytest.mark.parametrize('when', ['during a pause', 'during a try', 'during a try, with a change heard'])
+def test_a_refusal_ends_every_try(client_modules, when):
+    """Refused is an answer: the page's own list refused (403, 404) is drawn, and not asked for again by itself."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    module, api = (client_modules / 'read_again.js').as_uri(), (client_modules / 'api.js').as_uri()
+    app = (cut(source, r'\n(let againAll = [^\n]*;)\n') + cut(source, r'\n(const again = readAgainAfter\(.*?\n\}\);)\n')
+           + cut(source, r'\n(const readingAgain = .*?return read;\s*\};)\n') + cut(source, r'\n(const readAgain = .*? \};)\n')
+           + cut(source, r'\n(const againAnew = [^\n]*;)\n') + cut(source, r'\n(const againBack = [^\n]*;)\n')
+           + cut(source, r"\n(window\.addEventListener\('page-list-failed', .*?\n\}\);)\n"))
+    got = node(f"const {{ApiError,notReadable,notAnswered,transientRead}}=await import({api!r});const {{readAgainAfter}}=await import({module!r});const when={when!r};"
+               + SLOW + "let hear;globalThis.window.addEventListener=(_,f)=>{hear=f;};globalThis.document.querySelector=()=>({contains:()=>true});" + r"""
+const asked=[],drawn=[];let me={},booting=false,redrawOwed=false,lastPoll=0,finish,view='requests',lostRota=null,drawFailure=null,refreshFailed=false;const resuming=()=>false;
+const refresh=()=>{asked.push(now/1000);return new Promise(done=>{finish=done;});},onPulse=async()=>{asked.push('pulse');};
+const setRequestsBadge=()=>{},failedPageName=()=>'Requests',showStale=()=>{},renderPage=(_,__,e)=>drawn.push(e.status);
+""" + app + r"""
+const refuse=()=>hear({detail:{error:new ApiError('NOT_FOUND','Synthetic failure.',404),list:{},live:true},preventDefault(){}});
+readAgain(new ApiError('DATABASE_UNAVAILABLE','Synthetic failure.',503));
+if(when==='during a pause'){await go(2_000);refuse();}
+else{await go(5_000);await go(1_000);if(when.includes('heard'))againBack();refuse();finish();await tick();}
+const before=asked.length;await go(600_000);console.log(JSON.stringify([drawn,before,asked.length,timers.length,again.paused(),againMore]));process.exit(0);""")
+    tried = 0 if when == 'during a pause' else 1
+    assert got == [[404], tried, tried, 0, False, False], got

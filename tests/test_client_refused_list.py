@@ -87,14 +87,14 @@ def test_the_page_draws_the_refusal_of_its_list_as_its_own(client_modules):
 let hear,me={},view='requests',lostRota=null,drawFailure=null,refreshFailed=false,said=[];
 const inside={},window={addEventListener:(_,f)=>{hear=f;}},document={querySelector:()=>({contains:n=>n===inside})};
 const setRequestsBadge=n=>said.push('badge '+n),renderPage=(live,_,e)=>said.push(`refused ${e.status} ${live} ${e===lostRota}`),showStale=(on,e)=>said.push('stale '+e.status),
-  readAgain=()=>said.push('again'),failedPageName=()=>'Requests';
+  readAgain=()=>said.push('again'),againAnew=()=>said.push('no more tries'),failedPageName=()=>'Requests';
 """ + heard + r"""
 const tell=(status,code,live,list=inside)=>{said=[];lostRota=drawFailure=null;refreshFailed=false;let prevented=false;
   hear({detail:{error:new ApiError(code,'Synthetic failure.',status),list,live},preventDefault(){prevented=true;}});return [prevented,refreshFailed,...said];};
 console.log(JSON.stringify({live403:tell(403,'FORBIDDEN',true),search404:tell(404,'NOT_FOUND',false),live503:tell(503,'DATABASE_UNAVAILABLE',true),
   lost:tell(0,'READ_UNAVAILABLE',true),search503:tell(503,'DATABASE_UNAVAILABLE',false),elsewhere:tell(403,'FORBIDDEN',true,{})}));""")
     assert got == {
-        'live403': [True, False, 'badge 0', 'refused 403 true true'], 'search404': [True, False, 'badge 0', 'refused 404 true true'],
+        'live403': [True, False, 'no more tries', 'badge 0', 'refused 403 true true'], 'search404': [True, False, 'no more tries', 'badge 0', 'refused 404 true true'],
         'live503': [True, True, 'stale 503', 'again'], 'lost': [True, True, 'stale 0', 'again'],
         'search503': [False, False], 'elsewhere': [False, False]}
 

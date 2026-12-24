@@ -2170,7 +2170,7 @@ const notify=said=>gone.push(said),went=what=>()=>{gone.push(what);},dropHoverCa
   forgetRota=id=>gone.push('kept '+id),dropEarlierReads=()=>{earlier++;},ownSavingNow=()=>saving,tellSaves=(plain,given)=>gone.push('save told'+(given?' in the window':'')),clearOfflineDuties=went('offline copy'),bareFrame=went('frame'),showTyped=(said,words)=>{gone.push(...words);return {};},typedWords=()=>words,may=()=>team,checkViewDraft=()=>rotaOpen;
 const listsRefused=new WeakSet(),isSettings=k=>['department','names','scheduling-groups'].includes(k),sectionOf=k=>k.replace('-','_');let routeParts=['department'];
 """ + beside + "\n" + again + "\n" + drawn + "\n" + action + r"""
-function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota='', words:own=['My own words'], lists=false, parts=['department'], underWay=false}){
+function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota='', words:own=['My own words'], lists=false, parts=['department'], underWay=false, pausing=false}){
   words=own;saving=underWay;earlier=0;directoryRows=['Staff 01'];routeParts=parts;if(lists)listsRefused.add(error);  view=on;lostRota=lost?error:null;team=reads;staffAllDuties=colleagues;gone=[];rotaOpen=rota;
   const form=el('div',{class:'config-layout'},'form-content');
   const main=new FakeEl('main');
@@ -2186,7 +2186,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
   if(hasShown){if(waited)body.append(line);body.append(form);main.append(body);}else main.append(body);
   renderSerial=1;quietRenderSerial=1;deferredPlannerBar=null;
   leaveCheck=dirty?()=>true:null;pendingLeave=null;
-  refreshFailed=false;pageFailed=false;redrawOwed=false;again.anew();
+  refreshFailed=false;pageFailed=false;redrawOwed=false;again.anew();againMore=pausing;if(pausing)again.failed();
   updateCalls=0;updateResult=update;staleCalls=[];orientCalls=0;leavingAllowed=false;leavingCalls=[];retryCalls=0;reloaded=0;
   """ + restore_frame + "\n" + restore_shown + r"""
   listening=0;
@@ -2216,7 +2216,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     pageFailed,
     refreshFailed,
     redrawOwed,
-    readAgain: again.paused(),
+    readAgain: again.paused()||againMore,
     loadedView: main.getAttribute('data-loaded-view'),
     loadedTab: main.getAttribute('data-loaded-tab'),
     noticeCount: notices.length,
@@ -2240,6 +2240,9 @@ const out={
   ...Object.fromEntries([['configuration',['department'],true],['requests',[],true],['inbox',[],true],['feedback',[],true],['insights',['fairness'],true],
     ['people',[],false],['programmes',[],false],['rules',[],false],['configuration',['categories'],false],['configuration',['names'],false],['configuration',['scheduling-groups'],false],['configuration',[],false],['access',[],false],['people',['related','leave'],false]]
     .flatMap(([on,parts,stays])=>[true,false].map(dirty=>[`lists ${on} ${parts} ${dirty} ${stays}`,runCase({error:new ApiError('FORBIDDEN','No.',403), dirty, on, parts, lists:true})]))),
+  ...Object.fromEntries([403,404].flatMap(status=>[true,false].flatMap(dirty=>[['page',{on:'people',parts:[]}],['rota',{on:'schedule',lost:true}],['lists',{on:'requests',parts:[],lists:true}]]
+    .map(([what,o])=>[`paused ${what} ${status} ${dirty}`,runCase({error:new ApiError(status===403?'FORBIDDEN':'NOT_FOUND','No.',status),dirty,pausing:true,...o})])))),
+  pausedNoAnswer: runCase({error:new ApiError('DATABASE_UNAVAILABLE','Busy.',503), dirty:false, pausing:true, on:'people', parts:[]}),
   listsWaited: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, waited:true, on:'requests', parts:[], lists:true}),
   refusedSaving: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, underWay:true}),
   refusedSavingChosen: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, words:[], underWay:true}),
@@ -2306,6 +2309,12 @@ console.log(JSON.stringify(out));""")
             assert (r['formKept'], r['bodyWiped']) == (stays, not stays), case
             if stays:
                 assert r['guardKept'] is dirty and r['noticeText'] == ['Not available for your role.'] and r['gone'] == ['popover'], case
+    # Refused is an answer: whatever was refused, no try planned before is left over, and refused lists are not asked for at
+    # every pulse either. (With something unsaved, giving it up draws the page again, as ever.)
+    paused = {case: r for case, r in got.items() if case.startswith('paused ')}
+    assert len(paused) == 12 and not any(r['readAgain'] for r in paused.values()), paused
+    assert {case for case, r in paused.items() if r['redrawOwed']} == {'paused lists 403 true', 'paused lists 404 true'}
+    assert got['pausedNoAnswer']['readAgain']
     assert got['listsWaited']['formKept'] and got['listsWaited']['usable'] and not got['listsWaited']['loadingLine']  # after a save of their own
 
     # Refused with a save on its way: how it ended is told when it is known (tellSaves), never that it was not saved.

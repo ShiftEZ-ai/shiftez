@@ -2374,7 +2374,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)again.show
  *  asks again. Anything else (a search that failed) the list says itself. */
 window.addEventListener('page-list-failed',ev=>{const {error,list,live}=(ev as CustomEvent<{error:unknown;list:HTMLElement;live:boolean}>).detail;
   if(!me||!document.querySelector('#main')?.contains(list))return;
-  if(notReadable(error)){ev.preventDefault();lostRota=error;if(view==='requests')setRequestsBadge(0);void renderPage(true,undefined,error);return;}
+  if(notReadable(error)){ev.preventDefault();againAnew();lostRota=error;if(view==='requests')setRequestsBadge(0);void renderPage(true,undefined,error);return;}
   if(!live||!notAnswered(error))return;
   ev.preventDefault();drawFailure={what:failedPageName(),cause:error};refreshFailed=true;showStale(true,error);readAgain(error);});
 /** A page opened by navigation (a link, the sidebar, Back) shows what this tab last read for it at once and checks it
@@ -2626,7 +2626,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     // Either way nothing was read: "Check the rota" must not take it for a reading (checkRotaAfterUnconfirmed).
     if(refused(e))refreshFailed=true;
     if(refused(e)&&pageStep()!==asked)return;
-    if(refused(e)){foregroundRender=!quiet;await renderPage(quiet,readsBefore,e);return;}
+    if(refused(e)){againAnew();foregroundRender=!quiet;await renderPage(quiet,readsBefore,e);return;}
     drawFailure={what:failedPageName(),cause:e};refreshFailed=true;showConnection(false,e);readAgain(e,true);
     // A page showing data carries the stale banner, a page that did not load its own Retry; with nothing on screen, a
     // message says the refresh failed.
@@ -3152,6 +3152,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     const unsaved=unsavedNow()||!!document.querySelector('dialog[open]:not(.login-resume)');
     const early=drawFailureAction({waited,hasShown,unsaved,update:'none',sessionEnded,unreachable,expired});
     if(early==='ignore')return;
+    if(notReadable(e))againAnew();  // refused is an answer: nothing is asked for again by itself, whoever planned it
     if(early==='stale'){restoreShown();refreshFailed=true;showStale(true,e);readAgain(e);orient();return;}
     if(early==='keep-expired'){restoreShown();redrawOwed=true;return;}
     // maintenance: this tab runs an older bundle than the server's: reload onto it once, or with something unsaved open
@@ -3171,7 +3172,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       failed.classList.add('redraw-failed');
       if(refused(e))failed.setAttribute('role','status');
       main.prepend(failed);
-      redrawOwed=true;
+      redrawOwed=!beside||unsaved;  // the shared lists were refused, not the page: only a form given up draws it again
       return;
     }
     // Its name, steps, counts, panels and windows go with the grid; the words someone typed are given back alone.

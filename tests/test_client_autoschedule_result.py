@@ -15,6 +15,7 @@ import pytest
 
 from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.domain.rota_summary import generation_fix_lists
+from .test_client_app_fragments import cut
 from .test_client_autoschedule_live import GLOBALS, FAKE_DOM
 
 FACTS = {'scoreDelta': None, 'before': {'must': 2, 'could': 0, 'checked_at': None, 'places_filled': 2, 'places_total': 2, 'places_open': 0},
@@ -329,6 +330,45 @@ def test_changes_by_cause_name_the_cause_each_change_clears(client_modules):
     zero_total = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));",
                      {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': [{'cause_id': None, 'changes': 0}]}})
     assert zero_total == ''
+
+
+def test_a_person_put_back_on_their_session_is_one_change_in_the_rows_and_in_the_total(client_modules, h):
+    """LIVE-24: Apply's number (app.ts changeCount) and the rows by cause count the server's own projection alike."""
+    p1, p2, p3 = h.seed['people'][:3]
+    w = h.workspace('Replacement count')
+    for day, people in ((5, [p1]), (6, [p2]), (7, [])):
+        w = h.shift(w, start=f'2026-10-0{day}T08:00:00+02:00', end=f'2026-10-0{day}T12:00:00+02:00', people=people)['workspace']
+    source = h.snapshot(w)
+    s1, s2, s3 = sorted(source['shifts'], key=lambda shift: shift['start'])
+    a1, a2 = s1['participants'][0], s2['participants'][0]
+    result = {'input_fingerprint': source['fingerprint'], 'additions': [
+        {'shift_id': s1['id'], 'participant': {**a1, 'id': 'new-a1', 'team_lead': True}},
+        {'shift_id': s3['id'], 'participant': {**a1, 'id': 'new-a3', 'person_id': p3, 'start': s3['start'], 'end': s3['end']}}],
+        'removals': [{'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1},
+                     {'shift_id': s2['id'], 'assignment_id': a2['id'], 'person_id': p2}]}
+    count = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(function changeCount\(r\) \{.*?\n\})')
+    got = run(client_modules, count + "const total=changeCount(a.result),rows=m.changesByCause(m.runFacts(a),total);"
+              "console.log(JSON.stringify({total,rows:rows&&rows.querySelectorAll('.home-count').map(x=>Number(x.textContent))}));",
+              {'result': {**result, **generation_fix_lists(source, result)}})
+    assert got['total'] == 3 and got['rows'] and sum(got['rows']) == 3, got
+
+
+def test_a_basic_scheduler_run_that_leaves_places_open_has_one_cause_to_fix(client_modules, h):
+    """Counted from the proposal's own Fix list: one row, not a row per open place."""
+    from apps.worker.main import process_one
+
+    typ = h.configure('assignment_types', {'name': 'Synthetic crowd clinic', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 60}]}})['record']['id']  # more people than the department has
+    w = h.shift(h.workspace('One left open'), typ=typ, people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    created = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])['job']
+    assert process_one(h.app.state.engine)
+    job = h.get('coordinator', '/api/jobs/' + created['id'])['job']
+    assert job['result']['fix_list_after']['summary']['places_open'] > 1  # many places, one cause
+    got = run(client_modules, "const f=m.runFacts(a),head=m.resultHead(f,{changes:1,scoreDelta:null}).nodes[1];"
+              "const must=head.querySelectorAll('.auto-stat').find(x=>x.textContent.startsWith('Must fix'));"
+              "console.log(JSON.stringify({must:must.textContent,tone:must.className,rows:m.stillToFix(f,{},()=>{}).querySelectorAll('[data-level=\"must\"]').length}));", job)
+    assert got['must'].startswith('Must fix1') and 'err' in got['tone'].split() and got['rows'] == 1, got
 
 
 def test_still_to_fix_prefers_the_kept_absence_card(client_modules):

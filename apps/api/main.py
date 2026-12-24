@@ -1121,11 +1121,22 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
 
-    def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
+    def pulse_state(request, workspace_id=None, changes=None, job_ids=(), *, kept=False):
+        """`kept`: read again for an open stream. A finished job does not end it after a change of access: the pulse then
+        tells the roles of now and names nothing."""
         from .services import pwa
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            authorize_live_scope(db, actor, workspace_id, job_ids)
+            # A finished generation can be continued under its own ID (requeue_conflicted_generation): it never ends here.
+            ended = set(db.scalars(select(m.Job.id).where(
+                m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids), m.Job.kind != 'generation',
+                m.Job.status.not_in(['queued', 'running'])))) if job_ids else set()
+            authorize_live_scope(db, actor, workspace_id, [job for job in job_ids if not (kept and job in ended)])
+            if kept and ended:
+                try:
+                    authorize_live_scope(db, actor, None, ended)
+                except Problem:
+                    changes = None
             org = db.get(m.Organisation, actor.organisation_id)
             # Changes when a new frontend is deployed, so open tabs can offer a reload.
             build = available_bundle_version(WEB)
@@ -1145,10 +1156,6 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
                 m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id,
                                                                        *notification_service.shown())))) or 0
-            # A finished generation can be continued under its own ID (requeue_conflicted_generation): it never ends here.
-            ended = set(db.scalars(select(m.Job.id).where(
-                m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids), m.Job.kind != 'generation',
-                m.Job.status.not_in(['queued', 'running'])))) if job_ids else ()
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
@@ -1195,7 +1202,9 @@ def create_app(settings: Settings | None = None, engine=None):
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
             state = await run_in_threadpool(pulse_state, request, workspace_id, None, job_ids)
-            topics = live_updates.subscription_topics(state, workspace_id, job_ids, state.pop('_ended_job_ids', ()))
+            # Finished jobs, which are read no more: their rota may be deleted since.
+            ended = set(state.pop('_ended_job_ids', ()))
+            topics = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
             seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
             last, sent, started = None, 0.0, time.monotonic()
             advanced = False
@@ -1230,8 +1239,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
                 seen = current_seen  # Capture before reading so concurrent commits wake the next wait.
                 try:
-                    state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
-                    ended = state.pop('_ended_job_ids', ())
+                    state = await run_in_threadpool(pulse_state, request, workspace_id, changes,
+                                                    tuple(job for job in job_ids if job not in ended), kept=True)
+                    ended.update(state.pop('_ended_job_ids', ()))
                     eligible = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
                     if eligible != topics:
                         previous = dict(zip(topics, seen))

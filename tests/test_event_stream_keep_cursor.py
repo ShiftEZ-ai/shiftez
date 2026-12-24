@@ -10,11 +10,15 @@ Verifies all six invariants on the real /api/events and /api/pulse routes:
 """
 import asyncio
 import json
+from datetime import date
 
+import pytest
+from sqlalchemy import select
 from starlette.requests import Request
 
 from apps.api import live, models as m
 from apps.api.db import transaction
+from tests.governance_support import second_department
 from tests.test_autoschedule_live_worker import generation_job
 
 
@@ -127,7 +131,8 @@ def _tell_department(h, record_id="leave"):
 
 
 def _on_stream(h, monkeypatch, job_ids, scenario):
-    """Runs `scenario(pulse)` on one open /api/events stream; `pulse()` is the changes the next pulse names."""
+    """Runs `scenario(pulse)` on one open /api/events stream; `pulse()` is the changes the next pulse names, `pulse.read()`
+    the next event whole."""
     cookie = h.client("coordinator").cookies["rota_session"]
     endpoint = next(route.endpoint for route in h.app.routes if route.path == "/api/events")
     real_sleep = asyncio.sleep
@@ -142,11 +147,15 @@ def _on_stream(h, monkeypatch, job_ids, scenario):
                            "headers": [(b"cookie", f"rota_session={cookie}".encode())]}, receive)
         body = (await endpoint(request, once=False, workspace_id=None, job_id=job_ids)).body_iterator
 
+        async def read():
+            return _parse_sse(await asyncio.wait_for(anext(body), 30))
+
         async def pulse():
-            event, data = _parse_sse(await asyncio.wait_for(anext(body), 30))
+            event, data = await read()
             assert event == "pulse" and not [key for key in data if key.startswith("_")]
             return data["changes"]
 
+        pulse.read = read
         try:
             assert await anext(body) == ": connected\n\n"
             assert await pulse() is None
@@ -234,6 +243,102 @@ def test_a_finished_generation_is_still_heard_when_somebody_continues_it(h, monk
             _ends(h, job, status)
             _tell_job(h, job)
             assert await pulse() == [{"scope": "jobs", "id": job}]
+
+    _on_stream(h, monkeypatch, [job], scenario)
+
+
+def _access_goes(h, how):
+    """The reader's coordinator role goes, all their roles (`moved`: to another department), their session or their account."""
+    who, here = h.seed["identities"]["coordinator"], h.seed["department_id"]
+    elsewhere = second_department(h) if how == "moved" else None
+    with transaction(h.app.state.engine, write=True) as db:
+        if how == "signed out":
+            for session in db.scalars(select(m.Session).filter_by(identity_id=who)):
+                session.revoked = True
+        elif how == "removed":
+            db.get(m.Identity, who).disabled = True
+        else:
+            for binding in db.scalars(select(m.RoleBinding).filter_by(identity_id=who, department_id=here)):
+                binding.revoked = how == "moved" or binding.role == "coordinator"
+        if elsewhere:
+            db.add(m.RoleBinding(identity_id=who, department_id=elsewhere, role="coordinator", starts_on=date(2020, 1, 1)))
+
+
+def _also_staff(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed["identities"]["coordinator"], department_id=h.seed["department_id"],
+                             role="staff", starts_on=date(2020, 1, 1)))
+
+
+BOTH = pytest.mark.parametrize("h", ["sqlite", "postgresql"], indirect=True)
+
+
+@BOTH
+@pytest.mark.parametrize("heard", [True, False], ids=["end heard", "end not heard yet"])
+@pytest.mark.parametrize("how,told", [("role", "pulse"), ("moved", "error"), ("signed out", "expired"), ("removed", "expired")])
+def test_a_finished_checks_notice_names_nothing_after_a_change_of_access(h, monkeypatch, how, told, heard):
+    """The roles of now are told on the same stream, and no job is named. Without any access left the stream ends."""
+    _also_staff(h)
+    rota = h.workspace()
+    job, other = _job(h, rota), _job(h, rota)
+
+    async def scenario(pulse):
+        _ends(h, job)
+        if heard:
+            _tell_job(h, job)
+            assert await pulse() == [{"scope": "jobs", "id": job}]
+        _access_goes(h, how)
+        for ident in (job, other):
+            _tell_job(h, ident)
+        _tell_department(h)
+        event, state = await pulse.read()
+        assert event == told
+        said = [state]
+        if told == "pulse":
+            assert state["roles"] == ["staff"]
+            for ident in (job, other):
+                _tell_job(h, ident)
+            _tell_department(h, "later")
+            said.append(await pulse.read())
+        else:
+            with pytest.raises(StopAsyncIteration):
+                await pulse.read()
+        assert not [ident for ident in (job, other, rota["id"]) if ident in json.dumps(said)]
+
+    _on_stream(h, monkeypatch, [job], scenario)
+
+
+@BOTH
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_a_check_still_going_ends_the_stream_after_a_change_of_role(h, monkeypatch, status):
+    """Beside a finished one too."""
+    _also_staff(h)
+    rota = h.workspace()
+    done, going = _job(h, rota), _job(h, rota)
+    _ends(h, going, status)
+
+    async def scenario(pulse):
+        _ends(h, done)
+        _access_goes(h, "role")
+        _tell_job(h, done)
+        assert await pulse.read() == ("error", {"retry": True})
+        with pytest.raises(StopAsyncIteration):
+            await pulse.read()
+
+    _on_stream(h, monkeypatch, [done, going], scenario)
+
+
+def test_a_finished_check_deleted_with_its_rota_leaves_the_stream_open(h, monkeypatch):
+    job = _job(h, h.workspace())
+
+    async def scenario(pulse):
+        _ends(h, job)
+        _tell_job(h, job)
+        assert await pulse() == [{"scope": "jobs", "id": job}]
+        with transaction(h.app.state.engine, write=True) as db:
+            db.delete(db.get(m.Job, job))
+        _tell_department(h)
+        assert await pulse() == [LEAVE]
 
     _on_stream(h, monkeypatch, [job], scenario)
 

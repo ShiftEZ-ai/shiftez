@@ -1,7 +1,7 @@
 import {probeValidity,el,field,select,check,button,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
 import {serverNow} from './api.js';
 import {RETRY_AFTER} from './loading.js';
-import {runSilent,runSilentWords} from './run_watch.js';
+import {runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,type GenerationOptions,type RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
@@ -115,6 +115,8 @@ export interface GenerationLiveness{
   label:string;
   /** What a live region says instead of the label: the whole message, once. */
   said?:string;
+  /** Beside the label of a running run; none is counted for one that waits for its next try. */
+  detail?:string;
   tone:Tone;
 }
 const ageMs=(iso:unknown,now:number):number|null=>{
@@ -148,6 +150,10 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=ser
   }
   const attempt=requeued?attempts+1:attempts;
   if(status==='running'){
+    if(runWaits(job)){
+      return {state:'stalled',nonresponding:true,restarted,attempt,queueAgeMs,maxAgeMs,workerLiveness,
+        label:'Waits for its next try',said:runWaitsWords(job,now),detail:'',tone:statusTone('attention')};
+    }
     if(runSilent(job)){
       return {state:'stalled',nonresponding:true,restarted,attempt,queueAgeMs,maxAgeMs,workerLiveness,
         label:'No sign of life',said:runSilentWords(job),tone:statusTone('attention')};
@@ -303,12 +309,12 @@ function livenessBanner(liveness:GenerationLiveness,queued:boolean):HTMLElement|
   if(liveness.nonresponding)badges.push(badge(liveness.label,liveness.tone,'auto-liveness-badge',{icon:'alert'}));
   if(liveness.restarted)badges.push(badge(`Restarted · attempt ${liveness.attempt}`,statusTone('attention'),'auto-attempt-badge'));
   const detail=liveness.nonresponding
-    ?(!queued?'For over a minute'
+    ?(!queued?liveness.detail??'For over a minute'
       :liveness.workerLiveness==='never_seen'?'No worker has checked in yet'
       :liveness.workerLiveness==='not_responding'?'Scheduler worker is offline'
       :liveness.queueAgeMs!=null?`Waiting ${duration(Math.round(liveness.queueAgeMs/1000))} without starting`:'Waiting without starting')
     :(queued?`Queued for attempt ${liveness.attempt}`:`Recovered after previous worker stopped responding`);
-  return el('div',{class:'auto-liveness'},...badges,el('span',{class:'auto-liveness-detail'},detail));
+  return el('div',{class:'auto-liveness'},...badges,...(detail?[el('span',{class:'auto-liveness-detail'},detail)]:[]));
 }
 function progressStageLine(job:Row,liveness:GenerationLiveness,diagnostic:boolean){
   const p:Row=job.progress||{},queued=job.status==='queued';

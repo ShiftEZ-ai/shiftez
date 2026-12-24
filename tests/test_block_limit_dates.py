@@ -1,6 +1,6 @@
 """A limit counted over one block and written without dates: the check, the approver and the rota check read the same year,
 and no answer 200 stands for a limit that is already over."""
-from datetime import date
+from datetime import date, datetime
 import uuid
 
 import pytest
@@ -21,9 +21,13 @@ def limit(value=30, **more):
 
 
 @pytest.fixture
-def today(monkeypatch):
+def today(h, monkeypatch):
+    """The department's day, for every page and for signing in."""
     def set_day(day):
-        monkeypatch.setattr('apps.api.services.independence.today', lambda *_, **__: date.fromisoformat(day))
+        monkeypatch.setattr(m, 'clock_now', lambda: datetime.fromisoformat(day + 'T09:00:00+00:00'))
+        for client in h.clients.values():
+            client.close()
+        h.clients.clear()
     set_day('2026-01-10')
     return set_day
 

@@ -2037,7 +2037,7 @@ export type DutyRelativeDateNotice = {
   "catalogue_id"?: string | null;
   "line"?: number | null;
   "line_id"?: string | null;
-  "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number";
+  "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number" | "runs_out" | "ran_out";
   "mandatory": boolean;
   "starts_on"?: string | null;
   "ends_on"?: string | null;

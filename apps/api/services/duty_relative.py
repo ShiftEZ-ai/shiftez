@@ -1,12 +1,15 @@
 """Stored rules with a date relative to the duty: found for the Rules pages, a rota and the host. Reads only. The pages get
-the rules without a number (rule_numbers.py) in the same list."""
+the rules without a number (rule_numbers.py) and the limits the app ends (rule_lines.limits_running_out) in the same list."""
+from datetime import timedelta
+
 from sqlalchemy import Text, cast, or_, select
 
 from apps.api import models as m
-from packages.contracts.schemas import DUTY_RELATIVE_TOKENS
+from packages.contracts.schemas import DUTY_RELATIVE_TOKENS, LIMIT_RAN_OUT, LIMIT_RUN_OUT_FIX, LIMIT_RUNS_OUT
 from packages.domain.duty_relative_dates import notices, within
+from packages.domain.rule_lines import ENDING_DAYS, ending_facts, fingerprint, limits_running_out
 
-from . import rule_numbers
+from . import independence, rule_numbers
 
 _POLICY = ('id', 'department_id', 'name', 'kind', 'status', 'active', 'starts_on', 'ends_on', 'definition')
 _FACT = ('id', 'department_id', 'kind', 'person_id', 'status', 'on', 'starts_on', 'ends_on', 'data', 'request_id')
@@ -40,26 +43,53 @@ def department_rows(db, department_id, statuses, *, facts=True):
 
 
 def _said(db, department_id, statuses):
-    """What is said about them: (dates relative to the duty, limits without a number)."""
+    """What is said about them: (dates relative to the duty, limits without a number, the rules a limit may run out in)."""
     from .scoring_defaults import seeded_rows
     policies, facts = department_rows(db, department_id, statuses)
     return ([notice for row in [*policies, *facts] for notice in notices(row)],
-            rule_numbers.described(policies, facts, lambda rows: seeded_rows(db, rows)))
+            rule_numbers.described(policies, facts, lambda rows: seeded_rows(db, rows)),
+            [row for row in policies if row['kind'] == 'catalogue' and row['status'] == 'active' and row['active']])
+
+
+def _running_out(db, department_id, rules, periods, today):
+    """{key: a notice for each mandatory limit the app ends before `until`} for the periods {key: (first day, until)}. One that
+    somebody let end under Needs attention has none. Whether it has run out is said of `today`."""
+    found = [(key, row, line, facts, fingerprint({'kind': 'ending', 'catalogue_id': row['definition']['rule']['id'], 'line_ids': [line['id']],
+                                                            'facts': facts}, {line['id']: line}))
+             for key, (day, until) in periods.items() for row in rules for n in limits_running_out(row, day, until)
+             for line in [row['definition']['rule']['lines'][n]] for facts in [ending_facts(line, today)]]
+    settled = set(db.scalars(select(m.RuleAcknowledgement.fingerprint).where(m.RuleAcknowledgement.department_id == department_id,
+        m.RuleAcknowledgement.fingerprint.in_({print_ for *_, print_ in found})))) if found else set()
+    out = {key: [] for key in periods}
+    for key, row, line, facts, print_ in found:
+        if print_ in settled:
+            continue
+        over = facts['days'] < 0
+        rule = row['definition']['rule']
+        out[key].append({'rule_id': row['id'], 'name': row['name'], 'status': row['status'], 'source_kind': 'policy', 'person_id': None,
+                         'workspace_id': None, 'catalogue_id': rule['id'], 'line': rule['lines'].index(line),
+                         'line_id': line['id'], 'effect': 'ran_out' if over else 'runs_out', 'mandatory': True, 'starts_on': str(line['starts_on']),
+                         'ends_on': str(line['ends_on']), 'message': LIMIT_RAN_OUT if over else LIMIT_RUNS_OUT, 'correction': LIMIT_RUN_OUT_FIX})
+    return out
 
 
 def department_notices(db, department_id, day, *, waiting=True, ended=False):
     """In force or waiting, for the Rules pages; a line whose dates have passed is left out (not on its own rule's page, which
     an older rota opens: `ended`), and so is a rule of one rota. With the rules that have no number (rule_numbers.py)."""
-    dated, numberless = _said(db, department_id, ('active', 'proposed') if waiting else ('active',))
+    dated, numberless, rules = _said(db, department_id, ('active', 'proposed') if waiting else ('active',))
+    running_out = _running_out(db, department_id, rules, {'': (day, day + timedelta(days=ENDING_DAYS + 2))}, day)['']
     return [notice for notice in [*(notice for notice in dated if ended or within(notice, day)),
-                                  *rule_numbers.true_on(numberless, day, ended=ended)] if notice['workspace_id'] is None]
+                                  *rule_numbers.true_on(numberless, day, ended=ended), *running_out] if notice['workspace_id'] is None]
 
 
 def rota_notices(db, department_id, workspaces):
     """{rota id: the rules in force that can apply on its days}: one read for any number of rotas. The rules as they are
-    now, so a corrected or retired one is gone at once, before the rota is checked again."""
-    dated, numberless = _said(db, department_id, ('active',))
+    now, so a corrected or retired one is gone at once, before the rota is checked again. A limit that runs out is said of the
+    rotas with a day after it, on whatever day they are planned."""
+    dated, numberless, rules = _said(db, department_id, ('active',))
+    running_out = _running_out(db, department_id, rules, {workspace.id: (workspace.starts_on, workspace.ends_on) for workspace in workspaces},
+                               independence.today(db, department_id))
     return {workspace.id: [notice for notice in [
         *(notice for notice in dated if within(notice, workspace.starts_on, workspace.ends_on)),
-        *rule_numbers.true_on(numberless, workspace.starts_on, workspace.ends_on)]
+        *rule_numbers.true_on(numberless, workspace.starts_on, workspace.ends_on), *running_out[workspace.id]]
         if notice['workspace_id'] in (None, workspace.id)] for workspace in workspaces}

@@ -12,6 +12,7 @@ from sqlalchemy.exc import OperationalError
 
 from apps.api import db as database, models as m
 from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, make_engine, retry_write, transaction
+from apps.api.errors import Problem
 from apps.api.main import create_app
 from apps.worker import main as worker
 from packages.domain.time import aware
@@ -133,6 +134,78 @@ def test_many_broken_runs_never_keep_new_work_waiting_for_all_of_them(lost, brea
     lost.offset[0] += 60  # by now both are due
     assert worker.claim_pending(lost.engine) is None
     assert order == [lost.broken, lost.other, lost.broken] and lost.state(lost.other) == ('succeeded', True)
+
+
+def test_a_pass_recovers_a_limited_number_and_reaches_every_job_in_the_end(lost, monkeypatch):
+    """New work comes between two passes. Jobs that cannot be recovered never use up the places of the others."""
+    more = [lost.start('coordinator', lost.h.shift(lost.h.workspace(f'Synthetic rota {n}'), people=[])['workspace'])
+            for n in range(5)]
+    with transaction(lost.owner, write=True) as db:
+        for job_id in more:
+            row = db.get(m.Job, job_id)
+            row.status, row.attempts, row.worker_id = 'running', 1, 'lost-test-worker'
+            row.started_at = row.heartbeat_at = m.now() - timedelta(seconds=worker.JOB_LEASE_SECONDS + 1)
+    jobs = [lost.broken, lost.other, *more]
+    broken, recover, passes = set(jobs[:3]), worker.recover_job, []
+
+    def recovered(db, job):
+        passes[-1].append(job.id)
+        if job.id in broken:
+            raise ValueError('Synthetic failure')
+        return recover(db, job)
+
+    monkeypatch.setattr(worker, 'recover_job', recovered)
+    engine = lost.engine.execution_options(rota_write_settings=replace(lost.h.settings, worker_batch_size=2))
+    started = []
+    for _ in range(4):
+        passes.append([])
+        started.append(worker.claim_pending(engine))
+        lost.offset[0] += 60  # those that failed are due again, but only after the others
+    assert started[0]['id'] == lost.waiting  # after the first two, and both of them failed
+    assert passes[0] == jobs[:2] and all(len(tried) <= 2 for tried in passes)
+    assert passes[1] == jobs[2:4] and passes[2] == jobs[4:6] and passes[3][0] == jobs[6]
+    tried = [job for one in passes for job in one]
+    assert all(tried.count(job) == 1 for job in jobs[3:])  # recovered at the first try, whatever failed before them
+
+
+@pytest.mark.parametrize('fault', ['schema', 'database away'])
+def test_a_fault_of_the_whole_worker_ends_the_pass_and_pauses_no_job(lost, monkeypatch, fault):
+    """It is no job's own. Once it is over, all of them are recovered at once, without a pause."""
+    gone = OperationalError('SELECT', None, Exception('connection refused'))
+
+    def schema(db):
+        raise Problem(503, 'DATABASE_NOT_READY', 'Synthetic schema fault')
+
+    def away(db, job):
+        monkeypatch.setattr(worker, 'transaction', refused)
+        raise OperationalError('UPDATE', None, Exception('server closed the connection unexpectedly'))
+
+    def refused(*args, **kwargs):
+        raise gone
+
+    with monkeypatch.context() as faulty:
+        faulty.setattr(worker, *(('require_current_schema', schema) if fault == 'schema' else ('recover_job', away)))
+        with pytest.raises(Problem if fault == 'schema' else OperationalError):
+            worker.claim_pending(lost.engine)
+    monkeypatch.setattr(worker, 'transaction', transaction)
+    assert worker._RECOVERY_RETRIES == {}
+    assert worker.claim_pending(lost.engine)['id'] == lost.waiting
+    assert lost.state(lost.broken) == lost.state(lost.other) == ('succeeded', True)
+
+
+@pytest.mark.parametrize('tenants', [pytest.param('postgres', marks=pytest.mark.postgres)], indirect=True)
+def test_a_job_that_costs_the_connection_each_time_holds_up_nobody(lost, monkeypatch):
+    """The database is there again at once, so the fault is this job's own."""
+    recover = worker.recover_job
+
+    def cut(db, job):
+        if job.id != lost.broken:
+            return recover(db, job)
+        db.execute(text('SELECT pg_terminate_backend(pg_backend_pid())'))
+
+    monkeypatch.setattr(worker, 'recover_job', cut)
+    assert worker.claim_pending(lost.engine)['id'] == lost.waiting
+    assert lost.state(lost.other) == ('succeeded', True) and list(worker._RECOVERY_RETRIES) == [lost.broken]
 
 
 @pytest.mark.parametrize('starting', [False, True], ids=['in the queue', 'at the start of a worker'])

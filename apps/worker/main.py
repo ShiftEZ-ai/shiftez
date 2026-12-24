@@ -1119,14 +1119,18 @@ def lost_job(recovering_worker=None):
 
 
 def lost_jobs(db, *, recovering_worker=None, kinds=None):
-    """The lost jobs to recover now, each with its organisation: those that failed least first, then the oldest. One on
-    its pause is left out."""
+    """The lost jobs to recover in this pass, each with its organisation: those that failed least first, then the oldest.
+
+    One on its pause is left out, and one that is due again comes after all that failed less: so jobs that cannot be
+    recovered never use up the places of the others."""
+    settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     retries = dict(_RECOVERY_RETRIES)
     paused = [job_id for job_id, (_, due) in retries.items() if due > time.monotonic()]
-    lost = db.execute(select(m.Job.id, m.Department.organisation_id).join(m.Department, m.Department.id == m.Job.department_id)
+    failures = {job_id: failed for job_id, (failed, _) in retries.items()}
+    order = [case(failures, value=m.Job.id, else_=0)] if failures else []
+    return db.execute(select(m.Job.id, m.Department.organisation_id).join(m.Department, m.Department.id == m.Job.department_id)
                       .where(wanted_jobs(kinds), lost_job(recovering_worker), m.Job.id.not_in(paused))
-                      .order_by(m.Job.created_at, m.Job.id)).all()
-    return sorted(lost, key=lambda row: retries.get(row.id, (0, 0))[0])
+                      .order_by(*order, m.Job.created_at, m.Job.id).limit(settings.worker_batch_size)).all()
 
 
 def queued_job_available(db, *, kinds=None):
@@ -1143,7 +1147,7 @@ def check_admitted(engine):
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
-    """Recover every lost job, then claim one queued job. Takes the writer only for a job it can recover or start."""
+    """Recover the lost jobs of this pass, then claim one queued job. Takes the writer only for one it can recover or start."""
     with transaction(engine) as db:
         lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds)
         available = lost or queued_job_available(db, kinds=kinds)
@@ -1163,7 +1167,8 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
 
     A transaction belongs to one organisation, named before anything of the job is read. The list is fixed, so this ends.
     A job that cannot be recovered keeps what it has saved and costs only its own try: it is logged and left alone for a
-    while, and holds up neither the other lost jobs nor the queue nor the start of a worker."""
+    while, and holds up neither the other lost jobs nor the queue nor the start of a worker. A fault that is no job's own
+    ends the pass and pauses none: a busy writer, a database that is away, or another schema than this build's."""
     recovered, failed_seconds = [], 0
     for job_id, organisation_id in lost:
         if failed_seconds > RECOVERY_FAILED_SECONDS:
@@ -1172,8 +1177,8 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
 
         def recover(db):
             nonlocal reached
-            reached = True  # from here on it is this job, not a busy writer
             require_current_schema(db)
+            reached = True  # from here on it can be this job's own fault
             bind_organisation(db, organisation_id)
             job = db.scalar(select(m.Job).where(m.Job.id == job_id, lost_job(recovering_worker))
                             .with_for_update(skip_locked=True).execution_options(populate_existing=True))
@@ -1189,7 +1194,9 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
             _RECOVERY_RETRIES.pop(job_id, None)
         except Exception as exc:
             if not reached:
-                raise  # the writer is busy or the database is away: the whole pass waits, as for any claim
+                raise
+            with transaction(engine) as db:
+                db.scalar(select(1))  # refused if the database went away meanwhile; else the fault is this job's own
             pause_recovery(engine, job_id, exc, recovering_worker=recovering_worker)
             failed_seconds += time.monotonic() - started
     return recovered

@@ -3587,9 +3587,10 @@ export function keepFocus(old:Element,swap:()=>void){
   const key=had&&controlKey(had),caret=textInput(had)?(()=>{try{return had.selectionStart;}catch{return null;}})():null;
   swap();
   const cur=document.activeElement;
-  if((!had&&!causeId)||a?.isConnected||(cur&&cur!==document.body&&cur!==a))return;
-  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
-  let next=had?found[sameControl(key!,found.map(controlKey))]:undefined;
+  if((!had&&(!causeId||a?.isConnected))||(cur&&cur!==document.body))return;
+  // Kept by the swap (kept_cells.ts), or found again by what it says.
+  const found=a?.isConnected?[]:[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
+  let next=a?.isConnected?had||undefined:had?found[sameControl(key!,found.map(controlKey))]:undefined;
   if(!next&&causeId){
     const row=[...old.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId)
       ||[...document.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId);

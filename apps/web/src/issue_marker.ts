@@ -174,8 +174,9 @@ export function issueMarker(xs:readonly Issue[],o:MarkerOptions):HTMLElement|nul
   const tone=worstOf(xs),parts=[icon(GLYPH[tone]),xs.length>1?el('span',{class:'iss-n','aria-hidden':'true'},String(xs.length)):null];
   const m=o.inside?el('span',{class:`iss-mark ${tone}`,'aria-hidden':'true'},...parts)
     :el('button',{type:'button',class:`iss-mark ${tone}`,'aria-label':issueLabel(xs,o.title),'aria-haspopup':'dialog','aria-expanded':'false'},...parts);
-  data.set(m,{xs,o});
-  o.key?.mark(m,'issue:'+tone,issueGlyph(tone),SEVERITY_WORDS[tone]);
+  // Without the key: a marker kept by a redraw (kept_cells.ts) would keep the key it was first drawn into.
+  const {key,...kept}=o;data.set(m,{xs,o:kept});
+  key?.mark(m,'issue:'+tone,issueGlyph(tone),SEVERITY_WORDS[tone]);
   hoverCard(m,()=>{const now=current(m);return now?card(now.xs,now.o):[];});
   return m;
 }

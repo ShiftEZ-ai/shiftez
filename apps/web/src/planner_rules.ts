@@ -460,6 +460,7 @@ function decorate(){
           if(n.matches('button')){const base=n.dataset.rkLabel??n.getAttribute('aria-label');if(base!==null){n.dataset.rkLabel=base;n.setAttribute('aria-label',`${base}. ${marks.length===1?words[0]:marks.length+' exceptions'}`);}}
         }
       }
+      if(n.dataset.rkLabel!==undefined&&!slot.querySelector(':scope>.rk-mark')){n.setAttribute('aria-label',n.dataset.rkLabel);delete n.dataset.rkLabel;}
       n.classList.remove('rk-hit');
     }
     applyHighlight(nodes);

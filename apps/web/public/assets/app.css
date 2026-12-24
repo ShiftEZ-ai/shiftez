@@ -4,6 +4,10 @@
 @font-face{font-family:Geist;src:url(fonts/Geist-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
 @font-face{font-family:"Geist Mono";src:url(fonts/GeistMono-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
 
+/* A panel's width is read by the element it is set on (side_panel.ts). Inherited, it would restyle everything in the
+   shell each time a panel opens or closes. */
+@property --panel-w{syntax:"*";inherits:false}
+
 @layer reset, base, components, screens, states, utilities;
 
 @layer reset {

@@ -35,7 +35,7 @@ def lost(tenants, monkeypatch):  # noqa: F811
     monkeypatch.setattr(worker, 'time', clock)
     monkeypatch.setattr(database, 'time', clock)
     monkeypatch.setattr(worker, '_RECOVERY_RETRIES', {})
-    monkeypatch.setattr(worker, '_LEASES_TO_END', set())
+    monkeypatch.setattr(worker, '_LEASES_TO_END', {})
 
     def start(role, draft):
         return h.command(role, 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'}, revision=draft['revision'])['job']['id']
@@ -240,6 +240,46 @@ def test_a_lease_that_could_not_be_ended_is_ended_in_a_later_pass(lost, breaks, 
         assert worker.claim_pending(single) is None
     assert worker.claim_pending(single)['id'] == lost.waiting and len(refused) == failures  # no time has passed
     assert lost.state(lost.broken) == ('running', True)
+
+
+@pytest.fixture
+def unended(lost, breaks, monkeypatch):
+    """A worker has started, could not recover its run, and the write that frees its place fails every time."""
+    lost.leave(fresh=True)
+    breaks('unexpected')
+    write, tries = worker.retry_write, []
+
+    def failing(engine, operation, *args, **kwargs):
+        if operation.__name__ == 'end':
+            tries.append(worker.time.monotonic())
+            raise DatabaseWriteTimeout()
+        return write(engine, operation, *args, **kwargs)
+
+    monkeypatch.setattr(worker, 'retry_write', failing)
+    worker.claim_pending(lost.engine, recovering_worker=worker.WORKER_ID)
+    return tries
+
+
+def test_a_lease_that_never_could_be_ended_is_forgotten_once_it_is_over(lost, unended):
+    """By then it has run out by itself, and there is nothing left to end."""
+    lost.offset[0] += worker.JOB_LEASE_SECONDS - 5
+    worker.claim_pending(lost.engine)
+    assert len(unended) == 2
+    lost.offset[0] += 10
+    for _ in range(3):
+        worker.claim_pending(lost.engine)
+    assert len(unended) == 2 and not worker._LEASES_TO_END
+
+
+def test_a_worker_shows_that_it_lives_before_each_lease_it_tries_to_end(lost, unended, monkeypatch):
+    """Each of these writes can take its whole time, and there can be several."""
+    steps, one = [], worker.end_lease
+    first, = worker._LEASES_TO_END
+    worker._LEASES_TO_END.update({(f'synthetic-{n}', 1): worker._LEASES_TO_END[first] for n in range(3)})
+    monkeypatch.setattr(worker, '_touch_alive_file', lambda: steps.append('sign'))
+    monkeypatch.setattr(worker, 'end_lease', lambda *args: steps.append('end') or one(*args))
+    worker.claim_pending(lost.engine)
+    assert steps[:8] == ['sign', 'end'] * 4
 
 
 def test_a_late_end_of_a_lease_never_meets_a_later_attempt(lost, breaks, monkeypatch):

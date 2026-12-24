@@ -1102,6 +1102,7 @@ RECOVERY_PAUSES = 60, 300, 900  # seconds after each failed try to recover a los
 # Job id -> its failed tries and the time.monotonic() of the next one. Only this process knows it: after a restart, and in
 # another worker, the job is tried at once and has its own pauses.
 _RECOVERY_RETRIES: dict[str, tuple[int, float]] = {}
+_LEASES_TO_END: set[tuple[str, int]] = set()  # job id and attempt (end_lease)
 # A try that fails can take a whole write budget. After this much time lost to failed ones a pass goes on to new work.
 RECOVERY_FAILED_SECONDS = 150
 
@@ -1119,16 +1120,17 @@ def lost_job(recovering_worker=None):
 
 
 def lost_jobs(db, *, recovering_worker=None, kinds=None):
-    """The lost jobs to recover in this pass, each with its organisation: those that failed least first, then the oldest.
+    """The lost jobs to recover in this pass, each with its organisation and attempt.
 
-    One on its pause is left out, and one that is due again comes after all that failed less: so jobs that cannot be
+    Those that failed least come first, then the oldest. One on its pause is left out. So jobs that cannot be
     recovered never use up the places of the others."""
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     retries = dict(_RECOVERY_RETRIES)
     paused = [job_id for job_id, (_, due) in retries.items() if due > time.monotonic()]
     failures = {job_id: failed for job_id, (failed, _) in retries.items()}
     order = [case(failures, value=m.Job.id, else_=0)] if failures else []
-    return db.execute(select(m.Job.id, m.Department.organisation_id).join(m.Department, m.Department.id == m.Job.department_id)
+    return db.execute(select(m.Job.id, m.Department.organisation_id, m.Job.attempts)
+                      .join(m.Department, m.Department.id == m.Job.department_id)
                       .where(wanted_jobs(kinds), lost_job(recovering_worker), m.Job.id.not_in(paused))
                       .order_by(*order, m.Job.created_at, m.Job.id).limit(settings.worker_batch_size)).all()
 
@@ -1148,6 +1150,8 @@ def check_admitted(engine):
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
     """Recover the lost jobs of this pass, then claim one queued job. Takes the writer only for one it can recover or start."""
+    for job_id, attempt in list(_LEASES_TO_END):
+        end_lease(engine, job_id, attempt)
     with transaction(engine) as db:
         lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds)
         available = lost or queued_job_available(db, kinds=kinds)
@@ -1170,7 +1174,7 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
     while, and holds up neither the other lost jobs nor the queue nor the start of a worker. A fault that is no job's own
     ends the pass and pauses none: a busy writer, a database that is away, or another schema than this build's."""
     recovered, failed_seconds = [], 0
-    for job_id, organisation_id in lost:
+    for job_id, organisation_id, attempt in lost:
         if failed_seconds > RECOVERY_FAILED_SECONDS:
             break  # the others are tried in the next pass, before those that failed
         reached, started = False, time.monotonic()
@@ -1197,12 +1201,12 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
                 raise
             with transaction(engine) as db:
                 db.scalar(select(1))  # refused if the database went away meanwhile; else the fault is this job's own
-            pause_recovery(engine, job_id, exc, recovering_worker=recovering_worker)
+            pause_recovery(engine, job_id, attempt, exc, recovering_worker=recovering_worker)
             failed_seconds += time.monotonic() - started
     return recovered
 
 
-def pause_recovery(engine, job_id, exc, *, recovering_worker=None):
+def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None):
     now = time.monotonic()
     for other, (_, due) in list(_RECOVERY_RETRIES.items()):
         if due < now - RECOVERY_PAUSES[-1]:  # recovered by another worker or cancelled since
@@ -1212,21 +1216,27 @@ def pause_recovery(engine, job_id, exc, *, recovering_worker=None):
     _RECOVERY_RETRIES[job_id] = failures, now + pause
     log.warning('job_recovery_failed', extra={'job_id': job_id, 'failures': failures, 'retry_seconds': pause,
                                               'error_code': failure_code(exc), **job_exception_fields(exc)})
-    if recovering_worker is None:
-        return
+    if recovering_worker is not None:
+        end_lease(engine, job_id, attempt)
 
-    def end_lease(db):
-        # This worker held the job before it restarted. Its last renewal can be recent: without this the job would keep
-        # its slot, and wait for its next try, until the lease ran out.
-        db.execute(update(m.Job).where(m.Job.id == job_id, m.Job.status == 'running', m.Job.worker_id == recovering_worker,
-                                       expired_lease(m.now(), seconds=JOB_LEASE_SECONDS).is_not(True))
+
+def end_lease(engine, job_id, attempt):
+    """Free the place of a job this worker held before it restarted, and could not recover.
+
+    Its last renewal can be recent: without this it would keep its place, and wait for its next try, until the lease ran
+    out. If the write fails, each later pass tries it again. The attempt tells it from the same job taken again since."""
+    def end(db):
+        db.execute(update(m.Job).where(m.Job.id == job_id, m.Job.status == 'running', m.Job.worker_id == WORKER_ID,
+                                       m.Job.attempts == attempt, expired_lease(m.now(), seconds=JOB_LEASE_SECONDS).is_not(True))
                    .values(heartbeat_at=m.now() - timedelta(seconds=JOB_LEASE_SECONDS + 1))
                    .execution_options(synchronize_session=False))
 
-    try:
-        retry_write(engine, end_lease, serialize=False)  # the row's own lock is enough, as for a sign of life
-    except Exception as failed:
-        log.warning('job_lease_end_failed', extra={'job_id': job_id, 'error_code': failure_code(failed)})
+    try:  # the row's own lock is enough, as for a sign of life
+        retry_write(engine, end, serialize=False, deadline=time.monotonic() + 10)
+        _LEASES_TO_END.discard((job_id, attempt))
+    except Exception as exc:
+        _LEASES_TO_END.add((job_id, attempt))
+        log.warning('job_lease_end_failed', extra={'job_id': job_id, 'error_code': failure_code(exc)})
 
 
 MAX_ATTEMPT_HISTORY = 10

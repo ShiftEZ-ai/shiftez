@@ -35,6 +35,7 @@ def lost(tenants, monkeypatch):  # noqa: F811
     monkeypatch.setattr(worker, 'time', clock)
     monkeypatch.setattr(database, 'time', clock)
     monkeypatch.setattr(worker, '_RECOVERY_RETRIES', {})
+    monkeypatch.setattr(worker, '_LEASES_TO_END', set())
 
     def start(role, draft):
         return h.command(role, 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'}, revision=draft['revision'])['job']['id']
@@ -216,6 +217,52 @@ def test_a_run_on_its_pause_keeps_no_place_of_the_running_ones(lost, breaks, sta
     single = lost.engine.execution_options(rota_write_settings=replace(lost.h.settings, worker_long_solve_slots=1))
     claim = worker.claim_pending(single, recovering_worker=worker.WORKER_ID if starting else None)
     assert claim['id'] == lost.waiting and lost.state(lost.broken) == ('running', True)
+
+
+@pytest.mark.parametrize('failures', [1, 2])
+def test_a_lease_that_could_not_be_ended_is_ended_in_a_later_pass(lost, breaks, monkeypatch, failures):
+    """At the start of a worker both fail: the recovery, and the small write that frees the place. New work waits for
+    that write to work, not for the end of the lease."""
+    lost.leave(fresh=True)
+    breaks('unexpected')
+    write, refused = worker.retry_write, []
+
+    def failing(engine, operation, *args, **kwargs):
+        if operation.__name__ == 'end' and len(refused) < failures:
+            refused.append(True)
+            raise DatabaseWriteTimeout()
+        return write(engine, operation, *args, **kwargs)
+
+    monkeypatch.setattr(worker, 'retry_write', failing)
+    single = lost.engine.execution_options(rota_write_settings=replace(lost.h.settings, worker_long_solve_slots=1))
+    assert worker.claim_pending(single, recovering_worker=worker.WORKER_ID) is None  # the only place is still taken
+    for _ in range(failures - 1):
+        assert worker.claim_pending(single) is None
+    assert worker.claim_pending(single)['id'] == lost.waiting and len(refused) == failures  # no time has passed
+    assert lost.state(lost.broken) == ('running', True)
+
+
+def test_a_late_end_of_a_lease_never_meets_a_later_attempt(lost, breaks, monkeypatch):
+    """Recovered elsewhere and taken by this worker again, the job runs under a new lease."""
+    lost.leave(fresh=True)
+    breaks('unexpected')
+    write = worker.retry_write
+
+    def failing(engine, operation, *args, **kwargs):
+        if operation.__name__ == 'end':
+            raise DatabaseWriteTimeout()
+        return write(engine, operation, *args, **kwargs)
+
+    with monkeypatch.context() as refused:
+        refused.setattr(worker, 'retry_write', failing)
+        worker.claim_pending(lost.engine, recovering_worker=worker.WORKER_ID)
+    renewed = m.now()
+    with transaction(lost.owner, write=True) as db:
+        row = db.get(m.Job, lost.broken)
+        row.attempts, row.heartbeat_at = row.attempts + 1, renewed
+    worker.claim_pending(lost.engine)
+    with transaction(lost.owner) as db:
+        assert aware(db.get(m.Job, lost.broken).heartbeat_at) == renewed
 
 
 @pytest.mark.parametrize('between', ['taken by another worker', 'cancelled', 'this worker stops'])

@@ -1,6 +1,6 @@
-"""A rule's row on the Rules list (rule_glance.ts), run in the real client: the number for everyone, the first groups with a
-number of their own, and a count of every line those do not tell. It never makes up a usual limit, never draws a preference
-as a must, and never shows a chip that says less than its line does."""
+"""A rule's row on the Rules list (rule_glance.ts), run in the real client: each number once, tight to loose, with who has
+it, and a count of every line those do not tell. It never makes up a usual limit, never draws a preference as a must, and
+never shows a step that says less than its lines do."""
 import json
 
 from .test_client_rule_line_note import _run_node
@@ -10,16 +10,16 @@ ENT = tree(any_of('service_ids', 's-ent'))
 NURSE = tree(any_of('category_ids', 'c-nur'))
 
 
-def glance(client_modules, entry, lines, shown=2, idle=()):
-    """[limit, unit, preferred], the drawn chips, and what is counted beside them."""
+def glance(client_modules, entry, lines, shown=6, idle=()):
+    """[limit, unit, preferred], the groups with a number of their own, the steps drawn, and what is counted beside them."""
     glance_js = json.dumps((client_modules / 'rule_glance.js').as_uri())
     lines = [{'id': f'l{i}', **line} for i, line in enumerate(lines)]
     return _run_node(client_modules, SCRIPT + f'const G=await import({glance_js});' + r"""
 const e=entry(payload.entry),told=l=>ruleCatalogue.lineStatement(ctx,e,l,names);
 const ls=payload.lines.map(full).map(l=>G.glanceLine(ruleCatalogue,e,l,told(l),told(G.plainLine(l)),names,{},'2026-12-22'));
-const g=G.glanceOf(ls,l=>!payload.idle.includes(l.id)),drawn=g.chips.slice(0,payload.shown);
-console.log(JSON.stringify({main:g.main&&[g.main.text,g.main.unit.trim(),g.main.pref],chips:drawn.map(c=>[c.label,c.text,c.pref]),rest:G.beyond(g,payload.shown,ls.length),
-  told:new Set([...g.mainLines,...drawn.flatMap(c=>c.lines)].map(x=>x.line.id)).size,says:G.glanceSays(g,ls.length),text:clientDom.el('p',{},...G.glanceNodes(ruleCatalogue,g,ls.length)).textContent}));""",
+const g=G.glanceOf(ls,l=>!payload.idle.includes(l.id)),steps=G.stepsOf(g),drawn=steps.slice(0,payload.shown);
+console.log(JSON.stringify({main:g.main&&[g.main.text,g.main.unit.trim(),g.main.pref],chips:g.chips.map(c=>[c.label,c.text,c.pref]),steps:drawn.map(s=>[s.text,[...(s.every?['everyone']:[]),...s.names],s.pref,s.tint]),rest:G.untold(steps,payload.shown,ls.length),
+  told:new Set(drawn.flatMap(s=>s.lines).map(x=>x.line.id)).size,says:G.glanceSays(g,ls.length),text:clientDom.el('p',{},...G.glanceNodes(ruleCatalogue,g,ls.length)).textContent}));""",
                      {'names': NAMES, 'entry': entry, 'lines': lines, 'shown': shown, 'idle': list(idle)})
 
 
@@ -28,7 +28,7 @@ def test_the_limit_for_everyone_then_the_groups_that_differ(client_modules):
         {'numbers': {'min': n(1)}}, {'numbers': {'max': n(3)}}, {'numbers': {'max': n(6)}, 'where': ENT},
         {'numbers': {'target': n(2, 'medium')}, 'where': NIGHT}, {'numbers': {'max': n(9)}, 'where': tree(any_of('service_ids', 's-ped'))}])
     assert got['main'] == ['1–3', '', False]  # a fewest and a most for everyone are one limit
-    assert got['chips'] == [['ENT', '≤ 6', False], ['Night on-call', '≈ 2', True]] and got['rest'] == 1
+    assert got['steps'] == [['1–3', ['everyone'], False, 0], ['≤ 6', ['ENT'], False, 0], ['≤ 9', ['Paediatrics'], False, 0], ['≈ 2', ['Night on-call'], True, 0]] and got['rest'] == 0
     assert 'Every session: at least 1 person per session' in got['says']  # the sentence, in the row's accessible name
 
 
@@ -37,7 +37,7 @@ def test_no_usual_limit_is_made_up(client_modules):
     groups = glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(4)}, 'who': RANK}, {'numbers': {'max': n(6)}, 'who': NURSE}])
     assert groups['main'] is None and groups['chips'] == [['Resident', '≤ 4', False], ['Nurse', '≤ 6', False]]
     two = glance(client_modules, 'duty_spacing', [{'numbers': {'min': n(9)}}, {'numbers': {'min': n(12)}}])
-    assert two['main'] is None and two['chips'] == [] and two['text'] == '2 lines'
+    assert two['main'] is None and two['chips'] == [] and two['steps'] == [['≥ 12', ['everyone'], False, 1], ['≥ 9', ['everyone'], False, 6]]
     # A start date behind it is no condition; one ahead, or an end, is.
     begun, ahead, ending = (glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(5)}, **dates}]) for dates in (
         {'starts_on': '2026-10-03'}, {'starts_on': '2027-01-03'}, {'starts_on': '2026-10-03', 'ends_on': '2027-02-01'}))
@@ -65,11 +65,12 @@ def test_a_chip_never_says_less_than_its_line(client_modules):
 def test_a_preference_is_not_drawn_as_a_must_and_every_line_is_counted(client_modules):
     lines = [{'numbers': {'max': n(5)}}, {'numbers': {'max': n(5)}, 'who': RANK}, {'numbers': {'max': n(4, 'high')}, 'who': NURSE},
              {'numbers': {'max': n(2)}, 'who': tree(any_of('category_ids', 'c-int'))}, {'numbers': {'max': n(3)}, 'who': tree(any_of('category_ids', 'c-con'))}]
-    for shown in (0, 1, 2):
+    for shown in range(5):
         got = glance(client_modules, 'days_in_a_row', lines, shown, idle=['l3'])
         assert got['told'] + got['rest'] == len(lines)
-    # The same number as everyone's says nothing new; one that does not hold today is only counted.
-    assert got['chips'] == [['Nurse', '≤ 4', True], ['Consultant', '≤ 3', False]] and got['rest'] == 2
+    # One step for each number, what must hold first; one that does not hold today is only counted, as is a group that has
+    # everyone's number anyway.
+    assert got['steps'] == [['≤ 3', ['Consultant'], False, 1], ['≤ 5', ['everyone'], False, 6], ['≤ 4', ['Nurse'], True, 0]] and got['rest'] == 2
     only_wish = glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(5, 'medium')}}])
     assert only_wish['main'] == ['≤ 5', '', True]
 
@@ -91,3 +92,19 @@ def test_a_chip_says_who_where_and_when_or_is_counted(client_modules):
     handover = glance(client_modules, 'handover_overlap', [{'numbers': {'min': n(15)}, 'settings': {'handover_overlap': {
         'service_id': 's-ent', 'from_type_id': 't-day', 'from_start': '08:00', 'to_type_id': 't-night', 'to_start': '20:00'}}}])
     assert handover['main'] is None and handover['text'] == '1 line'
+
+
+def test_each_number_is_one_step_from_tight_to_loose(client_modules):
+    """Five groups, three numbers: three steps, the tightest first, with who has each; the word "prefer" on a preference."""
+    who = lambda v: tree(any_of('category_ids', v))  # noqa: E731
+    got = glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(6)}}, {'numbers': {'max': n(3)}, 'who': who('c-con')}, {'numbers': {'max': n(4)}, 'who': RANK},
+                                                   {'numbers': {'max': n(4)}, 'who': NURSE}, {'numbers': {'max': n(2, 'low')}, 'who': who('c-int')}])
+    assert got['steps'] == [['≤ 3', ['Consultant'], False, 1], ['≤ 4', ['Resident', 'Nurse'], False, 4], ['≤ 6', ['everyone'], False, 6], ['≤ 2', ['Intern'], True, 0]]
+    assert got['rest'] == 0 and got['text'].count('prefer') == 1 and 'prefer≤ 2' in got['text']
+    # Of two rests the longer is the tighter.
+    rest = glance(client_modules, 'duty_spacing', [{'numbers': {'min': n(11)}}, {'numbers': {'min': n(20)}, 'who': RANK}])
+    assert [(x[0], x[3]) for x in rest['steps']] == [('≥ 20', 1), ('≥ 11', 6)]
+    # Numbers that count different things are never one scale.
+    week, month = ({'measure': 'duties', 'period': {'kind': f'calendar_{x}'}} for x in ('week', 'month'))
+    apart = glance(client_modules, 'workload_limit', [{'numbers': {'max': n(5)}, **week}, {'numbers': {'max': n(3)}, 'who': RANK, **month}])
+    assert [x[3] for x in apart['steps']] == [0, 0]

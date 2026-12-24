@@ -217,7 +217,7 @@ def test_exact_mandatory_line_reads_exactly_in_its_rule_row(browser, live_server
         item = page.locator('li.rt-item').filter(has_text='Duties per month')
         expect(item.locator('.rt-sentence')).to_have_count(0)
         expect(item.locator('.rt-toggle')).to_have_accessible_name(re.compile('Everyone: exactly 16 duties per month'))
-        expect(item.locator('.rg-value')).to_have_text('16')  # begun and with no end, so it is everyone's limit
+        expect(item.locator('.rg-step')).to_have_text(re.compile(r'^16\s*everyone$'))  # begun and with no end, so it is everyone's limit
         page.get_by_role('button', name='Duties per month lines').click()
         expect(page.locator('li.rt-ln .rs-text')).to_have_text(re.compile('^Everyone: exactly 16 duties per month'))
     finally:

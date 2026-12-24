@@ -205,7 +205,7 @@ console.log(JSON.stringify(payload.cases.map(([id,lines,taken])=>{
   const glance=G&&G.glanceOf(lines.map((l,i)=>G.glanceLine(ruleCatalogue,e,l,ruleCatalogue.lineStatement(ctx,e,l,names,{},taken[l.id]),ruleCatalogue.lineStatement(ctx,e,G.plainLine(l),names),names,{})));
   const change=lines.map(l=>({kind:'changed',line:{...l,note:'new'},was:l})),proposal={...e,proposed:{inherited:taken,definition:e.rule.definition}};
   return {says,lock:ruleCatalogue.safetyMark(e,lines,taken).textContent,locked:lines.map(l=>ruleCatalogue.lockedLine(e,l,taken[l.id])),
-    glance:glance&&{main:glance.main&&glance.main.text,lines:glance.mainLines.map(x=>x.line.id),chips:glance.chips.map(c=>[c.label,c.text,c.pref,c.lines.map(x=>x.line.id)]),rest:G.beyond(glance,2,lines.length)},
+    glance:glance&&{main:glance.main&&glance.main.text,lines:glance.mainLines.map(x=>x.line.id),chips:glance.chips.map(c=>[c.label,c.text,c.pref,c.lines.map(x=>x.line.id)]),rest:G.untold(G.stepsOf(glance),2,lines.length)},
     approval:ruleCatalogue.beforeAfter?change.map(c=>ruleCatalogue.beforeAfter(ctx,proposal,[c],names,{},{}).textContent):null};})));""",
                  [[entry['id'], policy['definition']['rule']['lines'], taken] for entry, policy, taken, _ in cases], slots=slots)
     return list(zip(cases, drawn))
@@ -247,7 +247,7 @@ def strength_policies():
 
 
 def test_a_chips_tip_and_a_rows_name_say_what_must_hold(client_modules):
-    """A solid or dashed outline never says it alone: each sentence is followed by its strength, the lines only counted by
+    """A filled or outlined step never says it alone: each sentence is followed by its strength, the lines only counted by
     theirs, and the name says that opening the row reads every line."""
     cases = [(entry, policy, *effective(entry, policy)) for entry, policy in strength_policies()]
     drawn = draw(client_modules, f"const G=await import({json.dumps((client_modules / 'rule_glance.js').as_uri())});" + r"""
@@ -256,7 +256,7 @@ console.log(JSON.stringify(payload.cases.map(([id,lines,taken])=>{
   const e={...entry(id),inherited:taken,reach:{},rule:{id:'p1',status:'active',definition:{rule:{kind:'catalogue',id,lines,settings:{}}}}};
   const g=G.glanceOf(lines.map(l=>G.glanceLine(ruleCatalogue,e,l,ruleCatalogue.lineStatement(ctx,e,l,names,{},taken[l.id]),ruleCatalogue.lineStatement(ctx,e,G.plainLine(l),names),names,{})));
   const nodes=G.glanceNodes(ruleCatalogue,g,lines.length);
-  return {told:[...(g.main?[g.mainLines]:[]),...g.chips.slice(0,2).map(c=>c.lines)].map(xs=>xs.map(x=>[x.line.id,x.says])),tips:nodes.flatMap(tips),row:nodes.map(n=>n.textContent).join(''),
+  return {told:G.stepsOf(g).slice(0,G.STEPS_SHOWN[0]).map(x=>x.lines).map(xs=>xs.map(x=>[x.line.id,x.says])),tips:nodes.flatMap(tips),prefer:G.stepsOf(g).slice(0,G.STEPS_SHOWN[0]).map(x=>!!x.pref),row:nodes.map(n=>n.textContent).join(''),
     order:[...new Set([...g.mainLines,...g.chips.flatMap(c=>c.lines),...g.lines])].map(x=>[x.line.id,x.says]),closed:G.glanceSays(g,lines.length),open:G.glanceSays(g,lines.length,true)};})));""",
                  [[entry['id'], policy['definition']['rule']['lines'], taken] for entry, policy, taken, _ in cases])
     seen = set()
@@ -272,7 +272,7 @@ console.log(JSON.stringify(payload.cases.map(([id,lines,taken])=>{
             seen.add((len(lines), *sorted({in_words(truth[ident].values()) for ident, _ in lines})))
         assert got['open'] == '. '.join([*said(got['order'][:3]), beyond(got['order'][3:])]), entry['id']
         assert got['closed'] == got['open'] + f". Open to read all {len(policy['definition']['rule']['lines'])}"
-        assert not re.search('hold|prefer', got['row'])  # the row itself stays as short as it was
+        assert 'hold' not in got['row'] and ('prefer' in got['row']) == any(got['prefer'])  # the row says it of a preference alone
     # The cases reached chips of several lines, both strengths, and a number whose line also asks the other strength.
     assert {(2, 'must hold'), (1, 'only preferred'), (1, 'some must hold, some only preferred')} <= seen, seen
 

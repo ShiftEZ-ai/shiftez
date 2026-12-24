@@ -45,7 +45,7 @@ def test_what_are_our_rules_about_nights(browser, live_server, h):
         answer = page.get_by_role('group', name='Answer')
         expect(answer).to_contain_text('2 lines in 2 rules say “nights”')
         # The same short rows, the word marked in the group it names; opened, in the sentence.
-        expect(item(page, 'workload_limit').locator('.rg-chip mark')).to_have_text(['Night'])
+        expect(item(page, 'workload_limit').locator('.rg-step mark')).to_have_text(['Night'])
         item(page, 'workload_limit').locator('.rt-toggle').click()
         expect(page.locator(f'#main li[data-line="{nights}"] mark')).to_have_text(['Night'])
         expect(page.locator(f'#main li[data-line="{mornings}"]')).to_have_count(0)

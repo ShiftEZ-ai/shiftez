@@ -27,6 +27,8 @@
   --ink:#0F172A;--ink-2:#344054;--muted:#5B6576;--faint:#98A2B3;
   --tip-bg:#0F172A;--tip-ink:#FFFFFF;--tip-line:transparent;--tip-warn:#FED7AA;--tip-err:#FECDCA;
   --accent:#0F7B6C;--accent-hover:#0C6559;--accent-ink:#FFFFFF;--accent-soft:#E3F4F0;--accent-text:#0B5E53;--accent-ring:#CCEBE4;
+  /* A rule's numbers from tight (1) to loose (6), and the one tint where they cannot be compared. */
+  --step-1:#0B5E53;--step-2:#0F7B6C;--step-3:#2A8375;--step-4:#8CCBC0;--step-5:#BFE3DB;--step-6:#E1F2EE;--step-flat:#D9EFEA;--step-ink:#06352E;--step-on:#FFFFFF;
   --ok:#15803D;--ok-soft:#E8F5EC;--ok-text:#166534;--ok-line:#BBF7D0;
   --warn:#B45309;--warn-soft:#FEF4E2;--warn-text:#8A4B06;--warn-line:#FED7AA;
   --err:#B42318;--err-soft:#FDECEA;--err-text:#912018;--err-line:#FECDCA;--err-solid:#B42318;--on-err:#FFFFFF;
@@ -81,6 +83,7 @@
   --ink:#ECEDEE;--ink-2:#C9CDD1;--muted:#9BA1A8;--faint:#6B7178;
   --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#737980;--tip-warn:#FCD34D;--tip-err:#FCA5A5;--knob:#16191B;
   --accent:#2BB39D;--accent-hover:#3CC3AD;--accent-ink:#06201B;--accent-soft:#16302B;--accent-text:#6FD6C3;--accent-ring:#1F4A42;
+  --step-1:#5FD0BC;--step-2:#3DBBA6;--step-3:#2F9C8B;--step-4:#1F6257;--step-5:#1A4B43;--step-6:#163731;--step-flat:#1A4039;--step-ink:#D5F3EC;--step-on:#06201B;
   --ok:#4ADE80;--ok-soft:#12291B;--ok-text:#86EFAC;--ok-line:#1D4A2E;
   --warn:#FBBF24;--warn-soft:#2A2310;--warn-text:#FCD34D;--warn-line:#4A3A12;
   --err:#F87171;--err-soft:#2E1616;--err-text:#FCA5A5;--err-line:#4C2020;--err-solid:#D92D20;--on-err:#FFFFFF;
@@ -112,6 +115,7 @@
   --ink:#ECEDEE;--ink-2:#C9CDD1;--muted:#9BA1A8;--faint:#6B7178;
   --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#737980;--tip-warn:#FCD34D;--tip-err:#FCA5A5;--knob:#16191B;
   --accent:#2BB39D;--accent-hover:#3CC3AD;--accent-ink:#06201B;--accent-soft:#16302B;--accent-text:#6FD6C3;--accent-ring:#1F4A42;
+  --step-1:#5FD0BC;--step-2:#3DBBA6;--step-3:#2F9C8B;--step-4:#1F6257;--step-5:#1A4B43;--step-6:#163731;--step-flat:#1A4039;--step-ink:#D5F3EC;--step-on:#06201B;
   --ok:#4ADE80;--ok-soft:#12291B;--ok-text:#86EFAC;--ok-line:#1D4A2E;
   --warn:#FBBF24;--warn-soft:#2A2310;--warn-text:#FCD34D;--warn-line:#4A3A12;
   --err:#F87171;--err-soft:#2E1616;--err-text:#FCA5A5;--err-line:#4C2020;--err-solid:#D92D20;--on-err:#FFFFFF;
@@ -4978,7 +4982,7 @@ mark.rs-hit{padding:0 var(--space-px);border-radius:var(--radius-2xs);background
 /* A rule at a glance: check · rule · its limit on a scale · the groups that differ · lines · what to do. One line high:
    a name gives way with an ellipsis (its tip has it whole), a number never does. */
 .rg-grid{display:grid;grid-template-columns:24px minmax(236px,1fr) minmax(0,3.6fr) 84px;column-gap:var(--space-2-5)}
-.rg-say{display:grid;grid-template-columns:minmax(104px,.45fr) minmax(0,2fr) 64px;align-items:center;column-gap:var(--space-3);min-width:0;min-height:32px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:var(--text-sm);text-align:left}
+.rg-say{display:grid;grid-template-columns:minmax(0,1fr) 64px;align-items:center;column-gap:var(--space-3);min-width:0;min-height:32px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:var(--text-sm);text-align:left}
 button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-rule{display:flex;align-items:center;gap:var(--space-2);min-width:0}
 .rg-rule .rt-title{flex-wrap:nowrap}
@@ -4988,25 +4992,33 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-lock .icon{width:14px;height:14px}
 .rt-lhead .icon-button{width:24px;height:24px;min-height:0}
 .rg-lock small{font-size:var(--text-2xs);font-weight:600;font-variant-numeric:tabular-nums}
-.rg-main{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rg-value b{font-size:var(--text-lg);font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink)}
-.rg-value small{font-size:var(--text-xs);color:var(--muted)}
-.rg-chips{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);justify-content:start;align-items:center;gap:var(--space-1-5);min-width:0}
-.rg-chip,.rg-value.is-pref{border:1px solid var(--line-2);border-radius:var(--radius-full)}
-.rg-chip{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow:hidden;height:24px;padding:0 var(--space-2);background:var(--surface);color:var(--ink-2);font-size:var(--text-xs);white-space:nowrap}
-.rg-value.is-pref{display:inline-block;padding:0 var(--space-2);line-height:26px}
-.rg-chip>*{flex:none}
-.rg-chip>.rg-name{flex:0 1 auto;min-width:3ch;overflow:hidden;text-overflow:ellipsis}
-.rg-chip b{font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink)}
-.rg-chip small{font-size:var(--text-2xs);color:var(--muted)}
-:is(.rg-chip,.rg-value).is-pref{border-style:dashed;border-color:var(--control-line)}
-:is(.rg-chip,.rg-value).is-pref b{font-weight:500}
-.rg-more{font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}
-/* Two groups where there is room, else one: `data-after` counts what each leaves out. */
-.rg-more[data-after="1"]{display:none}
-@container work (max-width:860px){
-  .rg-chip:nth-of-type(n+2),.rg-chips:has([data-after="1"])>.rg-more[data-after=all]{display:none}
+/* The numbers of a rule as steps, tight to loose. A must is a filled block, darker the tighter; a preference is round,
+   outlined and says "prefer": the shape and the word tell them apart, never the colour alone. */
+.rg-steps{display:flex;align-items:center;gap:3px;min-width:0;overflow:hidden}
+.rg-ends{display:flex;justify-content:space-between;max-width:min(100%,680px)}
+.rg-step{display:inline-flex;align-items:center;gap:var(--space-1-5);flex:0 1 auto;min-width:0;height:30px;padding:0 var(--space-2-5);border-radius:var(--radius-sm);background:var(--step-flat);color:var(--step-ink);font-size:var(--text-xs);white-space:nowrap}
+.rg-step>*{flex:none}
+.rg-step b{font-size:var(--text-md);font-weight:700;font-variant-numeric:tabular-nums}
+.rg-step small{font-size:var(--text-2xs)}
+.rg-step .rg-name{flex:0 1 auto;min-width:3ch;overflow:hidden;text-overflow:ellipsis}
+.rg-step[data-tint="1"]{background:var(--step-1);color:var(--step-on)}
+.rg-step[data-tint="2"]{background:var(--step-2);color:var(--step-on)}
+.rg-step[data-tint="3"]{background:var(--step-3);color:var(--step-on)}
+.rg-step[data-tint="4"]{background:var(--step-4)}
+.rg-step[data-tint="5"]{background:var(--step-5)}
+.rg-step[data-tint="6"]{background:var(--step-6)}
+.rg-step.is-pref{border:1.5px solid var(--accent);border-radius:var(--radius-full);background:var(--surface);color:var(--accent-text)}
+.rg-step.lg-mark{height:18px;padding:0 var(--space-1-5)}.rg-step.lg-mark b{font-size:var(--text-2xs)}
+.rg-more{flex:none;padding-left:var(--space-1);font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}
+/* Six steps where there is room, then four, then two: `data-after` counts what each leaves out (rule_glance.ts STEPS_SHOWN). */
+.rg-more:not([data-after="0"]){display:none}
+@container work (max-width:1100px){
+  .rg-step:nth-child(n+5),.rg-more[data-after="0"]{display:none}
   .rg-more[data-after="1"]{display:inline}
+}
+@container work (max-width:760px){
+  .rg-step:nth-child(n+3),.rg-more[data-after="1"]{display:none}
+  .rg-more[data-after="2"]{display:inline}
 }
 /* How many lines: when the row is pointed at, focused or open; always where a search shows only some of them. */
 .rg-count{font-size:var(--text-xs);color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -5215,7 +5227,6 @@ mark.rc-now-word{padding:0 var(--space-0-5);border-radius:var(--radius-2xs);back
   .rt-row>.rg-say{grid-column:2/-1;grid-row:2;grid-template-columns:auto minmax(0,1fr) auto}
   .rt-row>.rg-marks{grid-column:3;grid-row:1}
   .rt-lhead>.rg-say{display:none}
-  .rg-main:empty{display:none}
   .rt-lines{padding:0 var(--space-2) var(--space-2)}
   .rt-ln{grid-template-columns:var(--target,24px) 3ch minmax(0,1fr) max-content;row-gap:var(--space-0-5)}
   .rt-ln-open{grid-column:4;grid-row:1}

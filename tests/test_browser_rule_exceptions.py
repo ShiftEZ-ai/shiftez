@@ -402,8 +402,7 @@ def test_rule_exceptions_closed_row_sentences_do_not_change_when_lines_open(brow
         before = row.get_attribute('aria-label'), row.inner_text()
         assert before[0] == ('Workload limit lines: Everyone: at most 5 duties per calendar week (must hold). '
                              'Staff 01(test): at most 3 duties per calendar week (must hold)'), before
-        expect(row.locator('.rg-value')).to_have_text('≤ 5 / week')
-        expect(row.locator('.rg-chip')).to_have_text(re.compile(r'Staff 01\(test\)\s*≤ 3'))
+        expect(row.locator('.rg-step')).to_have_text([re.compile(r'^≤ 3\s*/ week\s*Staff 01\(test\)$'), re.compile(r'^≤ 5\s*/ week\s*everyone$')])
         expect(item.locator('.rt-lines')).to_have_count(0)
         item.get_by_role('button', name=re.compile('^Workload limit lines')).click()
         expect(item.locator('.rt-lines')).to_be_visible()

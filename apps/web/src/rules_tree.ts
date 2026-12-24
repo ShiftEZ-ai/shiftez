@@ -553,7 +553,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const keys=lineLeaves(rows),allOpen=rows.length>0&&rows.every(isOpen),asked=!!searching()?.asked;
     const toggleAll=iconButton('All rules',allOpen?'narrow':'widen',()=>setOpen(rows.map(x=>x.e.id),!allOpen),{class:'bare rt-toggle-all','data-tip':allOpen?'Close every rule':'Open every rule','data-key':'toggle-all','aria-expanded':String(allOpen)});
     // The heads carry the words the rows then leave out.
-    return el('div',{class:'rt-lhead rg-grid'},canEdit?box('Select all lines shown',keys,linesSelectWhy(rows,keys)):el('span',{}),el('span',{},'Rule'),el('span',{class:'rg-say'},el('span',{},'Limit'),el('span',{},'By group'),el('span',{class:'rg-count'},asked?'Lines':'')),el('span',{class:'rg-marks'},toggleAll));
+    return el('div',{class:'rt-lhead rg-grid'},canEdit?box('Select all lines shown',keys,linesSelectWhy(rows,keys)):el('span',{}),el('span',{},'Rule'),el('span',{class:'rg-say'},el('span',{class:'rg-ends'},el('span',{},'tight'),el('span',{},'loose')),el('span',{class:'rg-count'},asked?'Lines':'')),el('span',{class:'rg-marks'},toggleAll));
   }
   /** A column's width (Needs attention), kept with the view; undefined: back to its content's. */
   function setWidth(key:string,w:number|undefined){if(w)s.widths={...s.widths,[key]:w};else{const {[key]:_,...rest}=s.widths;s.widths=rest;}save();toolbar.sync();}
@@ -633,7 +633,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       on?'':ruleMark(badge('Off','neutral','rt-off'),'off'),
       summaries.get(e.id)?.unexplained?unexplainedLine(TERMS.ruleUnexplainedShort):'');
     // The limit and its groups are one button: the row opens where it is read. Its name is the sentences.
-    const nodes=ls.length?glanceNodes(words(),g,n,asked):[el('span',{class:'rg-main muted'},'No lines yet'),el('span',{class:'rg-chips'})];
+    const nodes=ls.length?glanceNodes(words(),g,n,asked):[el('span',{class:'rg-steps muted'},'No lines yet')];
     const count=el('span',{class:'rg-count'+(asked&&n!==ls.length?' is-part':'')},n===ls.length?plural(n,'line'):`${n} of ${ls.length}`);
     const toggle=!ls.length?el('div',{class:'rg-say'},...nodes,count):el('button',{type:'button',class:'rg-say rt-toggle','data-key':'toggle:'+e.id,'aria-expanded':String(openNow),'aria-controls':region,
       'aria-label':`${e.name} lines: ${said}`},...nodes,count);

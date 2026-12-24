@@ -1,6 +1,6 @@
-/** A rule at a glance (the Rules list): the number that holds for everyone, then the first two groups with a number of
- *  their own, then how many lines are left. A row never explains: what a chip cannot say exactly (several groups, more
- *  settings, words) is counted, and the sentences are one press away. Nothing is worked out about who wins. */
+/** A rule at a glance (the Rules list): each of its numbers once, tight to loose, with who has it, then how many lines are
+ *  left. A row never explains: what a step cannot say exactly (several groups, more settings, words) is counted, and the
+ *  sentences are one press away. Nothing is worked out about who wins. */
 import {el,icon,plural,type Child,type IconName} from './dom.js';
 import {markMatches,type Asked} from './ask_words.js';
 import type {ruleMark,statementText,scopeWords,daysText,validText,slotOf,measureWords,choiceWords,Statement,Namer} from './rule_catalogue.js';
@@ -135,23 +135,47 @@ export function glanceOf(lines:GlanceLine[],today:(l:RuleLine)=>boolean=()=>true
   }
   return {main,mainLines:[...new Set(mine.map(y=>y.x))],chips:[...chips.values()],lines};
 }
-/** Lines neither the number nor a drawn chip stands for. With those, always every line of the rule. */
-export function beyond(g:Glance,shown:number,total:number):number{
-  // A line for everyone that asks for more than the number is not told by it alone.
-  return total-new Set([...g.mainLines.filter(x=>x.asks.length===1),...g.chips.slice(0,shown).flatMap(c=>c.lines)]).size;
+/** One number of the rule and everyone it stands for, in the order tight to loose. `every`: it holds for everyone.
+ *  `tint`: 1 (tightest) to 6; 0 where the numbers of the rule cannot be compared that way (ranges, one number alone). */
+export type Step={text:string;unit:string;pref:boolean|null;every:boolean;names:string[];lines:GlanceLine[];tint:number};
+const TINTS=6;
+/** A rule's numbers as steps: each number once, with all who have it. Only what a chip may say exactly (glanceOf); every
+ *  other line is counted by `untold`. What must hold comes first, then what is preferred; nothing is said about who wins. */
+export function stepsOf(g:Glance):Step[]{
+  const steps=new Map<string,Step&{lo:number|null;hi:number|null}>();
+  const add=(ask:Ask,name:string,every:boolean,lines:GlanceLine[])=>{
+    const key=JSON.stringify([ask.text,ask.unit,ask.pref]),step=steps.get(key)||{text:ask.text,unit:ask.unit,pref:ask.pref,every:false,names:[],lines:[],tint:0,lo:ask.lo,hi:ask.hi};
+    if(every)step.every=true;else if(!step.names.includes(name))step.names.push(name);
+    for(const x of lines)if(!step.lines.includes(x))step.lines.push(x);
+    steps.set(key,step);};
+  if(g.main)add(g.main,'',true,g.mainLines);
+  else for(const x of g.lines)if(x.broad&&x.asks.length===1&&x.asks[0].pref!==null&&(x.asks[0].lo!==null||x.asks[0].hi!==null))add(x.asks[0],'',true,[x]);
+  for(const c of g.chips){const ask=c.lines[0].asks[0];add(ask,c.label,false,c.lines);}
+  const all=[...steps.values()],units=[...new Set(all.map(x=>x.unit))],out:Step[]=[];
+  for(const pref of [false,true])for(const unit of units){
+    const same=all.filter(x=>x.unit===unit&&x.pref===pref),most=same.every(x=>x.lo===null&&x.hi!==null),least=same.every(x=>x.hi===null&&x.lo!==null);
+    same.sort((a,b)=>most||!least?(a.hi??Infinity)-(b.hi??Infinity)||(b.lo??0)-(a.lo??0):b.lo!-a.lo!);
+    same.forEach((x,i)=>out.push({text:x.text,unit:x.unit,pref:x.pref,every:x.every,names:x.names,lines:x.lines,tint:same.length>1&&(most||least)?1+Math.round(i*(TINTS-1)/(same.length-1)):0}));
+  }
+  return out;
 }
-export const CHIPS_SHOWN=2;
+/** Lines the first `shown` steps do not stand for. With those, always every line of the rule. */
+export function untold(steps:readonly Step[],shown:number,total:number):number{
+  return total-new Set(steps.slice(0,shown).flatMap(x=>x.lines).filter(x=>x.asks.length===1)).size;
+}
+/** How many steps a row draws where there is room, and where there is less (app.css, by the width of the list). */
+export const STEPS_SHOWN=[6,4,2] as const;
+const NAMED=2;
 /** Sentences a tip or a row's name says before it counts the rest: opening the row reads them all. */
 const SAID=3;
-/** The number and its chips, as the row draws them. How many chips fit is the width's to say (app.css): each width has its
- *  own count of what it leaves out. */
+/** The numbers as the row draws them: what must hold is a filled block, a preference is round, outlined and says so. */
 export function glanceNodes(w:Words,g:Glance,total:number,asked?:Asked|null):HTMLElement[]{
-  const a=g.main,tip=(xs:GlanceLine[])=>[...xs.slice(0,SAID).map(x=>withHeld(x.says,[x])),...(xs.length>SAID?[`${withHeld(plural(xs.length-SAID,'more line'),xs.slice(SAID))}: open the row to read ${xs.length-SAID===1?'it':'them'}`]:[])].join('\n'),mark=<T extends Element>(n:T,pref:boolean|null):T=>w.ruleMark(n,pref?'preferred':'must');
-  const main=el('span',{class:'rg-main'},a?mark(el('span',{class:'rg-value'+(a.pref?' is-pref':''),'data-tip':tip(g.mainLines)},el('b',{},a.text),a.unit?el('small',{},' ',a.unit):''),a.pref):'');
-  const chip=(c:Chip)=>{const name=el('span',{class:'rg-name'},c.label);if(asked)markMatches(name,asked);
-    return mark(el('span',{class:'rg-chip'+(c.pref?' is-pref':''),'data-tip':tip(c.lines)},name,el('b',{},c.text),c.unit&&c.unit!==a?.unit?el('small',{},c.unit.trim()):''),c.pref);};
-  const drawn=Math.min(CHIPS_SHOWN,g.chips.length),rest=(n:number,after:string)=>{const left=beyond(g,n,total);return left?[el('span',{class:'rg-more','data-after':after},!a&&!n?asked?'':plural(left,'line'):`+${left}`)]:[];};
-  return [main,el('span',{class:'rg-chips'},...g.chips.slice(0,drawn).map(chip),...rest(drawn,'all'),...(drawn>1?rest(1,'1'):[]))];
+  const steps=stepsOf(g),tip=(xs:GlanceLine[])=>[...xs.slice(0,SAID).map(x=>withHeld(x.says,[x])),...(xs.length>SAID?[`${withHeld(plural(xs.length-SAID,'more line'),xs.slice(SAID))}: open the row to read ${xs.length-SAID===1?'it':'them'}`]:[])].join('\n');
+  const draw=(x:Step)=>{const who=[...(x.every?['everyone']:[]),...x.names],name=el('span',{class:'rg-name'},who.slice(0,NAMED).join(', ')+(who.length>NAMED?` +${who.length-NAMED}`:''));if(asked)markMatches(name,asked);
+    return w.ruleMark(el('span',{class:'rg-step'+(x.pref?' is-pref':''),...(x.tint?{'data-tint':String(x.tint)}:{}),'data-tip':tip(x.lines)},x.pref?el('small',{},'prefer'):'',el('b',{},x.text),x.unit?el('small',{},x.unit.trim()):'',name),x.pref?'preferred':'must_hold');};
+  const drawn=Math.min(STEPS_SHOWN[0],steps.length);
+  const rest=STEPS_SHOWN.map((n,at)=>({at,left:untold(steps,Math.min(n,drawn),total)})).filter(x=>x.left>0).map(x=>el('span',{class:'rg-more','data-after':String(x.at)},!steps.length?asked?'':plural(x.left,'line'):`+${x.left}`));
+  return [el('span',{class:'rg-steps'},...steps.slice(0,drawn).map(draw),...rest)];
 }
 /** The row in words, for its accessible name: the first sentences, each with its strength, how many more lines there are
  *  and with what strength, and that opening the row (`open`: it is) reads every one. */

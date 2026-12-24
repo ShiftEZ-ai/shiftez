@@ -94,5 +94,5 @@ const cells=root.querySelectorAll('div').filter(n=>n.classList.contains('wk-cell
 const marks=id=>cells.filter(c=>c.dataset.session===id).flatMap(c=>c.querySelectorAll('button').filter(b=>b.classList.contains('iss-mark')).map(b=>b.getAttribute('aria-label')));
 console.log(JSON.stringify({empty:marks('empty'),some:marks('some'),failures}));process.exit(0);""")
     assert got['failures'] == [], got
-    assert len(got['empty']) == 1 and 'COVERAGE_GAP words' in got['empty'][0] and 'LEAD_GAP words' in got['empty'][0], got
+    assert len(got['empty']) == 1 and 'Fewer people than the minimum' in got['empty'][0] and 'LEAD_GAP words' in got['empty'][0], got
     assert len(got['some']) == 2, got  # someone is on it: the open place's marker, and the cell's own

@@ -1,12 +1,14 @@
 /** What a settings page would save: each changed setting with its value before and after, for the save bar (their names)
  *  and the save dialog (the whole list). */
-import {button,el} from './dom.js';
+import {button,el,unsavedSettings} from './dom.js';
 
 export interface Change{label:string;was:string;now:string}
 type Input=HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement;
 const NAMED=3;
-/** Names the changes on the save bar (dom.ts saveBar reads `data-changes`) and enables Save only while there are any. */
-export function sayChanges(save:HTMLButtonElement,changes:readonly {label:string}[]){
+/** Names the changes on the save bar (dom.ts saveBar reads `data-changes`) and enables Save only while there are any.
+ *  Their new values are kept too, to give back should the page have to go (dom.ts typedWords). */
+export function sayChanges(save:HTMLButtonElement,changes:readonly Change[]){
+  unsavedSettings.set(save,changes.filter(c=>c.label).map(c=>`${c.label}: ${c.now}`));
   const names=[...new Set(changes.map(c=>c.label).filter(Boolean))];
   save.dataset.changes=names.slice(0,NAMED).join(', ')+(names.length>NAMED?` and ${names.length-NAMED} more`:'');
   save.disabled=!changes.length;

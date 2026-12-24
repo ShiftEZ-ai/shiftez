@@ -365,7 +365,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
       events:Object.fromEntries(ids.map(id=>[id,{alert:alertOf(id),email:pol.events[id].email==='on'}]))};
     const save=button('Save…',()=>review(),'primary',{disabled:true,why:TERMS.nothingChanged});
     const paintFooter=()=>{footText.textContent=notificationsFooterText(draft.push_enabled,draft.events,email);};
-    const changed=()=>{sayChanges(save,changes().map(([label])=>({label})));paintFooter();};
+    const changed=()=>{sayChanges(save,changes().map(([label,was,now])=>({label,was,now})));paintFooter();};
     const onOff=el('input',{type:'checkbox',class:'switch',role:'switch',checked:draft.push_enabled,'aria-labelledby':'dn-switch'});
     onOff.addEventListener('change',()=>{draft.push_enabled=onOff.checked;if(!missing)ready.lastChild!.textContent=readyWord();changed();});
     // What is missing stays visible: it changes whether anything is sent.

@@ -107,3 +107,30 @@ def test_ranks_say_who_holds_them_and_open_those_people(browser, live_server, h,
         expect(page.locator('#main .person-cell')).to_have_count(holders)
     finally:
         context.close()
+
+
+def test_a_page_that_goes_with_the_role_gives_every_unsaved_setting_back_by_name(browser, live_server, h):
+    """The administrator role ends while settings are changed and not saved. The page and its save bar go at once, nothing
+    is saved, and what was changed comes back once, together: a number or a choice says nothing without its name."""
+    from .test_browser_access_pages import RELOADED, Reader
+    reader = Reader(browser, live_server, h, 'staff', 'admin')
+    page, before = reader.page, h.get('admin', '/api/me')['department']
+    navigate(page, 'configuration/department')
+    pane = page.locator('.config-pane')
+    name = pane.get_by_label('Department name', exact=True)
+    name.press('ControlOrMeta+a')
+    page.keyboard.type('Fictional unsaved name')
+    pane.get_by_label('Leave on planning issues', exact=True).select_option('none')
+    pane.get_by_label('Offline duties copy', exact=True).fill('12')
+    bar = page.get_by_role('region', name='Unsaved changes')
+    expect(bar).to_contain_text('Department name, Leave on planning issues, Offline duties copy')
+    chosen = pane.get_by_label('Leave on planning issues', exact=True).evaluate('s => s.selectedOptions[0].textContent')
+    reader.lose('admin')
+    given = page.get_by_role('dialog', name='What you typed', exact=True)
+    expect(given.get_by_role('textbox')).to_have_count(1, timeout=RELOADED)  # the name typed is not given twice
+    expect(given.get_by_role('textbox')).to_have_value(
+        f'Department name: Fictional unsaved name\nLeave on planning issues: {chosen}\nOffline duties copy: 12 hours')
+    expect(page.get_by_role('dialog', name='Leave this page?')).to_have_count(0)
+    expect(bar).to_have_count(0)
+    after = h.get('admin', '/api/me')['department']
+    assert after['name'] == before['name'] and after['revision'] == before['revision']

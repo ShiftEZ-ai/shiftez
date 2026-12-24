@@ -102,7 +102,7 @@ const domUrl = {json.dumps((client_modules / 'dom.js').as_uri())};
 const signInUrl = {json.dumps((client_modules / 'sign_in_config.js').as_uri())};
 const dom = await import(domUrl);
 const {{signInConfigPage}} = await import(signInUrl);
-const {{el, footerStatus, liftFooterStatus, setWeekStart}} = dom;
+const {{el, footerStatus, liftFooterStatus, setWeekStart, unsavedSettings}} = dom;
 
 setWeekStart(6, 'UTC');
 const {{pageStatus}} = _installFooterShell();
@@ -148,6 +148,7 @@ globalThis.fetch = async (url, init = {{}}) => {{
 }};
 
 const pane = el('div', {{class: 'config-pane'}});
+const named = name => {{const l = pane.querySelectorAll('label').find(l => l.textContent.trim() === name); return pane.querySelectorAll('input').find(i => i.id === l.getAttribute('for'));}};
 let leaveFn = null;
 await signInConfigPage(pane, fn => {{ leaveFn = fn; }});
 liftFooterStatus(pane);
@@ -157,10 +158,15 @@ const initialText = pageStatus.textContent.trim();
 const initialFootersInPane = pane.querySelectorAll('.footer-status').length;
 
 // Edit Remember me days -> live "Unsaved changes".
-const daysInput = pane.querySelectorAll('label').find(l => l.textContent.trim().startsWith('Remember me')).parentElement.querySelector('input');
+const daysInput = named('Remember me for');
 daysInput.value = '14';
 daysInput.dispatchEvent(new Event('input', {{bubbles: true}}));
 const dirtyText = pageStatus.textContent.trim();
+
+// What the page would give back should it have to go: every change by name, and never the secret typed.
+named('Client secret').value = 'synthetic-secret-value';
+named('Client secret').dispatchEvent(new Event('input', {{bubbles: true}}));
+const kept = unsavedSettings.get(pane.querySelector('.save-bar button.primary'));
 
 // Armed Discard (two clicks) redraws in place, keeps footer lifted, restores "Saved".
 const discardBtn = pane.querySelector('.save-bar').querySelectorAll('button').find(b => b.textContent.trim() === 'Discard');
@@ -170,7 +176,7 @@ const afterDiscardText = pageStatus.textContent.trim();
 const footersInPaneAfterDiscard = pane.querySelectorAll('.footer-status').length;
 
 // Edit again and save through the armed confirmation dialog -> "Saved 14:20".
-const daysInput2 = pane.querySelectorAll('label').find(l => l.textContent.trim().startsWith('Remember me')).parentElement.querySelector('input');
+const daysInput2 = named('Remember me for');
 daysInput2.value = '21';
 daysInput2.dispatchEvent(new Event('input', {{bubbles: true}}));
 const dirtyAgain = pageStatus.textContent.trim();
@@ -197,7 +203,7 @@ const afterSwitch = pageStatus.textContent.trim();
 
 console.log(JSON.stringify({{
   initialText, initialFootersInPane, dirtyText, afterDiscardText, footersInPaneAfterDiscard,
-  dirtyAgain, afterSaveText, footersInPaneAfterSave, afterSwitch,
+  dirtyAgain, afterSaveText, footersInPaneAfterSave, afterSwitch, kept,
 }}));
 process.exit(0);
 """
@@ -212,6 +218,7 @@ process.exit(0);
         'afterSaveText': 'Saved 14:20',
         'footersInPaneAfterSave': 0,
         'afterSwitch': '4 duty types',
+        'kept': ['Remember me for: 14 days', 'Client secret: New value'],
     }
 
 

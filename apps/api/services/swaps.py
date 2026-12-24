@@ -42,6 +42,8 @@ COLLEAGUE_NOT_FREE_MESSAGE = "This colleague is not free at that time."
 NO_OTHER_STAFF = "There are no other active staff sign-ins in this department."
 UNKNOWN_AUDIENCE_REASON = "Nobody can take this duty under the current rules."
 AUDIENCE_NOTICE_TITLE = "Nobody eligible can take this duty"
+AUDIENCE_FAILED_TITLE = "Your open offer reached no colleagues"
+AUDIENCE_FAILED_MESSAGE = "Nobody can take it as it is. Open Requests, withdraw it and offer the duty again."
 _AUDIENCE_NOT_FREE = "Colleagues are not free at that time."
 AUDIENCE_WORDS = {
     **dict.fromkeys((*PRIVATE_TIME_WORDS, COLLEAGUE_NOT_FREE), _AUDIENCE_NOT_FREE),
@@ -817,6 +819,72 @@ def open_stamp(db, department_id):
         S.department_id == department_id, S.status.in_(OPEN_STATES), S.expires_at > m.now()))
 
 
+def continued_offers(db, row):
+    """The earlier forms of an open offer that publications carried on, newest first. An Undo keeps the publication and
+    starts anew: its colleagues heard in between that the offer was taken."""
+    while row.reopened_from_id:
+        earlier = db.get(m.SwapRequest, row.reopened_from_id)
+        if earlier.publication_id == row.publication_id:
+            return
+        yield earlier
+        row = earlier
+
+
+def offer_notice(db, row):
+    return db.scalar(select(m.Outbox).where(m.Outbox.event_key ==
+                                            f"swap:{row.id}:1:{'reopened' if row.reopened_from_id else 'offered'}"))
+
+
+def told_before(db, row):
+    """Who already has the notice of this same offer from before a publication carried it on."""
+    notices = [offer_notice(db, earlier) for earlier in continued_offers(db, row)]
+    return {pid for notice in notices if notice is not None and notice.state not in {"superseded", "failed"}
+            for pid in notice.payload["person_ids"]}
+
+
+def tell_owner(db, row, outcome, **facts):
+    """One notice that nobody can take the offer now, not again while each publication ends the same way."""
+    for earlier in continued_offers(db, row):
+        notice = offer_notice(db, earlier)
+        state = notice.payload if notice is not None else {}
+        same = (state.get("audience_failed") if outcome == "audience_failed" else
+                not state.get("audience_failed") and not state.get("audience_pending") and state.get("audience_count") == 0)
+        if not same:
+            break
+        if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == f"swap:{earlier.id}:1:{outcome}")):
+            return
+    outbox(db, system_actor(db, row.department_id), f"swap:{row.id}:{row.revision}:{outcome}", "swap",
+           {"swap_id": row.id, "person_ids": [row.proposer_person_id], "notice": outcome, **facts})
+
+
+def refused_automation(db, limit):
+    """Open offers without colleagues only because the department's automation was refused as a disabled sign-in."""
+    S, J, I = m.SwapRequest, m.Job, m.Identity
+    return db.execute(select(S.id, J.id, m.Department.organisation_id)
+        .join(m.Department, m.Department.id == S.department_id)
+        .join(m.Outbox, m.Outbox.event_key == 'swap:' + S.id + ':1:reopened')
+        .join(I, and_(I.issuer == SWAP_AUTOMATION_ISSUER, I.subject == S.department_id))
+        .join(J, and_(J.department_id == S.department_id, J.requested_by == I.id, J.kind == "swap_audience",
+                      J.status == "failed", J.error_code == "ACCESS_REVOKED",
+                      J.input_snapshot["swap_id"].as_string() == S.id))
+        .where(unclaimed_open(), m.Outbox.payload["audience_failed"].as_boolean().is_(True))
+        .order_by(S.expires_at, S.id).limit(limit)).all()
+
+
+def resume_audience(db, swap_id, job_id):
+    """Queue the refused search again, on the same job and notice, while the offer can still be taken."""
+    job, row = db.get(m.Job, job_id, with_for_update=True), db.get(m.SwapRequest, swap_id)
+    notice = offer_notice(db, row)
+    if job.status != "failed" or not notice.payload.get("audience_failed") or not audience_live(db, row):
+        return False
+    notice.payload = {**notice.payload, "audience_pending": True, "audience_failed": False}
+    notice.state = "queued"
+    notice.revision += 1
+    job.status, job.error_code, job.completed_at, job.result = "queued", None, None, None
+    job.revision += 1
+    return True
+
+
 def audience_live(db, row):
     if not row or not row.open_offer or row.recipient_person_id is not None or effective_status(db, row) != "offered":
         return False
@@ -844,19 +912,20 @@ def store_audience(db, inputs, result, error=None):
     notice = db.scalar(select(m.Outbox).where(m.Outbox.event_key == inputs["event_key"]))
     if not notice.payload.get("audience_pending"):
         return {"audience_count": 0}
-    live = not error and audience_live(db, row)
+    standing = audience_live(db, row)
+    live = standing and not error
     people = set(result["person_ids"]) if live else set()
     computed_at = m.now()
     db.add_all(m.SwapOfferAudience(swap_id=row.id, person_id=pid, computed_at=computed_at) for pid in sorted(people))
-    notified = (people | set(notice.payload["person_ids"])) - {inputs.get("exclude_person_id")}
+    notified = (people | set(notice.payload["person_ids"])) - {inputs.get("exclude_person_id")} - told_before(db, row)
     notice.payload = {**notice.payload, "audience_pending": False, "audience_failed": bool(error),
                       'no_eligible_recipients_reason': result.get('no_eligible_recipients_reason') if live else None,
                       "person_ids": sorted(notified), "audience_count": len(people),
                       **({"audience_computed_at": computed_at.isoformat()} if not error else {})}
     if live and not people and not error:
-        outbox(db, system_actor(db, row.department_id), f'swap:{row.id}:{row.revision}:no_recipients', 'swap',
-               {'swap_id': row.id, 'person_ids': [row.proposer_person_id], 'notice': 'no_recipients',
-                'no_eligible_recipients_reason': result.get('no_eligible_recipients_reason')})
+        tell_owner(db, row, 'no_recipients', no_eligible_recipients_reason=result.get('no_eligible_recipients_reason'))
+    if standing and error:
+        tell_owner(db, row, 'audience_failed')
     if not live:
         notice.state = "superseded"
     notice.revision += 1

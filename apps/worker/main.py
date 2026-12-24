@@ -44,6 +44,7 @@ from apps.api.errors import Problem
 from apps.api.services.generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                                  prune_generation_resume, resume_current,
                                                  resume_expired, has_generation_checkpoint, generation_resume_available, may_run,
+                                                 requester_refused,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  damaged_checkpoint, damaged_generation_result, damaged_generation_resume,
                                                  attempts_left, damaged_search_control,
@@ -213,6 +214,9 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             from apps.api.services.swaps import AUDIENCE_NOTICE_TITLE, UNKNOWN_AUDIENCE_REASON, stored_audience_reason
             return AUDIENCE_NOTICE_TITLE, (stored_audience_reason(event.payload.get('no_eligible_recipients_reason'))
                                            or UNKNOWN_AUDIENCE_REASON)
+        if event.payload['notice'] == 'audience_failed':
+            from apps.api.services.swaps import AUDIENCE_FAILED_MESSAGE, AUDIENCE_FAILED_TITLE
+            return AUDIENCE_FAILED_TITLE, AUDIENCE_FAILED_MESSAGE
         return 'Your swap offer needs a new duty', 'The offered duty changed in the published rota. Open Requests to choose a current duty.'
     if event.kind == "swap":
         from apps.api.services.notification_names import swap_step, swap_text
@@ -1556,8 +1560,7 @@ def claim_job(db, *, kinds=None, first=()):
         job.revision += 1
         queue_generation_outcome(db, job)
         return None
-    identity = db.get(m.Identity, job.requested_by)
-    if identity is None or identity.disabled or not may_run(db, identity, job):
+    if requester_refused(db, db.get(m.Identity, job.requested_by), job):
         job.worker_id = WORKER_ID
         if job.kind == 'generation':
             refuse_generation_attempt(db, job, 'ACCESS_REVOKED')
@@ -1959,8 +1962,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         if job.input_fingerprint != claim['input_fingerprint'] or not db.scalar(select(
                 select(payload.job_id).where(payload.job_id == job.id, payload.attempt == job.attempts).exists())):
             return False
-    identity = db.get(m.Identity, job.requested_by)
-    if identity is None or identity.disabled or not may_run(db, identity, job):
+    if requester_refused(db, db.get(m.Identity, job.requested_by), job):
         result, error = None, "ACCESS_REVOKED"
     if job.kind == 'catalogue_proof' and not error:
         from apps.api.services.jobs import catalogue_proof_stale
@@ -2090,8 +2092,7 @@ def close_generation_search(db, claim, progress, extension_after):
 def _renew_locked_job(db, claim, job, progress):
     if not job or job.status != "running" or job.attempts != claim["attempt"] or job.worker_id != WORKER_ID:
         return False
-    identity = db.get(m.Identity, job.requested_by)
-    if identity.disabled or not may_run(db, identity, job):
+    if requester_refused(db, db.get(m.Identity, job.requested_by), job):
         clear_generation_resume(db, job_id=job.id)
         return False
     if job.kind == 'generation' and (damaged_search_control(job) or not resume_current(db, job)):
@@ -2251,6 +2252,7 @@ _pruned = WeakKeyDictionary()
 FEEDBACK_SCREENSHOT_DAYS = FEEDBACK_LIMITS["screenshot_days"]
 _feedback_pruned = WeakKeyDictionary()
 _bulk_staged_pruned = WeakKeyDictionary()
+_refused_offers_resumed = WeakKeyDictionary()
 
 
 def prune_security_state(engine, batch=500, *, settings=None):
@@ -2332,6 +2334,32 @@ def prune_bulk_staged(engine):
     if count < EXPIRE_BATCH_SIZE:
         _bulk_staged_pruned[engine] = time.monotonic()
     return count
+
+
+def resume_refused_offers(engine, limit=100):
+    """Open offers an earlier worker ended because it refused the department's swap automation look for colleagues again.
+
+    Looked for at start and every 10 minutes, as a worker of the earlier release can run beside this one during an
+    update. This release never refuses them, so an offer is taken up again once."""
+    if time.monotonic() - _refused_offers_resumed.get(engine, -3600.0) < 600:
+        return 0
+    from apps.api.services import swaps
+    with transaction(engine) as db:
+        refused = swaps.refused_automation(db, limit)
+    resumed = 0
+    for swap_id, job_id, organisation_id in refused:
+        def resume(db):
+            require_current_schema(db)
+            bind_organisation(db, organisation_id)
+            return swaps.resume_audience(db, swap_id, job_id)
+        try:
+            resumed += retry_write(engine, resume)
+        except DatabaseWriteDeferred:
+            raise  # a busy writer: the next pass goes on with the others
+        except Exception as exc:  # one offer must not hold up the others
+            log.warning("refused_offer_resume_failed", extra={"job_id": job_id, "error_code": failure_code(exc)})
+    _refused_offers_resumed[engine] = time.monotonic()
+    return resumed
 
 
 _generation_pruned = WeakKeyDictionary()
@@ -2647,6 +2675,12 @@ def housekeeping(engine, settings):
         raise
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("bulk_staged_prune_failed", extra={"error_code": type(exc).__name__})
+    try:
+        resume_refused_offers(engine)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:  # housekeeping must never stop the work itself
+        log.warning("refused_offer_resume_failed", extra={"error_code": type(exc).__name__})
     try:
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself

@@ -1233,16 +1233,45 @@ def level_selector(value):
 
 
 def bind_level_window(scope, start, end):
-    """Quota windows resolve inherited strength over their own block without changing shared source descriptors."""
+    """Quota windows resolve inherited strength over their own block without changing shared source descriptors. The guard
+    of a line that takes over is bound to the same window, so that it takes over only where it is itself in force."""
     def tree(t):
         return {**t, 'conditions': [tree(c) if 'conditions' in c else
             {**{key: value for key, value in c.items() if key != 'value'},
              'values': [json.dumps([tree(_bucket_descriptor(v)[0]), _bucket_descriptor(v)[1]], sort_keys=True)
                         for v in absolute_values(c) or []]} if c['field'] == COUNT_BUCKET else
             {**{key: value for key, value in c.items() if key != 'value'},
-             'values': [f"{v.split('@')[0]}@{start}@{end}" for v in absolute_values(c) or []]} if c['field'] == INHERITED_LEVEL else c
+             'values': [f"{v.split('@')[0]}@{start}@{end}" if '#' in v else v for v in absolute_values(c) or []]}
+            if c['field'] in (INHERITED_LEVEL, OUTRANKED) else c
             for c in t['conditions']]}
     return {**scope, 'conditions': tree(scope['conditions'])} if scope.get('conditions') else scope
+
+
+def without_level(scope):
+    """The scope of a line whatever strength it takes at the moment: which work it counts, not when it is in force."""
+    def tree(t):
+        kept = []
+        for c in t['conditions']:
+            if 'conditions' in c:
+                if (inner := tree(c))['conditions'] or not c['conditions']:
+                    kept.append(inner)
+            elif c['field'] == COUNT_BUCKET:
+                kept.append({**{key: value for key, value in c.items() if key != 'value'},
+                             'values': [json.dumps([tree(_bucket_descriptor(v)[0]), _bucket_descriptor(v)[1]], sort_keys=True)
+                                        for v in absolute_values(c) or []]})
+            elif c['field'] != INHERITED_LEVEL:
+                kept.append(c)
+        return {**t, 'conditions': kept}
+
+    def follows(t):
+        return any(follows(c) if 'conditions' in c else c['field'] == INHERITED_LEVEL
+                   or c['field'] == COUNT_BUCKET and any(INHERITED_LEVEL in v for v in absolute_values(c) or ())
+                   for c in t['conditions'])
+    conditions = scope.get('conditions')
+    if not conditions or not follows(conditions):
+        return scope
+    rest = tree(conditions)
+    return {**scope, 'conditions': rest if rest['conditions'] else None}
 
 
 def _source_points(sources, a, b, zone, cache=None):
@@ -1352,6 +1381,11 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
                context_shift.get('location_id'), usual_assignee_ids(context_shift)) if context_shift is not None else None
     tz = zone_info(zone)
     duty_day = aware(context_shift.get('start') or a).astimezone(tz).date() if context_shift is not None else None
+    # A limit per calendar week has one strength in each week, as a quota has in each window.
+    week = None
+    if duty_day is not None and setting.get('window') == 'week':
+        first = duty_day - timedelta(days=(duty_day.weekday() - data['organisation']['week_start']) % 7)
+        week = local_midnight(str(first), zone), local_midnight(str(first + timedelta(days=7)), zone)
     cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b))
     if cache_key in cache:
         return wanted == cache[cache_key]
@@ -1405,6 +1439,10 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
                     if level == LEVELS[-1]:  # One exact mandatory witness already establishes the strongest level.
                         cache[cache_key] = level
                         return wanted == level
+    elif week is not None:
+        points = sorted(set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone))
+        levels = [at(lo, hi) for lo, hi in zip(points, points[1:] + [week[1]]) if valid_dates(mine, lo, hi, zone)
+                  and scope_matches_throughout(data, mine['definition']['scope'], person, context_shift, lo, hi)] or [at(a, b)]
     else:
         levels = [at(a, b)]
     resolved = max(levels, key=LEVELS.index) if levels else None

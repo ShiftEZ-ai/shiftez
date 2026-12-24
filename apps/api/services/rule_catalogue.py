@@ -874,17 +874,27 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
             'person_exception_count': person_exception_count}
 
 
+def _winning(row, would, by_number=None):
+    """{line index: {winning line index: the people it takes a number from today}}, without a pair in which the narrower
+    line's strength lets it win at another moment only."""
+    from packages.domain.rule_lines import winning_today
+    lines, out = row["definition"]["rule"].get("lines") or [], {}
+    for (n, _), winners in winning_today(row, would, by_number).items():
+        for w, people in winners.items():
+            if people or not would.get(lines[n]["id"], set()) & would.get(lines[w]["id"], set()):
+                out.setdefault(n, {}).setdefault(w, set()).update(people)
+    return {n: dict(sorted(winners.items())) for n, winners in sorted(out.items())}
+
+
 def _line_overlaps(row, would, *, outranked=None, both=None):
     """Per line id: the lines it overlaps with — [{line_id: the other line, people: who both would hold for today,
     winner: the line that applies to them, or None when both apply (equal tiers)}]. A line that gives way lists the
     lines that win; a winning line lists the lines it outranks. The one reading of overlaps: counts derive from it."""
-    from packages.domain.rule_lines import outranking
     lines, out = row["definition"]["rule"].get("lines") or [], {}
-    for n, wins in (outranking(row) if outranked is None else outranked).items():
+    for n, wins in (_winning(row, would) if outranked is None else outranked).items():
         loser = lines[n]["id"]
-        for w in wins:
-            winner = lines[w]["id"]
-            people = len(would.get(loser, set()) & would.get(winner, set()))
+        for w, taken in wins.items():
+            winner, people = lines[w]["id"], len(taken)
             out.setdefault(loser, []).append({"line_id": winner, "people": people, "winner": winner})
             out.setdefault(winner, []).append({"line_id": loser, "people": people, "winner": winner})
     for k, n, people in (_both(row, would) if both is None else both):
@@ -895,13 +905,12 @@ def _line_overlaps(row, would, *, outranked=None, both=None):
 
 def _line_replaces(row, would, *, by_number=None):
     """Per winning line: the broader lines and numeric slots replaced in the resolver's precedence partition."""
-    from packages.domain.rule_lines import outranking_by_number
+    from packages.domain.rule_lines import winning_today
     lines, replaced = row['definition']['rule'].get('lines') or [], {}
-    for (n, key), winners in (outranking_by_number(row) if by_number is None else by_number).items():
-        for w in winners:
-            loser, winner = lines[n]['id'], lines[w]['id']
-            if would.get(loser, set()) & would.get(winner, set()):
-                replaced.setdefault(winner, {}).setdefault(loser, []).append(key)
+    for (n, key), winners in winning_today(row, would, by_number).items():
+        for w, people in winners.items():
+            if people:
+                replaced.setdefault(lines[w]['id'], {}).setdefault(lines[n]['id'], []).append(key)
     return {winner: [{'replaced_line_id': loser, 'numbers': sorted(keys)} for loser, keys in broader.items()]
             for winner, broader in replaced.items()}
 
@@ -2027,7 +2036,7 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b):
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
-    from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, ending_facts, ends_after_block_year, outranking, outranking_by_number, tier, when
+    from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, ending_facts, ends_after_block_year, outranking_by_number, tier, when
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
@@ -2172,7 +2181,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         if catalogue_id == 'allocation_order':
             warnings.extend(_split_order_warnings(db, actor, data, row, lines, would, a, b))
         by_number = outranking_by_number(row)
-        outranked, both = outranking(row, by_number=by_number), _both(row, would, same=duplicate_pairs if rule == definition['rule'] else None)
+        outranked, both = _winning(row, would, by_number), _both(row, would, same=duplicate_pairs if rule == definition['rule'] else None)
         line_overlaps = _line_overlaps(row, would, outranked=outranked, both=both)
         line_replaces = _line_replaces(row, would, by_number=by_number)
         replaced = {}
@@ -2182,9 +2191,9 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         for n, wins in outranked.items():
             loser = lines[n]
             # Who has at least one of its numbers replaced, and which (a blank number of the winner stays this line's).
-            gone = would.get(loser["id"], set()) & {p for w in wins for p in would.get(lines[w]["id"], ())}
+            gone = set().union(*wins.values())
             numbers = sorted(replaced[n])
-            overlaps.append({"line": n, "line_id": loser["id"], "winners": wins, "winner_ids": [lines[w]["id"] for w in wins], "people": len(gone),
+            overlaps.append({"line": n, "line_id": loser["id"], "winners": list(wins), "winner_ids": [lines[w]["id"] for w in wins], "people": len(gone),
                              "numbers": numbers, "sessions": None,  # shortcut: sessions per overlap when the overlap popover asks for them
                              "message": f"Line {n + 1} ({_numbers_text(loser)}) gives way to " + ", ".join(
                                  f"line {w + 1} ({_numbers_text(lines[w])})" for w in wins) + f" on its {', '.join(numbers)}"

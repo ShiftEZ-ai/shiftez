@@ -1964,6 +1964,44 @@ def outranking_by_number(policy):
     return {key: sorted(winners) for key, winners in sorted(out.items())}
 
 
+def winning_today(policy, would, by_number=None, *, always=False):
+    """{(line index, number): {winning line index: the people it takes the number from today}}: `outranking_by_number` says
+    which line can win, this who does, as `_expand` decides it at the moment. `would`: the people each line holds for today
+    alone (line id -> set). A must gives way only to a line that is a must for that person today; `always`: only to one that
+    is a must whichever broader line it takes its strength from, on any date and for anyone."""
+    rule = policy['definition']['rule']
+    entry, lines = _entry(rule), rule.get('lines') or []
+    beaten = outranking_by_number(policy) if by_number is None else by_number
+    broader = (_broader_levels(lines, _by_number(rule)) if any(strength_of(number) is None for line in lines
+               for number in (line.get('numbers') or {}).values()) else {})
+
+    def fallback(n, k):
+        slot = _slot(entry, k, rule, lines[n], list(lines[n]['numbers']))
+        return not slot['advisory'] and 'mandatory' in entry['levels']
+
+    def must(n, k, person, loser=False):
+        level = strength_of(lines[n]['numbers'][k])
+        if level is not None:
+            return level == 'mandatory'
+        if always:
+            found = {strength_of(lines[w]['numbers'][k]) == 'mandatory' for w in broader.get((n, k), ())}
+            return (True in found or fallback(n, k)) if loser else False not in found and fallback(n, k)
+        above = [w for w in broader.get((n, k), ()) if person in would.get(lines[w]['id'], ())]
+        if above:
+            nearest = max(tier(lines[w]) for w in above)
+            return any(strength_of(lines[w]['numbers'][k]) == 'mandatory' for w in above if tier(lines[w]) == nearest)
+        return fallback(n, k)
+    out = {}
+    for (n, k), winners in beaten.items():
+        decided = entry['id'] == 'allocation_order' and k == 'session_priority'
+        for w in winners:
+            shared = would.get(lines[n]['id'], set()) & would.get(lines[w]['id'], set())
+            if not decided and None in (strength_of(lines[n]['numbers'][k]), strength_of(lines[w]['numbers'][k])):
+                shared = {person for person in shared if must(w, k, person) or not must(n, k, person, loser=True)}
+            out.setdefault((n, k), {})[w] = shared
+    return out
+
+
 def outranking(policy, *, by_number=None):
     """{line index: [winning line indexes]} — the lines a more specific line takes at least one number from."""
     out = {}
@@ -2326,6 +2364,20 @@ def _expand(policy, outrank=True, stored_goal=True):
                                            key if bound else None), [key, []])
                 group[1].append((slot, bound['bound']['value'] if bound else number.get('value'), key))
         plans.append((settings, groups))
+    if blank:  # a limit per calendar week takes one strength in each week (conditions._inherited_level), "No limit" on a quota one in its block
+        for n, line in enumerate(lines):
+            for k, number in (line.get('numbers') or {}).items():
+                if strength_of(number) is None and (inherit := sources[source_keys[n]].get('inherit', {}).get(k)):
+                    kind = _slot(entry, k, rule, line, list(line['numbers']))['kind']
+                    if (kind in ('max_duties', 'max_hours')
+                            and resolved_settings(kind, _settings(rule, line).get(kind, {}))['window'] == 'week'):
+                        inherit['window'] = 'week'
+                    elif kind == 'block_quota' and not has_value(line, k):  # "No limit" writes no copy to carry its block
+                        block = _settings(rule, line).get(kind, {})
+                        a, b = (_later(block.get('starts_on') or line.get('starts_on') or policy.get('starts_on'), sources[source_keys[n]]['starts_on']),
+                                _earlier(block.get('ends_on') or line.get('ends_on') or policy.get('ends_on'), sources[source_keys[n]]['ends_on']))
+                        if a is not None and b is not None and str(a) < str(b):
+                            inherit['block'] = (a, b)
     out = []
     for key in NUMBER_ORDER:
         for n, (line, (settings, groups)) in enumerate(zip(lines, plans)):
@@ -2619,13 +2671,13 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
             none = {**line['numbers'], **{k: {'value': None, 'level': got[k].get('level', 'mandatory')} for k in bad}}
             out.append(issue('inherits', [n, *sorted({index[got[k]['from']] for k in bad})], {'line': ids[n], 'inherited': {k: got[k] for k in bad}},
                              count=len(people[n]), fixes=[_fix('none', True, [{'line_id': ids[n], 'numbers': none}], numbers=bad), _fix('acknowledge')]))
-        outranked = outranking_by_number(row)
+        outranked = winning_today(row, would, always=True)  # said, with an offer to remove the line, only where it holds on every date
         for n, line in enumerate(lines):
             keys = sorted(line.get('numbers') or {})
             if active[n] and people[n] and keys and all(
-                    people[n] <= set().union(*(people[w] for w in outranked.get((n, key), ()) if active[w]))
+                    people[n] <= set().union(*(found for w, found in outranked.get((n, key), {}).items() if active[w]))
                     for key in keys):
-                winners = sorted({w for key in keys for w in outranked[(n, key)] if active[w] and people[w] & people[n]})
+                winners = sorted({w for key in keys for w, found in outranked[(n, key)].items() if active[w] and found})
                 out.append(issue('shadowed', [n], {'winners': [ids[w] for w in winners], 'numbers': keys}, count=len(people[n]),
                                  fixes=[_fix('acknowledge', True), _fix('remove', False,
                                      [{'line_id': ids[n], 'remove': True}], line_id=ids[n])]))

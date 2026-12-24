@@ -625,7 +625,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
             at = [found['line'], *(other['line'] for other in found['others'])]
             line_ids = [lines[n]['id'] for n in at]
             conflicts.append({
-                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'fmuc:cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
+                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
                 'kind': 'cannot_be_met',
                 'sentence': f"{row.get('name') or 'This rule'}: {found['message'][0].lower()}{found['message'][1:]}.",
                 'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [n + 1 for n in at],

@@ -1666,7 +1666,10 @@ def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budge
         if state == 'cancelled':
             with transaction(engine) as db:
                 row = db.get(m.Job, job['id'])
-                assert row.input_snapshot['generation_manifest'] == receipt
+                # Whether the baseline's rows are intact is worked out when the run is shown, so it is not in the receipt.
+                shown = {key: value for key, value in receipt['baseline'].items() if key != 'manifest_state'}
+                assert receipt['baseline']['manifest_state'] == 'intact'
+                assert row.input_snapshot['generation_manifest'] == {**receipt, 'baseline': shown}
                 assert receipt['job']['completed_at'] == aware(row.completed_at).isoformat()
                 assert receipt['input_fingerprint'] == row.input_fingerprint
         evidence = h.get('coordinator', f"/api/jobs/{job['id']}/evidence")

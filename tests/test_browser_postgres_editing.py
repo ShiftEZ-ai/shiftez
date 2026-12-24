@@ -153,12 +153,12 @@ def test_segmented_presence_survives_preview_and_explicit_draft_save(browser, li
         editor.get_by_label("Session end time", exact=True).fill("12:30")
         editor.get_by_role("button", name="Calculate draft impact", exact=True).click()
         expect(editor.get_by_text("Not saved yet.", exact=False)).to_be_visible()
-        shown_change = editor.get_by_role("row").filter(has_text="12:30")
+        shown_change = editor.locator(".fx-session").filter(has_text="12:30")
         assert h.detail(rota)["shifts"] == [original]
         assert assert_draft(h, page, rota)["revision"] == rota["revision"]
         # Changed times keep each segment inside them and move the outer edges with the session (forms.ts keptAttendance):
         # the second segment now ends at the new end, never a whole-duty booking.
-        expect(shown_change.get_by_role("cell").nth(2)).to_contain_text("presence 08:00–09:30; 10:15–12:30")
+        expect(shown_change).to_contain_text("08:00–09:30, 10:15–12:30")
 
         editor.get_by_role("button", name="Save draft session", exact=True).click()
         expect(editor).not_to_be_visible()
@@ -194,7 +194,7 @@ def test_staffing_choice_previews_without_saving_until_explicit_save(browser, li
         options.get_by_role("button", name=f"Review {candidate} in draft", exact=True).click()
         editor = page.get_by_role("region", name=EDITOR, exact=True)
         expect(editor.get_by_text("Not saved yet.", exact=False)).to_be_visible()
-        expect(editor.get_by_role("row").filter(has_text="Unassigned")).to_contain_text(candidate)
+        expect(editor.locator(".fx-session .fx-in")).to_contain_text(candidate)
         assert h.detail(rota)["shifts"] == [original]
         assert assert_draft(h, page, rota)["revision"] == rota["revision"]
 

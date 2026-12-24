@@ -6,7 +6,7 @@ from tests.test_client_draft_move import run_node
 EFFECT = r"""
 const ce=await import(PLANNER_TOOLS.replace('planner_tools','change_effect'));
 const pt=await import(PLANNER_TOOLS);
-const ctx={me:{organisation:{timezone:'UTC',week_start:6}},catalogues:{people:[{id:'p1',display_name:'Person A'},{id:'p2',display_name:'Person B'}],
+const cx={me:{organisation:{timezone:'UTC',week_start:6}},catalogues:{people:[{id:'p1',display_name:'Person A'},{id:'p2',display_name:'Person B'}],
   locations:[{id:'l1',name:'Unit 1'},{id:'l2',name:'Unit 2'}],services:[{id:'c1',name:'Clinic One'}],assignment_types:[]}};
 const f=(code,shift_id,extra={})=>({severity:'error',code,shift_id,message:code+' words',start:'2026-10-05T08:00:00Z',...extra});
 const row=(day,place,people,extra={})=>({start:`${day}T08:00:00Z`,end:`${day}T12:00:00Z`,location_id:place,service_ids:['c1'],type_snapshot:{name:'Clinic duty'},
@@ -30,7 +30,7 @@ def test_new_solved_and_unrelated_issues_are_told_apart(client_modules):
 const held={must:29,findings:[f('GAP','s2'),f('GAP','s9'),f('SURPLUS','s1',{severity:'warning'}),f('HOURS',null,{person_id:'p2',technical:'40 of 38'}),
   f('WEEKLY_TRAINEE_ROUNDS',null),f('RANKED_FAIR_TURNS',null),f('SUPERVISION_PAIRING','s9')]};
 const after=[f('GAP','s1'),f('GAP','s9'),f('SURPLUS','s1',{severity:'warning'}),f('HOURS',null,{person_id:'p2',technical:'44 of 38'})];
-const e=ce.changeEffect(held,after,move),html=ce.effectLines(ctx,e);
+const e=ce.changeEffect(held,after,move),html=ce.effectLines(cx,e);
 const got={...seen(e),open:html.querySelectorAll('section').map(s=>s.querySelector('h4').textContent),rest:html.querySelector('details').textContent};
 """)
     assert got['compared'] and got['added'] == ['GAP@s1'] and got['solved'] == ['GAP@s2']
@@ -49,24 +49,24 @@ def test_a_warning_that_becomes_a_must_fix_is_new(client_modules):
 @pytest.mark.parametrize('held', ['null', 'undefined', '{findings:null,must:29}'])
 def test_without_a_current_check_nothing_is_called_new_or_solved(client_modules, held):
     got = show(client_modules, f"const e=ce.changeEffect({held},[f('GAP','s1'),f('GAP','s9'),f('HOURS',null,{{person_id:'p1'}})],move);"
-               "const got={...seen(e),text:ce.effectLines(ctx,e).textContent};")
+               "const got={...seen(e),text:ce.effectLines(cx,e).textContent};")
     assert (got['compared'], got['added'], got['solved'], got['near'], got['rest']) == (False, [], [], ['GAP@s1', 'HOURS@'], ['GAP@s9'])
     assert 'needs a check' in got['words'] and 'On these sessions and people' in got['text'] and 'Elsewhere in the rota' in got['text']
 
 
 def test_after_the_rota_moved_on_what_the_person_has_not_seen_leads(client_modules):
-    got = show(client_modules, "const e=ce.sinceSeen([f('GAP','s8'),f('GAP','s9')],move,x=>x.shift_id==='s8');const got={...seen(e),text:ce.effectLines(ctx,e).textContent};")
+    got = show(client_modules, "const e=ce.sinceSeen([f('GAP','s8'),f('GAP','s9')],move,x=>x.shift_id==='s8');const got={...seen(e),text:ce.effectLines(cx,e).textContent};")
     assert got['added'] == ['GAP@s8'] and got['rest'] == ['GAP@s9'] and got['text'].startswith('New')
 
 
 def test_a_move_is_one_line_and_an_edit_names_only_what_differs(client_modules):
     got = show(client_modules, r"""
-const lines=(changes,links=false)=>ce.changeLines(ctx,changes,links).querySelectorAll('li').map(l=>l.textContent);
+const lines=(changes,links=false)=>ce.changeLines(cx,changes,links).querySelectorAll('li').map(l=>l.textContent);
 const was=row('2026-10-04','l1',['p1','p2']),now={...row('2026-10-04','l2',['p1']),start:'2026-10-04T09:00:00Z',locked:true,service_ids:[]};
 const got={move:lines(move),edit:lines([change('s1',was,now,['start','location_id','locked','service_ids','participants'])]),
   removed:lines([change('s1',was,null)]),added:lines([change('s1',null,was)]),closed:lines([change('s1',was,{...was,cancelled:true,cancellation_reason:'x'},['cancelled','cancellation_reason'])]),
   unknown:lines([change('s1',was,{...was,series_modified:true},['series_modified'])]),
-  many:ce.changeLines(ctx,Array.from({length:15},(_,i)=>change('s'+i,was,null)),false).querySelector('summary').textContent};
+  many:ce.changeLines(cx,Array.from({length:15},(_,i)=>change('s'+i,was,null)),false).querySelector('summary').textContent};
 """)
     assert len(got['move']) == 1
     assert 'Person A' in got['move'][0] and 'Unit 1' in got['move'][0] and 'Unit 2' in got['move'][0] and '→' in got['move'][0]
@@ -99,7 +99,7 @@ globalThis.fetch=async(path,options)=>{const q=JSON.parse(options.body);
   if(String(path).includes('/planner/preview')){asks.push(q);if(hold)await hold;return json({source_fingerprint:'fp',impact:{counts:{},changes:[change('s1',row('2026-10-04','l1',['p1']),null)]},validation:{valid:true,error_count:0,warning_count:0,findings:[]}});}
   saved.push(q);return json({workspace:{id:'w1',revision:4},shifts:[]});};
 globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
-const wide={...ctx,refresh:async()=>{},issuesAt:()=>({findings:[],must:0})};
+const wide={...cx,refresh:async()=>{},issuesAt:()=>({findings:[],must:0})};
 pt.bulkImpactDialog(wide,{workspace:{id:'w1',revision:3,status:'draft'},shifts:[]},['s1'],'remove',()=>{});
 const dialog=body.querySelector('dialog'),form=dialog.querySelector('form'),reason=form.querySelector('textarea');
 const submit=()=>form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})),wait=ms=>new Promise(r=>setTimeout(r,ms));

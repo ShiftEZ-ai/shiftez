@@ -471,7 +471,7 @@ preview.impact={counts:{added:0,removed:0,changed:1},changes:[{kind:'changed',fi
   after:{...shifts[0],cancelled:true,cancellation_reason:'Room is flooded'}}]};
 let after=0;bulkImpactDialog(ctx,{workspace,shifts},['from','new'],'cancel',()=>{after++;});await settle();
 const form=document.querySelectorAll('form').at(-1),field=form.querySelector('textarea');change(field,'Room is flooded');await settle();
-const look=()=>until(()=>/Not saved yet/.test(form.textContent));
+const look=async()=>{await tick(50);await until(()=>/Not saved yet/.test(form.textContent));};  // checked as it opens
 const sent=()=>writes.map(w=>w.expected_revision);
 """
 

@@ -61,9 +61,9 @@ document.hidden=false;again.shown();go(0);const looked=at.length;again.shown();g
 
 
 def test_a_connection_that_comes_and_goes_reads_at_most_every_five_seconds(client_modules):
-    got = run(client_modules, """answers=true;let now5=0;for(let i=0;i<20;i++){if(again.back())now5++;go(500);}
-const flapping=now5+at.length;go(60_000);at.length=0;console.log(JSON.stringify([flapping,again.back(),at.length,again.paused()]));""")
-    assert got == [2, True, 0, False]  # ten seconds of flapping; then one that comes back is read at once
+    got = run(client_modules, """answers=true;const atOnce=[];for(let i=0;i<24;i++){if(again.back())atOnce.push(now/1000);go(500);}
+const flapping=[atOnce,at.slice()];go(60_000);at.length=0;console.log(JSON.stringify([flapping,again.back(),at.length,again.paused()]));""")
+    assert got == [[[0], [5, 10]], True, 0, False]  # twelve seconds of flapping; later one that comes back is read at once
 
 
 @pytest.mark.parametrize('ends', ['retryRefresh()', "sayFreshness(1,false,true)"], ids=['Retry', 'the page was read'])

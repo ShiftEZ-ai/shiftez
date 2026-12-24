@@ -3,7 +3,7 @@
  *  (and rank and programme for a reader without lists) come from GET /api/people/{id}/card, asked only once the pointer
  *  rests on a name, kept until something changes. What a reader may see is the server's; what the card sends but no
  *  screen showed this reader before (a colleague's tags or rotation, for staff) stays out of the drawing. */
-import {bidi,el,icon,departmentToday,formatDate,formatDutySpan,refreshHoverCard,openCardTarget,type IconName} from './dom.js';
+import {bidi,el,icon,departmentToday,formatDate,formatDutySpan,refreshHoverCard,openCardTarget,holdsLists,type IconName} from './dom.js';
 import {get,keptRead,keptAnswers,onSessionReset,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
 import {sessionPlace} from './schedule_item.js';
@@ -13,12 +13,12 @@ import type {Context} from './forms.js';
 import type {PersonCard,PersonCardDuty} from './generated.js';
 import type {Row} from './types.js';
 
-/** From the card's answer, for a reader without lists: rank and programme; rotation and cohort only on their own card. */
-export function cardFacts(card:PersonCard,own:boolean):MainFacts{
-  const p=card.person as Row;
-  return {ranks:named(p.categorys),programmes:named(p.programmes),rotations:own?named(p.rotation_types):[],cohorts:own?named(p.cohorts):[],tags:[]};
+/** From the card's answer: rank and programme for everyone; rotation and cohort for the person themself; all of them and
+ *  the tags for a reader who holds the department's lists (`lists`), where People shows them already. */
+export function cardFacts(card:PersonCard,own:boolean,lists=false):MainFacts{
+  const p=card.person as Row,shown=own||lists;
+  return {ranks:named(p.categorys),programmes:named(p.programmes),rotations:shown?named(p.rotation_types):[],cohorts:shown?named(p.cohorts):[],tags:lists?[...((p.tags||[]) as string[])]:[]};
 }
-
 /** A duty in words: "Clinic · Main site", "draft" while it is not published. */
 export const dutyWords=(d:PersonCardDuty)=>{const where=sessionPlace(d.services||[],d.location);
   return [d.duty_type,where&&where!==d.duty_type?where:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');};
@@ -40,7 +40,7 @@ export const cardPath=(id:string)=>`/api/people/${encodeURIComponent(id)}/card`;
 /** The hover card's content for a name: drawn at once, and again in place when the card's answer lands. */
 export function personHover(ctx:Context,target:HTMLElement,id:string,full:string):Node[]{
   const own=!!ctx.me.person_id&&ctx.me.person_id===id,zone=ctx.me.organisation.timezone,key=`${cardPath(id)}|${departmentToday()}`;
-  const entry=keptAnswers(KEPT).get(key),card=entry?.done?entry.data as PersonCard:null,held=listFacts(ctx.catalogues,id),facts=held||(card?cardFacts(card,own):null);
+  const entry=keptAnswers(KEPT).get(key),card=entry?.done?entry.data as PersonCard:null,held=listFacts(ctx.catalogues,id),facts=held||(card?cardFacts(card,own,holdsLists(ctx.catalogues)):null);
   const gone=Date.now()-(failed.get(key)??-Infinity)<30_000;
   if(!card&&!gone){
     window.clearTimeout(rest);

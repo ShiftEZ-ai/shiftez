@@ -1,5 +1,5 @@
 """The person card (D67/D68, contact-card v2): the person hub's Overview shows today's duty and team, every visible contact as a
-row (tap the number to copy; Call / Message only where the type dials) and More (a text button), exactly as GET /api/people/{id}/card permits each role. Contact types are configured
+row (tap the number to copy; Call / Message only where the type dials) and every other group at once, exactly as GET /api/people/{id}/card permits each role. Contact types are configured
 in Configuration › People › Contact types (who sees each, one-tap dialling) with Undo; a person's contact is edited
 through person.contact.set with Undo. Screenshots: CONTACT_FE_SHOTS (a folder) when set. Fictional names only."""
 from datetime import timedelta
@@ -73,18 +73,9 @@ def open_card(page, name):
     return panel
 
 
-def more(panel):
-    """More is a text button (never a disclosure arrow): More / Show less with aria-expanded."""
-    toggle = panel.get_by_role('button', name=re.compile('^(More|Show less)$'))
-    if toggle.get_attribute('aria-expanded') != 'true':
-        toggle.click()
-    expect(toggle).to_have_text('Show less')
-    expect(toggle).to_have_attribute('aria-expanded', 'true')
-    return panel.locator('.pc-more-body')
-
-
-def fact(panel, label):
-    return panel.locator('.pc-facts dt').filter(has_text=re.compile(f'^{label}$'))
+def group(panel, title):
+    """One group of the card (Today, Contact, Hours…): every group is open, nothing waits behind More."""
+    return panel.locator('.pc-group').filter(has=panel.page.get_by_role('heading', name=title, exact=True))
 
 
 def fits(panel, width):
@@ -94,7 +85,7 @@ def fits(panel, width):
 
 
 def contacts(panel):
-    """The card's contact rows, always shown (never behind More)."""
+    """The card's contact rows."""
     return panel.get_by_role('list', name='Contact')
 
 
@@ -129,8 +120,8 @@ def expect_actions(panel, card):
             expect(line.get_by_role('link')).to_have_count(0)
 
 
-# What More holds per role (the server's permitted sections).
-SECTIONS = {'staff': [], 'coordinator': ['Hours', 'Can work', 'Rules'], 'admin': ['Hours', 'Can work', 'Rules']}
+# The groups a role gets beside today and contact (the server's permitted sections).
+SECTIONS = {'staff': [], 'coordinator': ['Hours', 'Can do', 'Rules'], 'admin': ['Hours', 'Can do', 'Rules']}
 
 
 @pytest.mark.parametrize('role', list(SECTIONS))
@@ -163,10 +154,10 @@ def test_card_shows_exactly_what_each_role_may_see(browser, live_server, h, role
             expect(panel.locator('summary')).to_have_count(0)
             # Editing follows the contract's permission (catalogue.department), on the contact's own row.
             expect(contacts(panel).get_by_role('button', name=re.compile('^Edit '))).to_have_count(len(card['contacts']) if role in s.PERMISSIONS['catalogue.department'] else 0)
-            box = more(panel)
-            for label in ('Hours', 'Can work', 'Rules'):
-                expect(fact(box, label)).to_have_count(1 if label in SECTIONS[role] else 0)
-            expect(box.get_by_role('button', name='Add leave', exact=True)).to_have_count(1 if 'availability.record' in actions else 0)
+            expect(panel.get_by_role('button', name=re.compile('^(More|Show less)$'))).to_have_count(0)
+            for label in ('Hours', 'Can do', 'Rules'):
+                expect(group(panel, label)).to_have_count(1 if label in SECTIONS[role] else 0)
+            expect(panel.get_by_role('button', name='Add leave', exact=True)).to_have_count(1 if 'availability.record' in actions else 0)
             no_page_overflow(page)
             shoot(page, f'card-{role}-1440-{theme}')
             # The open panel follows the window (no reopening): at phone width a full-width sheet with 44px rows.

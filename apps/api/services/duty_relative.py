@@ -1,11 +1,13 @@
 """Stored rules with a date relative to the duty: found for the Rules pages, a rota and the host. Reads only. The pages get
-the rules without a number (rule_numbers.py) and the limits the app ends (rule_lines.limits_running_out) in the same list."""
+the rules without a number (rule_numbers.py), the damaged ones (rule_damage.py) and the limits the app ends
+(rule_lines.limits_running_out) in the same list."""
 from datetime import timedelta
 
 from sqlalchemy import Text, cast, func, or_, select
 
 from apps.api import models as m
 from packages.contracts.schemas import DUTY_RELATIVE_TOKENS, LIMIT_RAN_OUT, LIMIT_RUN_OUT_FIX, LIMIT_RUNS_OUT
+from packages.domain import rule_damage
 from packages.domain.duty_relative_dates import notices, within
 from packages.domain.rule_lines import ENDING_DAYS, ending_facts, fingerprint, limits_running_out
 
@@ -44,10 +46,10 @@ def department_rows(db, department_id, statuses, *, facts=True):
 
 
 def _said(db, department_id, statuses):
-    """What is said about them: (dates relative to the duty, limits without a number, the rules a limit may run out in)."""
+    """What is said about them: (dates relative to the duty and damaged rules, limits without a number, the rules a limit may run out in)."""
     from .scoring_defaults import seeded_rows
     policies, facts = department_rows(db, department_id, statuses)
-    return ([notice for row in [*policies, *facts] for notice in notices(row)],
+    return ([notice for row in [*policies, *facts] for notice in [*notices(row), *rule_damage.notices(row)]],
             rule_numbers.described(policies, facts, lambda rows: seeded_rows(db, rows)),
             [row for row in policies if row['kind'] == 'catalogue' and row['status'] == 'active' and row['active']])
 

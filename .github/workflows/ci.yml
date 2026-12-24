@@ -351,19 +351,19 @@ jobs:
         env:
           CI_HISTORY_DIR: ${{ github.ref == 'refs/heads/main' && format('{0}/ci-records', runner.temp) || '' }}
           CI_SHARD: ${{ github.job }}-${{ matrix.shard }}
-          CI_FAILED_NODEIDS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/failed-nodeids.txt', runner.temp) || '' }}
+          CI_FAILED_NODEIDS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/failed-nodeids-{1}-{2}.txt', runner.temp, github.job, matrix.shard) || '' }}
         run: python -m scripts.ci_shard_tests --plan "$RUNNER_TEMP/plan.json" --bucket "$GITHUB_JOB" --shard "$SHARD"
 
       # An empty list tells the red main guard that this shard failed outside a test.
       - name: List failed tests for the red main guard
         if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: touch "$RUNNER_TEMP/failed-nodeids.txt"
+        run: touch "$RUNNER_TEMP/failed-nodeids-$GITHUB_JOB-$SHARD.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: failed-nodeids-${{ github.job }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/failed-nodeids.txt
+          path: ${{ runner.temp }}/failed-nodeids-${{ github.job }}-${{ matrix.shard }}.txt
           retention-days: 3
           overwrite: true
 
@@ -494,8 +494,9 @@ jobs:
     needs: [plan, static, tests, browser, ci-gate]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'failure' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30 # The retry and the check on current main have their own, shorter limits
     permissions:
+      actions: read # Read main's earlier runs
       contents: write # Push the revert/auto-* branch
       pull-requests: write
       issues: write
@@ -517,6 +518,7 @@ jobs:
         with:
           pattern: failed-nodeids-*
           path: ${{ runner.temp }}/failed-nodeids
+          merge-multiple: true # A single artifact never gets its own folder, so the file names tell the shards apart
 
       # A passing retry clears the run only if failed tests are all that went wrong, so anything else skips the retry.
       - name: Collect failed tests
@@ -536,10 +538,10 @@ jobs:
           count=$(wc -l < "$RUNNER_TEMP/all_failed_nodeids.txt")
           outside=$(find "$lists" -type f -empty | wc -l)
           # A job that did not succeed yet left no list was lost or timed out, which no retry can clear.
-          if [[ "$TESTS_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-tests-*/*" > /dev/null; then
+          if [[ "$TESTS_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-tests-*.txt" > /dev/null; then
             outside=1
           fi
-          if [[ "$BROWSER_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-browser-*/*" > /dev/null; then
+          if [[ "$BROWSER_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-browser-*.txt" > /dev/null; then
             outside=1
           fi
           retry=false
@@ -596,6 +598,53 @@ jobs:
           timeout 480 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
 
+      # The checkout pins origin/main to the failed commit. When main has moved on since, tests that failed again also
+      # run once there: if they pass, nothing is left to revert or to report.
+      - name: Fetch current main
+        id: current
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_EXIT_CODE: ${{ steps.retry.outputs.exit_code }}
+        run: |
+          auth=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
+          if ! timeout 60 git "${auth[@]}" fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main; then
+            echo "::warning::Could not fetch current main, so the failed tests are not checked there"
+            git update-ref -d refs/remotes/origin/main # A stale main would look like one without newer commits
+            exit 0
+          fi
+          sha=$(git rev-parse refs/remotes/origin/main)
+          if [[ -n "$RETRY_EXIT_CODE" && "$RETRY_EXIT_CODE" != 0 && "$sha" != "$GITHUB_SHA" ]]; then
+            git worktree add --quiet --detach "$RUNNER_TEMP/current-main" "$sha"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install current main's Python dependencies
+        if: steps.current.outputs.sha != ''
+        timeout-minutes: 2
+        working-directory: ${{ runner.temp }}/current-main
+        run: *install_python
+
+      - name: Build current main's web assets
+        if: steps.current.outputs.sha != ''
+        timeout-minutes: 2
+        working-directory: ${{ runner.temp }}/current-main
+        run: *build_web
+
+      - name: Run the failed tests on current main
+        id: recheck
+        if: steps.current.outputs.sha != ''
+        working-directory: ${{ runner.temp }}/current-main
+        env:
+          ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+          ROTA_ALLOW_TEST_ROLES: 'yes'
+          TEST_POSTGRES_URL: *postgres_url
+        run: |
+          mapfile -t nodeids < "$RUNNER_TEMP/failed_nodeids.txt"
+          code=0
+          timeout --kill-after=15 240 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+
       # From here on, a failed setup step still ends in an alert: without a retry result the engine opens an issue.
       - name: List open pull requests and issues
         if: ${{ !cancelled() }}
@@ -604,23 +653,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh pr list --state open --limit 100 --json number,title,headRefName,url > "$RUNNER_TEMP/existing_prs.json"
-          gh issue list --state open --limit 100 --json number,title,url > "$RUNNER_TEMP/existing_issues.json"
+          gh issue list --state open --limit 100 --json number,title,body,url > "$RUNNER_TEMP/existing_issues.json"
+          # Without this list the engine still opens an alert, but never a revert.
+          gh api --jq '[.workflow_runs[] | {head_sha, status, conclusion, html_url}]' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100" \
+            > "$RUNNER_TEMP/main_runs.json" || echo "::warning::GitHub did not return main's earlier runs"
 
       - name: Decide between a recovered flake, a revert and an alert
         id: decide
         if: ${{ !cancelled() }}
         env:
+          MAIN_CHECK_EXIT_CODE: ${{ steps.recheck.outputs.exit_code }}
+          MAIN_CHECK_SHA: ${{ steps.current.outputs.sha }}
           RETRY_EXIT_CODE: ${{ steps.retry.outputs.exit_code }}
         run: |
           args=(red-main-action --commit-sha "$GITHUB_SHA"
             --failed-nodeids-file "$RUNNER_TEMP/failed_nodeids.txt"
             --existing-prs-file "$RUNNER_TEMP/existing_prs.json"
             --existing-issues-file "$RUNNER_TEMP/existing_issues.json"
+            --main-runs-file "$RUNNER_TEMP/main_runs.json"
             --workflow-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             --workflow-run-id "$GITHUB_RUN_ID"
             --execute-revert --github-output "$GITHUB_OUTPUT")
           if [[ -n "$RETRY_EXIT_CODE" ]]; then
             args+=(--retry-exit-code "$RETRY_EXIT_CODE")
+          fi
+          if [[ -n "$MAIN_CHECK_EXIT_CODE" ]]; then
+            args+=(--main-check-sha "$MAIN_CHECK_SHA" --main-check-exit-code "$MAIN_CHECK_EXIT_CODE")
           fi
           code=0
           python3 scripts/ci_lkgr_revert.py "${args[@]}" > "$RUNNER_TEMP/decision.json" || code=$?
@@ -645,6 +704,10 @@ jobs:
               summary '### Red main: transient flake' '' 'Every failed test passed its single retry, so nothing was opened:' ''
               sed 's/.*/- `&`/' "$RUNNER_TEMP/failed_nodeids.txt" >> "$GITHUB_STEP_SUMMARY"
               summary '' 'This run stays red and nothing is released from it. Re-run its failed jobs to verify the commit.'
+              ;;
+            noop_passes_on_main)
+              text=$(jq -er .warning_summary "$decision")
+              summary '### Red main: nothing opened' '' "$text"
               ;;
             noop_duplicate_pr | noop_duplicate_issue)
               summary "### Red main: already open" '' "$EXISTING_URL"
@@ -675,13 +738,18 @@ jobs:
               fi
               summary '### Red main: revert proposed' '' "$url"
               ;;
-            open_rollforward_issue)
+            open_rollforward_issue | update_rollforward_issue)
               title=$(jq -er .title "$decision")
               jq -er .body "$decision" > "$body"
               if (( ${FAILED_COUNT:-0} > 100 )); then
                 printf '\n%s\n' "Only the first 100 of $FAILED_COUNT failed tests are listed." >> "$body"
               fi
-              url=$(gh issue create --title "$title" --body-file "$body" --label kind:bug)
+              if [[ "$ACTION" == update_rollforward_issue ]]; then
+                url="$EXISTING_URL"
+                gh issue edit "$url" --title "$title" --body-file "$body"
+              else
+                url=$(gh issue create --title "$title" --body-file "$body" --label kind:bug)
+              fi
               summary '### Red main: roll-forward alert' '' "$url"
               ;;
             *)
@@ -690,6 +758,48 @@ jobs:
               exit 1
               ;;
           esac
+
+  # A green main clears the guard's older alerts that name no failed test, such as a lost runner. One that names a test
+  # stays open until somebody has looked at that test. Nothing waits for this job, and it cannot fail the run.
+  red-main-cleanup:
+    name: Close cleared main alerts
+    needs: [ci-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0 # Tells whether an alert's commit is part of this one
+          persist-credentials: false
+
+      - name: Close alerts that name no failed test
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Anyone can copy an alert's text into an issue of their own, so only this workflow's issues count.
+          if ! gh api --paginate --jq '.[] | select(.pull_request | not) | {number, title, body}' \
+            "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" > "$RUNNER_TEMP/issues.jsonl"; then
+            echo "::warning::GitHub did not return the open alerts, so the next green run closes them"
+            exit 0
+          fi
+          jq -s . "$RUNNER_TEMP/issues.jsonl" > "$RUNNER_TEMP/issues.json"
+          python3 scripts/ci_lkgr_revert.py green-main-cleanup --commit-sha "$GITHUB_SHA" \
+            --workflow-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --existing-issues-file "$RUNNER_TEMP/issues.json" > "$RUNNER_TEMP/cleanup.json"
+          comment=$(jq -er .comment "$RUNNER_TEMP/cleanup.json")
+          for number in $(jq -r '.close[]' "$RUNNER_TEMP/cleanup.json"); do
+            if gh issue close "$number" --comment "$comment"; then
+              echo "Closed the cleared main alert #$number" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Could not close alert #$number, so the next green run tries again"
+            fi
+          done
 
   # Calling release.yml here releases exactly the commit this run verified, however far its branch has moved since. A
   # release/* hotfix is only built, scanned and attested: it requests no deploy and never moves main's LKGR. ci-gate

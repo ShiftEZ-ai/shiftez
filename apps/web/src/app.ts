@@ -1767,7 +1767,7 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void refresh(true);return;}
+  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void again.during(refresh(true));return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background('/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
@@ -1811,7 +1811,7 @@ function paintStale(main:HTMLElement){
 function sayFreshness(serial:number,changedPage:boolean,refreshed:boolean){
   const error=unreadRota?.serial===serial?unreadRota.error:null;unreadRota=null;
   if(error){drawFailure={what:failedPageName(),cause:error};refreshFailed=true;pageReadsFrom=-1;showStale(true,error);return;}
-  if(refreshed){refreshFailed=false;againAnew();}
+  if(refreshed){refreshFailed=false;againRead();}
   if(!changedPage||refreshed)showStale(stale&&!refreshed);
 }
 /** A rota or its Fix list kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve,
@@ -2350,17 +2350,20 @@ function navigate(target:string,step=false){
 }
 /** A page left on screen as possibly old because the server was only unavailable is read again by itself, after a growing
  *  pause (read_again.ts); a pulse meanwhile reads nothing of it (onPulse). `againAll`: more than the page's own read is
- *  owed: the account or the lists failed, or something changed during the pause. Else only the page is asked again. */
-let againAll=false,pulseDown=false;
-const again=readAgainAfter(()=>{const all=againAll;againAll=false;
+ *  owed: the account or the lists failed, or something changed during the pause. Else only the page is asked again.
+ *  `againMore`: something changed while a try was on its way, so that try may not know it: read once more. */
+let againAll=false,againMore=false,pulseDown=false;
+const again=readAgainAfter(()=>{const all=againAll;againAll=againMore=false;
   if(!me||booting||resuming()||pulseDown)return;  // no pulse either: the first that answers reads the page
-  if(all){redrawOwed=true;lastPoll=Date.now();void onPulse();}else void refresh(true,new Set(),[]);});
+  if(all){redrawOwed=true;lastPoll=Date.now();void onPulse();}else void again.during(refresh(true,new Set(),[]));});
 const readAgain=(e:unknown,all=false)=>{if(!transientRead(e))return;againAll||=all;again.failed();};
-/** The page was read, or is asked for by the person: no pause is left over. `againStep`: the page the pause is for. */
+/** The page was read. */
+const againRead=()=>{again.read();againAll=againMore;if(againMore)again.later();againMore=false;};
+/** The page is asked for by the person: no pause is left over. `againStep`: the page the pause is for. */
 let againStep='';
-const againAnew=()=>{againAll=false;again.anew();};
+const againAnew=()=>{againAll=againMore=false;again.anew();};
 /** The server or the connection is back: true when the page is read at once, false when that would be too soon. */
-const againBack=()=>{const now=again.back();againAll=!now;return now;};
+const againBack=()=>{const now=again.back();againAll=!now;againMore||=again.trying();return now;};
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)again.shown();});
 /** The page's own list, read again in place, failed (dom.ts pageListFailed). A refusal is the page's: it is drawn as one
  *  refused in its draw, and nothing of it stays. A live read without an answer keeps it as possibly old, from when, and
@@ -2610,7 +2613,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     // error and keeps the stale banner.
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
     if(session!==sessionKey()||over())return;
-    if(inPlace!==undefined){if(heldBack)setBehind(shown,false);if(inPlace){refreshFailed=false;againAnew();showStale(false);}return;}
+    if(inPlace!==undefined){if(heldBack)setBehind(shown,false);if(inPlace){refreshFailed=false;againRead();showStale(false);}return;}
     foregroundRender=!quiet;await renderPage(quiet,readsBefore);if(heldBack&&!redrawOwed)setBehind(shown,false);}
   catch(e){if(sessionChanged(e)||over())return;refreshHeard||=heard;
     if(waited)setBehind(waited,false);  // nothing is on its way any more: what follows says that it failed
@@ -14667,7 +14670,7 @@ async function onPulse(given?:Row){
     if(rolesChanged&&(readerBusy()||document.querySelector('dialog')))hold(pulse);
     else if(rolesChanged)await startForRoles();
     // The page's last read got no answer: its own pause says when it is read again, and then for this change too.
-    else if(again.paused()&&(stale||view==='inbox')){if(stale){againAll=true;refreshHeard||=heard;}}
+    else if(again.paused()&&(stale||view==='inbox')){if(stale){againAll=true;againMore||=again.trying();refreshHeard||=heard;}}
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.
@@ -14677,7 +14680,7 @@ async function onPulse(given?:Row){
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
       if(readerBusy()){hold(pulse);if(savingNow())heldUntold=true;else if(!replayed||heldUntold){heldUntold=false;tell();}}
-      else{deferredPulse=null;heldUntold=false;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);
+      else{deferredPulse=null;heldUntold=false;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await again.during(refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady));
         if(refreshSkipped&&sessionKey()===account){refreshHeard||=heard;deferPulse(pulse);tell();}
         // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
         // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or

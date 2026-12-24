@@ -7,34 +7,48 @@
 export const AGAIN_PAUSES=[5,10,20,40,60] as const;
 export const AGAIN_CHANCE=0.2;
 
-/** Never sooner than this after the last try, whoever asks: a tab looked at again and again, a connection
- *  that comes and goes. Only the person's own Retry, or another page, does not wait. */
+/** Never sooner than this after the last try ended, whoever asks: a tab looked at again and again, a connection that
+ *  comes and goes. Only the person's own Retry, or another page, does not wait. */
 export const AGAIN_FLOOR=AGAIN_PAUSES[0]*1000;
 
 export interface ReadAgain{
-  /** The page's read got no answer: `run` follows after the pause. Heard once per try, whoever else says so. */
+  /** The page's read got no answer: `run` follows after the pause. Whoever says so of the same try adds none. */
   failed():void;
-  /** A pause is running: nothing else reads the page again meanwhile. */
+  /** The page was read: no pause is left over. */
+  read():void;
+  /** A read that tries again, on its way: it may wait for a button held down before it asks. Nothing else reads the page
+   *  meanwhile, and what follows is counted from its end. */
+  during<T>(read:Promise<T>):Promise<T>;
+  /** Such a read is on its way. */
+  trying():boolean;
+  /** A pause is running, or a try is on its way: nothing else reads the page again meanwhile. */
   paused():boolean;
-  /** From the first pause again: the page was read, the person asked (Retry), or another page is on screen. */
+  /** From the first pause again: the person asked (Retry), or another page is on screen. */
   anew():void;
-  /** The server or the connection is back. True: read now, by the caller. False: too soon, `run` follows. */
+  /** The server or the connection is back. True: read now, by the caller. False: too soon, `run` follows; or a try is on
+   *  its way, and its end says what follows. */
   back():boolean;
+  /** `run` follows, as soon as the floor allows: something changed while the page was being read. */
+  later():void;
   /** The tab is looked at: a try put off while it was hidden is made now, once. Else the pause goes on. */
   shown():void;
 }
 export function readAgainAfter(run:()=>void):ReadAgain{
-  let tries=0,timer=0,waiting=false,putOff=false,last=-Infinity;
-  const stop=()=>{window.clearTimeout(timer);timer=0;putOff=false;};
-  const after=(pause:number)=>{stop();waiting=true;
-    timer=window.setTimeout(()=>{timer=0;if(document.hidden){putOff=true;return;}waiting=false;last=Date.now();run();},pause);};
+  let tries=0,timer=0,due=0,waiting=false,putOff=false,going=0,visit=0,failing=false,last=-Infinity;
+  const stop=()=>{window.clearTimeout(timer);timer=0;putOff=waiting=false;};
+  const after=(pause:number)=>{stop();waiting=true;due=Date.now()+pause;
+    timer=window.setTimeout(()=>{timer=0;if(document.hidden){putOff=true;return;}waiting=false;run();},pause);};
   const early=()=>Math.min(AGAIN_FLOOR,last+AGAIN_FLOOR-Date.now());  // never longer, also when the computer's clock was set back
+  const later=()=>after(Math.max(0,early()));
   return {
-    failed(){if(waiting)return;last=Date.now();
+    failed(){last=Date.now();failing=true;
+      if(waiting){if(due<last+AGAIN_FLOOR)after(AGAIN_FLOOR);return;}  // planned while this try was still going
       after(Math.max(AGAIN_FLOOR,AGAIN_PAUSES[Math.min(tries++,AGAIN_PAUSES.length-1)]*1000*(1-AGAIN_CHANCE+2*AGAIN_CHANCE*Math.random())));},
-    paused:()=>waiting,
-    anew(){stop();tries=0;waiting=false;},
-    back(){stop();tries=0;waiting=false;const wait=early();if(wait>0){after(wait);return false;}last=Date.now();return true;},
-    shown(){if(!putOff)return;tries=0;after(Math.max(0,early()));},
+    read(){if(failing)last=Date.now();stop();tries=0;failing=false;},
+    during(read){const mine=visit;going++;const end=()=>{if(mine===visit)going--;};read.then(end,end);return read;},
+    trying:()=>going>0,paused:()=>waiting||going>0,later,
+    anew(){stop();tries=going=0;visit++;failing=false;},
+    back(){tries=0;failing=true;if(going)return false;stop();if(early()>0){later();return false;}last=Date.now();return true;},
+    shown(){if(!putOff)return;tries=0;later();},
   };
 }

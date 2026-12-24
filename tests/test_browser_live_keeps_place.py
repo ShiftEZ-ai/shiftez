@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_announcement_receipts import notice
 from .test_browser_agenda_and_staff_dock import _publish_colliding_names
-from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, reads_settled, reconnect, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, pause_clock, reads_settled, reconnect, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES, command
 from .test_browser_requests import day, leave
 
@@ -254,34 +254,38 @@ def hold_down(page, name):
     page.mouse.down()
 
 
-def test_the_next_try_of_a_failed_page_waits_for_a_button_held_down(browser, live_server, h):
+@pytest.mark.parametrize('meanwhile', ['nothing', 'the connection returns'])
+def test_the_next_try_of_a_failed_page_waits_for_a_button_held_down(browser, live_server, h, meanwhile):
     """The pause runs out while a button is held: the page is read once it is let go, and what follows is counted from
-    that read (five seconds at least), never from the wait."""
+    the end of that read (five seconds at least), never from the wait, also when the connection comes back during it."""
     context, page = requests_page(browser, live_server, h)
     asked, busy = [], {'error': {'code': 'DATABASE_UNAVAILABLE', 'message': 'Synthetic failure.'}}
+
+    def seconds(n):  # the page's own time, which stands still in between
+        for _ in range(int(n * 10)):
+            page.clock.run_for(100)
+            reads_settled(page)
     try:
-        page.route('**/api/requests/all?**', lambda route: (asked.append(1), route.fulfill(status=503, json=busy)))
+        page.route('**/api/requests/all?for_me=1**', lambda route: (asked.append(1), route.fulfill(status=503, json=busy)))
+        pause_clock(page)
         reconnect(page)
+        seconds(3)
         expect(page.locator('#main > .stale-banner')).to_have_count(1)
-        reads_settled(page)
         first = len(asked)
-        page.clock.run_for(3_000)
         hold_down(page, 'Filter')
-        page.clock.run_for(4_000)  # past the pause (5 to 6 s after the read failed), short of the 5 s a press may hold
-        reads_settled(page)
+        seconds(3.4)  # past the pause (5 to 6 s after the read failed), short of the 5 s a press may hold the page
+        if meanwhile != 'nothing':
+            reconnect(page)
+        seconds(0.4)
         assert len(asked) == first
         page.mouse.move(5, 5)
         page.mouse.up()
-        page.clock.run_for(300)
-        reads_settled(page)
-        tried = len(asked)
-        assert tried > first
-        page.clock.run_for(4_000)
-        reads_settled(page)
-        assert len(asked) == tried
-        page.unroute('**/api/requests/all?**')
-        page.clock.run_for(9_000)
-        reads_settled(page)
+        seconds(0.4)
+        assert len(asked) == first + 1
+        seconds(4.4)
+        assert len(asked) == first + 1
+        page.unroute('**/api/requests/all?for_me=1**')
+        seconds(9)
         expect(page.locator('#main > .stale-banner')).to_have_count(0)
     finally:
         context.close()

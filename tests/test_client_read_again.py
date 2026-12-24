@@ -17,7 +17,7 @@ const at=[];let answers=false;
 def run(client_modules, body, chance=0.5):
     module = (client_modules / 'read_again.js').as_uri()
     return node(CLOCK + f"const {{readAgainAfter,AGAIN_PAUSES,AGAIN_CHANCE}}=await import({module!r});Math.random=()=>{chance};\n"
-                + "const again=readAgainAfter(()=>{at.push(Math.round(now/1000));if(answers)again.anew();else again.failed();});\n" + body)
+                + "const again=readAgainAfter(()=>{at.push(Math.round(now/1000));if(answers)again.read();else again.failed();});\n" + body)
 
 
 def test_the_pause_grows_to_a_minute_and_stays_there(client_modules):
@@ -100,3 +100,50 @@ again.failed();payWhenFree();const paused=run(20);again.anew();const over=[run(3
 redrawOwed=true;again.failed();payWhenFree();run(5);redrawOwed=false;again.anew();const paid=[run(3),tick===null];
 console.log(JSON.stringify([paused,over,paid]));process.exit(0);""")
     assert got == [0, [1, True], [1, True]]
+
+
+SLOW = r"""
+let now=0,timers=[],id=0;Date.now=()=>now;Math.random=()=>0;
+globalThis.window={setTimeout:(f,ms)=>{timers.push({id:++id,at:now+ms,f});return id;},clearTimeout:x=>{timers=timers.filter(t=>t.id!==x);}};
+globalThis.document={hidden:false};
+const go=async ms=>{const end=now+ms;for(;;){const next=timers.filter(t=>t.at<=end).sort((a,b)=>a.at-b.at)[0];if(!next)break;
+  timers=timers.filter(t=>t!==next);now=next.at;next.f();await tick();}now=end;};
+const tick=async()=>{for(let i=0;i<5;i++)await null;};
+"""
+
+
+@pytest.mark.parametrize('ends', ['fails', 'answers'])
+def test_what_happens_while_a_try_is_on_its_way_adds_no_second_read(client_modules, ends):
+    """A try can last: it waits for a button held down (up to five seconds), then for its answer. The connection coming
+    back meanwhile, or a pulse, starts no other read, and five seconds are counted from the end of that try."""
+    module = (client_modules / 'read_again.js').as_uri()
+    got = node(SLOW + f"const {{readAgainAfter}}=await import({module!r});const ends={ends!r};" + r"""
+const tries=[];let finish;
+const again=readAgainAfter(()=>{tries.push(now/1000);void again.during(new Promise(done=>{finish=()=>{if(ends==='fails')again.failed();else again.read();done();};}));});
+again.failed();await go(5_000);await go(3_000);          // the try began at 5 and still waits
+const during=[again.back(),again.trying()&&again.paused(),tries.length];await go(1_500);again.back();
+finish();await tick();const ended=now/1000,after=again.paused(),soon=again.back();  // it ended at 9.5
+await go(4_900);const early=tries.length;await go(200);console.log(JSON.stringify([during,ended,after,soon,early,tries]));process.exit(0);""")
+    assert got[0] == [False, True, 1] and got[1] == 9.5, got
+    assert got[2] is (ends == 'fails') and got[3] is False and got[4] == 1, got
+    assert got[5] == [5, 14.5], got  # the next one: not the hour's rest, and never sooner than five seconds after the end
+
+
+@pytest.mark.parametrize('ends', ['answers', 'fails'])
+def test_a_change_during_a_try_is_read_once_more_and_not_at_once(client_modules, ends):
+    """The shared refresh runs once more right after one it is asked for meanwhile (loading.ts flight): not after a try.
+    What changed while that try was on its way is read by the next one, in full."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    module = (client_modules / 'read_again.js').as_uri()
+    app = (cut(source, r'\n(let againAll = [^\n]*;)\n') + cut(source, r'\n(const again = readAgainAfter\(.*?\n\}\);)\n')
+           + cut(source, r'\n(const readAgain = .*? \};)\n') + cut(source, r'\n(const againRead = .*? \};)\n')
+           + cut(source, r'\n(const againBack = [^\n]*;)\n'))
+    got = node(SLOW + f"const {{readAgainAfter}}=await import({module!r});const ends={ends!r};" + r"""
+const asked=[],transientRead=()=>true;let me={},booting=false,redrawOwed=false,lastPoll=0,finish;const resuming=()=>false;
+const refresh=(quiet,scopes)=>{asked.push([now/1000,scopes?'page':'all']);return new Promise(done=>{finish=()=>{if(ends==='fails')readAgain({});else againRead();done();};});};
+const onPulse=async()=>{if(again.paused())throw new Error('its own try is held back');redrawOwed=false;await again.during(refresh(true));};
+""" + app + r"""
+readAgain({});await go(5_000);await go(1_000);againBack();finish();await tick();  // the page's own try, from 5 to 6
+await go(4_900);const early=asked.length;await go(200);finish();await tick();await go(200);
+console.log(JSON.stringify([early,asked]));process.exit(0);""")
+    assert got == [1, [[5, 'page'], [11, 'all']]], got

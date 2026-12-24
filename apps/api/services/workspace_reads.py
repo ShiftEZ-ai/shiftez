@@ -41,10 +41,12 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
     department, organisation = m.Department, m.Organisation
     parent_inputs = db.execute(select(
         stored_check_stamp(workspace.id), department.revision, department.catalogue_revision, department.leave_reason_display,
-        organisation.revision, organisation.input_revision, organisation.availability_revision,
+        organisation.revision, organisation.input_revision, organisation.availability_revision, organisation.timezone,
     ).select_from(department).join(organisation, organisation.id == department.organisation_id)
         .where(department.id == workspace.department_id)).one()
-    validation_stamp, *parent_revisions = parent_inputs
+    # What is said of a rule can change with the department's day (duty_relative.rota_notices).
+    validation_stamp, *parent_revisions, timezone = parent_inputs
+    parent_revisions.append(str(m.now().astimezone(ZoneInfo(timezone)).date()))
     if validation_stamp is None:
         # Legacy rows may lack the projection; use the writer's full validation stamp.
         validation_stamp = check_stamp(db, workspace)

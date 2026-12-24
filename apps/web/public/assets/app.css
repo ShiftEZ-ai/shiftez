@@ -2576,7 +2576,9 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .person-day{container-type:inline-size;margin-top:var(--space-2)}
 .pd-topic{display:grid;grid-template-columns:136px minmax(0,1fr) auto;gap:var(--space-1) var(--space-4);padding:var(--space-3) 0;border-top:1px solid var(--line)}
 .pd-topic:first-child{border-top:0}
-.pd-topic h3{margin:0;font-size:var(--text-base);font-weight:600;line-height:34px}
+.pd-topic h3{margin:0;padding-top:var(--space-1-5);font-size:var(--text-base);font-weight:600;line-height:1.4}
+/* A rule without a number is one line of words. */
+.pd-plain{padding:var(--space-1) 0}
 .pd-topic>.badge{align-self:start;margin-top:var(--space-2)}
 .pd-nums{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-6);min-height:34px}
 .pd-num,.pd-old,.pd-words,.pd-need{display:inline-flex;align-items:center;gap:var(--space-2);padding:0;border:0;border-radius:var(--radius-sm);background:none;color:inherit;font:inherit;text-align:left}

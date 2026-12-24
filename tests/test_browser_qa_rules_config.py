@@ -201,9 +201,8 @@ def test_menus_open_inside_dialogs_and_a_lookup_dialog_closes_without_asking(bro
         page.get_by_role('button', name='Which rule applies?').click()
         lookup = page.get_by_role('dialog', name='Which rule applies?')
         lookup.get_by_label('Person', exact=True).select_option(h.seed['people'][0])
-        expect(lookup.locator('.which-rule-rows')).to_contain_text('Rest between duties')
-        expect(lookup.locator('.which-rule-rows')).to_contain_text('Fair share')
-        expect(lookup).to_contain_text('2 rules apply.')
+        expect(lookup.locator('.pd-topic').filter(has_text='Rest').first).to_be_visible()
+        expect(lookup.locator('.person-day')).to_contain_text('Fair share')
         page.keyboard.press('Escape')
         expect(lookup).to_have_count(0)  # a lookup is not an unsaved change
     finally:
@@ -328,7 +327,7 @@ def test_which_rule_links_to_the_schedule_why(browser, live_server, h):
         page.get_by_role('button', name='Which rule applies?').click()
         lookup = page.get_by_role('dialog', name='Which rule applies?')
         lookup.get_by_label('Person', exact=True).select_option(person)
-        expect(lookup.locator('.which-rule-rows')).to_contain_text('Rest between duties')
+        expect(lookup.locator('.pd-topic').filter(has_text='Rest')).to_be_visible()
         lookup.get_by_role('button', name='See on the Schedule', exact=True).click()
         expect(lookup).to_have_count(0)
         # The settled address: a person link without a draft shows published duties, written as edit=none (app.ts writeRoute).

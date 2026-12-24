@@ -506,7 +506,7 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
     `view` gives what the window draws instead: `lines`, every line about the person with whether it holds, was replaced
     or has no effect; and `sessions`, how many people each kind of session of the day needs."""
     from packages.domain.conditions import active_rules
-    from packages.domain.person_day import day_lines, holds_on_day, night_duties, night_duty, session_needs
+    from packages.domain.person_day import day_lines, holds_on_day, limited, night_duties, night_duty, session_needs
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.time import aware, local_midnight, zone_info
     from packages.domain.validation import index_person_rows, person_active_for_interval
@@ -579,7 +579,7 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
     held = [c for c in data["policies"] if matched(c)]
     lines = day_lines(data, policies, held, person.id, lambda asked, copy: matched(copy, asked))
     lines += [{'copy': next(c for c in plain if c['id'] == row['policy_id'] and matched(c)), 'state': 'replaced', 'behind': row['overridden_by'],
-               'group': ''} for row in result if not row['applies']]
+               'group': limited(row['rule'])} for row in result if not row['applies']]
     reply['lines'] = [{'policy_id': (copy := row['copy'])['id'], 'name': names[copy['id']], 'line_id': (copy.get('template_line') or {}).get('id'),
                        'line': (copy.get('template_line') or {}).get('line'), 'rule': copy['definition']['rule'], 'scope': copy.get('_authored_scope') or line_scope(copy),
                        'severity': copy['definition']['severity'], 'strength': copy['definition'].get('strength'),

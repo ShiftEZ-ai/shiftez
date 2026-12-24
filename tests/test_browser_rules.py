@@ -329,7 +329,7 @@ def test_override_is_proposed_from_the_rule_form_and_refused_when_not_narrower(b
         page.get_by_role('button', name='Which rule applies?').click()
         dialog = page.get_by_role('dialog', name='Which rule applies?')
         dialog.get_by_label('Person', exact=True).select_option(a)
-        expect(dialog.locator('.which-rule-rows')).to_contain_text('Department hours')  # one row per rule (P-06)
+        expect(dialog.locator('.pd-topic').filter(has_text='Hours')).to_be_visible()  # one row for each limit
     finally:
         context.close()
 

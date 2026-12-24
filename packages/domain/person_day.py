@@ -158,11 +158,11 @@ SESSION_KINDS = frozenset({'minimum_cover', 'maximum_participants', 'team_lead_r
 _NUMBERS = frozenset({'comparison', 'amount', 'target_amount', 'target_strength', 'maximum_amount', 'starts_on', 'ends_on'})
 
 
-def _limited(policy_id, rule):
-    """What a copy's number is about: copies of one rule that count the same thing share it."""
+def limited(rule):
+    """What a rule's number is about: numbers that count the same thing share it, whichever rule sets them."""
     from .rule_map import rule_number
     field = (rule_number(rule) or {}).get('field')
-    return json.dumps([policy_id, {key: value for key, value in rule.items() if key not in _NUMBERS and key != field}], sort_keys=True, default=str)
+    return json.dumps({key: value for key, value in rule.items() if key not in _NUMBERS and key != field}, sort_keys=True, default=str)
 
 
 def _numbers(copy):
@@ -206,7 +206,7 @@ def day_lines(data, policies, copies, person_id, applies):
             policy, {line['id']: {person_id} if line['id'] in reached else set() for line in lines}, parents).items() if lines[n]['id'] in reached}
         rows = [(copy, 'no_effect', idle[copy['template_line']['id']]) if state == 'holds' and copy['id'] == policy['id']
                 and (copy.get('template_line') or {}).get('id') in idle else (copy, state, behind) for copy, state, behind in rows]
-    return [{'copy': copy, 'state': state, 'behind': sorted(set(behind)), 'group': _limited(copy['id'], copy['definition']['rule'])}
+    return [{'copy': copy, 'state': state, 'behind': sorted(set(behind)), 'group': limited(copy['definition']['rule'])}
             for copy, state, behind in rows]
 
 

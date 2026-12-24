@@ -64,6 +64,11 @@ function shown(lines:DayLine[],person:string,name:Name,places:boolean):Shown[]{
   return [...all.values()].map(({clinics,rest,...s})=>({...s,where:places?[[...new Set(clinics)].length>1?`${few([...new Set(clinics)].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})))}, each`:clinics[0]||'',rest].filter(Boolean).join(' · '):''}));
 }
 const size=(s:Shown)=>{const l=ruleLimits(s.lines[0].rule);return l?.max??l?.min??l?.target??0;};
+/** A rule without a number: the first sentence of what it asks, and where, when that sentence does not say it. */
+function wordsOf(l:DayLine,name:Name):string{
+  const w=whereOf(l.scope,name),place=l.rule.kind==='allocation_preference'?[few(w.clinics),w.rest,w.when]:[];
+  return [ruleSentence(l.rule,{scope:l.scope} as unknown as Row,name).split('. ')[0].replace(/\.$/,''),...place,night(l.until)].filter(Boolean).join(' · ');
+}
 /** One topic for each thing the server says the numbers count, the ones with a number first. */
 export function dayTopics(lines:DayLine[],person:string,name:Name):Topic[]{
   const groups=new Map<string,DayLine[]>();
@@ -75,10 +80,10 @@ export function dayTopics(lines:DayLine[],person:string,name:Name):Topic[]{
     if(drawn.length>1)for(const s of drawn)s.where||='In all';
     return {title:titleOf(all[0]),mandatory:(holds[0]||all[0]).severity==='mandatory',holds:drawn,
       replaced:numbered?shown(of('replaced'),person,name,false).sort(order):[],idle:numbered?shown(of('no_effect'),person,name,true).sort(order):[],
-      words:numbered?[]:[...new Set(holds.map(l=>[ruleSentence(l.rule,{scope:l.scope} as unknown as Row,name).split('. ')[0].replace(/\.$/,''),night(l.until)].filter(Boolean).join(' · ')))]};
+      words:numbered?[]:[...new Set(holds.map(l=>wordsOf(l,name)))]};
   }).filter(t=>t.holds.length||t.words.length||t.replaced.length);
   // How much work first, then what lies between duties, then what is only preferred.
-  const place=(t:Topic)=>!t.holds.length?4:/^(This|Hours|In any)/.test(t.title)?0:t.title==='Rest'?1:t.title==='Days in a row'?2:3;
+  const place=(t:Topic)=>!t.holds.length?4:/^(This|In any|Hours (this|in any))\b/.test(t.title)?0:t.title==='Rest'?1:t.title==='Days in a row'?2:3;
   return topics.sort((a,b)=>Number(b.mandatory)-Number(a.mandatory)||place(a)-place(b));
 }
 
@@ -125,8 +130,9 @@ function numberEl(s:Shown,o:DayOptions,struck:boolean):HTMLElement{
 }
 function topicEl(t:Topic,lines:DayLine[],o:DayOptions):HTMLElement{
   const small=(label:string,items:Shown[])=>items.length?el('div',{class:'pd-small'},el('em',{},label),...items.map(s=>numberEl(s,o,true))):'';
-  const words=t.words.map(text=>{const node=el('button',{type:'button',class:'pd-words'},text);press(node,lines.slice(0,1).map(l=>({...l,label:()=>text})),o);return node;});
-  return el('section',{class:'pd-topic'},el('h3',{},t.title),
+  const words=t.words.map(text=>{const own=lines.filter(l=>wordsOf(l,o.name)===text),marked=own.some(l=>isMarked(l,o));
+    const node=el('button',{type:'button',class:'pd-words'+(marked?' pd-marked':'')},text);press(node,own.slice(0,1).map(l=>({...l,label:()=>text})),o);return node;});
+  return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title),
     el('div',{},el('div',{class:'pd-nums'},...t.holds.map(s=>numberEl(s,o,false)),...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
       !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):''),small('Replaced',t.replaced),small('No effect',t.idle)),
     badge(t.mandatory?'Mandatory':'Advisory','','rc-level',{'data-level':t.mandatory?'mandatory':'advisory'}));
@@ -150,6 +156,6 @@ function sessionsEl(sessions:DayNeed[],o:DayOptions):HTMLElement|null{
 /** The answer for one person and one day. With one rule, or none, it is as short as that. */
 export function personDayView(view:DayView,o:DayOptions):HTMLElement{
   const topics=dayTopics(view.lines,o.person,o.name),sessions=sessionsEl(view.sessions,o);
-  const linesOf=(t:Topic)=>t.words.length?view.lines.filter(l=>l.state==='holds'&&l.name===t.title):[];
+  const linesOf=(t:Topic)=>t.words.length?view.lines.filter(l=>l.state==='holds'&&l.name===t.title&&!ruleLimits(l.rule)):[];
   return el('div',{class:'person-day'},...topics.map(t=>topicEl(t,linesOf(t),o)),topics.length?'':emptyLine('No rule limits this person on this day.'),sessions);
 }

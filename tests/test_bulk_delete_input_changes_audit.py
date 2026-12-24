@@ -1,11 +1,19 @@
-"""Regression tests proving Core SQL bulk removals record input_changes audit references (#4152)."""
+"""The audit's input_changes names every changed scheduling input, on SQLite and PostgreSQL alike (#4152, #4434).
+
+SQLite reads times back without a zone, so an unchanged time looks edited there and can hide a missing reference.
+"""
 import uuid
 
+import pytest
 from sqlalchemy import select
 
 from apps.api import input_changes, models as m
 from apps.api.db import transaction
+from tests.test_generation_apply_scale import completed_proposal
 from tests.test_series_reconciliation import amend_template, edit as edit_shift, materialise, reconcile, template
+
+pytestmark = pytest.mark.parametrize(
+    'h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
 
 def _latest_audit_changes(h, action, *, department_id=None):
@@ -343,3 +351,181 @@ def test_bulk_delete_audit_refs_preserve_organisation_isolation(h):
     with transaction(h.app.state.engine) as db:
         other_events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.department_id == other_dept_id)).all()
         assert other_events == []
+
+
+def _expected(before, after):
+    """The references of the sessions and seats that differ between two readings of the same draft."""
+    refs = {}
+    for old, new in zip(before, after, strict=True):
+        assert old['id'] == new['id']
+        if old != new:
+            refs['shifts', new['id']] = new['revision']
+    old_seats, new_seats = ({p['id']: (shift['id'], p) for shift in shifts for p in shift['participants']}
+                            for shifts in (before, after))
+    for ident in old_seats.keys() | new_seats.keys():
+        if old_seats.get(ident) != new_seats.get(ident):
+            # A new seat is recorded before the flush that gives it its first revision.
+            refs['assignments', ident] = (new_seats.get(ident) or old_seats[ident])[1]['revision'] if ident in old_seats else None
+    return refs
+
+
+def _replace_person(h, w, first, second):
+    edit_shift(h, w, first, participants=[{
+        'person_id': h.seed['people'][2], 'start': first['start'], 'end': first['end']}])
+    return 'shift.update', {first['id']}
+
+
+def _change_services(h, w, first, second):
+    edit_shift(h, w, first, service_ids=[h.seed['services'][1]])
+    return 'shift.update', {first['id']}
+
+
+def _shift_action(action):
+    def run(h, w, first, second):
+        h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [first['id']],
+            'action': action, 'reason': 'Clear a session for the audit test'}, revision=w['revision'])
+        return 'shift.action', {first['id']}
+    return run
+
+
+def _move(h, w, first, second):
+    h.command('coordinator', 'draft.move', {'workspace_id': w['id'], 'assignment_id': first['participants'][0]['id'],
+        'target_shift_id': second['id'], 'reason': 'Move between same-time sessions'}, revision=w['revision'])
+    return 'draft.move', {first['id'], second['id']}
+
+
+def _swap(h, w, first, second):
+    h.command('coordinator', 'draft.swap', {'workspace_id': w['id'],
+        'first_assignment_id': first['participants'][0]['id'], 'second_assignment_id': second['participants'][0]['id'],
+        'reason': 'Exchange people for the audit test'}, revision=w['revision'])
+    return 'draft.swap', {first['id'], second['id']}
+
+
+@pytest.mark.parametrize('change', [
+    pytest.param(_replace_person, id='replace_person'),
+    pytest.param(_change_services, id='services_only'),
+    pytest.param(_shift_action('unassign'), id='unassign'),
+    pytest.param(_shift_action('release_unavailable'), id='release_unavailable'),
+    pytest.param(_move, id='move'),
+    pytest.param(_swap, id='swap'),
+])
+def test_session_edit_with_unchanged_times_records_and_attributes_every_changed_input(h, change, request):
+    p0, p1 = h.seed['people'][:2]
+    w = h.shift(h.workspace(), people=[p0])['workspace']
+    w = h.shift(w, people=[] if change is _move else [p1], location=1)['workspace']
+    if 'release_unavailable' in request.node.callspec.id:
+        h.command('coordinator', 'availability.record', {
+            'person_id': p0, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+            'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave for audit test'})
+    job = completed_proposal(h, w, [])
+    before = h.detail(w)['shifts']
+    first = next(sh for sh in before if [p['person_id'] for p in sh['participants']] == [p0])
+    second = next(sh for sh in before if sh is not first)
+
+    action, sessions = change(h, h.detail(w)['workspace'], first, second)
+
+    after = h.detail(w)['shifts']
+    expected = _expected(sorted(before, key=lambda sh: sh['id']), sorted(after, key=lambda sh: sh['id']))
+    assert {ident for kind, ident in expected if kind == 'shifts'} == sessions
+    assert _ref_map(_latest_audit_changes(h, action)) == expected
+    # A services-only edit keeps its seat; every other edit here also changes one.
+    assert any(kind == 'assignments' for kind, _ in expected) is (change is not _change_services)
+    revisions = {sh['id']: sh['revision'] for sh in before}
+    assert all(sh['revision'] == revisions[sh['id']] + (sh['id'] in sessions and change is not _swap) for sh in after)
+
+    body = h.get('coordinator', f"/api/jobs/{job['id']}/input-changes")
+    rows = [row for row in body['changes'] if row['kind'] == 'shifts']
+    assert {row['id'] for row in rows} == sessions
+    assert all(row['attribution_complete'] is True and row['actor']['id'] == h.seed['identities']['coordinator']
+               for row in rows)
+
+
+def test_generation_apply_records_a_plain_session(h):
+    p0 = h.seed['people'][0]
+    w = h.shift(h.workspace(), people=[])['workspace']
+    shift, = h.detail(w)['shifts']
+    assert shift['series_id'] is None
+    job = completed_proposal(h, w, [{'shift_id': shift['id'], 'participant': {
+        'person_id': p0, 'start': shift['start'], 'end': shift['end']}}])
+
+    h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
+        'reason': 'Apply a proposal for the audit test'}, revision=h.detail(w)['workspace']['revision'])
+
+    after, = h.detail(w)['shifts']
+    assert [p['person_id'] for p in after['participants']] == [p0]
+    refs = _ref_map(_latest_audit_changes(h, 'generation.apply'))
+    assert refs['shifts', shift['id']] == after['revision'] == shift['revision'] + 1
+    body = h.get('coordinator', f"/api/jobs/{job['id']}/input-changes")
+    row, = [row for row in body['changes'] if row['kind'] == 'shifts']
+    assert row['attribution_complete'] is True and row['actor']['id'] == h.seed['identities']['coordinator']
+
+
+def test_leave_type_only_edit_records_and_attributes_the_availability(h):
+    types = h.get('admin', '/api/catalogues')['leave_types']
+    entry = h.command('coordinator', 'availability.record', {
+        'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type_id': types[0]['id'],
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00',
+        'private_reason': 'Synthetic leave for audit test',
+    })['record']
+    other = next(t for t in types if t['id'] != entry['leave_type_id']
+                 and t['counts_as_unavailable'] == entry['counts_as_unavailable'])
+    w = h.shift(h.workspace(), people=[])['workspace']
+    job = completed_proposal(h, w, [])
+
+    h.command('coordinator', 'availability.update', {'leave_type_id': other['id'], 'reason': 'Correct the leave type'},
+              target=entry['id'], revision=entry['revision'])
+
+    refs = _ref_map(_latest_audit_changes(h, 'availability.update'))
+    assert refs['availability', entry['id']] == entry['revision'] + 1
+    body = h.get('coordinator', f"/api/jobs/{job['id']}/input-changes")
+    row, = body['changes']
+    assert (row['kind'], row['id']) == ('rotation_leave_availability', entry['id'])
+    assert (row['before']['leave_type_id'], row['after']['leave_type_id']) == (entry['leave_type_id'], other['id'])
+    assert row['actor']['id'] == h.seed['identities']['coordinator']
+    assert row['attribution_complete'] is True and body['attribution_complete'] is True
+
+
+@pytest.mark.parametrize('source,recorded', [
+    ('rotation_leave_availability', 'availability'), ('types', 'assignment_types'),
+    ('_duty_capabilities', 'capabilities'), ('_duty_categories', 'categories')])
+def test_sources_named_differently_by_the_audit_find_their_actor(h, source, recorded):
+    ident, actor = uuid.uuid4().hex, h.seed['identities']['coordinator']
+
+    def side(active):
+        return {'input_manifest': {'sources': {f'{source}:{ident}': {
+            'kind': source, 'id': ident, 'source_id': ident, 'hash': str(active),
+            'facts': {'id': ident, 'active': active}}}}}
+
+    with transaction(h.app.state.engine, write=True) as db:
+        since = input_changes.watermark(db, h.seed['department_id'])
+        frozen, current = side(True), side(False)
+        before, = input_changes.changed_facts(db, frozen, current, h.seed['department_id'], since)
+        assert before['actor'] is None and before['attribution_complete'] is False
+        # Stored references keep the audit's own name, as written by earlier versions.
+        db.add(m.AuditEvent(department_id=h.seed['department_id'], actor_id=actor, action='catalogue.update',
+                            target_id=ident, reason='Synthetic edit', correlation_id=ident,
+                            detail={'input_changes': [{'kind': recorded, 'id': ident, 'revision': 2}]}))
+        db.flush()
+        row, = input_changes.changed_facts(db, frozen, current, h.seed['department_id'], since)
+        assert row['kind'] == source and row['actor']['id'] == actor and row['attribution_complete'] is True
+
+
+def test_display_only_edits_record_no_scheduling_change(h):
+    p0 = h.seed['people'][0]
+    w = h.shift(h.workspace(), people=[p0])['workspace']
+    shift, = h.detail(w)['shifts']
+    absence = h.command('coordinator', 'availability.record', {
+        'person_id': p0, 'kind': 'recorded_leave', 'start': '2026-10-08T00:00:00+02:00',
+        'end': '2026-10-09T00:00:00+02:00', 'private_reason': 'Synthetic leave for audit test',
+    })['record']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.info['_track_input_changes'] = True
+        db.get(m.Shift, shift['id']).cancellation_reason = 'Display note'
+        db.get(m.Assignment, shift['participants'][0]['id']).override_reason = 'Display note'
+        for model, ident, field in ((m.Availability, absence['id'], 'private_reason'), (m.Person, p0, 'display_name')):
+            row = db.get(model, ident)
+            setattr(row, field, 'Display note')
+            row.revision += 1  # Only a session's revision is part of its scheduling input.
+        db.flush()
+        input_changes.record_bulk_changes(db, updated=[(db.get(m.Shift, shift['id']), ('cancellation_reason',), 9)])
+        assert db.info['_input_changes'] == {}

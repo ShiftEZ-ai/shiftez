@@ -30,6 +30,7 @@ _sequence = 0
 _evicted_version = 0
 _process = ''  # this history's own name: a position of another one is only found by its last commit (`position`)
 _commit = ''
+_deaf = False  # the listener's connection is lost: what is committed now is not heard here
 _commits: OrderedDict[str, int] = OrderedDict()  # commit -> the sequence before the first change heard of it
 _history_size = Settings.live_history_size
 _history_topics = Settings.live_history_topics
@@ -48,7 +49,7 @@ def attach(loop):
 
 
 def _clear_history():
-    global _sequence, _evicted_version, _process, _commit
+    global _sequence, _evicted_version, _process, _commit, _deaf
     for event in _events.values():
         event.set()
     _events.clear()
@@ -57,7 +58,7 @@ def _clear_history():
     _changes.clear()
     _commits.clear()
     _sequence = _evicted_version = 0
-    _process, _commit = secrets.token_hex(8), ''
+    _process, _commit, _deaf = secrets.token_hex(8), '', False
 
 
 def _schedule(loop, lifetime, callback, *args):
@@ -91,7 +92,9 @@ def position():
 
 def continued(topics, position):
     """The changes on these topics since `position`, or None where nothing proves that they are all known: another start
-    of the server, a commit not heard here (yet), a gap in the history."""
+    of the server, a commit not heard here (yet), a gap in the history, a connection lost now or since."""
+    if _deaf:
+        return None
     process, _, rest = position.partition('.')
     number, _, commit = rest.partition('.')
     if process == _process and number.isdecimal() and int(number) <= _sequence:
@@ -371,6 +374,13 @@ def invalidate():
         _bump(topic)
 
 
+def _hears(connected):
+    global _deaf
+    _deaf = not connected
+    if connected:
+        invalidate()
+
+
 def detach(loop):
     global _loop, _draining, _history_size, _history_topics
     if _loop is loop:
@@ -538,12 +548,13 @@ def listen(database_url):
             try:
                 with psycopg.connect(conninfo, autocommit=True) as conn:
                     conn.execute(f"LISTEN {CHANNEL}")
-                    _schedule(loop, lifetime, invalidate)
+                    _schedule(loop, lifetime, _hears, True)
                     delay = 1
                     while not lifetime.is_set():
                         for note in conn.notifies(timeout=5):
                             _schedule(loop, lifetime, receive, note.payload)
             except Exception as exc:
+                _schedule(loop, lifetime, _hears, False)
                 log.warning("live_listener_reconnect", extra={"error_code": type(exc).__name__})
                 lifetime.wait(delay)
                 delay = min(delay * 2, 60)

@@ -5,7 +5,8 @@ import multiprocessing
 from datetime import date
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from apps.api import live, models as m
@@ -117,7 +118,8 @@ def test_a_change_heard_while_the_first_pulse_is_read_is_named_in_it(h, monkeypa
 
 @BOTH
 @pytest.mark.parametrize('how', ['a role lost', 'a role gained', 'another person', 'another department', 'a restart', 'a listener reconnect',
-                                 'a gap', 'a write nobody named', 'no job', 'nonsense', 'no cursor'])
+                                 'a gap', 'a write nobody named', 'a lost connection', 'access changed', 'no job', 'nonsense', 'no cursor',
+                                 'a made-up place', 'a future place', 'a sealed place of another'])
 def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
     _also_staff(h)
     job = _job(h, h.workspace())
@@ -157,6 +159,18 @@ def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
                 live._bump(h.seed['department_id'], {**LEAVE, 'id': str(n)})
         elif how == 'a write nobody named':
             live._bump(h.seed['department_id'])
+        elif how == 'a lost connection':
+            live._hears(False)
+        elif how == 'access changed':  # a role lost and given back: the roles are what they were
+            live._bump(h.seed['department_id'], {'scope': 'access', 'id': None})
+        elif how in ('a made-up place', 'a future place'):
+            _tell_department(h)
+            await told()
+            process, number, commit, seal = since.split('.')
+            since = '.'.join((process, '0' if how == 'a made-up place' else str(int(number) + 99), commit, seal))
+        elif how == 'a sealed place of another':
+            identity(h, 'second', ['coordinator', 'staff'])
+            since = f"{since.rpartition('.')[0]}.{(await streams.first(None, [], 'second'))[0]['cursor'].rpartition('.')[2]}"
         elif how == 'no job':
             jobs = []
         elif how == 'nonsense':
@@ -165,6 +179,10 @@ def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
             since = None
         pulse, _ = await streams.first(since, jobs, who)
         assert pulse['changes'] is None
+        # It says no more than to a page that sends no position at all.
+        plain, _ = await streams.first(None, jobs, who)
+        same = lambda p: {k: v for k, v in p.items() if k not in ('as_of', 'cursor')}
+        assert same(pulse) == same(plain)
 
     on_streams(h, monkeypatch, scenario)
 
@@ -186,6 +204,27 @@ def test_a_role_changed_while_the_stream_opens_names_nothing(h, monkeypatch):
         assert again['changes'] == []
 
     on_streams(h, monkeypatch, scenario)
+
+
+def test_each_page_of_a_person_goes_on_from_its_own_position(h, monkeypatch):
+    job = _job(h, h.workspace())
+
+    async def scenario(streams):
+        (one, _), (two, following) = await streams.first(), await streams.first()
+        _tell_department(h, 'both')
+        _, heard = await following()
+        _tell_department(h, 'later')
+        await told()
+        first, _ = await streams.first(one['cursor'], [job])
+        second, _ = await streams.first(heard['cursor'], [job])
+        assert [[c['id'] for c in pulse['changes']] for pulse in (first, second)] == [['both', 'later'], ['later']]
+
+    on_streams(h, monkeypatch, scenario)
+
+
+def test_losing_or_getting_a_role_is_announced_as_access():
+    for kind in ('role.grant', 'role.revoke', 'role.restore'):
+        assert 'access' in [change['scope'] for change in live.command_changes(kind, {}, {}, target_id='binding')]
 
 
 def test_a_cursor_opens_no_job_the_reader_may_not_follow(h, monkeypatch):
@@ -245,7 +284,6 @@ def test_another_api_process_goes_on_from_the_last_commit_both_heard():
 def test_a_notification_carries_its_commit_and_an_exact_repetition_goes_once(h):
     import psycopg
     from sqlalchemy.engine import make_url
-    from sqlalchemy import text
     url = make_url(h.settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
     with psycopg.connect(url, autocommit=True) as conn:
         conn.execute(f'LISTEN {live.CHANNEL}')
@@ -271,47 +309,131 @@ def _api_process(url, topic, pipe):
     asyncio.run(serve())
 
 
-@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
-def test_two_api_processes_name_the_same_changes(h):
-    topic, processes = h.seed['department_id'], []
+class Processes:
+    """API processes beside each other, each with its own LISTEN connection."""
+    def __init__(self, h):
+        self.h, self.topic, self.open = h, h.seed['department_id'], []
 
-    def ask(pipe, what):
-        pipe.send(what)
-        assert pipe.poll(30)
-        return pipe.recv()
+    def start(self):
+        here, there = multiprocessing.get_context('fork').Pipe()
+        process = multiprocessing.get_context('fork').Process(target=_api_process, args=(self.h.settings.database_url, self.topic, there), daemon=True)
+        process.start()
+        self.open.append((process, here))
+        assert here.poll(30) and here.recv() == 'ready'
+        return here
 
-    def write(*idents):
-        with transaction(h.app.state.engine, write=True) as db:
-            for ident in idents:
-                live.signal(db, topic, scope='availability', id=ident)
-
-    def until(pipe, place, idents):
-        """What it has heard since `place`, once that is `idents` (a notification takes a moment)."""
-        for _ in range(3000):
-            changes = ask(pipe, place)
-            if changes is not None and [c['id'] for c in changes] == idents:
-                return
-        raise AssertionError(changes)
-    try:
-        for _ in range(2):
-            here, there = multiprocessing.get_context('fork').Pipe()
-            process = multiprocessing.get_context('fork').Process(target=_api_process, args=(h.settings.database_url, topic, there), daemon=True)
-            process.start()
-            processes.append((process, here))
-            assert here.poll(30) and here.recv() == 'ready'
-        (_, first), (_, second) = processes
-        start = ask(first, 'position')
-        assert ask(second, start) is None  # nothing heard by both yet
-        write('a', 'b')
-        until(first, start, ['a', 'b'])
-        place = ask(first, 'position')
-        write('c')
-        write('d', 'e')
-        until(first, place, ['c', 'd', 'e'])
-        until(second, place, ['a', 'b', 'c', 'd', 'e'])  # the last commit both know, and all after it
-        until(second, ask(first, 'position'), ['d', 'e'])
-    finally:
-        for process, pipe in processes:
+    def close(self):
+        for process, pipe in self.open:
             pipe.send(None)
             process.join(10)
             process.kill()
+
+    def ask(self, pipe, what):
+        """`position`, or the ids changed since one (None: not proven)."""
+        pipe.send(what)
+        assert pipe.poll(30)
+        reply = pipe.recv()
+        return reply if what == 'position' or reply is None else [c['id'] for c in reply]
+
+    def until(self, pipe, place, idents):
+        """A notification takes a moment."""
+        for _ in range(3000):
+            if (found := self.ask(pipe, place)) == idents:
+                return
+        raise AssertionError(found)
+
+    def write(self, *idents, db=None):
+        if db is None:
+            with transaction(self.h.app.state.engine, write=True) as db:
+                return self.write(*idents, db=db)
+        for ident in idents:
+            live.signal(db, self.topic, scope='availability', id=ident)
+
+
+@pytest.fixture
+def processes(h):
+    made = Processes(h)
+    yield made
+    made.close()
+
+
+ON_POSTGRES = pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+
+
+@ON_POSTGRES
+def test_two_api_processes_name_the_same_changes(processes):
+    p = processes
+    first, second = p.start(), p.start()
+    start = p.ask(first, 'position')
+    assert p.ask(second, start) is None  # nothing heard by both yet
+    p.write('a', 'b')
+    p.until(first, start, ['a', 'b'])
+    place = p.ask(first, 'position')
+    p.write('c')
+    p.write('d', 'e')
+    p.until(first, place, ['c', 'd', 'e'])
+    p.until(second, place, ['a', 'b', 'c', 'd', 'e'])  # the last commit both know, and all after it
+    p.until(second, p.ask(first, 'position'), ['d', 'e'])
+
+
+@ON_POSTGRES
+def test_a_process_started_after_a_position_was_given_names_nothing(processes):
+    p = processes
+    first = p.start()
+    start = p.ask(first, 'position')
+    p.write('a')
+    p.until(first, start, ['a'])
+    place = p.ask(first, 'position')
+    late = p.start()
+    p.write('b')
+    p.until(first, place, ['b'])
+    p.until(late, p.ask(first, 'position'), ['b'])  # it has heard that one, and still not what `place` rests on
+    assert p.ask(late, place) is None
+
+
+@ON_POSTGRES
+def test_a_process_whose_connection_was_lost_names_nothing_from_before(processes):
+    p = processes
+    pipe = p.start()
+    start = p.ask(pipe, 'position')
+    p.write('a')
+    p.until(pipe, start, ['a'])
+    place = p.ask(pipe, 'position')
+    with transaction(p.h.app.state.engine, write=True) as db:
+        lost = db.execute(text("""SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+            WHERE datname = current_database() AND query LIKE 'LISTEN %'""")).scalar()
+    assert lost == 1
+    p.write('missed')  # it connects again after a second
+    p.until(pipe, place, None)
+    deaf = p.ask(pipe, 'position')
+    p.write('missed too')
+    assert p.ask(pipe, deaf) is None
+    for n in range(3000):  # until it hears again
+        p.write(f'heard {n}')
+        now = p.ask(pipe, 'position')
+        p.write('last')
+        if any(p.ask(pipe, now) for _ in range(20)):
+            break
+    assert p.ask(pipe, place) is None and p.ask(pipe, deaf) is None
+
+
+@ON_POSTGRES
+def test_a_commit_that_ends_last_is_named_last(processes):
+    """Two transactions at once: the one that began first commits after the position was given. The number of a commit only
+    says which one it is; its place is where PostgreSQL delivers it, for every process alike."""
+    p = processes
+    first, second = p.start(), p.start()
+    start = p.ask(first, 'position')
+    with Session(p.h.app.state.engine) as slow, Session(p.h.app.state.engine) as quick:
+        p.write('slow', db=slow)
+        p.write('quick', db=quick)
+        began = [int(db.scalar(text('SELECT pg_current_xact_id()::text'))) for db in (slow, quick)]
+        assert began[0] < began[1]
+        quick.commit()
+        p.until(first, start, ['quick'])
+        place = p.ask(first, 'position')
+        assert p.ask(first, place) == []
+        slow.commit()
+    p.until(first, place, ['slow'])
+    p.until(second, place, ['quick', 'slow'])
+    p.until(second, p.ask(first, 'position'), ['slow'])

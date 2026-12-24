@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import copy
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -46,7 +47,7 @@ from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
-from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
+from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
@@ -1198,18 +1199,24 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
-        def reader(state):
-            """Whom a cursor was given to: the same person in the same department with the same roles goes on from it."""
-            return hashlib.sha256(json.dumps([identity, state['department_id'], state['roles']]).encode()).hexdigest()[:16]
+        cursor_key = purpose_key(settings, b'live-stream-position:v1')
+
+        def cursor(place, state):
+            """`place` sealed for this person, department and roles: nobody else goes on from it, and nobody makes one up."""
+            whose = json.dumps([place, identity, state['department_id'], state['roles']]).encode()
+            return f"{place}.{hmac.new(cursor_key, whose, 'sha256').hexdigest()[:32]}"
 
         def continues(topics):
             """What changed since the cursor. Every stream listens to its department; of any other topic the cursor says
             nothing, so only the jobs followed may join it: one that has ended is named below, whenever that was."""
-            place, _, whose = since.rpartition('.') if isinstance(since, str) else ('', '', '')
+            place = since.rpartition('.')[0] if isinstance(since, str) else ''
             followed = tuple(live_updates.job_topic(actor_state['department_id'], job) for job in job_ids)
-            if whose != reader(actor_state) or topics != (actor_state['department_id'], *followed):
+            if (not place or not hmac.compare_digest(cursor(place, actor_state).encode(), since.encode())
+                    or topics != (actor_state['department_id'], *followed)):
                 return None
-            return live_updates.continued(topics, place)
+            changes = live_updates.continued(topics, place)
+            # Access changed meanwhile, if only to what it was: the page starts from what may be read now.
+            return None if changes is None or any(change['scope'] == 'access' for change in changes) else changes
 
         def with_ended(changes, ended):
             """`changes` with the ended jobs, which nothing announces any more."""
@@ -1229,7 +1236,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
                 if changes is None or live_updates.version(topics) == heard:
                     break
-            if reader(state) != reader(actor_state):
+            if (state['department_id'], state['roles']) != (actor_state['department_id'], actor_state['roles']):
                 state['changes'] = None
             # Finished jobs, which are read no more: their rota may be deleted since.
             ended = set(state.pop('_ended_job_ids', ()))
@@ -1255,7 +1262,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 key = {k: v for k, v in state.items() if k not in {"as_of", "changes"}}
                 if key != last or advanced:
                     last, sent = key, time.monotonic()
-                    yield "event: pulse" + NL + "data: " + json.dumps({**state, 'cursor': f'{place}.{reader(state)}'}) + NL + NL
+                    yield "event: pulse" + NL + "data: " + json.dumps({**state, 'cursor': cursor(place, state)}) + NL + NL
                     if once:  # probes and tests: the current state, then end
                         return
                 elif time.monotonic() - sent > stream_leases.PING_SECONDS:

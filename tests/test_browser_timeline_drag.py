@@ -165,6 +165,9 @@ def test_the_keyboard_moves_a_bar_and_places_a_chip(browser, live_server, all_ro
     _, _, types, (trainee, _, _), _ = residency(h)
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
+        # Interception is on before the keys: the browser tells the page of its first route late, and a save sent within
+        # those milliseconds passes the hold below unseen (Playwright reports no request event for it either).
+        page.route("**/api/commands", lambda route: route.continue_())
         region, lane = board(page, trainee)
         bar = lane.get_by_role("button", name=re.compile(r", 1 Dec – 31 Dec 2026"))
         expect(bar).to_have_attribute("aria-keyshortcuts", re.compile(r"ArrowRight.*Alt\+ArrowRight"))

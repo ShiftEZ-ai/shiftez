@@ -38,7 +38,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {forgetClosedPopups,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
-import {type CellActs,type CellLink,type CellMark,cellKeeper,clashActs,openPlaceMarks,personMarks,sessionMarks,teamMarks} from './kept_cells.js';
+import {type CellActs,type CellLink,type CellMark,type MarkSlot,cellKeeper,clashActs,openPlaceMarks,personMarks,sessionMarks,teamMarks} from './kept_cells.js';
 const nameOf=(c:Row)=>String(c.display_name||'');
 const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
 
@@ -1005,13 +1005,19 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const need=(s:Row)=>cover.get(s.id)?.required||0;
   // The key lists what this grid draws: each colour as it is painted, each tag, mark and code as it is placed.
   // `key` is where marks go now: the grid's key, or (drawnMarks) a holder that enters only what is drawn.
-  const grid_key=legend('Key');let sink:Legend=grid_key;
+  const grid_key=legend('Key');
+  // Every mark in the order drawn, until the grid is shown: the marks of kept cells come with their nodes, in their place.
+  let marked:MarkSlot[]|null=[];
+  let sink:Legend=markingWith((n,k,sw,t,o)=>{marked?.push({marks:[[n,k,sw,t,o]],loose:false});grid_key.mark(n,k,sw,t,o);});
   const key:Legend={...grid_key,mark:(n,k,sw,t,o)=>sink.mark(n,k,sw,t,o),tag:k=>sink.tag(k)};
   /** Runs `build` with every mark it draws given to `seen` instead of the key. */
   function watchingMarks<T>(seen:(mark:CellMark)=>void,build:()=>T):T{
-    const was=sink,mark=<E extends Element>(n:E,k:string,sw:string|HTMLElement,t:string,o?:number):E=>{seen([n,k,sw,t,o]);return n;};
-    sink={...was,mark,tag:k=>{const m=legendMark(k),n=markTag(k),sw=markTag(k);return m.on&&n&&sw?mark(n,'tag:'+k,sw,m.label,markOrder(m)):null;}};
+    const was=sink;sink=markingWith((...mark)=>seen(mark));
     try{return build();}finally{sink=was;}
+  }
+  function markingWith(seen:(...mark:CellMark)=>void):Legend{
+    const mark=<E extends Element>(n:E,k:string,sw:string|HTMLElement,t:string,o?:number):E=>{seen(n,k,sw,t,o);return n;};
+    return {...grid_key,mark,tag:k=>{const m=legendMark(k),n=markTag(k),sw=markTag(k);return m.on&&n&&sw?mark(n,'tag:'+k,sw,m.label,markOrder(m)):null;}};
   }
   /** Builds with the key held: only marks inside what `drawn` keeps enter it (a Month cell's first chips, a team's
    *  first trainees), so the key never lists a mark that was built and left out. */
@@ -1154,17 +1160,20 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   cellEvents(grid);hostLegend(grid,key);  // the rule map's exception marks in this grid are this key's entries
   // Cells drawn from the same facts as on screen are kept (kept_cells.ts); a proposal, paper and a read-only grid draw all.
   const names=new Map<string,string>(),nameNow=(id:unknown)=>{const k=String(id||'');let n=names.get(k);if(n===undefined)names.set(k,n=people.has(k)?viewName(people.get(k)):'');return n;};
-  const {_versions:_read,...lists}=ctx.catalogues as Record<string,unknown>,entered=new Set<string>();
-  const keeper=cellKeeper(grid,{keep:typeof customElements!=='undefined'&&!!hooks.live&&!hooks.open&&!hooks.proposal&&!weekView.forPrint,link,
+  const {_versions:_read,...lists}=ctx.catalogues as Record<string,unknown>;
+  const keep=typeof customElements!=='undefined'&&!!hooks.live&&!hooks.open&&!hooks.proposal&&!weekView.forPrint;if(!keep)marked=null;
+  const keeper=cellKeeper(grid,{keep,link,
     // Written out now: a setting changed in place later is another view.
     view:[JSON.stringify([[w.id,w.status,!!w.validation,unit,bands,zone,departmentToday(),data.context,hooks.editable,checks,!!hooks.hidePlanningBadges,!!hooks.lock,!!hooks.sessionsHeld,
       !!hooks.fixedHeld,!!hooks.menu,!!hooks.kept,phoneQuery.matches,showAdvisory()],weekView,ctx.me]),Object.entries(lists)],
     record:build=>{const drawn:CellMark[]=[],was=sink;watchingMarks(mark=>{drawn.push(mark);was.mark(...mark);},build);return drawn;},
-    // The old key is still on screen: the new one takes a copy of a swatch, once for each entry.
-    enter:([,k,sw,t,o])=>{if(entered.has(k))return;entered.add(k);grid_key.laidOut(k,typeof sw==='string'?sw:sw.cloneNode(true) as HTMLElement,t,o);},
-    stamp:mark=>{grid_key.mark(...mark);},
-    // A menu open on a kept name goes on with the session as it is now.
-    moved:()=>{highlightFocus(root,w.id);forgetClosedPopups(grid.querySelectorAll('.pchip'));refreshMenu(grid);}});
+    slot:()=>{const slot:MarkSlot={marks:[],loose:false};marked?.push(slot);return slot;},
+    shown:moved=>{const drawn=marked||[];marked=null;if(!moved)return;
+      // The key again, in the order of the grid. A kept cell remembers a loose swatch: the key takes a copy of it.
+      grid_key.clear();const listed=new Set<string>();
+      for(const {marks,loose} of drawn)for(const [n,k,sw,t,o] of marks){grid_key.mark(n,k,loose&&typeof sw!=='string'&&!listed.has(k)?sw.cloneNode(true) as HTMLElement:sw,t,o);listed.add(k);}
+      // A menu open on a kept name goes on with the session as it is now.
+      highlightFocus(root,w.id);forgetClosedPopups(grid.querySelectorAll('.pchip'));refreshMenu(grid);}});
   /** What the sessions of one cell are drawn from, beside the view: their rows, checks and names as this draw has them. */
   const cellInputs=(id:string,list:Row[])=>[expanded.has(id),...list.flatMap(s=>[s,cover.get(s.id),byKey.get('a|'+s.id),coverageByShift.get(s.id),
     [stale.has(s.id),changed.has(s.id)?prev?.get(s.id)||' ':'',roleGap(data,s.id,cover.get(s.id)),

@@ -32,6 +32,9 @@ export const clashActs=(link:CellLink,shift:string)=>({after:()=>link.acts.refre
 
 /** A node drawn as an entry of the view's key (dom.ts legend `mark`): the node, then the entry. */
 export type CellMark=[node:Element,key:string,swatch:string|HTMLElement,text:string,order?:number];
+/** Where marks stand among all marks of a draw: the view's key lists its entries in the order they were drawn. `loose`:
+ *  their swatches are a cell's own copies, not to be put in a key. */
+export type MarkSlot={marks:readonly CellMark[];loose:boolean};
 /** Everything a cell is drawn from that can differ between two draws of the same view. */
 export type CellInputs=readonly unknown[];
 type KeptCell={cell:HTMLElement;kids:readonly Node[];marks:readonly CellMark[];inputs:CellInputs;link:CellLink};
@@ -54,17 +57,16 @@ export interface CellKeeper {
    *  `inputs` leave out up to date in a kept cell; false: it could not, so the cell is drawn. */
   fill(id:string,cell:HTMLElement,inputs:CellInputs,build:()=>void,turn?:()=>boolean):void;
 }
-/** `view`: what every cell depends on. `record` runs a build and returns the marks it drew; `enter` adds a kept mark's
- *  entry to the new key while the grid is built, `stamp` draws the node as it once it is in the grid; `moved`: kept
- *  cells have just come in. `keep` false draws everything (paper, a published grid). */
+/** `view`: what every cell depends on. `record` runs a build and returns the marks it drew; `slot` is the place of a kept
+ *  cell's marks in the draw; `shown`: the grid is in the page, `moved` when kept cells came in with it. `keep` false draws everything (paper, a published grid). */
 export function cellKeeper(grid:HTMLElement,o:{keep:boolean;view:CellInputs;link:CellLink;record:(build:()=>void)=>CellMark[];
-  enter:(mark:CellMark)=>void;stamp:(mark:CellMark)=>void;moved:()=>void}):CellKeeper{
+  slot:()=>MarkSlot;shown:(moved:boolean)=>void}):CellKeeper{
   const cells=new Map<string,KeptCell>(),claimed=new Set<KeptCell>();
   let from=o.keep&&shown&&sameInputs(shown.view,o.view)?shown.cells:null;
   // A copy for each entry: the drawn swatch sits in its key, and would hold on to the whole page around it.
   const swatches=new Map<string,HTMLElement>();
   const loose=(key:string,swatch:HTMLElement)=>{let c=swatches.get(key);if(!c)swatches.set(key,c=swatch.cloneNode(true) as HTMLElement);return c;};
-  let owed:{id:string;cell:HTMLElement;inputs:CellInputs;build:()=>void;turn?:()=>boolean;kept:KeptCell}[]=[];
+  let owed:{id:string;cell:HTMLElement;inputs:CellInputs;build:()=>void;turn?:()=>boolean;kept:KeptCell;slot:MarkSlot}[]=[];
   const draw=(id:string,cell:HTMLElement,inputs:CellInputs,build:()=>void)=>{
     if(!o.keep){build();return;}
     const marks=o.record(build).map(([node,key,swatch,...words]):CellMark=>[node,key,typeof swatch==='string'?swatch:loose(key,swatch),...words]);
@@ -76,18 +78,19 @@ export function cellKeeper(grid:HTMLElement,o:{keep:boolean;view:CellInputs;link
     const list=owed;owed=[];
     // The grid before this one goes: its cells that were not kept would hold on to it, and it to the one before.
     from=null;claimed.clear();
-    for(const {id,cell,inputs,build,turn,kept} of list){
-      if(!whole(kept)){draw(id,cell,inputs,build);continue;}
+    for(const {id,cell,inputs,build,turn,kept,slot} of list){
+      const anew=()=>{cell.replaceChildren();draw(id,cell,inputs,build);slot.marks=cells.get(id)!.marks;slot.loose=true;};
+      if(!whole(kept)){anew();continue;}
       cell.append(...kept.kids);
-      if(turn&&!turn()){cell.replaceChildren();draw(id,cell,inputs,build);continue;}
+      if(turn&&!turn()){anew();continue;}
       Object.assign(kept,{cell,inputs,kids:[...cell.childNodes]});kept.link.acts=o.link.acts;cells.set(id,kept);
       for(const [node] of kept.marks)node.removeAttribute('data-lg');
-      for(const mark of kept.marks)o.stamp(mark);
+      slot.marks=kept.marks;slot.loose=true;
     }
     shown={grid,view:o.view,cells};
-    if(!list.length)return;
+    if(!list.length){o.shown(false);return;}
     for(const n of grid.querySelectorAll(PASSING.map(c=>'.'+c).join()))n.classList.remove(...PASSING);
-    o.moved();};
+    o.shown(true);};
   // The grid is a custom element: it says so at once, inside the call that puts it in the page or takes it out.
   if(o.keep)grid.addEventListener(PLANNER_BOX_CHANGE,()=>{
     if(!grid.isConnected){if(shown?.grid===grid)shown=null;}else if(shown?.grid!==grid)enterPage();});
@@ -95,6 +98,5 @@ export function cellKeeper(grid:HTMLElement,o:{keep:boolean;view:CellInputs;link
     const kept=from?.get(id);
     // Two rows can bear one name: the first takes the kept cell, the other is drawn.
     if(!kept||claimed.has(kept)||!sameInputs(kept.inputs,inputs)){draw(id,cell,inputs,build);return;}
-    claimed.add(kept);for(const mark of kept.marks)o.enter(mark);
-    owed.push({id,cell,inputs,build,turn,kept});}};
+    claimed.add(kept);owed.push({id,cell,inputs,build,turn,kept,slot:o.slot()});}};
 }

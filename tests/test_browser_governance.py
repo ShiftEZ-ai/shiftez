@@ -12,7 +12,7 @@ import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
 from .governance_support import identity, swap_automation
-from .test_browser import department_tab, browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
+from .test_browser import wait_held, department_tab, browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
 from .test_browser import whole_list, route_fetch, wait_held, reconnect
 
 pytestmark = pytest.mark.browser
@@ -476,11 +476,13 @@ def test_a_manually_prepared_swap_publishes_itself_when_only_publication_is_auto
         held = []
         approver.route("**/api/workspaces?*", lambda route: held.append(route))
         try:
-            with approver.expect_request(lambda request: "/api/workspaces?" in request.url):
+            with approver.expect_request(lambda request: "/api/workspaces?" in request.url) as asked:
                 dialog.get_by_role("button", name="Approve changes", exact=True).click()
                 armed = dialog.locator("button.armed")
                 if armed.count():
                     armed.click()
+            wait_held(approver, held)
+            assert held[0].request == asked.value  # no list read was answered first
             expect(state).to_have_text("Amendment · Published")
             expect(approver.locator(".planner-bar .rota-decisions")).to_be_empty()
         finally:

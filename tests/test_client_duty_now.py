@@ -50,7 +50,6 @@ globalThis.fetch=async(path,opts)=>{
 };
 const comes=[],come=()=>comes.forEach(run=>run()),listens=document.addEventListener;
 document.addEventListener=(type,run,...how)=>{if(type==='visibilitychange')comes.push(run);listens?.call(document,type,run,...how);};
-const until=async met=>{for(let i=0;i<400&&!met();i++)await settle();};
 const elsewhereSaved=(change=()=>{})=>{change(rota.shifts);rota.revision++;};
 const heard=async()=>{await api.request('/api/workspaces/w1?view=compact');await settle();};
 const quiet=async()=>{await tick(50);await tick(900);await settle();};

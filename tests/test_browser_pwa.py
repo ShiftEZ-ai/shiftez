@@ -20,7 +20,7 @@ from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .test_browser import browser, live_server, sign_in, navigate, open_config, expect_loaded, route_fetch, holding  # noqa: F401
+from .test_browser import reads_settled, browser, live_server, sign_in, navigate, open_config, expect_loaded, route_fetch, holding  # noqa: F401
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -955,14 +955,20 @@ def test_an_older_server_reply_without_the_server_switch_never_claims_it_is_off(
     try:
         context.grant_permissions(['notifications'], origin=live_server)
 
+        asked, older = [], []
+        page.on('request', lambda r: asked.append(r) if '/api/me/push' in r.url and r.method == 'GET' else None)
+
         def legacy(route):
             reply = route_fetch(route)
             body = reply.json()
             body.pop('system_enabled', None)
+            older.append(route)
             route.fulfill(response=reply, json=body)
         page.route('**/api/me/push*', legacy)
         _account(page, 'Notifications')
         panel = _device(page)
+        reads_settled(page)
+        assert older and len(older) == len(asked), 'every answer the page has is the older server\'s'
         if server:
             expect(panel.get_by_text(SERVER_OFF)).to_have_count(0)
             expect(panel.get_by_role('button', name='Turn on', exact=True)).to_be_visible()

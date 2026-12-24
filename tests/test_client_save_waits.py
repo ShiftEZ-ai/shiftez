@@ -31,13 +31,12 @@ const open=async(first=()=>{})=>{
 // `run` leaves out the busy button's words (loading.ts SHOW_AFTER); here they are the point.
 if(!('firstChild' in N.prototype))Object.defineProperty(N.prototype,'firstChild',{get(){return this.kids[0]||null;},configurable:true});
 const quiet=globalThis.setTimeout;globalThis.setTimeout=(fn,ms,...rest)=>ms===300?quiet(fn,1,...rest):quiet(fn,ms,...rest);
-const shows=async met=>{for(let i=0;i<100&&!met();i++)await new Promise(done=>setTimeout(done,20));};
 const save=form=>form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit');
 const press=(form,name)=>{const b=form.querySelectorAll('button').find(b=>b.textContent===name);assert.ok(b,`no ${name}: `+form.textContent);b.click();};
 const waits=async form=>{submit(form);await settle();assert.deepEqual(writes,[]);
-  assert.ok(save(form).disabled);await shows(()=>/Waiting for/.test(save(form).textContent));
+  assert.ok(save(form).disabled);await until(()=>/Waiting for/.test(save(form).textContent));
   assert.match(save(form).textContent,/Waiting for the people list…/);assert.doesNotMatch(form.textContent,/before saving/);};
-const nothing=async(form,words)=>{await shows(()=>!save(form).disabled&&words.test(form.textContent));await settle();await settle();
+const nothing=async(form,words,again=true)=>{await until(()=>save(form).disabled!==again&&words.test(form.textContent));await settle();await settle();
   assert.deepEqual(writes,[]);assert.match(form.textContent,words);};
 """
 
@@ -48,7 +47,7 @@ def test_one_press_saves_once_when_the_people_list_is_there(client_modules, pres
 const form=await open();await waits(form);
 if(presses===2){submit(form);save(form).click();await settle();}
 lists.at(-1).send(everyone());
-await until(()=>writes.length);await shows(()=>!form.isConnected);await tick(900);
+await until(()=>writes.length);await until(()=>!form.isConnected);await tick(900);
 assert.deepEqual(writes.map(w=>[w.kind,w.payload.start,w.payload.participants.map(p=>p.person_id)]),
   [['shift.update','2026-10-06T08:00:00Z',shifts[0].participants.map(p=>p.person_id)]]);
 """)
@@ -64,10 +63,15 @@ await nothing(form,/Couldn’t load the people list\. Nothing was saved\..*Try a
 assert.ok(seen.some(t=>/Couldn’t load the people list\. Nothing was saved/.test(t)),'brought into view');
 // Pressed again without the list: the same words at once.
 submit(form);await nothing(form,/Couldn’t load the people list\. Nothing was saved/);
-if(way==='beside Save')press(form,'Try again');else await retry(form,'the people list');
+if(way==='beside Save')press(form,'Try again');
+else{
+  // The list's own box steps back while Save says it (seen in test_browser_save_waits.py); a change brings it back.
+  form.dispatchEvent(new Event('input',{bubbles:true}));assert.doesNotMatch(form.textContent,/Nothing was saved/);
+  await retry(form,'the people list');
+}
 await settle();assert.equal(lists.length,2);
 lists.at(-1).send(everyone());
-await nothing(form,/Loaded\. Press “Save draft session” to save\./);
+await nothing(form,way==='beside Save'?/Loaded\. Press “Save draft session” to save\./:/^(?!.*Loaded\. Press)/s);
 assert.doesNotMatch(form.textContent,/Couldn’t load the people list/);
 submit(form);await until(()=>writes.length);assert.equal(writes.length,1);
 """)
@@ -94,7 +98,8 @@ if(what==='right')ctx.me.roles=['staff'];
 if(what==='account')api.clearSessionState();
 if(what==='own session')window.dispatchEvent(new CustomEvent('live-changes',{detail:[{scope:'workspace',id:'w1'}]}));
 // Seen at once, before the list is there; a right that went is seen with it.
-if(what==='edited'||what==='account'||what==='own session')await nothing(form,said);
+// After an edit Save is there again. Another account, or this session changed by somebody else, keeps it shut.
+if(what==='edited'||what==='account'||what==='own session')await nothing(form,said,what==='edited');
 lists.at(-1).send(everyone());
 for(let i=0;i<20;i++)await settle();
 assert.deepEqual(writes,[]);if(said)assert.match(form.textContent,said);
@@ -145,7 +150,7 @@ const earlier=()=>json({workspaces:[{id:'w0',name:'Synthetic earlier',starts_on:
 let done=0;draftContextForm({...workspace,starts_on:'2026-10-01',context_draft_id:'w0'},()=>{done++;});await settle();
 const form=document.querySelectorAll('form').at(-1);
 submit(form);await settle();assert.deepEqual(writes,[]);
-await shows(()=>/Waiting for/.test(save(form).textContent));assert.match(save(form).textContent,/Waiting for earlier drafts…/);
+await until(()=>/Waiting for/.test(save(form).textContent));assert.match(save(form).textContent,/Waiting for earlier drafts…/);
 if(said==='fails'){
   drafts[0].send(fail());await nothing(form,/Couldn’t load earlier drafts\. Nothing was saved\..*Try again/);
   press(form,'Try again');await settle();drafts[1].send(earlier());
@@ -174,7 +179,7 @@ const form=document.querySelectorAll('form').at(-1),draft=named(form,'Earlier dr
 drafts[0].send(earlier());await until(()=>!draft.disabled);change(named(form,'Rota name'),'Synthetic new');change(draft,'w0');
 change(named(form,'First day'),'2026-11-02');await until(()=>drafts.length===2);assert.ok(draft.disabled);
 submit(form);await settle();assert.deepEqual(writes,[]);
-await shows(()=>/Waiting for/.test(save(form).textContent));assert.match(save(form).textContent,/Waiting for earlier drafts…/);
+await until(()=>/Waiting for/.test(save(form).textContent));assert.match(save(form).textContent,/Waiting for earlier drafts…/);
 drafts[1].send(earlier());await until(()=>writes.length);
 assert.deepEqual(writes.map(w=>[w.kind,w.payload.starts_on,w.payload.context_draft_id]),[['workspace.create','2026-11-02','w0']]);
 """)

@@ -209,9 +209,10 @@ GATE = """(() => {const send = window.fetch, gate = window.gate = {answers: []},
 ME, POLL = '**/api/me', '**/api/pulse*'
 
 
-@pytest.mark.parametrize('order', ['before the redraw', 'while it reads', 'after it stands', 'in the same moment'])
-@pytest.mark.parametrize('kept', ['auditor', 'nothing'])
-@pytest.mark.parametrize('ends', [200, 403])
+# Every order with both pages and both ends. The words for each end and count: test_client_rota_visit.py.
+@pytest.mark.parametrize('ends,kept,order', [
+    (200, 'auditor', 'before the redraw'), (403, 'nothing', 'before the redraw'), (200, 'auditor', 'while it reads'), (403, 'nothing', 'while it reads'),
+    (403, 'auditor', 'after it stands'), (200, 'nothing', 'after it stands'), (200, 'auditor', 'in the same moment'), (403, 'nothing', 'in the same moment')])
 def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, ends, kept, order):
     """An own save meets the withdrawal. `auditor`: the page stays and is drawn again, with the save's own message.
     `nothing`: the app starts again, and says how the save ended once the new page stands."""

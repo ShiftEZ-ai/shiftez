@@ -10192,17 +10192,6 @@
             "title": "Causes",
             "type": "array"
           },
-          "pagination": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/FixListPagination"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
           "review_items": {
             "items": {
               "$ref": "#/$defs/RotaReviewItem"
@@ -10611,127 +10600,6 @@
           "need"
         ],
         "title": "FixListMissing",
-        "type": "object"
-      },
-      "FixListPagination": {
-        "additionalProperties": false,
-        "description": "Where these rows sit in the matching causes, and how those causes account for their findings.\n\nEvery count covers all matching causes, not only this page, so the pages together add up to it. The list's own\n`summary` stays that of the whole rota, whatever the filter.",
-        "properties": {
-          "total": {
-            "minimum": 0,
-            "title": "Total",
-            "type": "integer"
-          },
-          "shown": {
-            "minimum": 0,
-            "title": "Shown",
-            "type": "integer"
-          },
-          "has_more": {
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Next Cursor"
-          },
-          "limit": {
-            "anyOf": [
-              {
-                "maximum": 200,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Limit"
-          },
-          "level": {
-            "anyOf": [
-              {
-                "enum": [
-                  "must",
-                  "could"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Level"
-          },
-          "remediation_type": {
-            "anyOf": [
-              {
-                "enum": [
-                  "data",
-                  "configuration",
-                  "override",
-                  "schedule",
-                  "code"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Remediation Type"
-          },
-          "sort": {
-            "default": "priority",
-            "enum": [
-              "priority",
-              "new"
-            ],
-            "title": "Sort",
-            "type": "string"
-          },
-          "raw_finding_count": {
-            "minimum": 0,
-            "title": "Raw Finding Count",
-            "type": "integer"
-          },
-          "unique_finding_key_count": {
-            "minimum": 0,
-            "title": "Unique Finding Key Count",
-            "type": "integer"
-          },
-          "merged_finding_count": {
-            "minimum": 0,
-            "title": "Merged Finding Count",
-            "type": "integer"
-          },
-          "deduplicated": {
-            "description": "True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one cause or across causes (merged_finding_count > 0).",
-            "title": "Deduplicated",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "total",
-          "shown",
-          "has_more",
-          "raw_finding_count",
-          "unique_finding_key_count",
-          "merged_finding_count",
-          "deduplicated"
-        ],
-        "title": "FixListPagination",
         "type": "object"
       },
       "FixListSummary": {
@@ -30618,17 +30486,6 @@
             "title": "Causes",
             "type": "array"
           },
-          "pagination": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/FixListPagination"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
           "review_items": {
             "items": {
               "$ref": "#/$defs/RotaReviewItem"
@@ -31037,127 +30894,6 @@
           "need"
         ],
         "title": "FixListMissing",
-        "type": "object"
-      },
-      "FixListPagination": {
-        "additionalProperties": false,
-        "description": "Where these rows sit in the matching causes, and how those causes account for their findings.\n\nEvery count covers all matching causes, not only this page, so the pages together add up to it. The list's own\n`summary` stays that of the whole rota, whatever the filter.",
-        "properties": {
-          "total": {
-            "minimum": 0,
-            "title": "Total",
-            "type": "integer"
-          },
-          "shown": {
-            "minimum": 0,
-            "title": "Shown",
-            "type": "integer"
-          },
-          "has_more": {
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Next Cursor"
-          },
-          "limit": {
-            "anyOf": [
-              {
-                "maximum": 200,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Limit"
-          },
-          "level": {
-            "anyOf": [
-              {
-                "enum": [
-                  "must",
-                  "could"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Level"
-          },
-          "remediation_type": {
-            "anyOf": [
-              {
-                "enum": [
-                  "data",
-                  "configuration",
-                  "override",
-                  "schedule",
-                  "code"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Remediation Type"
-          },
-          "sort": {
-            "default": "priority",
-            "enum": [
-              "priority",
-              "new"
-            ],
-            "title": "Sort",
-            "type": "string"
-          },
-          "raw_finding_count": {
-            "minimum": 0,
-            "title": "Raw Finding Count",
-            "type": "integer"
-          },
-          "unique_finding_key_count": {
-            "minimum": 0,
-            "title": "Unique Finding Key Count",
-            "type": "integer"
-          },
-          "merged_finding_count": {
-            "minimum": 0,
-            "title": "Merged Finding Count",
-            "type": "integer"
-          },
-          "deduplicated": {
-            "description": "True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one cause or across causes (merged_finding_count > 0).",
-            "title": "Deduplicated",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "total",
-          "shown",
-          "has_more",
-          "raw_finding_count",
-          "unique_finding_key_count",
-          "merged_finding_count",
-          "deduplicated"
-        ],
-        "title": "FixListPagination",
         "type": "object"
       },
       "FixListSummary": {
@@ -91880,127 +91616,6 @@
         "title": "FixListMissing",
         "type": "object"
       },
-      "FixListPagination": {
-        "additionalProperties": false,
-        "description": "Where these rows sit in the matching causes, and how those causes account for their findings.\n\nEvery count covers all matching causes, not only this page, so the pages together add up to it. The list's own\n`summary` stays that of the whole rota, whatever the filter.",
-        "properties": {
-          "total": {
-            "minimum": 0,
-            "title": "Total",
-            "type": "integer"
-          },
-          "shown": {
-            "minimum": 0,
-            "title": "Shown",
-            "type": "integer"
-          },
-          "has_more": {
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Next Cursor"
-          },
-          "limit": {
-            "anyOf": [
-              {
-                "maximum": 200,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Limit"
-          },
-          "level": {
-            "anyOf": [
-              {
-                "enum": [
-                  "must",
-                  "could"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Level"
-          },
-          "remediation_type": {
-            "anyOf": [
-              {
-                "enum": [
-                  "data",
-                  "configuration",
-                  "override",
-                  "schedule",
-                  "code"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Remediation Type"
-          },
-          "sort": {
-            "default": "priority",
-            "enum": [
-              "priority",
-              "new"
-            ],
-            "title": "Sort",
-            "type": "string"
-          },
-          "raw_finding_count": {
-            "minimum": 0,
-            "title": "Raw Finding Count",
-            "type": "integer"
-          },
-          "unique_finding_key_count": {
-            "minimum": 0,
-            "title": "Unique Finding Key Count",
-            "type": "integer"
-          },
-          "merged_finding_count": {
-            "minimum": 0,
-            "title": "Merged Finding Count",
-            "type": "integer"
-          },
-          "deduplicated": {
-            "description": "True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one cause or across causes (merged_finding_count > 0).",
-            "title": "Deduplicated",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "total",
-          "shown",
-          "has_more",
-          "raw_finding_count",
-          "unique_finding_key_count",
-          "merged_finding_count",
-          "deduplicated"
-        ],
-        "title": "FixListPagination",
-        "type": "object"
-      },
       "FixListSummary": {
         "additionalProperties": false,
         "properties": {
@@ -92469,17 +92084,6 @@
         },
         "title": "Causes",
         "type": "array"
-      },
-      "pagination": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/FixListPagination"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null
       },
       "review_items": {
         "items": {
@@ -93193,21 +92797,6 @@
               }
             ],
             "default": null
-          },
-          "canonical_finding_keys": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Canonical Finding Keys"
           }
         },
         "required": [
@@ -93446,127 +93035,6 @@
         "title": "FixListLeanSummary",
         "type": "object"
       },
-      "FixListPagination": {
-        "additionalProperties": false,
-        "description": "Where these rows sit in the matching causes, and how those causes account for their findings.\n\nEvery count covers all matching causes, not only this page, so the pages together add up to it. The list's own\n`summary` stays that of the whole rota, whatever the filter.",
-        "properties": {
-          "total": {
-            "minimum": 0,
-            "title": "Total",
-            "type": "integer"
-          },
-          "shown": {
-            "minimum": 0,
-            "title": "Shown",
-            "type": "integer"
-          },
-          "has_more": {
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Next Cursor"
-          },
-          "limit": {
-            "anyOf": [
-              {
-                "maximum": 200,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Limit"
-          },
-          "level": {
-            "anyOf": [
-              {
-                "enum": [
-                  "must",
-                  "could"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Level"
-          },
-          "remediation_type": {
-            "anyOf": [
-              {
-                "enum": [
-                  "data",
-                  "configuration",
-                  "override",
-                  "schedule",
-                  "code"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Remediation Type"
-          },
-          "sort": {
-            "default": "priority",
-            "enum": [
-              "priority",
-              "new"
-            ],
-            "title": "Sort",
-            "type": "string"
-          },
-          "raw_finding_count": {
-            "minimum": 0,
-            "title": "Raw Finding Count",
-            "type": "integer"
-          },
-          "unique_finding_key_count": {
-            "minimum": 0,
-            "title": "Unique Finding Key Count",
-            "type": "integer"
-          },
-          "merged_finding_count": {
-            "minimum": 0,
-            "title": "Merged Finding Count",
-            "type": "integer"
-          },
-          "deduplicated": {
-            "description": "True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one cause or across causes (merged_finding_count > 0).",
-            "title": "Deduplicated",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "total",
-          "shown",
-          "has_more",
-          "raw_finding_count",
-          "unique_finding_key_count",
-          "merged_finding_count",
-          "deduplicated"
-        ],
-        "title": "FixListPagination",
-        "type": "object"
-      },
       "FixListWhere": {
         "additionalProperties": false,
         "properties": {
@@ -93802,17 +93270,6 @@
         },
         "title": "Causes",
         "type": "array"
-      },
-      "pagination": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/FixListPagination"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null
       },
       "review_items": {
         "items": {

@@ -561,35 +561,3 @@ def test_staff_template_projection_recurses_without_mutating_source():
     original = copy.deepcopy(source)
     assert staff_overlap_labels(source) == {'derived_findings': [{'fix_hints': [{'matching_series': []}]}]}
     assert source == original
-
-
-def test_fix_list_pages_real_findings_and_keeps_filter_and_sort(h):
-    """Two unmet minimums on a real rota: one cause a page, the same filter and sort on each, and keys that add up."""
-    people = h.seed['people'][:2]
-    first, second = minimum(h, people), minimum(h, people[:1], scoped=True)
-    workspace = h.lifecycle(h.workspace(), 'validate')['workspace']
-    before = stored_state(h, workspace)
-    path = f"/api/workspaces/{workspace['id']}/fix-list"
-    full = h.get('coordinator', path)
-    causes = [c for c in full['causes'] if c['level'] == 'must']
-    rows = [row for cause in causes for row in cause['evidence']]
-    assert {row['rule_id'] for row in rows} >= {first['id'], second['id']}
-    asked, seen, cursor = 'view=lean&limit=1&level=must&sort=new', [], None
-    while True:
-        page = h.get('coordinator', f'{path}?{asked}' + (f'&cursor={cursor}' if cursor else ''))
-        at = page['pagination']
-        assert (at['level'], at['sort'], at['limit'], at['shown']) == ('must', 'new', 1, 1)
-        assert (at['total'], at['raw_finding_count']) == (len(causes), len(rows)) and page['summary']['must'] == len(causes)
-        seen += page['causes']
-        cursor = at['next_cursor']
-        if not at['has_more']:
-            break
-    assert cursor is None and sorted(c['id'] for c in seen) == sorted(c['id'] for c in causes)
-    keys = {key for cause in seen for key in cause['canonical_finding_keys']}
-    assert keys == {row['finding_key'] for row in rows} and len(keys) == at['unique_finding_key_count']
-    assert at['merged_finding_count'] == len(rows) - len(keys) and at['deduplicated'] is (len(rows) > min(len(causes), len(keys)))
-    assert not any('evidence' in cause for cause in seen)
-    detail = h.get('coordinator', f"{path}?view=detail&cause_id={seen[0]['id']}")['cause']
-    assert detail['evidence'] and {row['finding_key'] for row in detail['evidence']} == set(seen[0]['canonical_finding_keys'])
-    assert stored_state(h, workspace) == before  # reading pages writes nothing
-    h.get('staff', path + '?view=lean&limit=1', status=403)

@@ -336,9 +336,9 @@ and a desktop window narrowed below it gets the same rule at once.
   acknowledged gaps: only causes that are not safety kinds, one reason each, press twice; the approver accepts or
   rejects each item (a reject with its reason) and may add an optional note, never a fixed one (a self-approval still
   gives its reason). On these surfaces its words replace blocking, warning, issue, task and finding.
-  A long list opens on `FIX_LIST_PAGE_SIZE` rows, then says "N more" with **Show 50 more** and **Show all N**; it never
-  cuts rows in silence. The page says once what its causes stand for, in the server's counts ("120 causes from 328 unique
-  checks · 12 repeats merged"), and keeps its Filter, Group and Sort for that rota across redraws and reloads.
+  A long list opens on `FIX_LIST_PAGE_SIZE` rows, then says "50 of N" with **Show 50 more** and **Show all N**; it never
+  cuts rows in silence. Keyboard presses on **Show 50 more** or **Show all N** move focus to the first newly revealed
+  row while mouse clicks never jump scroll, and live redraws keep scroll position, Filter, Group, Sort and open rows.
 - **Fix list beside the Planner** (the approved Fix list mockup): on a desktop the Fix list is the Planner's docked side
   panel (`dockPanel` key `fix-list`), opened by the footer's health, Rota tools, Home, the run card and a must-fix marker's
   **Fix** (the same item). Must fix is open, Could improve collapsed (Show), grouped by what to do when the server

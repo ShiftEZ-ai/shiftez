@@ -2754,7 +2754,6 @@ export type FixList = {
   "fingerprint"?: string | null;
   "summary": FixListSummary;
   "causes": Array<FixListCause>;
-  "pagination"?: FixListPagination | null;
   "review_items"?: Array<RotaReviewItem>;
   "planning_context"?: Record<string, unknown> | null;
   "rule_notices"?: Array<DutyRelativeDateNotice>;
@@ -2827,7 +2826,6 @@ export type FixListLean = {
   "fingerprint"?: string | null;
   "summary": FixListLeanSummary;
   "causes": Array<FixListLeanCause>;
-  "pagination"?: FixListPagination | null;
   "review_items"?: Array<RotaReviewItem>;
   "planning_context"?: Record<string, unknown> | null;
   "rule_notices"?: Array<DutyRelativeDateNotice>;
@@ -2891,7 +2889,6 @@ export type FixListLeanCause = {
   "exception_allowed"?: boolean | null;
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: FixListLeanAttribution | null;
-  "canonical_finding_keys"?: Array<string> | null;
 };
 
 export type FixListLeanSummary = {
@@ -2923,21 +2920,6 @@ export type FixListMissing = {
   "who_label": string;
   "have": number;
   "need": number;
-};
-
-export type FixListPagination = {
-  "total": number;
-  "shown": number;
-  "has_more": boolean;
-  "next_cursor"?: string | null;
-  "limit"?: number | null;
-  "level"?: "must" | "could" | null;
-  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
-  "sort"?: "priority" | "new";
-  "raw_finding_count": number;
-  "unique_finding_key_count": number;
-  "merged_finding_count": number;
-  "deduplicated": boolean;
 };
 
 export type FixListSummary = {
@@ -8545,7 +8527,6 @@ export const DEFAULT_CONTACT_TYPES = [{"id": "f0136000-0000-4000-8000-0000000000
 export const FIX_ACTION_LABELS = {"assign": "Assign someone", "assign_supervisor": "Assign a supervisor", "autoschedule_scoped": "Auto-schedule these", "clash": "See the clash", "open_line": "Change the rule\u2026", "review_targets": "Review targets", "rebalance": "Rebalance", "choose_cover": "Choose cover", "adjust_rota": "Allow for this rota\u2026", "add_sessions": "Add sessions", "open_eligibility": "Who can work it", "open_leave": "See the leave", "open_rotation": "See the rotation", "refresh_sessions": "Refresh sessions"} as const;
 export const FIX_ACTION_GROUPS = {"assign": "plan_duties", "assign_supervisor": "plan_duties", "autoschedule_scoped": "plan_duties", "add_sessions": "plan_duties", "rebalance": "share_work", "choose_cover": "who_can_work", "open_eligibility": "who_can_work", "clash": "review_rule", "open_line": "review_rule", "adjust_rota": "review_rule", "review_targets": "review_rule", "refresh_sessions": "review_rule"} as const;
 export const FIX_GROUP_LABELS = {"plan_duties": "Plan more duties", "share_work": "Share work more evenly", "who_can_work": "Check who can work", "review_rule": "Review a rule"} as const;
-export const FIX_LIST_PAGE_SIZE = 50 as const;
 export const DUTY_RUN_MAX_DAYS = 31 as const;
 export const DUTY_RUN_MAX_REST_HOURS = 168 as const;
 export const STAFFING_COMBINATION_KIND = "staffing_combinations" as const;

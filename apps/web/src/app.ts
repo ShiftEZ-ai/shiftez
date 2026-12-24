@@ -2993,7 +2993,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
       if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);
-      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll(),panelScroll=autoPanelScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();panelScroll();}
+      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll(),panelScroll=autoPanelScroll(),fixScroll=fixPageScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();panelScroll();fixScroll();}
       const feedSlot=view==='insights'?content.querySelector('[data-calendar-subscription]'):null;
       if(view==='home'||feedSlot&&me.person_id){
         const visit=calendarVisit();
@@ -7430,9 +7430,11 @@ async function drawFixPanel(force=false){
         // An issue list's Open all: exactly its causes, said with how many of the rota's, and Show all.
         const only=fixFocus?.rota===id&&fixFocus.only?new Set(fixFocus.only):null,shown=only?{...now,causes:now.causes.filter(c=>only.has(c.id))}:now;
         const busy=gateBusy(gateCheck?.kind);
+        const top=body.scrollTop;
         body.replaceChildren(...(only?[el('p',{class:'fix-only'},`Showing ${shown.causes.length} of ${now.causes.length}`,
             button('Show all',()=>{if(fixFocus)fixFocus.only=undefined;paint();},'link-button'))]:[]),
           ...fixPanelNodes({...shown,summary:{...now.summary,...(autoChecking&&autoCheckKey.startsWith(`${id}:${d?.workspace.revision}:`)?{checking:!checkStalled(),checking_words:checkSaid(),checking_since:checkStarted}:{checking:busy})}},h,readyStep(d?.workspace,d)));
+        if(top&&body.scrollTop!==top)body.scrollTop=top;
         // #1436: the list is busy while its check runs (its gate's clock ticks unannounced); its end is said once.
         if(busy){body.setAttribute('aria-busy','true');if(gateCheck.kind!=='results')startTick();}else body.removeAttribute('aria-busy');
         // The panel a press beside the planner confirms against: this draw's list as painted, its gate idle.
@@ -8028,6 +8030,16 @@ function autoPanelScroll(){
   const shows=(body:HTMLElement|null)=>body&&`${body.closest<HTMLElement>('[data-rota]')?.dataset.rota}|${body.dataset.state}`;
   const old=at(),shown=shows(old),top=old?.scrollTop||0;
   return ()=>{const next=at();if(top&&next&&shows(next)===shown)next.scrollTop=top;};
+}
+
+/** The Fix list page's scroll, kept across live redraws of the same rota (desktop `.planner-main` and window scroll). */
+function fixPageScroll(){
+  const at=()=>document.querySelector<HTMLElement>('#main .fix-page[data-fix-rota]');
+  const old=at(),rota=old?.dataset.fixRota,box=old?.closest<HTMLElement>('.planner-main'),top=box?.scrollTop||0,winY=window.scrollY||0;
+  return ()=>{const next=at();if(!rota||next?.dataset.fixRota!==rota)return;
+    const nextBox=next.closest<HTMLElement>('.planner-main');
+    if(top&&nextBox&&nextBox.scrollTop!==top)nextBox.scrollTop=top;
+    if(winY&&window.scrollY!==winY)window.scrollTo({top:winY,behavior:'instant'});};
 }
 
 function plannerScroll(){

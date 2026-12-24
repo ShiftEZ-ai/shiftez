@@ -9,8 +9,8 @@ import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,keepPageState,keptPageState,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
-import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListPagination,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
-import {FIX_ACTION_LABELS,FIX_LIST_PAGE_SIZE} from './generated.js';
+import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
+import {FIX_ACTION_LABELS} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleProblemMark,type RuleNotice} from './rule_notices.js';
 
@@ -218,14 +218,35 @@ export function fixLine(c:FixCause){const w=c.where?.label||'',line=c.detail_lin
 const DETAIL_NUMBERS=['required','scheduled','minimum','maximum','available','actual','limit'];
 const REMEDIATION_LABELS:Record<string,string>={data:'Data',configuration:'Configuration',override:'Override',schedule:'Schedule'};
 const remediationLabel=(raw:string)=>REMEDIATION_LABELS[raw.toLowerCase()]||raw;
-/** What a long list leaves out, said and one press away: "70 more · Show 50 more · Show all 120". `draw` adds rows
- *  `from`…`to`, first the opening ones, and gives how many are drawn now; `all` adds the rest without a press. */
-function moreTail(total:number,first:number,draw:(from:number,to:number)=>number,drawn?:(count:number)=>void):{root:HTMLElement;all:()=>void}{
-  let count=0,rest=total;const left=el('span',{class:'muted'}),root=el('div',{class:'fix-tail'});
-  const grow=(to:number)=>{const from=count;count=Math.min(total,to);if(count>from)rest=total-draw(from,count);
-    left.textContent=`${rest} more`;next.hidden=rest<=FIX_LIST_PAGE_SIZE;root.hidden=rest<=0;};
-  const next=button(`Show ${FIX_LIST_PAGE_SIZE} more`,()=>{grow(count+FIX_LIST_PAGE_SIZE);drawn?.(count);},'link-button');
-  root.append(left,next,button(`Show all ${total}`,()=>{grow(total);drawn?.(count);},'link-button'));
+/** One page of Fix-list rows: the rows a screen draws at once, with Show 50 more / Show all N for longer lists. */
+export const FIX_LIST_PAGE_SIZE=50;
+/** What a long list leaves out, said and one press away: "50 of 120 · Show 50 more · Show all 120". `draw` adds rows
+ *  `from`…`to`, first the opening ones, and returns how many are drawn now plus the first newly revealed row.
+ *  Keyboard presses (`!(e.detail>0)`) move focus to the first newly revealed row (never leaving focus on a hidden
+ *  button); pointer clicks (`e.detail>0`) never force a scroll jump (and blur a button that just hid). */
+function moreTail(total:number,first:number,draw:(from:number,to:number)=>{shown:number;firstNew:HTMLElement|null},drawn?:(count:number)=>void):{root:HTMLElement;all:()=>void}{
+  let count=0,shown=0,rest=total;const left=el('span',{class:'muted'}),root=el('div',{class:'fix-tail'});
+  const grow=(to:number,e?:MouseEvent)=>{
+    const from=count;count=Math.min(total,to);let firstNew:HTMLElement|null=null;
+    if(count>from){const added=draw(from,count);shown=added.shown;firstNew=added.firstNew;}
+    rest=Math.max(0,total-shown);
+    left.textContent=`${shown} of ${total}`;
+    next.hidden=rest<=FIX_LIST_PAGE_SIZE;
+    root.hidden=rest<=0;
+    if(e){
+      if(!(e.detail>0)){
+        if(firstNew){if(!firstNew.hasAttribute('tabindex'))firstNew.setAttribute('tabindex','-1');firstNew.focus();}
+      }else{
+        const pressed=e.currentTarget as HTMLElement|null;
+        if(pressed&&(pressed.hidden||root.hidden))pressed.blur?.();
+      }
+    }
+  };
+  const next=el('button',{type:'button',class:'button link-button'},`Show ${FIX_LIST_PAGE_SIZE} more`);
+  const allBtn=el('button',{type:'button',class:'button link-button'},`Show all ${total}`);
+  next.addEventListener('click',e=>{grow(count+FIX_LIST_PAGE_SIZE,e);drawn?.(count);});
+  allBtn.addEventListener('click',e=>{grow(total,e);drawn?.(count);});
+  root.append(left,next,allBtn);
   grow(first);return {root,all:()=>grow(total)};
 }
 /** How many rows the reader asked for, per list: a redraw (an edit, a check landing) keeps them. */
@@ -237,14 +258,14 @@ export function causeRows(id:string,sections:{head?:HTMLElement;causes:FixCause[
   const key=(h.rows?.key||'')+'|'+id,focus=h.focused?.(),drawn=new Map<string,HTMLElement>();
   const lists=sections.map(s=>({...s,ul:el('ul',{class:o.cls||'fix-list'})}));
   const total=sections.reduce((n,s)=>n+s.causes.length,0);
-  const draw=(_:number,to:number)=>{let start=0;for(const {head,causes,ul} of lists){
+  const draw=(_:number,to:number)=>{let start=0,firstIdx=Infinity,firstNew:HTMLElement|null=null;for(const {head,causes,ul} of lists){
     // From the end, so each new row goes in before the one that follows it: rows already drawn stay as they are.
     let after:HTMLElement|null=null;
-    for(let n=causes.length-1;n>=0;n--){const c=causes[n];let li=drawn.get(c.id);
-      if(!li&&(start+n<to||c.id===focus||opened.has(c.id))){li=row(c,start+n);drawn.set(c.id,li);if(after)after.before(li);else ul.append(li);}
+    for(let n=causes.length-1;n>=0;n--){const c=causes[n],idx=start+n;let li=drawn.get(c.id);
+      if(!li&&(idx<to||c.id===focus||opened.has(c.id))){li=row(c,idx);drawn.set(c.id,li);if(after)after.before(li);else ul.append(li);if(idx<to&&idx<firstIdx){firstIdx=idx;firstNew=li;}}
       if(li)after=li;}
     start+=causes.length;ul.hidden=!after;if(head)head.hidden=!after;}
-    return drawn.size;};
+    return {shown:drawn.size,firstNew};};
   const tail=moreTail(total,Math.max(o.first??FIX_LIST_PAGE_SIZE,rowsAsked.get(key)||0),draw,h.rows?count=>rowsAsked.set(key,count):undefined);
   h.rows?.all.push(tail.all);
   return [...lists.flatMap(s=>[...(s.head?[s.head]:[]),s.ul]),tail.root];
@@ -271,8 +292,9 @@ function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   for(const r of rows){const cells=cols.map(([,f])=>f(r)||'—'),k=cells.join('\u0000'),m=merged.get(k);if(m)m.n++;else merged.set(k,{cells,n:1});}
   const distinct=[...merged.values()],counted=distinct.some(m=>m.n>1);
   if(cols.length){
-    const body=el('tbody',{}),tail=moreTail(distinct.length,FIX_LIST_PAGE_SIZE,(from,to)=>{body.append(...distinct.slice(from,to)
-      .map(m=>el('tr',{},...m.cells.map(t=>el('td',{},t)),counted?el('td',{},m.n>1?`×${m.n}`:''):'')));return to;});
+    const body=el('tbody',{}),tail=moreTail(distinct.length,FIX_LIST_PAGE_SIZE,(from,to)=>{
+      const added=distinct.slice(from,to).map(m=>el('tr',{},...m.cells.map(t=>el('td',{},t)),counted?el('td',{},m.n>1?`×${m.n}`:''):''));
+      body.append(...added);return {shown:body.children.length,firstNew:added[0]||null};});
     parts.push(el('table',{},el('thead',{},el('tr',{},...cols.map(([label])=>el('th',{},label)),counted?el('th',{},'Times'):'')),body),tail.root);
   }
   if(h.show&&h.shows?.(c))parts.push(el('p',{},button('Show on schedule',()=>h.show!(c,h.all||[c]),'link-button')));
@@ -560,12 +582,6 @@ const stateOf=(v:Pick<FixView,'filters'|'conditions'>):FilterState=>({filters:v.
 const narrows=(v:Pick<FixView,'filters'|'conditions'>)=>!!joinFilter(v.filters||{},v.conditions);
 const rankOf=(c:FixCause,sort:FixView['sort'])=>sort?.[0]==='new'?(c.new?0:1):0;
 
-/** What the causes stand for, from the server's own counts: "120 causes from 328 unique checks · 12 repeats merged".
- *  Nothing for a list without counts: an older reply, or one an edit's delta moved on (applyFixDelta). */
-export function reconcileWords(p:FixListPagination|null|undefined,filtered=false):string{
-  if(!p?.total)return '';
-  return [`${filtered?'Whole rota: ':''}${plural(p.total,'cause')} from ${plural(p.unique_finding_key_count,'unique check')}`,
-    p.merged_finding_count?`${plural(p.merged_finding_count,'repeat')} merged`:''].filter(Boolean).join(' · ');}
 /** Schedule › Fix list (A1 + R1/R2, #schedule/issues?draft=<id>): a reading column. The collection toolbar (saved view,
  *  Search, Filter by people, Group: Level / Rule, Sort: Checks cleared / Newest, then All checks as a built-in view),
  *  the rota-wide gate, the levels, and with a view on, "Outside this view". Read-only without `act`. Phones too (D10). */
@@ -596,6 +612,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     if(full){if(!hydrating){body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines','Loading the Fix list…'));
       hydrating=full().then(()=>{hydrating=null;body.removeAttribute('aria-busy');draw();},error=>{hydrating=null;body.removeAttribute('aria-busy');
         body.replaceChildren(readFailed('the Fix list',error,draw));});}return;}
+    const scroller=body.closest<HTMLElement>('.planner-main,.dock-body'),scrollTop=scroller?.scrollTop??0,winY=typeof window!=='undefined'?(window.scrollY||0):0;
     keepPageState('fix-list',{workspace:workspaceId,active:activeId,view} satisfies Kept);
     h.rows={key:`${workspaceId}|page`,all:[]};
     const shown=list.causes.filter(c=>inView(c)).sort((a,b)=>rankOf(a,view.sort)-rankOf(b,view.sort));h.all=shown;key.clear();
@@ -604,7 +621,6 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     const gateState=gateCheckOf(h,summary)??summaryGateCheck(summary);
     const busy=gateBusy(gateState.kind);
     const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState),...ruleProblemMark(list.rule_notices,h.openNotice)];
-    const said=reconcileWords(list.pagination,filtered);if(said)parts.push(el('p',{class:'muted fix-reconcile'},said));
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}
@@ -618,7 +634,9 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
       const rows=[...others.map(v=>row(v.name,rest.filter(c=>inView(c,stateOf(v.definition))).length,()=>{take(v);})),...(elsewhere.length?[row('Everyone else',elsewhere.length)]:[])];
       if(rows.length)parts.push(el('section',{class:'panel fix-panel','aria-label':'Outside this view'},el('div',{class:'fix-level'},el('h2',{},'Outside this view'),badge(String(rest.length),'neutral')),el('ul',{class:'fix-list'},...rows)));}
     if(busy)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
-    body.replaceChildren(...parts);search();bar.sync();};
+    body.replaceChildren(...parts);search();bar.sync();
+    if(scroller&&scrollTop&&scroller.scrollTop!==scrollTop)scroller.scrollTop=scrollTop;
+    if(winY&&typeof window!=='undefined'&&window.scrollY!==winY&&typeof window.scrollTo==='function')window.scrollTo({top:winY,behavior:'instant'});};
   // Search reads what each row says (its sentence, line and evidence, names included): nothing is counted again.
   let searching:Promise<void>|null=null;
   const search=()=>{const words=q.trim().toLowerCase(),read=deferredLists.get(list);
@@ -648,7 +666,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     group:{options:[{key:'',label:'Level'},{key:'rule',label:'Rule'},...(grouped?[{key:'scheduling',label:'Scheduling group'}]:[])],value:()=>view.group,set:k=>{view={...view,group:k as FixView['group']};draw();},active:()=>view.group!==plain.group,defaultKey:plain.group},
     sort:{options:[{key:'new',label:'Newest'}],value:()=>view.sort,set:v=>{view={...view,sort:v?['new','desc']:null};draw();},directions:false,defaultLabel:'Checks cleared',active:()=>!!view.sort}});
   // The key follows the rows shown: a redraw, a view, a search that hides rows in place (dom.ts legend `follow`).
-  target.append(el('div',{class:'fix-page'},bar.root,body,key.follow([body])));
+  target.append(el('div',{class:'fix-page','data-fix-rota':workspaceId},bar.root,body,key.follow([body])));
   h.redraw=draw;
   draw();
   return list;
@@ -726,13 +744,12 @@ export function applyFixDelta(l:FixList,d:FixDelta):FixList{
   if(!d.cleared.length&&!d.new.length&&!d.changed.length&&d.causes.length){
     // The server lists them by id: the ones already shown keep their place, new ones follow (the next read orders all).
     const at=new Map(l.causes.map((c,i)=>[c.id,i])),place=(c:FixCause)=>at.get(c.id)??Infinity;
-    return {...l,causes:[...d.causes].sort((a,b)=>place(a)-place(b)),summary:d.summary||l.summary,pagination:null};}
+    return {...l,causes:[...d.causes].sort((a,b)=>place(a)-place(b)),summary:d.summary||l.summary};}
   const gone=new Set(d.cleared),upsert=new Map(d.causes.map(c=>[c.id,c]));
   const causes=l.causes.filter(c=>!gone.has(c.id)).map(c=>upsert.get(c.id)||c);
   for(const id of d.new){const c=upsert.get(id);if(!c||causes.some(x=>x.id===id))continue;
     const last=causes.map(x=>x.level).lastIndexOf(c.level);causes.splice(last<0?(c.level==='must'?0:causes.length):last+1,0,c);}
-  // `pagination` counts the list as it was read, so it goes with the first change until the next read.
-  return {...l,causes,summary:d.summary||l.summary,...(d.cleared.length||d.new.length||d.changed.length?{pagination:null}:{})};
+  return {...l,causes,summary:d.summary||l.summary};
 }
 /** The delta an edit's reply carries, or null. `complete`: it holds the changed causes themselves (FixListDelta), so it
  *  can stand for a read; a reply with only ids (cleared / new) can still be said, not applied. */

@@ -78,18 +78,27 @@ def fix_page(client_modules, body, data):
     from .test_client_fix_gate_check import GATE_DOM
     modules = {name: json.dumps((client_modules / f'{file}.js').as_uri())
                for name, file in (('f', 'fix_list'), ('t', 'table_view'))}
-    script = (GATE_DOM + 'const disk=globalThis.localStorage={getItem:k=>disk[k]??null,setItem(k,v){disk[k]=String(v);},'
+    script = ("import fs from 'node:fs';" + GATE_DOM
+              + 'globalThis.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};'
+              + 'const disk=globalThis.localStorage={getItem:k=>disk[k]??null,setItem(k,v){disk[k]=String(v);},'
               'removeItem(k){delete disk[k];}};'
               "for(const k of ['placeholder','value'])Object.defineProperty(N.prototype,k,"
               "{configurable:true,get(){return this.attrs[k]||'';},set(v){this.attrs[k]=String(v);}});"
+              "N.prototype.scrollTop=0;"
+              "let focusScrolls=0;"
+              "N.prototype.focus=function(opts){document.activeElement=this;if(!opts?.preventScroll){focusScrolls++;}};"
+              "N.prototype.blur=function(){if(document.activeElement===this)document.activeElement=document.body;};"
+              "window.scrollTo=function(o){window.scrollY=typeof o==='number'?o:(o?.top??0);};"
               + ''.join(f'const {name}=await import({uri});' for name, uri in modules.items())
-              + "const i=JSON.parse(process.argv[1]),ids=n=>n.querySelectorAll('li').filter(x=>x.attrs['data-cause']&&!x.hidden)"
+              + "const i=JSON.parse(fs.readFileSync(0,'utf8')),ids=n=>n.querySelectorAll('li').filter(x=>x.attrs['data-cause']&&!x.hidden)"
               ".map(x=>x.attrs['data-cause']);"
               "const tail=n=>{const x=n.querySelectorAll('.fix-tail').find(y=>!y.hidden);return x?x.children.filter(k=>!k.hidden)"
               ".map(k=>k.textContent):null;};"
-              "const press=(n,words)=>n.querySelectorAll('button').find(b=>!b.hidden&&b.textContent===words).click();"
+              "const findBtn=(n,words)=>n.querySelectorAll('button').find(b=>!b.closest('[hidden]')&&b.textContent===words);"
+              "const clickBtn=(b,detail=0)=>{b.focus({preventScroll:true});const ev=new Event('click');ev.detail=detail;b.dispatchEvent(ev);};"
+              "const press=(n,words,detail=0)=>clickBtn(findBtn(n,words),detail);"
               + body + 'process.exit(0);')
-    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(data)],
+    out = subprocess.run(['node', '--input-type=module', '-e', script], input=json.dumps(data),
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])
@@ -103,83 +112,183 @@ def causes(count, level='must', **extra):
 
 
 def test_a_long_level_opens_on_a_page_and_says_what_is_left(client_modules):
-    rows = causes(120)
+    rows = causes(500)
     got = fix_page(client_modules, """
-      const n=f.fixLevel('must',i,{}),out={first:ids(n),tail:tail(n)};
-      press(n,'Show 50 more');out.second=ids(n);out.left=tail(n);
-      press(n,'Show all 120');out.all=ids(n);out.done=tail(n);
-      // The cause in focus keeps its row, in its place, wherever it ranks.
-      const focus=f.fixLevel('must',i,{focused:()=>'must-90'});out.focus=ids(focus);out.focusTail=tail(focus);
-      press(focus,'Show all 120');out.focusAll=ids(focus);
-      out.short=tail(f.fixLevel('must',i.slice(0,50),{}));
+      const out={sizes:{}};
+      for(const size of [0,1,50,51,100,500]){
+        const slice=i.slice(0,size),n=f.fixLevel('must',slice,{});
+        const first=ids(n),firstTail=tail(n);
+        let afterMore=null,afterMoreTail=null;
+        if(findBtn(n,'Show 50 more')){press(n,'Show 50 more',0);afterMore=ids(n);afterMoreTail=tail(n);}
+        if(findBtn(n,`Show all ${size}`))press(n,`Show all ${size}`,0);
+        out.sizes[size]={firstCount:first.length,firstTail,afterMoreCount:afterMore?.length??null,afterMoreTail,
+          allCount:ids(n).length,unique:new Set(ids(n)).size,doneTail:tail(n),exactOrder:JSON.stringify(ids(n))===JSON.stringify(slice.map(c=>c.id))};
+      }
+      // 120 rows: step through Show 50 more, then Show all 120, and keep focused row in place.
+      const sub=i.slice(0,120),n=f.fixLevel('must',sub,{});
+      out.first=ids(n);out.tail=tail(n);
+      press(n,'Show 50 more',0);out.second=ids(n);out.left=tail(n);
+      press(n,'Show all 120',0);out.all=ids(n);out.done=tail(n);
+      const focus=f.fixLevel('must',sub,{focused:()=>'must-90'});out.focus=ids(focus);out.focusTail=tail(focus);
+      press(focus,'Show all 120',0);out.focusAll=ids(focus);
       console.log(JSON.stringify(out));""", rows)
-    order = [c['id'] for c in rows]
-    assert got['first'] == order[:50] and got['tail'] == ['70 more', 'Show 50 more', 'Show all 120']
-    assert got['second'] == order[:100] and got['left'] == ['20 more', 'Show all 120']
+    for size in (0, 1, 50, 51, 100, 500):
+        s = got['sizes'][str(size)]
+        assert s['firstCount'] == min(size, 50)
+        assert s['allCount'] == s['unique'] == size and s['exactOrder'] is True and s['doneTail'] is None
+    assert got['sizes']['0']['firstTail'] is None
+    assert got['sizes']['1']['firstTail'] is None
+    assert got['sizes']['50']['firstTail'] is None
+    assert got['sizes']['51']['firstTail'] == ['50 of 51', 'Show all 51']
+    assert got['sizes']['100']['firstTail'] == ['50 of 100', 'Show all 100']
+    assert got['sizes']['500']['firstTail'] == ['50 of 500', 'Show 50 more', 'Show all 500']
+    assert got['sizes']['500']['afterMoreCount'] == 100
+    assert got['sizes']['500']['afterMoreTail'] == ['100 of 500', 'Show 50 more', 'Show all 500']
+    order = [c['id'] for c in rows[:120]]
+    assert got['first'] == order[:50] and got['tail'] == ['50 of 120', 'Show 50 more', 'Show all 120']
+    assert got['second'] == order[:100] and got['left'] == ['100 of 120', 'Show all 120']
     assert got['all'] == order and got['done'] is None
-    assert got['focus'] == [*order[:50], 'must-90'] and got['focusTail'][0] == '69 more'
+    assert got['focus'] == [*order[:50], 'must-90'] and got['focusTail'][0] == '51 of 120'
     assert got['focusAll'] == order  # nothing twice, nothing moved
-    assert got['short'] is None
 
 
-def test_groups_page_together_and_a_heading_waits_for_its_first_row(client_modules):
+def test_groups_and_evidence_tables_page_without_silent_truncation_and_keep_merged_counts(client_modules):
     rows = causes(40, group={'key': 'plan_duties', 'label': 'Plan'}) + [
         {**c, 'id': 'later-' + c['id'], 'group': {'key': 'review_rule', 'label': 'Review'}} for c in causes(30)]
+    ev_rows = [{'person_name': f'Clinician {n}', 'rule_name': 'Minimum cover', 'detail': {'required': 2, 'scheduled': 1}}
+               for n in range(60)] + [
+        {'person_name': 'Clinician 0', 'rule_name': 'Minimum cover', 'detail': {'required': 2, 'scheduled': 1}}]
+    ev_cause = causes(1, evidence=ev_rows)[0]
     got = fix_page(client_modules, """
-      const n=f.fixLevel('could',i.slice(0,40).concat(i.slice(40)),{}),heads=()=>n.querySelectorAll('.fix-group').filter(x=>!x.hidden).map(x=>x.textContent);
-      const few=f.fixLevel('could',[...Array(60).keys()].map(k=>({...i[0],id:'a'+k})).concat(i.slice(40)),{});
+      const n=f.fixLevel('could',i.rows,{}),heads=()=>n.querySelectorAll('.fix-group').filter(x=>!x.hidden).map(x=>x.textContent);
+      const few=f.fixLevel('could',[...Array(60).keys()].map(k=>({...i.rows[0],id:'a'+k})).concat(i.rows.slice(40)),{});
       const fewHeads=()=>few.querySelectorAll('.fix-group').filter(x=>!x.hidden).map(x=>x.textContent),before=fewHeads();
-      press(few,'Show all 90');
-      console.log(JSON.stringify({rows:ids(n).length,heads:heads(),before,after:fewHeads()}));""", rows)
+      press(few,'Show all 90',0);
+      // Evidence table: 60 distinct rows + 1 merged duplicate ('×2'), opens on 50, Show all 60 reveals all 60 & focuses row 50.
+      const li=f.fixRow(i.evCause,{});
+      press(li,'Show evidence',0);
+      const tbody=li.querySelector('tbody'),evBefore=tbody.children.length,evTailBefore=tail(li);
+      const firstRowText=tbody.children[0].textContent;
+      press(li,'Show all 60',0);
+      const evAfter=tbody.children.length,evTailAfter=tail(li),focusedTag=document.activeElement.tagName,
+        focusedText=document.activeElement.textContent,focusedTab=document.activeElement.getAttribute('tabindex');
+      console.log(JSON.stringify({rows:ids(n).length,heads:heads(),before,after:fewHeads(),
+        evBefore,evTailBefore,firstRowText,evAfter,evTailAfter,focusedTag,focusedText,focusedTab}));""",
+                   {'rows': rows, 'evCause': ev_cause})
     assert (got['rows'], got['heads']) == (50, ['Plan', 'Review'])
     assert got['before'] == ['Plan'] and got['after'] == ['Plan', 'Review']
+    assert got['evBefore'] == 50 and got['evTailBefore'] == ['50 of 60', 'Show all 60']
+    assert '×2' in got['firstRowText']
+    assert got['evAfter'] == 60 and got['evTailAfter'] is None
+    assert got['focusedTag'] == 'TR' and 'Clinician 50' in got['focusedText'] and got['focusedTab'] == '-1'
 
 
-def test_reconciliation_words_use_the_servers_counts_and_go_with_an_edit(client_modules):
-    page = {'total': 120, 'unique_finding_key_count': 328, 'raw_finding_count': 340, 'merged_finding_count': 12}
-    single = {'total': 1, 'unique_finding_key_count': 1, 'raw_finding_count': 1, 'merged_finding_count': 0}
-    held = {'causes': causes(2), 'summary': {'must': 2, 'could': 0}, 'pagination': page}
+def test_show_more_and_show_all_move_keyboard_focus_without_mouse_scroll_jump(client_modules):
+    rows = causes(500)
     got = fix_page(client_modules, """
-      const same={cleared:[],new:[],changed:[],causes:[]};
-      console.log(JSON.stringify({many:f.reconcileWords(i.page),narrowed:f.reconcileWords(i.page,true),one:f.reconcileWords(i.single),
-        none:[f.reconcileWords(null),f.reconcileWords({...i.page,total:0})],
-        kept:f.applyFixDelta(i.held,same).pagination,gone:f.applyFixDelta(i.held,{...same,cleared:['must-0']}).pagination}));""",
-                   {'page': page, 'single': single, 'held': held})
-    assert got['many'] == '120 causes from 328 unique checks · 12 repeats merged'
-    assert got['narrowed'] == 'Whole rota: ' + got['many']
-    assert got['one'] == '1 cause from 1 unique check' and got['none'] == ['', '']
-    assert got['kept'] == page and got['gone'] is None
+      const scroller=document.createElement('div');scroller.className='planner-main';body.append(scroller);
+      // 1. Keyboard activation (detail=0): Show 50 more -> focus lands on row 50; Show all 500 -> focus lands on row 100.
+      const kb=f.fixLevel('must',i,{});scroller.append(kb);
+      press(kb,'Show 50 more',0);
+      const kbMore={id:document.activeElement.attrs['data-cause']??null,tab:document.activeElement.getAttribute('tabindex'),
+        hidden:!!document.activeElement.hidden};
+      press(kb,'Show all 500',0);
+      const kbAll={id:document.activeElement.attrs['data-cause']??null,tab:document.activeElement.getAttribute('tabindex'),
+        hidden:!!document.activeElement.hidden,tailHidden:tail(kb)===null};
+
+      // 2. Keyboard on 120 rows where Show 50 more itself hides (100 of 120 leaves 20 <= 50): focus still lands on row 50.
+      const kb120=f.fixLevel('must',i.slice(0,120),{});scroller.append(kb120);
+      press(kb120,'Show 50 more',0);
+      const kb120More={id:document.activeElement.attrs['data-cause']??null,hidden:!!document.activeElement.hidden};
+
+      // 3. Mouse/pointer clicks (detail=1): zero focus-induced scroll jump, scrollTop/scrollY preserved, hidden button blurred.
+      const mouse=f.fixLevel('must',i,{});scroller.append(mouse);
+      scroller.scrollTop=420;window.scrollY=180;focusScrolls=0;
+      press(mouse,'Show 50 more',1);
+      const mMore={activeCause:document.activeElement.attrs['data-cause']??null,scrollTop:scroller.scrollTop,
+        scrollY:window.scrollY,focusScrolls,count:ids(mouse).length};
+      press(mouse,'Show all 500',1);
+      const mAll={activeTag:document.activeElement.tagName,activeHidden:!!document.activeElement.hidden,
+        activeCause:document.activeElement.attrs['data-cause']??null,scrollTop:scroller.scrollTop,
+        scrollY:window.scrollY,focusScrolls,count:ids(mouse).length};
+      console.log(JSON.stringify({kbMore,kbAll,kb120More,mMore,mAll}));""", rows)
+    assert got['kbMore'] == {'id': 'must-50', 'tab': '-1', 'hidden': False}
+    assert got['kbAll'] == {'id': 'must-100', 'tab': '-1', 'hidden': False, 'tailHidden': True}
+    assert got['kb120More'] == {'id': 'must-50', 'hidden': False}
+    assert got['mMore'] == {'activeCause': None, 'scrollTop': 420, 'scrollY': 180, 'focusScrolls': 0, 'count': 100}
+    assert got['mAll'] == {'activeTag': 'BODY', 'activeHidden': False, 'activeCause': None,
+                           'scrollTop': 420, 'scrollY': 180, 'focusScrolls': 0, 'count': 500}
 
 
-def test_filter_sort_and_rows_shown_survive_a_redraw_and_a_reload(client_modules):
-    rows = causes(120)
-    page = {'total': 120, 'unique_finding_key_count': 120, 'raw_finding_count': 120, 'merged_finding_count': 0}
-    held = {'workspace_id': 'w', 'revision': 1, 'fingerprint': 'x', 'causes': rows, 'pagination': page,
+def test_each_filter_group_sort_and_live_redraw_preserve_rows_scroll_and_view(client_modules):
+    rows = [{**c, 'person_ids': ['odd' if n % 2 else 'even'], 'rule_lines': [{'rule_id': 'r1' if n < 60 else 'r2'}],
+             'attribution': {'classification': 'mine' if n % 3 else 'unassigned', 'group_ids': ['g1'] if n % 3 else []}}
+            for n, c in enumerate(causes(120))]
+    held = {'workspace_id': 'w', 'revision': 1, 'fingerprint': 'x', 'causes': rows,
+            'planning_context': {'group_id': 'g1', 'groups': [{'group_id': 'g1', 'name': 'Ward A', 'filled': 1, 'total': 2, 'must': 80, 'could': 0}]},
             'summary': {'must': 120, 'could': 0, 'places_total': 0, 'places_filled': 0}}
     got = fix_page(client_modules, """
       globalThis.fetch=async()=>new Response(JSON.stringify({views:[]}),{headers:{'Content-Type':'application/json'}});
       t.setTableAccount('person','department');
-      const open=async rota=>{const target=document.createElement('div');body.append(target);
+      const scroller=document.createElement('div');scroller.className='planner-main';body.append(scroller);
+      const open=async rota=>{const target=document.createElement('div');scroller.replaceChildren(target);
         const h={checks(){},step:'submit',read:async()=>structuredClone(i),personFacts:id=>({category_ids:[id]}),
-          fields:[{key:'category_ids',label:'Rank',choices:[{value:'odd',label:'Odd'}]}]};
+          ruleName:id=>id==='r1'?'Rule One':'Rule Two',
+          fields:[{key:'category_ids',label:'Rank',choices:[{value:'odd',label:'Odd'},{value:'even',label:'Even'}]}]};
         await f.fixListPage(target,rota,h);await settle();return {target,h};};
-      const out={},a=await open('w');out.plain=ids(a.target);out.said=a.target.querySelector('.fix-reconcile').textContent;
-      press(a.target,'Show 50 more');a.h.redraw();out.redrawn=ids(a.target).length;
-      // What the Filter and Sort controls set, as the page keeps it.
-      const kept=t.keptPageState('fix-list');out.workspace=kept.workspace;
-      t.keepPageState('fix-list',{...kept,view:{...kept.view,filters:{category_ids:['odd']},sort:['new','desc']}});
-      const b=await open('w');press(b.target,'Show all 60');out.reloaded=ids(b.target);out.view=t.keptPageState('fix-list').view;
-      b.h.redraw();out.again=ids(b.target);
-      out.other=ids((await open('other')).target);  // another rota starts plain
+      const out={};
+      // 1. Plain (default scheduling group when planning_context present): 80 mine (opens on 50) + 40 none = 90 shown.
+      const a=await open('w');
+      out.schedInitial=ids(a.target).length;
+      out.schedTail=tail(a.target);
+      // Switch to plain Level grouping and test Show 50 more + live redraw with scrollTop & scrollY preserved.
+      t.keepPageState('fix-list',{workspace:'w',active:'',view:{filters:{},conditions:null,group:'',sort:null}});
+      const lvl=await open('w');
+      out.plainInitial=ids(lvl.target).length;out.plainTail=tail(lvl.target);
+      press(lvl.target,'Show 50 more',0);
+      scroller.scrollTop=640;window.scrollY=210;
+      lvl.h.redraw();
+      out.afterRedraw={count:ids(lvl.target).length,tail:tail(lvl.target),scrollTop:scroller.scrollTop,scrollY:window.scrollY};
+
+      // 2. Filter by Rank=odd + Sort=newest (fresh rota starts on 50 of 60, Show all 60 -> survives live redraw & private-mode reload).
+      t.keepPageState('fix-list',{workspace:'w-flt',active:'',view:{filters:{category_ids:['odd']},conditions:null,group:'',sort:['new','desc']}});
+      const flt=await open('w-flt');
+      out.filterInitial=ids(flt.target).length;out.filterTail=tail(flt.target);
+      press(flt.target,'Show all 60',0);
+      scroller.scrollTop=310;
+      // Simulate storage failure (private mode): in-memory pageStates still keeps Filter/Group/Sort across redraws.
+      const realGet=localStorage.getItem,realSet=localStorage.setItem;
+      localStorage.getItem=()=>{throw new Error('blocked');};localStorage.setItem=()=>{throw new Error('blocked');};
+      const fltReload=await open('w-flt');
+      out.filterReload={ids:ids(fltReload.target),view:t.keptPageState('fix-list').view};
+      localStorage.getItem=realGet;localStorage.setItem=realSet;
+
+      // 3. Condition filter (Even) -> 60 matching rows, opens on 50 of 60, Show all 60 reveals all 60.
+      t.keepPageState('fix-list',{workspace:'w-cond',active:'',view:{filters:{},conditions:{match:'all',conditions:[{field:'category_ids',op:'in',values:['even']}]},group:'',sort:null}});
+      const cond=await open('w-cond');
+      out.condInitial=ids(cond.target).length;out.condTail=tail(cond.target);
+      press(cond.target,'Show all 60',0);out.condAll=ids(cond.target).length;
+
+      // 4. Group by Rule -> two 60-row groups, each opens on 50 of 60 without silent stop.
+      t.keepPageState('fix-list',{workspace:'w-rule',active:'',view:{filters:{},conditions:null,group:'rule',sort:null}});
+      const rule=await open('w-rule');
+      out.ruleInitial=ids(rule.target).length;
+      while(findBtn(rule.target,'Show all 60'))press(rule.target,'Show all 60',0);
+      out.ruleAll=ids(rule.target).length;
+
+      // 5. Another rota starts plain; switching account or signing out clears kept page state.
+      out.other=ids((await open('other')).target).length;
       t.setTableAccount('someone','department');out.account=t.keptPageState('fix-list');
       t.setTableAccount('person','department');t.clearTableViews();out.signedOut=t.keptPageState('fix-list');
-      console.log(JSON.stringify(out));""",
-                   {**held, 'causes': [{**c, 'person_ids': ['odd' if n % 2 else 'even']} for n, c in enumerate(rows)]})
-    order = [c['id'] for c in rows]
+      console.log(JSON.stringify(out));""", held)
     odd = [c for n, c in enumerate(rows) if n % 2]
-    wanted = [c['id'] for c in sorted(odd, key=lambda c: not c['new'])]
-    assert got['plain'] == order[:50] and got['said'] == '120 causes from 120 unique checks'
-    assert got['redrawn'] == 100 and got['workspace'] == 'w'
-    assert got['reloaded'] == wanted == got['again'] and got['view']['sort'] == ['new', 'desc']
-    assert got['other'] == order[:50]
+    wanted_odd = [c['id'] for c in sorted(odd, key=lambda c: not c['new'])]
+    assert got['schedInitial'] == 90 and got['schedTail'] == ['50 of 80', 'Show all 80']
+    assert got['plainInitial'] == 50 and got['plainTail'] == ['50 of 120', 'Show 50 more', 'Show all 120']
+    assert got['afterRedraw'] == {'count': 100, 'tail': ['100 of 120', 'Show all 120'], 'scrollTop': 640, 'scrollY': 210}
+    assert got['filterInitial'] == 50 and got['filterTail'] == ['50 of 60', 'Show all 60']
+    assert got['filterReload']['ids'] == wanted_odd and got['filterReload']['view']['sort'] == ['new', 'desc']
+    assert got['condInitial'] == 50 and got['condTail'] == ['50 of 60', 'Show all 60'] and got['condAll'] == 60
+    assert got['ruleInitial'] == 100 and got['ruleAll'] == 120
+    assert got['other'] == 90  # other rota starts with default scheduling grouping (50 of 80 + 40)
     assert got['account'] is None and got['signedOut'] is None

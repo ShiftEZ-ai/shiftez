@@ -146,30 +146,6 @@ def refresh_fix_list_context(context, data, scope):
         'workspace': {k: data.get('workspace', {}).get(k) for k in ('id', 'starts_on', 'ends_on')}}
 
 
-def cause_order(cause):
-    """The one order of causes. Its last part is the cause's own identity, so no two causes ever tie."""
-    return cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']
-
-
-def matching_causes(causes, *, level=None, remediation_type=None, sort='priority'):
-    """The causes a reader asked for, in one total order that does not depend on the page read."""
-    rows = [cause for cause in causes if (level is None or cause['level'] == level)
-            and (remediation_type is None or cause['remediation_type'] == remediation_type)]
-    return sorted(rows, key=lambda cause: (sort == 'new' and not cause['new'], *cause_order(cause)))
-
-
-def canonical_finding_keys(cause):
-    return sorted({row['finding_key'] for row in cause['evidence']})
-
-
-def cause_reconciliation(causes):
-    """How causes account for their findings; FixListPagination says what each count means."""
-    raw = sum(len(cause['evidence']) for cause in causes)
-    unique = len({row['finding_key'] for cause in causes for row in cause['evidence']})
-    return {'raw_finding_count': raw, 'unique_finding_key_count': unique,
-            'merged_finding_count': raw - unique, 'deduplicated': raw > len(causes) or raw > unique}
-
-
 def fix_list(check, places, accepted_issues=(), *, context=None):
     """The single cause-counting projection. Findings and strict validation remain immutable evidence.
 
@@ -653,7 +629,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'remediation_type': cause_remediation_type,
             'finding_keys': keys, 'evidence_hash': evidence_hash, 'acknowledgeable': bool(acknowledgeable and not identity[4]),
             'acknowledgement': matches[0] if acknowledged and not identity[4] else None})
-    causes.sort(key=cause_order)
+    causes.sort(key=lambda cause: (cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']))
     must = [c for c in causes if c['level'] == 'must']
     # Attribute existing scorer losses once, without inventing an alternate score or solver promise.
     score = (check.get('score') or {}) if not check.get('scope') else {}

@@ -10,7 +10,7 @@ import {cancelButtons,type Clash} from './double_booking.js';
 import {RULE_KINDS,catalogueEntryOf,allowsException} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {FindingCauseGroup} from './generated.js';
-import {FIX_LIST_PAGE_SIZE} from './generated.js';
+import {FIX_LIST_PAGE_SIZE} from './fix_list.js';
 import {SEVERITY_WORDS,levelCounts} from './issue_marker.js';
 import {personFixMenu,tableKey} from './rule_catalogue.js';
 import type {Context} from './forms.js';

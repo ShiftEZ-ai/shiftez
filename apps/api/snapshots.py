@@ -2634,7 +2634,8 @@ def _prepared_with_saved(db, workspace, prepared):
 def _same_inputs(prepared, current):
     """Whether two snapshots of one edit are equal, value for value: only the organisation's revision counters, and the
     moment a booking was written, may differ. A check reads nothing else, so its verdict on one is its verdict on the
-    other."""
+    other. ``input_manifest`` and ``fingerprint`` are left out because both follow from the rest: ``current`` has none yet,
+    and gets the prepared ones, or its own, by this answer."""
     def comparable(data):
         organisation = {key: value for key, value in data['organisation'].items()
                         if key not in ('revision', 'input_revision', 'availability_revision')}

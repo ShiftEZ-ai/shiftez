@@ -17,7 +17,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.RotationBoard, s.ReferenceRotationFile, s.ReferenceRotationImport, s.ReferenceRotationConflict, s.ReferenceRotationReview,
            s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput, s.RotationCopyInput, s.RotationRemoveInput,
            s.RotationChangeInput, s.RotationSwapInput, s.TraineeNoteInput, s.TraineeNoteEdit,
-           s.WorkspaceInput, s.RotaSummary, s.RotaCauseSummary, s.PublishedScheduleSummary, s.LocationInput, s.RoleInput, s.CustomField, s.LeaveTypeInput, s.ParticipantRecord,
+           s.WorkspaceInput, s.RotaSummary, s.RotaCauseSummary, s.WorkerSummary, s.PublishedScheduleSummary, s.LocationInput, s.RoleInput, s.CustomField, s.LeaveTypeInput, s.ParticipantRecord,
            s.WorkspaceBaselineProjection, s.WorkspaceBaselineResponse, s.BaselineDependencyMetadata,
            s.BaselineDependency, s.WorkspaceBaselineManifest, s.WorkspaceBaselineDependenciesPage,
            s.BaselineRuleChange, s.BaselineRefreshFieldChange, s.BaselineCatalogueChange, s.BaselineRefreshChange,

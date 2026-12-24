@@ -8311,6 +8311,13 @@ export type WorkerSlotUsage = {
   "cpu_cap": number;
 };
 
+export type WorkerSummary = {
+  "workspace_id": string;
+  "revision": number;
+  "worker_liveness": "running" | "not_responding" | "never_seen";
+  "worker_heartbeat_max_age_seconds": number;
+};
+
 export type WorkloadPeriod = {
   "kind": "day" | "calendar_week" | "calendar_month" | "rolling" | "fixed" | "block";
   "days"?: number | null;

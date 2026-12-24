@@ -381,7 +381,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     for row in rows:
         copies = expand(row, outrank=False)
         if strength_copies is not None and row['id'] in strength_copies:
-            strength_copies[row['id']] = copies
+            strength_copies[row['id']] = _strength_copies(row, copies)
         for c in copies:
             line = c["template_line"]["id"]
             lines_seen.add(line)
@@ -546,9 +546,23 @@ def _tagged(data, rows):
 
 def _display_copies(data, rows):
     """Expand the editable catalogue lines, preserving their source bindings and line IDs."""
-    from packages.domain.rule_lines import expand
+    return {row['id']: _strength_copies(row) for row in _tagged(data, rows)}
 
-    return {row['id']: expand(row, outrank=False) for row in _tagged(data, rows)}
+
+def _strength_copies(row, copies=None):
+    """The copies whose strengths a page shows. "No limit" writes none, though its strength decides whom it frees: one that
+    takes its strength from above stands in with a number, which nothing here reads."""
+    from packages.domain.rule_lines import expand
+    definition = row['definition']
+    lines = definition['rule'].get('lines') or []
+
+    def shown(key, number):
+        unset = key != 'apply' and number.get('value') is None and number.get('level', 'mandatory') is None
+        return {**number, 'value': 1} if unset else number
+    filled = [{**line, 'numbers': {key: shown(key, number) for key, number in (line.get('numbers') or {}).items()}} for line in lines]
+    if filled == lines:
+        return expand(row, outrank=False) if copies is None else copies
+    return expand({**row, 'definition': {**definition, 'rule': {**definition['rule'], 'lines': filled}}}, outrank=False)
 
 
 def _both(row, would, *, same=None, include_safety=False):
@@ -1531,7 +1545,8 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v14', department.revision, department.catalogue_revision, organisation.revision,
+    # The issue number instead of a next one: other branches count on. Who takes a number is told anew (#4577).
+    return ('rules-in-force-v14-4577', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 

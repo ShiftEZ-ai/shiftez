@@ -119,6 +119,7 @@ def test_catalogue_held_reach_keeps_rules_for_each_matching_clinic_context(h, me
     if explicit_none:
         # An authored None-only line has reach even though it emits no numeric obligation.
         assert entry['reach'][lines[-1]['id']] == 1
+        assert entry['applied_strengths'][lines[-1]['id']] == {'max': ['high']}  # what its strength chip says: advice, so it frees nobody
     assert entry['people'] == len(h.seed['people'])
     applies = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
     mine = [row for row in applies['rules'] if row['policy_id'] == policy_id]
@@ -143,6 +144,7 @@ def test_catalogue_held_reach_keeps_rules_for_each_matching_clinic_context(h, me
             db.get(m.Policy, policy_id).definition = PolicyDefinition.model_validate(definition).model_dump(mode='json')
         page = h.get('coordinator', '/api/rules/catalogue?version=2&day=2026-10-05')
         entry = next(row for row in page['entries'] if row['id'] == 'workload_limit')
+        assert entry['applied_strengths'][lines[-1]['id']] == {'max': ['mandatory']}
         assert entry['reach'][lines[0]['id']] == len(h.seed['people']) - 1
         applies = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
         assert not [row for row in applies['rules'] if row['policy_id'] == policy_id]

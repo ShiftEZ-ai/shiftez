@@ -936,7 +936,7 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
 
 REPAIR = "sudo sh -c apt-get update && apt-get install -f -y"
 DOWNLOAD = "python -m playwright install --with-deps chromium"
-CLEAN_UP = ["sudo pkill -KILL -x apt-get", "sudo dpkg --configure -a"]
+REFILL = "sudo apt-get install --reinstall --download-only -y one two"
 
 
 @pytest.fixture
@@ -968,9 +968,10 @@ def install_chromium(tmp_path):
         assert (tmp_path / "apt.conf").read_text(encoding="utf-8").splitlines() == [
             'Acquire::http::Timeout "30";', 'Acquire::https::Timeout "30";', 'Acquire::Retries "2";']
         # Every download is started by a time limit. The limit itself is not listed again below.
-        limited = [line.removeprefix("timeout --kill-after=15 180 ") for line in ran if line.startswith("timeout ")]
+        limited = [re.sub(r"^timeout --kill-after=15 (180|60) ", "", line) for line in ran if line.startswith("timeout ")]
         ran = [line for line in ran[1:] if not line.startswith(("timeout ", "cp "))]
-        assert [line for line in ran if line.startswith("python ") or "apt-get update" in line] == limited
+        assert [line for line in ran if line.startswith("python ") or "apt-get update" in line or "--reinstall" in line
+                ] == limited
         saved = output.read_text(encoding="utf-8") if output.exists() else None
         return result, ran, saved, {path.name: path.read_text(encoding="utf-8").strip() for path in debs.glob("*.deb")}
     return run
@@ -991,8 +992,7 @@ def test_cached_packages_that_do_not_install_are_replaced_by_a_complete_set(inst
     result, ran, saved, debs = install_chromium(["one_1_all.deb", "two_1%3a1_amd64.deb"], downloaded, '"sudo dpkg -i"*')
     assert result.returncode == 0, result.stderr
     assert ran[0].startswith("sudo dpkg -i --auto-deconfigure ")
-    assert ran[1:] == ["sudo apt-get clean", REPAIR, DOWNLOAD,
-                       "sudo timeout --kill-after=15 180 apt-get install --reinstall --download-only -y one two"]
+    assert ran[1:] == ["sudo apt-get clean", REPAIR, DOWNLOAD, REFILL]
     assert debs == dict.fromkeys(downloaded, "new")
     assert saved == f"save_cache={str(complete).lower()}\n"
 
@@ -1004,11 +1004,20 @@ def test_cached_packages_that_do_not_install_are_replaced_by_a_complete_set(inst
 ])
 def test_a_stalled_download_is_tried_three_times_and_then_fails(install_chromium, cached, fails, before, stuck):
     result, ran, saved, _ = install_chromium(cached, fails=fails)
-    assert result.returncode == 1 and "::error::Three tries did not finish" in result.stdout
+    assert result.returncode == 1 and "::warning::Try 3 of 3 failed" in result.stdout
     # A surviving apt-get would keep the lock from the next try.
-    tries = [line for pause in (5, 15, 0) for line in (stuck, *CLEAN_UP, f"sleep {pause}")]
-    assert [line for line in ran if not line.startswith("sudo dpkg -i")] == [*before, *tries]
+    tries = [line for pause in (5, 15, 1)
+             for line in (stuck, "sudo pkill -KILL -s SESSION", f"sleep {pause}", "sudo dpkg --configure -a")]
+    assert [re.sub(r"-s \d+$", "-s SESSION", line) for line in ran if not line.startswith("sudo dpkg -i")] == [*before, *tries]
     assert saved is None
+
+
+def test_a_failed_refill_is_tried_twice_and_only_costs_the_cache(install_chromium):
+    result, ran, saved, _ = install_chromium(["one_1_all.deb", "two_1_all.deb"], ["one_2_all.deb", "two_2_all.deb"],
+                                             '"sudo dpkg -i"*|"sudo apt-get install --reinstall"*')
+    assert result.returncode == 0, result.stderr
+    assert ran.count(REFILL) == 2 and len([line for line in ran if line.startswith("sudo pkill -KILL -s ")]) == 2
+    assert saved == "save_cache=false\n"
 
 
 def test_a_rebuilt_chromium_cache_replaces_the_restored_one():

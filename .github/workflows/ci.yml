@@ -259,18 +259,20 @@ jobs:
           # Playwright runs apt-get itself, so the limits are in apt's own configuration.
           printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "2";' |
             sudo tee /etc/apt/apt.conf.d/99ci-timeouts > /dev/null
-          # For downloads only, never for tests.
+          # For downloads only, never for tests. All tries together must end before the job's or step's own time limit.
           download() {
-            local pause
-            for pause in 5 15 0; do
-              if timeout --kill-after=15 180 "$@"; then return 0; fi
-              echo "::warning::A download failed or took over 3 minutes: $*"
-              # An apt-get started through sudo outlives the time limit and would keep its lock from the next try.
-              sudo pkill -KILL -x apt-get || true
+            local attempt session seconds="${CHROMIUM_ATTEMPT_SECONDS:-180}" attempts="${CHROMIUM_MAX_ATTEMPTS:-3}"
+            for (( attempt = 1; attempt <= attempts; attempt++ )); do
+              setsid timeout --kill-after=15 "$seconds" "$@" &
+              session=$!
+              if wait "$session"; then return 0; fi
+              echo "::warning::Try $attempt of $attempts failed or took over $seconds seconds: $*"
+              # An apt-get started through sudo outlives the time limit and would keep its lock from the next try. Each
+              # try has its own session, so only what this try started is stopped.
+              sudo pkill -KILL -s "$session" || true
+              sleep "$(( attempt < attempts ? attempt * 10 - 5 : 1 ))"
               sudo dpkg --configure -a || true
-              sleep "$pause"
             done
-            echo "::error::Three tries did not finish: $*"
             return 1
           }
           # The cache key names the exact Playwright version, so a complete cached browser is the right one.
@@ -313,7 +315,9 @@ jobs:
           save_cache=true
           if (( ${#packages[@]} )); then
             # Some cached packages did install, so apt had no reason to download them. The new cache needs them all.
-            sudo timeout --kill-after=15 180 apt-get install --reinstall --download-only -y "${packages[@]}" || save_cache=false
+            # It is optional, so it gets less time: a shard must not reach its 30-minute limit here.
+            CHROMIUM_ATTEMPT_SECONDS=60 CHROMIUM_MAX_ATTEMPTS=2 \
+              download sudo apt-get install --reinstall --download-only -y "${packages[@]}" || save_cache=false
           fi
           mkdir -p "$debs"
           cp /var/cache/apt/archives/*.deb "$debs/" || save_cache=false
@@ -566,7 +570,10 @@ jobs:
 
       - name: Install Chromium
         if: steps.failed.outputs.browser == 'true'
-        timeout-minutes: 5 # Leaves this job time for the retry and the alert
+        timeout-minutes: 5 # Leaves this job time for the retry and the alert. Both tries fit in it.
+        env:
+          CHROMIUM_ATTEMPT_SECONDS: '100'
+          CHROMIUM_MAX_ATTEMPTS: '2'
         run: *install_chromium
 
       - name: Retry the failed tests once

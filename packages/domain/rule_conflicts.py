@@ -8,6 +8,7 @@ counts, ordered groups, count each) is left unsaid.
 """
 import json
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from .conditions import absolute_values, conditions_match, effective_severity
@@ -83,6 +84,10 @@ class _Rule:
         rows = [when(self.rule, line) for line in self.lines]
         self.starts = [max(filter(None, (_day(start), _day(policy.get('starts_on')))), default=None) for start, _ in rows]
         self.ends = [min(filter(None, (_day(end), _day(policy.get('ends_on')))), default=None) for _, end in rows]
+        # Lines alike in all but their numbers: whether two lines meet is answered once for all of them.
+        self.alike, self.met = [json.dumps([id(self.who[n]), self.parts[n] and id(self.where[n]), self.parts[n] and self.parts[n][1],
+                                            sorted(line.get('weekdays') or ()), line.get('start_time'), line.get('end_time'),
+                                            self.starts[n], self.ends[n]], sort_keys=True, default=str) for n, line in enumerate(self.lines)], {}
 
     def above(self, place):
         found, places = set(), self.data.get('locations') or {}
@@ -201,6 +206,12 @@ class _Rule:
                 return day
         return None
 
+    def once(self, ask, k, n):
+        key = ask.__name__, self.alike[k], self.alike[n]
+        if key not in self.met:
+            self.met[key] = ask(k, n)
+        return self.met[key]
+
     def meet(self, k, n):
         """The first day on which a session of one line is a session of the other and everyone line k counts is counted by
         line n; None: not proven."""
@@ -228,7 +239,7 @@ def _choices(rule, k, key, need, others, limits):
     nobody, so it is not lowered to 0."""
     named, lowest = {n for _, n in others}, others[0][0]
     left = [limit for limit, n, kind in limits if limit < need and n != k and n not in named
-            and MAXIMUM_OF[rule.slots[k][key]['kind']] == kind and rule.may_meet(k, n)]
+            and MAXIMUM_OF[rule.slots[k][key]['kind']] == kind and rule.once(rule.may_meet, k, n)]
 
     def changed(at, number, by):
         numbers = rule.lines[at]['numbers']
@@ -256,16 +267,29 @@ def cannot_be_met(policy, data, today):
     """[{line, number, need, others: [{line, limit}], first_day, message, choices}] in line order: each line that needs
     people (its `number`: min or target) once, with every line that allows fewer, the strictest first. A choice carries all
     the lines it changes: [{line, number, from, to, numbers}]. Reads only: `data` holds the time zone, places and date sets."""
-    if not policy['definition']['rule'].get('on', True):
+    from .rule_lines import _entry
+    rule, places = policy['definition']['rule'], data.get('locations') or {}
+    kinds = {slot['kind'] for slots in (_entry(rule) or {'numbers': {}})['numbers'].values() for slot in slots}
+    if not rule.get('on', True) or not kinds & {*MAXIMUM_OF.values()}:
         return []
-    rule, out = _Rule(policy, data, today), []
-    on = [n for n in range(len(rule.lines)) if rule.ends[n] is None or rule.ends[n] > today]
+    text = json.dumps(rule, sort_keys=True, default=str)
+    known = {'organisation': data.get('organisation') or {}, 'locations': {ident: {'parent_id': place.get('parent_id')} for ident, place in places.items()},
+             'date_sets': data.get('date_sets') if 'date_set_ids' in text else None}
+    return json.loads(_answer(text, json.dumps([policy.get('starts_on'), policy.get('ends_on'), today, known], sort_keys=True, default=str)))
+
+
+@lru_cache(maxsize=64)
+def _answer(text, rest):
+    """The answer to everything it depends on: the check, Needs attention and the explained view of one rule share it."""
+    starts, ends, today, data = json.loads(rest)
+    rule, out = _Rule({'definition': {'rule': json.loads(text)}, 'starts_on': starts, 'ends_on': ends}, data, _day(today)), []
+    on = [n for n in range(len(rule.lines)) if rule.ends[n] is None or rule.ends[n] > rule.today]
     limits = sorted((most[1], n, most[0]) for n in on if (most := rule.bound(n, 'max')))
     for k in on if limits else ():
         for key in ('min', 'target'):
             least = rule.bound(k, key)
             found = [(limit, n, day) for limit, n, kind in limits if limit < least[1] and n != k
-                     and MAXIMUM_OF.get(least[0]) == kind and (day := rule.meet(k, n))] if least else []
+                     and MAXIMUM_OF.get(least[0]) == kind and (day := rule.once(rule.meet, k, n))] if least else []
             if found:
                 others, wants = [(limit, n) for limit, n, _ in found], 'at least' if key == 'min' else 'prefers'
                 out.append({'line': k, 'number': key, 'need': least[1], 'others': [{'line': n, 'limit': limit} for limit, n in others],
@@ -273,7 +297,7 @@ def cannot_be_met(policy, data, today):
                             'message': f'Cannot be met: line {k + 1} {wants} {least[1]:g}; {_at_most(others)}',
                             'choices': _choices(rule, k, key, least[1], others, limits)})
                 break
-    return out
+    return json.dumps(out)
 
 
 def session_meets(policy, pair, data, shift):

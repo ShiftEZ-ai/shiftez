@@ -398,11 +398,37 @@ def test_the_pair_is_said_in_the_check_to_the_approver_in_needs_attention_and_in
 
 
 def test_a_rule_of_many_lines_compares_each_two_conditions_once(monkeypatch):
-    from packages.domain.rule_conflicts import _Rule
-    asked, real = [], _Rule._implies
-    monkeypatch.setattr(_Rule, '_implies', lambda self, left, right: asked.append((id(left), id(right))) or real(self, left, right))
+    """100 lines that need people beside 100 that allow fewer, over 5 duty types: 25 answers, not one for each two lines."""
+    from packages.domain.rule_conflicts import _Rule, _answer
+    _answer.cache_clear()
+    asked = {name: [] for name in ('_implies', 'meet', 'day_together')}
+    for name, seen in asked.items():
+        real = getattr(_Rule, name)
+
+        def counted(self, a, b, *more, real=real, seen=seen, **kept):
+            seen.append((id(a), id(b)))
+            return real(self, a, b, *more, **kept)
+        counted.__name__ = name
+        monkeypatch.setattr(_Rule, name, counted)
     kinds = [is_('assignment_type_ids', f'kind {n}') for n in range(5)]
     lines = [line(f'{name} {n}', **{name: 3 if name == 'least' else 2}, where=tree(kinds[n % 5]), who=tree(SENIOR))
              for n in range(100) for name in ('least', 'most')]
-    assert len(found(*lines)) == 100
-    assert len(asked) == len(set(asked)) <= 100  # 5 duty types and 1 rank, not 10,000 pairs of lines
+    said = cannot_be_met(rule(*lines), DATA, TODAY)
+    assert len(said) == 100 and all(len(x['others']) == 20 for x in said)
+    assert len(asked['_implies']) == len(set(asked['_implies'])) <= 100
+    assert len(asked['meet']) == 25 and len(asked['day_together']) == 5
+    # The check, Needs attention and the explained view read one rule: asked again, nothing is compared again.
+    before = {name: len(seen) for name, seen in asked.items()}
+    assert cannot_be_met(deepcopy(rule(*lines)), deepcopy(DATA), TODAY) == said
+    said[0]['choices'].clear()  # one reader's copy is its own
+    assert cannot_be_met(rule(*lines), DATA, TODAY)[0]['choices'] and {name: len(seen) for name, seen in asked.items()} == before
+
+
+def test_the_shared_answer_follows_everything_it_depends_on():
+    room, site = {'where': tree(is_('location_ids', ROOM))}, {'where': tree(is_('location_ids', SITE))}
+    pair = line('least', least=3, **room), line('most', most=2, **site)
+    apart = {**DATA, 'locations': {**DATA['locations'], ROOM: {'parent_id': ANNEX}}}
+    assert found(*pair) == BOTH and found(*pair, data=apart) == [] and found(*pair) == BOTH
+    ended = rule(line('least', least=3), line('most', most=2, ends_on='2026-10-02'))
+    assert cannot_be_met(ended, DATA, TODAY) and not cannot_be_met(ended, DATA, date(2026, 10, 2))
+    assert not cannot_be_met({**ended, 'ends_on': '2026-10-01'}, DATA, TODAY)

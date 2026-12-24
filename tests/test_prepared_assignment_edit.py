@@ -1,6 +1,6 @@
 """An assignment edit is read and evaluated before its save takes the writer; the save trusts it only while nothing moved."""
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from threading import local
 
 import pytest
@@ -190,6 +190,89 @@ def test_a_second_session_in_between_gets_the_answer_of_one_after_the_other(h, w
     if status == 200:
         # What was prepared is dropped: the save reads and evaluates the current inputs itself.
         assert {'_snapshot_inputs', 'evaluate', 'bounded_assignment_scope'} == {name for name, writer in under_writer if writer}
+
+
+CONCERNING = {
+    'person': lambda h, db, person, shift: setattr(db.get(m.Person, person), 'tags', ['Synthetic tag']),
+    'weekly availability': lambda h, db, person, shift: db.add(m.AvailabilityPattern(
+        department_id=h.seed['department_id'], person_id=person, status='active', starts_on=date(2026, 9, 1),
+        created_by=h.seed['identities']['coordinator'], start_time='00:00', end_time='24:00',
+        weekdays=[datetime.fromisoformat(shift['start']).weekday()])),
+    'skill': lambda h, db, person, shift: setattr(db.scalars(select(m.CapabilityGrant).where(
+        m.CapabilityGrant.person_id == person)).first(), 'revoked', True),
+}
+
+
+@BOTH
+@pytest.mark.parametrize('kind', [*CONCERNING, 'leave', 'rule', 'another rota of the same person'])
+def test_a_change_that_concerns_the_edit_is_evaluated_again_under_the_writer(h, world, monkeypatch, kind):
+    """Nobody is new to the session, so no earlier gate answers for the comparison of the two snapshots."""
+    w, shift, _, person, _, _ = world
+    evaluated, evaluate = [], validation_scope.evaluate_assignments
+
+    def recorded(data, *args, **kwargs):
+        evaluated.append(data['fingerprint'])
+        return evaluate(data, *args, **kwargs)
+
+    def concern():
+        if kind == 'leave':
+            h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'start': shift['start'],
+                                                             'end': shift['end'], 'private_reason': 'Synthetic'})
+        elif kind == 'rule':
+            h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})
+        elif kind == 'another rota of the same person':
+            rota = h.workspace('Neighbour', start='2026-10-03', end='2026-10-04')
+            h.publish(h.shift(rota, '2026-10-03T08:00:00+02:00', '2026-10-03T12:00:00+02:00', people=[person],
+                              typ=shift['assignment_type_id'])['workspace'])
+        else:
+            with transaction(h.app.state.engine, write=True) as db:
+                CONCERNING[kind](h, db, person, shift)
+        evaluated.append('moved')
+
+    monkeypatch.setattr(validation_scope, 'evaluate_assignments', recorded)
+    between(monkeypatch, concern)
+    saved = edit(h, w, shift, [booked(shift, person, fixed=True)])
+    prepared, under_writer = evaluated[:evaluated.index('moved')], evaluated[evaluated.index('moved') + 1:]
+    # One evaluation before the edit and one after it, for the preparation and again for the save, on other inputs.
+    assert len(prepared) == len(under_writer) == 2 and not set(prepared) & set(under_writer)
+    assert saved['delta']['current_fingerprint'] == under_writer[-1]
+
+
+@BOTH
+@pytest.mark.parametrize('conflicts', [0, 1, 2])
+def test_a_save_ends_however_often_others_save_before_it(h, world, monkeypatch, conflicts):
+    """One preparation, never a second: under the writer nobody else can save, so the save finishes there whatever moved.
+    Only a conflict the database reports repeats the save, at most twice, and then it reads everything itself."""
+    w, shift, _, first, _, under_writer = world
+    prepared, writers = [], []
+    prepare, changed, write = planning.prepare_assignment_edit, planning.changed, database.transaction
+
+    class Conflict(Exception):
+        sqlstate = '40001'
+
+    @contextmanager
+    def after_another_save(engine, writing=False, **options):
+        writing = options.pop('write', writing)
+        if writing and (options.get('context') or {}).get('command_kind') == 'shift.update':
+            with write(engine, True) as db:
+                db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+            under_writer.clear()
+            writers.append(True)
+        with write(engine, writing, **options) as db:
+            yield db
+
+    def conflicting(*args, **kwargs):
+        if len(writers) <= conflicts:
+            raise OperationalError('synthetic conflict', {}, Conflict())
+        return changed(*args, **kwargs)
+
+    monkeypatch.setattr(planning, 'prepare_assignment_edit', lambda *args: (prepared.append(True), prepare(*args))[1])
+    monkeypatch.setattr(planning, 'changed', conflicting)
+    monkeypatch.setattr(database, 'transaction', after_another_save)
+    saved = edit(h, w, shift, [booked(shift, first, fixed=True)])
+    assert saved['workspace']['revision'] == w['revision'] + 1
+    assert (len(prepared), len(writers)) == (1, conflicts + 1)
+    assert (('evaluate', True) in under_writer) == bool(conflicts)
 
 
 @BOTH

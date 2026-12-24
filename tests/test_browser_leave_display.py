@@ -12,7 +12,7 @@ VIEWPORTS = [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}]
 def test_admin_sets_how_leave_shows_with_undo(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         leave = page.get_by_label('Leave on planning issues', exact=True)
         expect(leave).to_have_value('type')  # the default
         leave.select_option('details')

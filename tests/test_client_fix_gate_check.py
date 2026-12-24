@@ -1587,7 +1587,7 @@ let me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,checkSta
 const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},scheduleCache={drafts:new Map()},
   serverChecking=v=>v?.scope==='command_changes',workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
-  ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,forgetWholeRead=()=>{},
+  ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,forgetWholeRead=()=>{},
   checkViewDraft=()=>'b',readAfresh=()=>{},adoptCheckActivity=()=>{},checkBusy=()=>false,sayChecked=()=>Promise.resolve(),
   loadNavBadges=()=>Promise.resolve(),say=()=>{},reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
   stoppedWords=()=>({lead:'',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',CheckJobStopped=class extends Error {},

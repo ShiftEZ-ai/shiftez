@@ -9236,6 +9236,142 @@
         "title": "AllocationRoundScope",
         "type": "object"
       },
+      "BaselineDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "source_family": {
+            "title": "Source Family",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Id"
+          },
+          "row_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Revision"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "field_scope": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Field Scope",
+            "type": "array"
+          },
+          "definition_history_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Definition History Id"
+          },
+          "metadata": {
+            "$ref": "#/$defs/BaselineDependencyMetadata"
+          }
+        },
+        "required": [
+          "source_family",
+          "mode"
+        ],
+        "title": "BaselineDependency",
+        "type": "object"
+      },
+      "BaselineDependencyMetadata": {
+        "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      },
       "ChangedInputFact": {
         "additionalProperties": false,
         "properties": {
@@ -10883,6 +11019,131 @@
         "title": "GenerationApplied",
         "type": "object"
       },
+      "GenerationBaselineDependencyCounts": {
+        "additionalProperties": true,
+        "properties": {
+          "captured": {
+            "default": 0,
+            "title": "Captured",
+            "type": "integer"
+          },
+          "live": {
+            "default": 0,
+            "title": "Live",
+            "type": "integer"
+          },
+          "safety_overlay": {
+            "default": 0,
+            "title": "Safety Overlay",
+            "type": "integer"
+          },
+          "derived": {
+            "default": 0,
+            "title": "Derived",
+            "type": "integer"
+          }
+        },
+        "title": "GenerationBaselineDependencyCounts",
+        "type": "object"
+      },
+      "GenerationBaselineReference": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          },
+          "snapshot_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snapshot Hash"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "included_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Sources",
+            "type": "array"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkspaceBaselineManifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "manifest_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest State"
+          }
+        },
+        "title": "GenerationBaselineReference",
+        "type": "object"
+      },
       "GenerationContinuation": {
         "additionalProperties": false,
         "description": "Search-time accounting for a run continued from a saved checkpoint.",
@@ -10915,6 +11176,189 @@
           "total_search_seconds"
         ],
         "title": "GenerationContinuation",
+        "type": "object"
+      },
+      "GenerationManifestGenerationSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Engine"
+          },
+          "compiler": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compiler"
+          },
+          "source_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Digest"
+          },
+          "build_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Build Digest"
+          },
+          "baseline_manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Manifest Hash"
+          },
+          "baseline_dependency_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Dependency Count"
+          },
+          "baseline_dependency_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationBaselineDependencyCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "GenerationManifestGenerationSummary",
+        "type": "object"
+      },
+      "GenerationManifestSourcesSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "requested": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested",
+            "type": "array"
+          },
+          "included": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included",
+            "type": "array"
+          },
+          "omitted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted",
+            "type": "array"
+          }
+        },
+        "title": "GenerationManifestSourcesSummary",
+        "type": "object"
+      },
+      "GenerationManifestSummary": {
+        "additionalProperties": true,
+        "description": "Typed public summary of a generation run's baseline and row-level manifest provenance.",
+        "properties": {
+          "format": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Format"
+          },
+          "baseline": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationBaselineReference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationManifestSourcesSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationManifestGenerationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "input_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Fingerprint"
+          }
+        },
+        "title": "GenerationManifestSummary",
         "type": "object"
       },
       "GenerationNotApplied": {
@@ -13985,6 +14429,84 @@
         ],
         "title": "WishReason",
         "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "baseline_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest Hash"
+          },
+          "dependency_count": {
+            "default": 0,
+            "title": "Dependency Count",
+            "type": "integer"
+          },
+          "captured_count": {
+            "default": 0,
+            "title": "Captured Count",
+            "type": "integer"
+          },
+          "live_count": {
+            "default": 0,
+            "title": "Live Count",
+            "type": "integer"
+          },
+          "safety_overlay_count": {
+            "default": 0,
+            "title": "Safety Overlay Count",
+            "type": "integer"
+          },
+          "derived_count": {
+            "default": 0,
+            "title": "Derived Count",
+            "type": "integer"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/$defs/BaselineDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseline_id",
+          "workspace_id"
+        ],
+        "title": "WorkspaceBaselineManifest",
+        "type": "object"
       }
     },
     "additionalProperties": true,
@@ -14083,6 +14605,17 @@
         "anyOf": [
           {
             "$ref": "#/$defs/ProposalReconciliation"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "generation_manifest": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationManifestSummary"
           },
           {
             "type": "null"
@@ -33729,7 +34262,97 @@
     "title": "WorkspaceBaselineResponse",
     "type": "object"
   },
+  "BaselineDependencyMetadata": {
+    "additionalProperties": false,
+    "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+    "properties": {
+      "entity_kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Entity Kind"
+      },
+      "label": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Label"
+      },
+      "name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Name"
+      }
+    },
+    "title": "BaselineDependencyMetadata",
+    "type": "object"
+  },
   "BaselineDependency": {
+    "$defs": {
+      "BaselineDependencyMetadata": {
+        "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "id": {
@@ -33787,13 +34410,6 @@
         "title": "Row Revision"
       },
       "mode": {
-        "enum": [
-          "captured",
-          "captured_safety",
-          "live",
-          "safety_overlay",
-          "derived"
-        ],
         "title": "Mode",
         "type": "string"
       },
@@ -33818,9 +34434,7 @@
         "title": "Definition History Id"
       },
       "metadata": {
-        "additionalProperties": true,
-        "title": "Metadata",
-        "type": "object"
+        "$ref": "#/$defs/BaselineDependencyMetadata"
       }
     },
     "required": [
@@ -33890,13 +34504,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -33921,9 +34528,7 @@
             "title": "Definition History Id"
           },
           "metadata": {
-            "additionalProperties": true,
-            "title": "Metadata",
-            "type": "object"
+            "$ref": "#/$defs/BaselineDependencyMetadata"
           }
         },
         "required": [
@@ -33932,9 +34537,53 @@
         ],
         "title": "BaselineDependency",
         "type": "object"
+      },
+      "BaselineDependencyMetadata": {
+        "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
       }
     },
-    "additionalProperties": false,
+    "additionalProperties": true,
     "properties": {
       "id": {
         "anyOf": [
@@ -34071,13 +34720,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -34102,9 +34744,7 @@
             "title": "Definition History Id"
           },
           "metadata": {
-            "additionalProperties": true,
-            "title": "Metadata",
-            "type": "object"
+            "$ref": "#/$defs/BaselineDependencyMetadata"
           }
         },
         "required": [
@@ -34114,8 +34754,52 @@
         "title": "BaselineDependency",
         "type": "object"
       },
-      "WorkspaceBaselineManifest": {
+      "BaselineDependencyMetadata": {
         "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": true,
         "properties": {
           "id": {
             "anyOf": [
@@ -34203,14 +34887,17 @@
         "type": "array"
       },
       "total": {
+        "minimum": 0,
         "title": "Total",
         "type": "integer"
       },
       "limit": {
+        "minimum": 1,
         "title": "Limit",
         "type": "integer"
       },
       "offset": {
+        "minimum": 0,
         "title": "Offset",
         "type": "integer"
       },
@@ -34228,6 +34915,18 @@
           }
         ],
         "default": null
+      },
+      "manifest_state": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest State"
       }
     },
     "required": [
@@ -34239,8 +34938,518 @@
     "title": "WorkspaceBaselineDependenciesPage",
     "type": "object"
   },
+  "BaselineRuleChange": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "baseline": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Baseline"
+      },
+      "department": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Department"
+      },
+      "draft": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Draft"
+      },
+      "baseline_known": {
+        "title": "Baseline Known",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "baseline",
+      "department",
+      "draft",
+      "baseline_known"
+    ],
+    "title": "BaselineRuleChange",
+    "type": "object"
+  },
+  "BaselineRefreshFieldChange": {
+    "additionalProperties": false,
+    "properties": {
+      "field": {
+        "title": "Field",
+        "type": "string"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "baseline": {
+        "title": "Baseline"
+      },
+      "department": {
+        "title": "Department"
+      },
+      "draft": {
+        "title": "Draft"
+      },
+      "baseline_known": {
+        "title": "Baseline Known",
+        "type": "boolean"
+      },
+      "both_limits": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Both Limits"
+      }
+    },
+    "required": [
+      "field",
+      "label",
+      "baseline",
+      "department",
+      "draft",
+      "baseline_known"
+    ],
+    "title": "BaselineRefreshFieldChange",
+    "type": "object"
+  },
+  "BaselineCatalogueChange": {
+    "$defs": {
+      "BaselineRefreshFieldChange": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "baseline": {
+            "title": "Baseline"
+          },
+          "department": {
+            "title": "Department"
+          },
+          "draft": {
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          },
+          "both_limits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Both Limits"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRefreshFieldChange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "catalogue": {
+        "title": "Catalogue",
+        "type": "string"
+      },
+      "key": {
+        "title": "Key",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "fields": {
+        "items": {
+          "$ref": "#/$defs/BaselineRefreshFieldChange"
+        },
+        "title": "Fields",
+        "type": "array"
+      }
+    },
+    "required": [
+      "catalogue",
+      "key",
+      "id",
+      "name",
+      "fields"
+    ],
+    "title": "BaselineCatalogueChange",
+    "type": "object"
+  },
+  "BaselineRefreshChange": {
+    "$defs": {
+      "BaselineCatalogueChange": {
+        "additionalProperties": false,
+        "properties": {
+          "catalogue": {
+            "title": "Catalogue",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/$defs/BaselineRefreshFieldChange"
+            },
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "catalogue",
+          "key",
+          "id",
+          "name",
+          "fields"
+        ],
+        "title": "BaselineCatalogueChange",
+        "type": "object"
+      },
+      "BaselineRefreshFieldChange": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "baseline": {
+            "title": "Baseline"
+          },
+          "department": {
+            "title": "Department"
+          },
+          "draft": {
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          },
+          "both_limits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Both Limits"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRefreshFieldChange",
+        "type": "object"
+      },
+      "BaselineRuleChange": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "baseline": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRuleChange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source": {
+        "title": "Source",
+        "type": "string"
+      },
+      "status": {
+        "title": "Status",
+        "type": "string"
+      },
+      "snapshot_hash": {
+        "title": "Snapshot Hash",
+        "type": "string"
+      },
+      "department_hash": {
+        "title": "Department Hash",
+        "type": "string"
+      },
+      "draft_hash": {
+        "title": "Draft Hash",
+        "type": "string"
+      },
+      "safety": {
+        "title": "Safety",
+        "type": "boolean"
+      },
+      "mandatory": {
+        "title": "Mandatory",
+        "type": "boolean"
+      },
+      "rule_changes": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/BaselineRuleChange"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rule Changes"
+      },
+      "settings_changes": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/BaselineRefreshFieldChange"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Settings Changes"
+      },
+      "catalogue_changes": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/BaselineCatalogueChange"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Catalogue Changes"
+      },
+      "keep_available": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Keep Available"
+      },
+      "decision_group": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Decision Group"
+      }
+    },
+    "required": [
+      "source",
+      "status",
+      "snapshot_hash",
+      "department_hash",
+      "draft_hash",
+      "safety",
+      "mandatory"
+    ],
+    "title": "BaselineRefreshChange",
+    "type": "object"
+  },
   "BaselineRefreshPreview": {
     "$defs": {
+      "BaselineCatalogueChange": {
+        "additionalProperties": false,
+        "properties": {
+          "catalogue": {
+            "title": "Catalogue",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/$defs/BaselineRefreshFieldChange"
+            },
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "catalogue",
+          "key",
+          "id",
+          "name",
+          "fields"
+        ],
+        "title": "BaselineCatalogueChange",
+        "type": "object"
+      },
       "BaselineDependency": {
         "additionalProperties": false,
         "properties": {
@@ -34299,13 +35508,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -34330,9 +35532,7 @@
             "title": "Definition History Id"
           },
           "metadata": {
-            "additionalProperties": true,
-            "title": "Metadata",
-            "type": "object"
+            "$ref": "#/$defs/BaselineDependencyMetadata"
           }
         },
         "required": [
@@ -34342,8 +35542,282 @@
         "title": "BaselineDependency",
         "type": "object"
       },
-      "WorkspaceBaselineManifest": {
+      "BaselineDependencyMetadata": {
         "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      },
+      "BaselineRefreshChange": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "snapshot_hash": {
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "department_hash": {
+            "title": "Department Hash",
+            "type": "string"
+          },
+          "draft_hash": {
+            "title": "Draft Hash",
+            "type": "string"
+          },
+          "safety": {
+            "title": "Safety",
+            "type": "boolean"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "rule_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BaselineRuleChange"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Changes"
+          },
+          "settings_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BaselineRefreshFieldChange"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Settings Changes"
+          },
+          "catalogue_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BaselineCatalogueChange"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Changes"
+          },
+          "keep_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keep Available"
+          },
+          "decision_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Decision Group"
+          }
+        },
+        "required": [
+          "source",
+          "status",
+          "snapshot_hash",
+          "department_hash",
+          "draft_hash",
+          "safety",
+          "mandatory"
+        ],
+        "title": "BaselineRefreshChange",
+        "type": "object"
+      },
+      "BaselineRefreshFieldChange": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "baseline": {
+            "title": "Baseline"
+          },
+          "department": {
+            "title": "Department"
+          },
+          "draft": {
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          },
+          "both_limits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Both Limits"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRefreshFieldChange",
+        "type": "object"
+      },
+      "BaselineRuleChange": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "baseline": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRuleChange",
+        "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": true,
         "properties": {
           "id": {
             "anyOf": [
@@ -34629,8 +36103,7 @@
       },
       "changes": {
         "items": {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/BaselineRefreshChange"
         },
         "title": "Changes",
         "type": "array"
@@ -34699,6 +36172,18 @@
           }
         ],
         "default": null
+      },
+      "manifest_state": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest State"
       }
     },
     "required": [
@@ -34706,6 +36191,621 @@
       "comparison_hash"
     ],
     "title": "BaselineRefreshPreview",
+    "type": "object"
+  },
+  "GenerationBaselineDependencyCounts": {
+    "additionalProperties": true,
+    "properties": {
+      "captured": {
+        "default": 0,
+        "title": "Captured",
+        "type": "integer"
+      },
+      "live": {
+        "default": 0,
+        "title": "Live",
+        "type": "integer"
+      },
+      "safety_overlay": {
+        "default": 0,
+        "title": "Safety Overlay",
+        "type": "integer"
+      },
+      "derived": {
+        "default": 0,
+        "title": "Derived",
+        "type": "integer"
+      }
+    },
+    "title": "GenerationBaselineDependencyCounts",
+    "type": "object"
+  },
+  "GenerationBaselineManifestSummary": {
+    "$defs": {
+      "GenerationBaselineDependencyCounts": {
+        "additionalProperties": true,
+        "properties": {
+          "captured": {
+            "default": 0,
+            "title": "Captured",
+            "type": "integer"
+          },
+          "live": {
+            "default": 0,
+            "title": "Live",
+            "type": "integer"
+          },
+          "safety_overlay": {
+            "default": 0,
+            "title": "Safety Overlay",
+            "type": "integer"
+          },
+          "derived": {
+            "default": 0,
+            "title": "Derived",
+            "type": "integer"
+          }
+        },
+        "title": "GenerationBaselineDependencyCounts",
+        "type": "object"
+      }
+    },
+    "additionalProperties": true,
+    "description": "Caller-scoped row-level manifest totals attached to a generation run.",
+    "properties": {
+      "baseline_manifest_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Baseline Manifest Hash"
+      },
+      "baseline_dependency_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 0,
+        "title": "Baseline Dependency Count"
+      },
+      "baseline_dependency_counts": {
+        "$ref": "#/$defs/GenerationBaselineDependencyCounts"
+      }
+    },
+    "title": "GenerationBaselineManifestSummary",
+    "type": "object"
+  },
+  "GenerationManifestSummary": {
+    "$defs": {
+      "BaselineDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "source_family": {
+            "title": "Source Family",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Id"
+          },
+          "row_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Revision"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "field_scope": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Field Scope",
+            "type": "array"
+          },
+          "definition_history_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Definition History Id"
+          },
+          "metadata": {
+            "$ref": "#/$defs/BaselineDependencyMetadata"
+          }
+        },
+        "required": [
+          "source_family",
+          "mode"
+        ],
+        "title": "BaselineDependency",
+        "type": "object"
+      },
+      "BaselineDependencyMetadata": {
+        "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      },
+      "GenerationBaselineDependencyCounts": {
+        "additionalProperties": true,
+        "properties": {
+          "captured": {
+            "default": 0,
+            "title": "Captured",
+            "type": "integer"
+          },
+          "live": {
+            "default": 0,
+            "title": "Live",
+            "type": "integer"
+          },
+          "safety_overlay": {
+            "default": 0,
+            "title": "Safety Overlay",
+            "type": "integer"
+          },
+          "derived": {
+            "default": 0,
+            "title": "Derived",
+            "type": "integer"
+          }
+        },
+        "title": "GenerationBaselineDependencyCounts",
+        "type": "object"
+      },
+      "GenerationBaselineReference": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          },
+          "snapshot_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snapshot Hash"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "included_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Sources",
+            "type": "array"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkspaceBaselineManifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "manifest_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest State"
+          }
+        },
+        "title": "GenerationBaselineReference",
+        "type": "object"
+      },
+      "GenerationManifestGenerationSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Engine"
+          },
+          "compiler": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compiler"
+          },
+          "source_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Digest"
+          },
+          "build_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Build Digest"
+          },
+          "baseline_manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Manifest Hash"
+          },
+          "baseline_dependency_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Dependency Count"
+          },
+          "baseline_dependency_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationBaselineDependencyCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "GenerationManifestGenerationSummary",
+        "type": "object"
+      },
+      "GenerationManifestSourcesSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "requested": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested",
+            "type": "array"
+          },
+          "included": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included",
+            "type": "array"
+          },
+          "omitted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted",
+            "type": "array"
+          }
+        },
+        "title": "GenerationManifestSourcesSummary",
+        "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "baseline_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest Hash"
+          },
+          "dependency_count": {
+            "default": 0,
+            "title": "Dependency Count",
+            "type": "integer"
+          },
+          "captured_count": {
+            "default": 0,
+            "title": "Captured Count",
+            "type": "integer"
+          },
+          "live_count": {
+            "default": 0,
+            "title": "Live Count",
+            "type": "integer"
+          },
+          "safety_overlay_count": {
+            "default": 0,
+            "title": "Safety Overlay Count",
+            "type": "integer"
+          },
+          "derived_count": {
+            "default": 0,
+            "title": "Derived Count",
+            "type": "integer"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/$defs/BaselineDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseline_id",
+          "workspace_id"
+        ],
+        "title": "WorkspaceBaselineManifest",
+        "type": "object"
+      }
+    },
+    "additionalProperties": true,
+    "description": "Typed public summary of a generation run's baseline and row-level manifest provenance.",
+    "properties": {
+      "format": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Format"
+      },
+      "baseline": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationBaselineReference"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "sources": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationManifestSourcesSummary"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "generation": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationManifestGenerationSummary"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "input_fingerprint": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Input Fingerprint"
+      }
+    },
+    "title": "GenerationManifestSummary",
     "type": "object"
   },
   "WorkspaceInputPreview": {

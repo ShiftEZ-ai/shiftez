@@ -2054,7 +2054,7 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
     require("continuation" not in snapshot or valid_continuation(continuation),
             "STALE_SCHEDULER", "The previous run cannot be verified. Start a fresh run", 409)
     predecessor = continuation["from_job_id"] if continuation else None
-    from .baseline_manifest import baseline_manifest_summary
+    from .baseline_manifest import baseline_manifest_summary, generation_manifest_fields
     row_manifest = baseline_manifest_summary(row)
     return {
         "format": GENERATION_MANIFEST_VERSION,
@@ -2074,14 +2074,7 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
                        "toolchain": input_manifest.get("components", {}).get("toolchain"),
                        "source_digest": snapshot.get("generation_scope_source"),
                        "build_digest": input_manifest.get("token"),
-                       **({"baseline_manifest_hash": row_manifest.get("manifest_hash"),
-                           "baseline_dependency_count": row_manifest.get("dependency_count"),
-                           "baseline_dependency_counts": {
-                               "captured": row_manifest.get("captured_count", 0),
-                               "live": row_manifest.get("live_count", 0),
-                               "safety_overlay": row_manifest.get("safety_overlay_count", 0),
-                               "derived": row_manifest.get("derived_count", 0),
-                           }} if row_manifest else {})},
+                       **(generation_manifest_fields(row_manifest) if row_manifest else {})},
         "scope": {"session_ids": selected_session_ids(snapshot),
                   "population": snapshot.get("planning_population"), "generation_scope": snapshot.get("generation_scope"),
                   "source_identity": snapshot.get("generation_scope_source")},

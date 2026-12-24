@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
 
-from .test_browser import browser, fonts_ready, live_server, sign_in, planner_tool, navigate, open_rota, route_fetch, filter_by  # noqa: F401
+from .test_browser import reads_settled, wait_held, browser, fonts_ready, live_server, sign_in, planner_tool, navigate, open_rota, route_fetch, filter_by  # noqa: F401
 from .test_browser_rules_in_planner import rota, open_planner, MON
 from .rules_support import rule_action, rule_row
 
@@ -465,16 +465,20 @@ def test_the_rules_questions_read_that_fails_once_says_so_and_retry_reads_them_a
 
 def test_the_rules_questions_refusal_has_no_error_or_retry(browser, live_server, h):
     """B128: a refusal is the role's, never an error with a pointless Retry."""
-    from .test_browser_rule_catalogue import catalogue_rule, line
+    from .test_browser_rule_catalogue import catalogue_rule, flag, line
+    flag(h)
     catalogue_rule(h, 'people_per_session', [line({'max': {'value': 3, 'level': 'mandatory'}})])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        refused = []
         page.route(re.compile(r'.*/api/rules-explained\?group_by=question.*'),
-                   lambda route: route.fulfill(status=403, json={
-                       'error': {'code': 'FORBIDDEN', 'message': 'Your current role does not permit this action'}}))
+                   lambda route: (refused.append(route), route.fulfill(status=403, json={
+                       'error': {'code': 'FORBIDDEN', 'message': 'Your current role does not permit this action'}})))
         navigate(page, 'rules')
+        wait_held(page, refused)
+        reads_settled(page)
         main = page.locator('#main')
-        expect(main.locator('.rl-row').first).to_be_visible()
+        expect(main.locator('li.rt-item').first).to_be_visible()
         expect(main.locator('.notice', has_text='Couldn’t read the rules’ questions')).to_have_count(0)
         expect(main.get_by_role('button', name='Retry', exact=True)).to_have_count(0)
     finally:
@@ -576,8 +580,11 @@ def test_a_people_table_cell_never_hides_its_limits_behind_a_bare_number(browser
                                                                'rule_id': rule['id'], 'kind': 'line'}}}]}}
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        page.route(re.compile(r'.*/api/rules-explained\?group_by=question.*'), lambda route: route.fulfill(json=projection))
+        asked = []
+        page.route(re.compile(r'.*/api/rules-explained\?group_by=question.*'), lambda route: (asked.append(route), route.fulfill(json=projection)))
         navigate(page, 'rules')
+        wait_held(page, asked)
+        reads_settled(page)  # the bare number is in the page's hands
         # The one-row Rules list has no people table (one row per rule; a rule's lines open under it), so no bare
         # display can show there.
         main = page.locator('#main')

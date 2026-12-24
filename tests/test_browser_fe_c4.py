@@ -300,7 +300,7 @@ def test_a_stricter_person_line_is_not_told_the_broader_number_binds(browser, li
         page.route('**/api/rules/catalogue/workload_limit/detail?*', check)
         navigate(page, f"rules/workload_limit/{mine['id']}")
         relation = page.locator('.rc-line-panel .rc-says .rc-relation')
-        expect(relation).to_contain_text('Does not override line 1: it names other clinics. Both apply.')
+        expect(relation).to_contain_text('Does not override line 1: they differ. Both apply.')
         expect(relation).not_to_contain_text(f'{name} still has at most 5')
     finally:
         page.unroute_all(behavior='ignoreErrors')

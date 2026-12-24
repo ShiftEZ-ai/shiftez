@@ -1072,9 +1072,9 @@ def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_str
     The same command is sent again with the same key; its receipt says Approved and redraws the row, once."""
     record = leave(h, on=day(1))
     context, page = sign_in(browser, live_server, 'approver')
-    decisions = []
+    decisions, streams = [], []
     try:
-        page.route(lambda url: urlparse(url).path == '/api/events', lambda route: route.fulfill(status=503, body=''))
+        page.route(lambda url: urlparse(url).path == '/api/events', lambda route: (streams.append(route), route.fulfill(status=503, body='')))
         def lose_first_reply(route):
             if route.request.method != 'POST' or route.request.post_data_json.get('kind') != 'request.decide':
                 return route.fallback()
@@ -1088,6 +1088,7 @@ def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_str
         page.reload()
         expect_loaded(page, 'requests')
         whole_list(page)
+        wait_held(page, streams)  # this page's live stream failed
         row(page, 'Leave').get_by_role('button', name=re.compile(r'^Approve ')).click()
         page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible(timeout=30000)

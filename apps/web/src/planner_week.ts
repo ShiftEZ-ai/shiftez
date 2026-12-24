@@ -37,7 +37,7 @@ import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
-import {plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
+import {forgetClosedPopups,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 import {type CellActs,type CellLink,type CellMark,cellKeeper,clashActs,openPlaceMarks,personMarks,sessionMarks,teamMarks} from './kept_cells.js';
 const nameOf=(c:Row)=>String(c.display_name||'');
 const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
@@ -1155,7 +1155,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // Cells drawn from the same facts as on screen are kept (kept_cells.ts); a proposal, paper and a read-only grid draw all.
   const names=new Map<string,string>(),nameNow=(id:unknown)=>{const k=String(id||'');let n=names.get(k);if(n===undefined)names.set(k,n=people.has(k)?viewName(people.get(k)):'');return n;};
   const {_versions:_read,...lists}=ctx.catalogues as Record<string,unknown>,entered=new Set<string>();
-  const keeper=cellKeeper(grid,{keep:!!hooks.live&&!hooks.open&&!hooks.proposal&&!weekView.forPrint,link,
+  const keeper=cellKeeper(grid,{keep:typeof customElements!=='undefined'&&!!hooks.live&&!hooks.open&&!hooks.proposal&&!weekView.forPrint,link,
     // Written out now: a setting changed in place later is another view.
     view:[JSON.stringify([[w.id,w.status,!!w.validation,unit,bands,zone,departmentToday(),data.context,hooks.editable,checks,!!hooks.hidePlanningBadges,!!hooks.lock,!!hooks.sessionsHeld,
       !!hooks.fixedHeld,!!hooks.menu,!!hooks.kept,phoneQuery.matches,showAdvisory()],weekView,ctx.me]),Object.entries(lists)],
@@ -1164,10 +1164,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     enter:([,k,sw,t,o])=>{if(entered.has(k))return;entered.add(k);grid_key.laidOut(k,typeof sw==='string'?sw:sw.cloneNode(true) as HTMLElement,t,o);},
     stamp:mark=>{grid_key.mark(...mark);},
     // A menu open on a kept name goes on with the session as it is now.
-    moved:()=>{highlightFocus(root,w.id);refreshMenu(grid);}});
+    moved:()=>{highlightFocus(root,w.id);forgetClosedPopups(grid.querySelectorAll('.pchip'));refreshMenu(grid);}});
   /** What the sessions of one cell are drawn from, beside the view: their rows, checks and names as this draw has them. */
   const cellInputs=(id:string,list:Row[])=>[expanded.has(id),...list.flatMap(s=>[s,cover.get(s.id),byKey.get('a|'+s.id),coverageByShift.get(s.id),
-    [stale.has(s.id),changed.has(s.id)?prev?.get(s.id)||' ':'',hooks.selected.has(s.id),roleGap(data,s.id,cover.get(s.id)),
+    [stale.has(s.id),changed.has(s.id)?prev?.get(s.id)||' ':'',roleGap(data,s.id,cover.get(s.id)),
       ...((s.participants||[]) as Row[]).flatMap(p=>[nameNow(p.person_id),nameNow(p.supervisor_person_id)])]])];
   // The live auto-schedule view draws its chips through this grid's key (LiveHost.stamp; null: an open place): the same
   // colour rule and entries as the chips drawn here, so a live chip is keyed even for a duty type not on screen yet.
@@ -1328,6 +1328,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
             chips[CELL_LIMIT-1].after(more);
           }
         },()=>{
+          // A box is ticked and cleared on the page itself, so it is set from the selection, never taken for what was drawn.
+          for(const box of cell.querySelectorAll<HTMLInputElement>('input.wk-check'))box.checked=hooks.selected.has(box.dataset.shift!);
           // Every session's coverage word turns when a check starts or ends; nothing else in its cell does.
           const words=here.map(coverageWord).filter((n):n is HTMLElement=>!!n),was=[...cell.querySelectorAll(':scope>[data-coverage-word]')];
           if(words.length!==was.length)return false;

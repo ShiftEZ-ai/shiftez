@@ -87,8 +87,6 @@ export function cellKeeper(grid:HTMLElement,o:{keep:boolean;view:CellInputs;link
     shown={grid,view:o.view,cells};
     if(!list.length)return;
     for(const n of grid.querySelectorAll(PASSING.map(c=>'.'+c).join()))n.classList.remove(...PASSING);
-    // A name whose menu was opened once says so until it is drawn anew; one whose menu is still open keeps it.
-    for(const n of grid.querySelectorAll('.pchip[aria-expanded=false]')){n.removeAttribute('aria-expanded');n.removeAttribute('aria-haspopup');}
     o.moved();};
   // The grid is a custom element: it says so at once, inside the call that puts it in the page or takes it out.
   if(o.keep)grid.addEventListener(PLANNER_BOX_CHANGE,()=>{

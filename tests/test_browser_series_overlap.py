@@ -117,10 +117,10 @@ def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both
         marks.first.click()
         cancel = page.locator('.popover').get_by_role('button', name=re.compile('^Close the other session: '))
         expect(cancel).to_be_visible()
-        # A schedule redraw while the popover is open re-attaches it to the replacement mark when the same conflict stays.
-        opened = marks.first.element_handle()
+        # A schedule redraw while the popover is open leaves it at the session's mark when the same conflict stays.
+        grid = page.locator('#schedule-view .wk-grid').element_handle()
         page.evaluate("dispatchEvent(new CustomEvent('rota-recheck'))")
-        page.wait_for_function('m => !m.isConnected', arg=opened)
+        page.wait_for_function('grid => !grid.isConnected', arg=grid)
         expect(marks).to_have_count(2, timeout=15000)
         expect(marks.first).to_have_attribute('aria-expanded', 'true')
         expect(cancel).to_be_visible()
@@ -497,14 +497,14 @@ def test_double_booking_popover_reattaches_across_schedule_redraw_and_closes_whe
         marks = page.locator('.clash-mark')
         expect(marks).to_have_count(2, timeout=15000)
 
-        # 1. Redraw with the same conflict present: popover stays open on the replacement mark, Escape focuses it.
+        # 1. Redraw with the same conflict present: popover stays open on the session's mark, Escape focuses it.
         marks.first.click()
         pop = page.locator('.popover')
         cancel = pop.get_by_role('button', name=re.compile('^Close the other session: '))
         expect(cancel).to_be_visible()
-        first_mark = marks.first.element_handle()
+        first_grid = page.locator('#schedule-view .wk-grid').element_handle()
         page.evaluate("dispatchEvent(new CustomEvent('rota-recheck'))")
-        page.wait_for_function('m => !m.isConnected', arg=first_mark)
+        page.wait_for_function('grid => !grid.isConnected', arg=first_grid)
         expect(marks).to_have_count(2, timeout=15000)
         expect(marks.first).to_have_attribute('aria-expanded', 'true')
         expect(marks.first).to_have_class(re.compile(r'\bis-open\b'))
@@ -517,9 +517,9 @@ def test_double_booking_popover_reattaches_across_schedule_redraw_and_closes_whe
         # 2. Redraw again, then complete close-session and Undo from the re-attached popover.
         marks.first.click()
         expect(cancel).to_be_visible()
-        second_mark = marks.first.element_handle()
+        second_grid = page.locator('#schedule-view .wk-grid').element_handle()
         page.evaluate("dispatchEvent(new CustomEvent('rota-recheck'))")
-        page.wait_for_function('m => !m.isConnected', arg=second_mark)
+        page.wait_for_function('grid => !grid.isConnected', arg=second_grid)
         expect(marks.first).to_have_attribute('aria-expanded', 'true')
         expect(cancel).to_be_visible()
         cancel.click()
@@ -537,9 +537,9 @@ def test_double_booking_popover_reattaches_across_schedule_redraw_and_closes_whe
         third_value.update(starts_on='2026-10-05', ends_on='2026-10-06', location_id=h.seed['locations'][0])
         third = reviewed(h, third_value)
         w = materialise(h, third, h.detail(w)['workspace'])
-        third_mark = marks.first.element_handle()
+        third_grid = page.locator('#schedule-view .wk-grid').element_handle()
         page.evaluate("dispatchEvent(new CustomEvent('rota-saved')); dispatchEvent(new CustomEvent('rota-recheck'))")
-        page.wait_for_function('m => !m.isConnected', arg=third_mark)
+        page.wait_for_function('grid => !grid.isConnected', arg=third_grid)
         expect(marks).to_have_count(3, timeout=15000)
         expect(pop).to_have_count(0)
 
@@ -550,9 +550,9 @@ def test_double_booking_popover_reattaches_across_schedule_redraw_and_closes_whe
         others = [s['id'] for s in detail['shifts'][1:]]
         h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': others, 'action': 'cancel',
                                                   'reason': 'Resolve redraw test'}, revision=detail['workspace']['revision'])
-        fourth_mark = marks.first.element_handle()
+        fourth_grid = page.locator('#schedule-view .wk-grid').element_handle()
         page.evaluate("dispatchEvent(new CustomEvent('rota-saved')); dispatchEvent(new CustomEvent('rota-recheck'))")
-        page.wait_for_function('m => !m.isConnected', arg=fourth_mark)
+        page.wait_for_function('grid => !grid.isConnected', arg=fourth_grid)
         expect(marks).to_have_count(0, timeout=15000)
         expect(pop).to_have_count(0)
     finally:

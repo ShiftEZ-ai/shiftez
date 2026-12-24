@@ -48,6 +48,8 @@ GRID = """async ([unit, seed, steps, stay]) => {
     checking: () => {fresh = !fresh; check(v => ({...v, stale_shift_ids: fresh ? [] : [sid(), sid()]}));},
     read_again: () => {data = structuredClone(data);},
     selected: () => {const id = sid(); selected.has(id) ? selected.delete(id) : selected.add(id);},
+    // Boxes ticked on the page, then the selection cleared elsewhere (the bar's Clear) before the redraw.
+    ticked: () => {for (const box of [...host.querySelectorAll('input.wk-check')].slice(0, 3)) box.checked = !box.checked; selected.clear();},
     renamed: () => {const i = random(40); ctx.catalogues = {...ctx.catalogues, people: ctx.catalogues.people.map((p, n) => n === i ? {...p, display_name: 'Renamed ' + serial++} : p)};},
     coloured: () => {m.weekView.colourBy = m.weekView.colourBy === 'service' ? 'type' : 'service';},
     dense: () => {m.weekView.compact = !m.weekView.compact;},
@@ -60,7 +62,8 @@ GRID = """async ([unit, seed, steps, stay]) => {
     for (const n of [copy, ...copy.querySelectorAll('*')]) {for (const c of ['is-changed', 'is-new', 'rk-pinnable']) n.classList.remove(c); if (!n.className) n.removeAttribute('class');
       n.removeAttribute('tabindex'); n.removeAttribute('data-lg-width'); n.removeAttribute('data-lg-key'); n.removeAttribute('hidden');
       for (const a of ['data-lg', 'data-lg-entry', 'id', 'aria-describedby']) if (n.hasAttribute(a)) n.setAttribute(a, n.getAttribute(a).replace(/k\\d+:/g, 'k:').replace(/\\d+$/, 'N'));
-      const list = [...n.attributes].map(x => [x.name, x.value]).sort(); for (const [k] of list) n.removeAttribute(k); for (const [k, v] of list) n.setAttribute(k, v);}
+      const list = [...n.attributes].map(x => [x.name, x.value]).sort(); for (const [k] of list) n.removeAttribute(k); for (const [k, v] of list) n.setAttribute(k, v);
+      if (n.matches('input')) n.toggleAttribute('data-ticked', n.checked);}
     copy.querySelectorAll('.lg-more').forEach(n => n.remove()); return copy.outerHTML.replace(/></g, '>\\n<').split('\\n');};
   const was = {...m.weekView}, host = document.createElement('div'); document.querySelector('#main').append(host);
   const tick = () => new Promise(r => queueMicrotask(() => queueMicrotask(r)));
@@ -90,7 +93,7 @@ def test_a_redraw_that_keeps_cells_equals_one_from_scratch(browser, live_server,
         for seed in (1, 2):
             seen = page.evaluate(GRID, [unit, seed, 45])
             assert seen['wrong'] is None, seen
-            assert len(seen['kinds']) == 19, seen['kinds']
+            assert len(seen['kinds']) == 20, seen['kinds']
             assert seen['kept'] > seen['all'] / 2, seen  # it is the kept cells that are compared
     finally:
         context.close()

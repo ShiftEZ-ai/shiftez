@@ -143,7 +143,7 @@ def test_f7_show_on_schedule_ring_survives_a_live_redraw(browser, live_server, h
         show.click()
         marked = page.locator('[data-rk*=' + repr(f'"shift":"{target["id"]}"') + ']')
         expect(marked.and_(page.locator('.issue-spot')).first).to_be_visible(timeout=20000)
-        marked.first.evaluate("n => { n.dataset.beforeRedraw = '1'; }")  # the ringed node; a redraw replaces it
+        page.locator('#schedule-view .wk-grid').evaluate("n => { n.dataset.beforeRedraw = '1'; }")  # a redraw replaces the grid
         # Another coordinator moves a different session within its day: its stream pulse redraws this planner.
         command(elsewhere, 'shift.update', {**{k: other_shift[k] for k in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
             'workspace_id': w['id'], 'shift_id': other_shift['id'], 'start': '2026-10-05T13:00:00+02:00',

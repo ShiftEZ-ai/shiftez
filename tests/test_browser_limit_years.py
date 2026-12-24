@@ -36,11 +36,17 @@ def test_the_author_reads_the_end_before_proposing_and_the_approver_too(browser,
     panel.get_by_role('button', name='Keep change', exact=True).click()
     expect(page.locator('main tbody .rule-valid')).to_have_text(end)
     panel.get_by_role('button', name='Close panel', exact=True).click()
+    page.get_by_role('button', name='← Rules', exact=True).click()
+    rule = page.locator('main li.rt-item').filter(has_text='Workload limit')
+    rule.get_by_role('button', name='Workload limit lines', exact=True).click()
+    expect(rule.locator('.rule-valid')).to_have_text(end)
     page.locator('.topbar').get_by_role('button', name=re.compile('^Propose')).click()
     dialog = page.get_by_role('dialog')
     expect(dialog).to_contain_text(end)
     dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
     dialog.get_by_role('button', name='Propose', exact=True).click()
+    expect(dialog).to_have_count(0)
+    navigate(page, 'rules/workload_limit')
     expect(page.locator('.rc-waiting')).to_contain_text('3 Oct 2026 → 2 Oct 2027after one year')
     context.close()
     [line] = proposed(h)['definition']['rule']['lines']
@@ -83,11 +89,11 @@ def test_after_its_end_it_is_said_everywhere_and_renewed_it_counts_again(browser
     row = page.locator('tr.rt-issue')
     expect(row).to_contain_text('Ended 1 Oct 2026. No longer checked')
     expect(row).not_to_contain_text('Recommended')
-    expect(row.get_by_role('button')).to_have_text(['Workload limit', 'Renew for a year from 3 Oct 2026', 'Leave it ended · acknowledge…'])
-    row.get_by_role('button', name='Renew for a year from 3 Oct 2026', exact=True).click()
+    expect(row.get_by_role('button')).to_have_text(['Workload limit', 'Renew for a year from 2 Oct 2026', 'Leave it ended · acknowledge…'])
+    row.get_by_role('button', name='Renew for a year from 2 Oct 2026', exact=True).click()
     page.locator('.topbar').get_by_role('button', name=re.compile('^Propose')).click()
     dialog = page.get_by_role('dialog')
-    expect(dialog).to_contain_text('≤ 1 duties per block · Mandatory · 3 Oct 2026 → 2 Oct 2027')
+    expect(dialog).to_contain_text('≤ 1 duties per block · Mandatory · 2 Oct 2026 → 1 Oct 2027')
     dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
     dialog.get_by_role('button', name='Propose', exact=True).click()
     expect(dialog).to_have_count(0)
@@ -96,6 +102,6 @@ def test_after_its_end_it_is_said_everywhere_and_renewed_it_counts_again(browser
     old, new = waiting['definition']['rule']['lines']
     assert old == last_year
     assert {**new, 'id': old['id'], 'starts_on': old['starts_on'], 'ends_on': old['ends_on']} == old
-    assert (new['starts_on'], new['ends_on']) == ('2026-10-03', '2027-10-03')
+    assert (new['starts_on'], new['ends_on']) == ('2026-10-02', '2027-10-02')
     h.command('approver', 'policy.activate', {'reason': 'Independent review'}, waiting['id'], waiting['revision'])
     assert errors() == ['QUOTA_ABOVE_MAXIMUM']

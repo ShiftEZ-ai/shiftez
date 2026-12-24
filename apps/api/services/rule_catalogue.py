@@ -1408,7 +1408,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         if not include_hidden:
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
-    issues = attention(list(tagged.values()), would, day, draft_findings(db, actor) if capture is None else [])
+    findings, planned = draft_findings(db, actor) if capture is None else ([], None)
+    issues = attention(list(tagged.values()), would, day, findings, planned=planned)
     if capture is None:
         issues = _acknowledged(db, actor, issues, stored)
     safety = {row['id']: s.safety_rule(row['definition']) for row in [*rows, *in_force]}
@@ -1776,14 +1777,14 @@ def acknowledge(db, actor, command, on):
 
 
 def draft_findings(db, actor):
-    """Every finding of the last check of each rota being planned (not discarded, not published, not over yet), with
-    its rota (id and name)."""
+    """(every finding of the last check of each rota being planned: not discarded, not published, not over yet; with its rota,
+    id and name; the day after the last one of them)."""
     from . import independence
-    from .schedule import LIVE
+    from .schedule import planned_rotas
     today = independence.today(db, actor.department_id)
-    rotas = db.scalars(select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None),
-                                                 m.Workspace.status.in_(LIVE), m.Workspace.ends_on > today).order_by(m.Workspace.starts_on))
-    return [{**f, "workspace_id": w.id, "workspace": w.name} for w in rotas for f in (w.validation or {}).get("findings") or [] if f.get("rule_id")]
+    rotas = list(db.scalars(select(m.Workspace).where(*planned_rotas(actor.department_id, today)).order_by(m.Workspace.starts_on)))
+    return ([{**f, "workspace_id": w.id, "workspace": w.name} for w in rotas for f in (w.validation or {}).get("findings") or [] if f.get("rule_id")],
+            max((w.ends_on for w in rotas), default=None))
 
 
 def _numbers_text(line):
@@ -1818,9 +1819,10 @@ def already_ended(given, line, today):
 
 
 def _block_start(current, rule, line, today):
-    """(where a limit counted over one block begins when it has no first day of its own, whether it is new). A new one begins
-    today, or with a rule that begins later; a stored one that waits for its dates, sent as it was, with its rule. None: as
-    every other line, among them one that names the first day of its block or an end that has passed."""
+    """(where a limit counted over one block begins when it has no first day of its own, whether it is newly written). A new
+    one begins today, or with a rule that begins later; one that names the first day of its block, on that day; one with
+    only an end that has passed, which is history, with its rule. A stored one that waits for its dates, sent as it was,
+    begins with its rule."""
     from packages.domain.rule_lines import _settings, undated_quota
     old = current.definition['rule'] if current else {}
     was = next((one for one in old.get('lines') or [] if one['id'] == line.get('id')), None)
@@ -1828,8 +1830,10 @@ def _block_start(current, rule, line, today):
         return current.starts_on, False
     block = {**_settings(rule, line).get('block_quota', {}), **(line.get('period') or {})}
     end = line.get('ends_on') or block.get('ends_on')
-    if block.get('starts_on') or end and str(end) <= str(today):
-        return None, not end
+    if block.get('starts_on'):
+        return block['starts_on'], not end
+    if end and str(end) <= str(today):
+        return current.starts_on if current else today, False
     return max(today, current.starts_on) if current else today, True
 
 
@@ -2196,7 +2200,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         # A person may type an end that has passed, as history. A new mandatory limit with one says so before it is proposed.
         warnings.extend({'kind': 'already_ended', 'line': n, 'line_id': line['id'], 'message': f"Already ended on {day_words(ending_facts(line, today)['last_day'])}"}
                         for n, line in enumerate(lines) if line['id'] not in previous_ids and line.get('ends_on') and line['ends_on'] <= str(today)
-                        and any(number['level'] == 'mandatory' and (number['value'] is not None or key == 'apply') for key, number in line['numbers'].items()))
+                        and any((number['level'] or 'mandatory' in (strengths.get(line['id'], {}).get(key) or ['mandatory']) and 'mandatory') == 'mandatory'
+                                and (number['value'] is not None or key == 'apply') for key, number in line['numbers'].items()))
         warnings.extend(rule_numbers.check_warnings(db, actor, definition['rule'], today, [current.id] if current else [], stored=stored))
         for k, n, count in both:
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
@@ -2332,7 +2337,7 @@ def propose(db, actor, command):
     # A quota line without a block gets one, a year at most, shown on the line, not hidden in the rule.
     start = (current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion
              else min([independence.today(db, actor.department_id), *(date.fromisoformat(str(row['starts_on'])) for row in superseded)]))
-    if conversion or superseded:  # rules that already apply move into this one: their limits begin where they began
+    if conversion or superseded and not lines_given:  # rules that already apply move into this one: their limits begin where they began
         dated, ended = with_blocks(value.catalogue_id, value.settings, authored, start, value.catalogue_version), []
     else:
         dated, ended = _dated_lines(current, value.catalogue_id, value.settings, authored, value.catalogue_version,

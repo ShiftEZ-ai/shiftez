@@ -1435,3 +1435,68 @@ silent=false;first=()=>refusal(500,'INTERNAL_ERROR');await assert.rejects(swap('
 assert.ok(api.mayLackOwnSave('w2',9));assert.ok(api.mayLackOwnSave('w2',4));assert.ok(!api.mayLackOwnSave('w2',10));
 assert.ok(!api.mayLackOwnSave('w1',4));
 """)
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('sent', [False, True])
+def test_a_save_that_still_waited_as_the_session_was_renewed_is_said_not_sent(client_modules, kind, sent):
+    """It waits behind another change of the same rota. `sent`: that one ended first, so this one was on its way."""
+    run(client_modules, f"const kind='{kind}',sent={str(sent).lower()};" + REVIEW + r"""
+found=()=>json(preview);rota.revision=4;const store=first,earlier=hold(),mine=hold();
+first=async()=>{const reply=store();await earlier.promise;return reply;};
+second=async()=>{const reply=store();await mine.promise;return reply;};
+const quick=api.command('shift.action',{workspace_id:'w1',shift_ids:['s1'],action:'lock',reason:'Quick'},undefined,4).catch(e=>e);
+await until(()=>writes.length===1);change(reason,'Waiting');submit(form);await settle();assert.equal(writes.length,1);
+if(sent){earlier.send();await until(()=>writes.length===2);}
+globalThis.document.cookie='';api.clearSessionState();earlier.send();mine.send();await quick;await done();await settle();
+assert.ok(!closed);assert.equal(writes.length,sent?2:1,'what waited never left the page');
+const notSent='Your sign-in was renewed before this change was sent, so nothing was saved. Save again to send it.';
+if(sent)assert.match(alerts()[0],/^Couldn’t confirm whether it saved/);
+else{assert.deepEqual(alerts(),[notSent]);assert.doesNotMatch(form.textContent,/confirm/);}
+await tick(900);await settle();assert.equal(writes.length,sent?2:1,'nor is it sent by itself later');
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_a_repeat_that_was_never_sent_does_not_say_that_nothing_was_saved(client_modules, kind):
+    """The first press may be stored: its answer never came. That the same change was not sent once more settles nothing."""
+    run(client_modules, f"const kind='{kind}';" + UNANSWERED + r"""
+await unanswered('First');const before=writes.length,earlier=hold();
+second=async()=>{await earlier.promise;return refusal(409,'STALE_REVISION');};
+const quick=api.command('shift.action',{workspace_id:'w1',shift_ids:['s1'],action:'lock',reason:'Quick'},undefined,4).catch(e=>e);
+await until(()=>writes.length===before+1);submit(form);await settle();assert.equal(writes.length,before+1);
+globalThis.document.cookie='';api.clearSessionState();earlier.send();await quick;await done();await settle();
+assert.ok(!closed);assert.equal(writes.length,before+1,'what waited never left the page');
+assert.match(alerts()[0],/^Couldn’t confirm whether it saved/);assert.doesNotMatch(form.textContent,/nothing was saved/i);
+""")
+
+
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+@pytest.mark.parametrize('scenario', ['add', 'edit', 'move'])
+def test_the_session_form_and_move_hold_save_once_the_rota_is_no_longer_a_draft(client_modules, phase, scenario):
+    """No other value makes it a draft again, so nothing more is sent from here, whatever is changed."""
+    run(client_modules, f"const phase='{phase}',scenario='{scenario}';" + REFUSE + r"""
+const {shiftForm}=await mod('forms.js');
+const moving=scenario==='move',adding=scenario==='add',shift=shifts[0],ended='This rota is no longer a draft, so nothing was saved. Check the latest rota on Schedule.';
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?')||path.endsWith('/lead-context')||path.startsWith('/api/time'))return serve(path,opts);
+  const q=JSON.parse(opts.body);
+  if(path.endsWith('supervisor-options')){options.push(q);return json(answer(q,{eligible_ids:['s1','s2'],decisions:[decision('s1',true),decision('s2',true)]}));}
+  const checking=path.endsWith('/preview');(checking?previews:writes).push(q);
+  return checking&&phase==='command'?json(preview):refused('Private stage 73','WORKFLOW_STATE');
+};
+if(moving)moveAssignmentDialog(ctx,{workspace,shifts},'seat-p1','new');
+else shiftForm(ctx,{workspace,shifts},adding?undefined:shift,{shift});
+await settle();
+const form=document.querySelector('form'),save=form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit');
+if(moving){change(named(form,'Named supervisor'),'s1');change(form.querySelector('textarea'),'Keep this reason');await settle();}
+if(phase==='preview')calculate(form);else submit(form);
+await until(()=>form.textContent.includes(ended)&&!form.querySelector('[aria-busy]'));
+assert.ok(save.disabled);assert.doesNotMatch(form.textContent,/Private|73/);
+const sent=previews.length+writes.length;
+if(moving)change(form.querySelector('textarea'),'Another reason');
+else change(named(form,'Session end'),'2026-10-04T11:00');
+await settle();await tick(900);submit(form);calculate(form);await settle();await tick(900);
+assert.ok(save.disabled);assert.equal(previews.length+writes.length,sent);assert.ok(form.textContent.includes(ended));
+if(moving)assert.equal(form.querySelector('textarea').value,'Another reason');
+""")

@@ -96,30 +96,91 @@ def test_in_a_rule_that_begins_later_it_begins_with_the_rule(h, today):
     assert tuple(checked(h, lines)['dated'][new['id']]) == dates(by_page(h, rule, new), new['id']) == ('2026-06-01', '2027-06-01')
 
 
-@pytest.mark.parametrize('writer', WRITERS)
+def person(h, place=0):
+    return {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [h.seed['people'][place]]}]}
+
+
+def several(h, rule, new, status=200):
+    """Beside other new lines of one proposal."""
+    lines = [*(rule['definition']['rule']['lines'] if rule else []), limit(9, who=person(h)), new]
+    said = propose(h, 'workload_limit', lines, status, rule and rule['revision'], policy_id=rule and rule['id'], catalogue_version=2)
+    return said['record'] if status == 200 else said['error']
+
+
+def combining(h, rule, new, status=200):
+    """Sent along when the rule takes over an older one, whose start is long ago."""
+    older = h.policy({'kind': 'max_duties', 'maximum': 6, 'window': 'week'}, {'person_ids': [h.seed['people'][1]]})
+    said = propose(h, 'workload_limit', [*(rule['definition']['rule']['lines'] if rule else []), limit(6, who=person(h, 1), **WEEK), new], status, rule and rule['revision'],
+                   policy_id=rule and rule['id'], catalogue_version=2, consolidates=[{'id': older['id'], 'revision': older['revision']}])
+    return said['record'] if status == 200 else said['error']
+
+
+def personal(h, rule, new, status=200):
+    ask = {**workload(h), 'line': new}
+    said = h.command('coordinator', 'person.workload.propose', ask, status=status)
+    if status != 200:
+        return said['error']
+    return {'definition': {'rule': {'lines': [said['fact']['data']['line']]}}}
+
+
+# Every way to save a line. Not in the table, because they write none: a conversion takes over lines with the dates they
+# have, a plain rule refuses the catalogue's kind, and the Undo of a decline brings the same proposal back (below).
+EVERY = {**WRITERS, 'several': several, 'combining': combining, 'personal': personal}
+
+
+@pytest.mark.parametrize('writer', EVERY)
 @pytest.mark.parametrize('beside', [False, True], ids=['alone', 'beside_another_line'])
 def test_one_that_would_already_be_over_is_refused_by_every_writer(h, today, writer, beside):
+    """Written anew, or as a copy of a line with its old start and no end."""
+    beside = beside or writer == 'combining'  # a department takes over an older rule once it has one of the new form
     rule = in_force(h) if beside else None
     today('2026-11-20')
     new = limit(starts_on='2024-01-10')
-    error = WRITERS[writer](h, rule, new, status=422)
-    if writer == 'page':
+    error = EVERY[writer](h, rule, new, status=422)
+    if writer != 'bulk':
         assert (error['code'], error['message']) == ('LIMIT_ALREADY_ENDED', OVER)
     [issue] = checked(h, [*(rule['definition']['rule']['lines'] if rule else []), new])['issues']
     assert (issue['message'], issue['field']) == (OVER, f'definition.rule.lines.{int(beside)}')
     assert h.get('coordinator', '/api/policies?status=proposed')['policies'] == []
-    # A start in the last year is accepted, with its true end.
-    assert dates(WRITERS[writer](h, rule, limit(id=new['id'], starts_on='2026-01-20')), new['id']) == ('2026-01-20', '2027-01-20')
+    with transaction(h.app.state.engine) as db:
+        assert db.query(m.SchedulingFact).count() == 0
 
 
-def test_a_personal_limit_does_the_same(h, today):
-    today('2026-11-20')
-    ask = workload(h, 30)
-    ask['line']['period'] = {'kind': 'block'}
-    error = h.command('coordinator', 'person.workload.propose', {**ask, 'line': {**ask['line'], 'starts_on': '2024-01-10'}}, status=422)['error']
-    assert (error['code'], error['message']) == ('LIMIT_ALREADY_ENDED', OVER)
-    fact = h.command('coordinator', 'person.workload.propose', ask)['fact']
-    assert (fact['starts_on'], fact['ends_on']) == (fact['data']['line']['starts_on'], fact['data']['line']['ends_on']) == ('2026-11-20', '2027-11-20')
+@pytest.mark.parametrize('writer', EVERY)
+def test_with_no_dates_or_a_start_in_the_last_year_every_writer_saves_the_dates_the_check_names(h, today, writer):
+    rule = in_force(h)
+    today('2027-03-01')
+    for own, expected in (({}, ('2027-03-01', '2028-02-29')), ({'starts_on': '2026-04-20'}, ('2026-04-20', '2027-04-20'))):
+        new = limit(**own)
+        assert tuple(checked(h, [*rule['definition']['rule']['lines'], new])['dated'][new['id']]) == expected
+        saved = EVERY[writer](h, rule, new)
+        assert dates(saved, new['id']) == expected
+        if writer == 'personal':
+            break
+        h.command('coordinator', 'policy.decline', {'reason': 'Synthetic reason'}, saved['id'], saved['revision'])
+
+
+@pytest.mark.parametrize('own, expected', [
+    ({'ends_on': '2027-09-01'}, ('2027-03-01', '2027-09-01')), ({'ends_on': '2026-06-01'}, ('2026-01-10', '2026-06-01')),
+    ({'period': {'kind': 'block', 'starts_on': '2026-06-01'}}, ('2026-06-01', '2027-06-01'))], ids=['end to come', 'end that has passed', 'first day of the block'])
+def test_a_line_with_half_of_its_dates_gets_the_same_other_half_in_the_check_and_when_it_is_saved(h, today, own, expected):
+    rule = in_force(h)
+    today('2027-03-01')
+    new = limit(**own)
+    said = checked(h, [*rule['definition']['rule']['lines'], new])
+    assert said['issues'] == [] and tuple(said['dated'][new['id']]) == expected == dates(by_page(h, rule, new), new['id'])
+
+
+def test_the_undo_of_a_decline_brings_back_the_same_dates_and_says_when_they_are_over(h, today):
+    rule = in_force(h)
+    new = limit(starts_on='2026-01-20')
+    saved = by_page(h, rule, new)
+    declined = h.command('coordinator', 'policy.decline', {'reason': 'Synthetic reason'}, saved['id'], saved['revision'])['record']
+    today('2027-03-01')
+    back = h.command('coordinator', 'policy.restore_proposal', {'reason': 'Undo'}, declined['id'], declined['revision'])['record']
+    assert dates(back, new['id']) == dates(saved, new['id']) == ('2026-01-20', '2027-01-20')
+    entry = next(one for one in h.get('approver', '/api/rules/catalogue?version=2')['entries'] if one['id'] == 'workload_limit')
+    assert [one['message'] for one in entry['proposed']['check']['warnings'] if one['kind'] == 'already_ended'] == ['Already ended on 19 Jan 2027']
 
 
 def test_a_stored_line_sent_as_it_was_keeps_its_dates(h, today):

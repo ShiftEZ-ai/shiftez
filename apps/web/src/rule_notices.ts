@@ -32,8 +32,10 @@ export const runsOut=(n:RuleNotice)=>n.effect==='ran_out'||n.effect==='runs_out'
 export const ATTENTION_LINK='rules?status=attention';
 /** One notice per rule, by its strongest line. */
 export const rulesOf=(list:Notices)=>[...new Map([...list||[]].sort((a,b)=>kindOf(b)-kindOf(a)).map(n=>[n.rule_id,n])).values()].sort((a,b)=>kindOf(a)-kindOf(b));
-/** "1 rule protects no one · 2 rules apply on every date", or '' when every rule does what it says. */
-export const ruleProblemWords=(list:Notices,/** For a footer, where room is scarce. */short=false):string=>KINDS.map(([,words],k)=>{const n=rulesOf(list).filter(x=>kindOf(x)===k).length;return n?words(n,short):'';}).filter(Boolean).join(' · ');
+/** "1 rule protects no one · 2 rules apply on every date", or '' when every rule does what it says. A rule counts once, by
+ *  its strongest line; of the limits that run out, every one counts, also beside something else said of its rule. */
+export const ruleProblemWords=(list:Notices,/** For a footer, where room is scarce. */short=false):string=>{const own=rulesOf(list).filter(x=>!runsOut(x)),limits=(list||[]).filter(runsOut);
+  return KINDS.map(([,words],k)=>{const n=own.filter(x=>kindOf(x)===k).length+new Set(limits.filter(x=>kindOf(x)===k).map(x=>`${x.rule_id} ${x.line_id}`)).size;return n?words(n,short):'';}).filter(Boolean).join(' · ');};
 
 /** Everything said about the rule of one notice. */
 export const about=(list:Notices,n:RuleNotice)=>(list||[]).filter(x=>x.rule_id===n.rule_id);

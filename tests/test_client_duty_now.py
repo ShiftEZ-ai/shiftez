@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from packages.contracts import schemas as s
 from tests.test_client_draft_move import run_node
 from tests.test_client_read_recovery import run
 from tests.test_client_supervisor_options import ACCOUNT, MOVE
@@ -91,6 +92,16 @@ await quiet();
 assert.equal(previews.at(-1).expected_revision,5,'checked again at the new version');
 submit(form);await until(()=>!form.isConnected);
 assert.deepEqual(sent(),[5]);assert.equal(writes[0].expected_fingerprint,'at-5');
+assert.equal(form.isConnected,false);
+""", supervised)
+
+
+@pytest.mark.parametrize('kind,supervised', KINDS)
+def test_a_plain_edit_still_saves_on_one_press_without_a_check_first(client_modules, kind, supervised):
+    form(client_modules, kind, r"""
+reads.length=0;  // opening the form asks who may lead
+submit(form);await until(()=>!form.isConnected);
+assert.deepEqual(sent(),[4]);assert.deepEqual(previews,[]);assert.deepEqual(reads,[],'the press asks nothing else');
 assert.equal(form.isConnected,false);
 """, supervised)
 
@@ -193,6 +204,18 @@ submit(form);calculate(form);await quiet();assert.equal(writes.length,once);
 
 
 @pytest.mark.parametrize('kind', ['shift.update', 'draft.move', 'shift.create'])
+def test_a_form_turned_away_after_a_refusal_has_sent_twice_and_no_more(client_modules, kind):
+    form(client_modules, kind, r"""
+await quiet();const serve=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>{const reply=await serve(path,opts);
+  return path==='/api/commands'&&writes.length===2?new Response(JSON.stringify({error:{code:'CATALOGUE_BUSY',message:'The catalogue is busy. Try again.'}}),
+    {status:503,headers:{'content-type':'application/json'}}):reply;};
+elsewhereSaved();submit(form);await shows(/catalogue is busy/);await quiet();
+assert.deepEqual(sent(),[4,5]);assert.equal(form.isConnected,true);assert.equal(typed(),before);
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move', 'shift.create'])
 def test_a_rota_that_keeps_changing_is_followed_three_times_then_waits_for_a_press(client_modules, kind):
     form(client_modules, kind, r"""
 if(adding)await quiet();
@@ -252,6 +275,20 @@ submit(form);await until(()=>writes.length===2);assert.deepEqual(sent(),[4,5]);
 """)
 
 
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move', 'shift.create'])
+@pytest.mark.parametrize('pressed', [False, True])
+def test_a_role_lost_while_the_rota_is_compared_sends_nothing_and_keeps_the_text(client_modules, kind, pressed):
+    form(client_modules, kind, f"const pressed={json.dumps(pressed)};" + r"""
+await quiet();const slow=hold(),serve=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>{if(String(path).startsWith('/api/workspaces/w1'))await slow.promise;return serve(path,opts);};
+elsewhereSaved();api.knowRevision('w1',5);await settle();if(pressed)submit(form);await settle();
+const checked=previews.length;ctx.me.roles=['staff'];slow.send();await until(()=>reads.length>0);await settle();await quiet();
+submit(form);calculate(form);await quiet();
+assert.deepEqual(writes,[]);assert.equal(previews.length,checked,'nothing is asked for an account without the role');
+assert.equal(form.isConnected,true);assert.equal(typed(),before);
+""")
+
+
 def test_the_same_session_added_meanwhile_waits_for_a_press(client_modules):
     form(client_modules, 'shift.create', r"""
 await quiet();
@@ -278,20 +315,33 @@ else{
 """)
 
 
+def test_the_comparison_knows_every_field_of_the_contract(client_modules):
+    """The forms are one sender. What a session save may carry at all is the contract's list."""
+    got = run_node(client_modules, r"""
+globalThis.window=Object.assign(globalThis.window||new EventTarget(),{setTimeout,clearTimeout});
+const {DUTY_FIELDS,keep}=await import(PLANNER_WEEK.replace('planner_week','duty_now'));
+console.log(JSON.stringify({session:Object.keys(DUTY_FIELDS),person:Object.keys(keep({}))}));process.exit(0);
+""")
+    # The reason of an override belongs to one press of Assign, not to the session that another planner may have changed.
+    asked = set(s.ShiftEdit.model_fields) - {'workspace_id', 'shift_id', 'override_reason'}
+    assert asked <= set(got['session']) and set(s.ParticipantInput.model_fields) == set(got['person'])
+    assert set(got['session']) - asked == {'cancelled', 'locked'}
+
+
 ONE_PRESS = r"""
 globalThis.window=Object.assign(globalThis.window||new EventTarget(),{setTimeout,clearTimeout});
 const {removeAssignment}=await import(PLANNER_WEEK);const api=await import(PLANNER_WEEK.replace('planner_week','api'));
 const s1={id:'s1',start:'2026-10-05T08:00:00Z',end:'2026-10-05T12:00:00Z',assignment_type_id:'t1',location_id:'l1',service_ids:['c1'],
   locked:false,attributes:{},type_snapshot:{name:'Duty'},participants:['p1','p2'].map(person_id=>({id:'a-'+person_id,person_id,
     start:'2026-10-05T08:00:00Z',end:'2026-10-05T12:00:00Z'}))};
-const w={id:'w1',revision:4,status:'draft'};let rota={...w,shifts:[structuredClone(s1)]};const writes=[];let lost=false,always=false;
+const w={id:'w1',revision:4,status:'draft'};let rota={...w,shifts:[structuredClone(s1)]};const writes=[];let busy=false,always=false;
 const answer=(v,status=200)=>new Response(JSON.stringify(v),{status,headers:{'content-type':'application/json'}});
 globalThis.fetch=async(path,opts)=>{
   path=String(path);
   if(path==='/api/commands'){
     const q=JSON.parse(opts.body);writes.push(q);
     if(always||q.expected_revision!==rota.revision)return answer({error:{code:'STALE_REVISION',message:'Reload'}},409);
-    if(lost)return answer({error:{code:'BROKEN',message:'x'}},500);
+    if(busy)return answer({error:{code:'CATALOGUE_BUSY',message:'The catalogue is busy. Try again.'}},503);
     return answer({workspace:{...w,revision:q.expected_revision+1,validation:{error_count:0}},validation:{error_count:0},shifts:[]});
   }
   if(path.includes('/parts?'))return answer({revision:rota.revision,items:rota.shifts,has_more:false,limit:100});
@@ -312,7 +362,7 @@ await go('already',s=>{s.participants.shift();});
 await go('joined',s=>{s.participants.push({...s.participants[0],id:'a-p3',person_id:'p3'});});
 await go('removed',(s,r)=>{r.shifts=[];});
 await go('submitted',(s,r)=>{r.status='submitted';});
-always=true;await go('busy');always=false;
+always=true;await go('busy');always=false;busy=true;await go('away');busy=false;
 console.log(JSON.stringify(out));process.exit(0);
 """)
     assert got['same'] == {'said': 'saved', 'sent': [[4, ['p2']], [5, ['p2']]]}
@@ -323,6 +373,8 @@ console.log(JSON.stringify(out));process.exit(0);
     assert 'the people on it' in got['joined']['said']
     assert 'was removed from the rota meanwhile' in got['removed']['said']
     assert 'no longer a draft' in got['submitted']['said']
+    # Refused for certain, then turned away: api.ts repeats only a sending whose own answer is still open.
+    assert got['away']['sent'] == [[4, ['p2']], [5, ['p2']]] and 'busy' in got['away']['said']
     assert got['busy'] == {'said': 'The rota keeps changing. Nobody was taken off. Try again.', 'sent': [[4, ['p2']], [5, ['p2']]]}
 
 
@@ -355,8 +407,13 @@ const sent=()=>writes.map(w=>w.expected_revision);
 
 def test_closing_sessions_keeps_the_reason_and_saves_the_impact_that_was_shown(client_modules):
     run(client_modules, CLOSE + r"""
-submit(form);await settle();assert.deepEqual(writes,[]);assert.match(form.textContent,/Calculate the draft impact before you save/);
-look();await settle();elsewhereSaved();submit(form);await until(()=>after===1);
+submit(form);await settle();assert.deepEqual(writes,[]);assert.match(form.textContent,/Calculate the current impact before applying/);
+preview.impact={counts:{added:0,removed:0,changed:1},changes:[{kind:'changed',fields:['cancelled'],before:shifts[0],
+  after:{...shifts[0],cancelled:true,cancellation_reason:'Room is flooded'}}]};
+look();await settle();
+// Each session before and after, with its name, its closure and its lock.
+assert.match(form.textContent,/Duty · .*· Open · Unlocked.*Duty · .*· Closed · Room is flooded · Unlocked/);
+elsewhereSaved();submit(form);await until(()=>after===1);
 assert.deepEqual(sent(),[4,5]);assert.equal(writes[1].payload.reason,'Room is flooded');assert.equal(after,1);
 """)
 

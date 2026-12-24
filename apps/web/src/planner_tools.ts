@@ -3,7 +3,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {draftImpact} from './draft_impact.js';
+import {checkShown,draftImpact} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
@@ -205,9 +205,12 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
     const reason=area(action==='cancel'?'Closure reason':'Change reason','',3);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     form.append(reason.wrap);
     const save=draftImpact(form,ctx,()=>({kind:'shift.action',expected_revision:data.workspace.revision,
-      payload:{workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value}}),'first',()=>unique);
+      payload:{workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value}}),{table:changes=>impactTable(ctx,changes)},()=>unique);
     form.append(note('You can save a draft with issues, but must clear the Fix list’s Must fix before review. When the rota or its rules change, the impact is checked again.','warning'));
-    return async()=>{await save();notify('Draft changes saved and checked. Nothing published.');after();};
+    return async()=>{
+      if(!checkShown(form))throw new Error('Calculate the current impact before applying this bulk change.');
+      await save();notify('Draft changes saved and checked. Nothing published.');after();
+    };
   },'Apply previewed draft change');
 }
 

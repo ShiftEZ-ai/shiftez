@@ -256,7 +256,8 @@ def _current_trainees(db, actor, workspace, requests):
     if not any(people for _, _, people in requests):
         return [set() for _ in requests]
     from apps.api.snapshots import domain_snapshot
-    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False)
+    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False,
+                           include_manifest=False)
     rows = {row['id']: row for row in data['shifts']}
     found, proposals = [set() for _ in requests], []
     for index, (shift, participants, people) in enumerate(requests):

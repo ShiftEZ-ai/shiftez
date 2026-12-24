@@ -2824,7 +2824,10 @@ def create_app(settings: Settings | None = None, engine=None):
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
             from .services.rota_summary import saved_check_fresh
-            if validation:
+            if validation.get("scope") == "command_changes":
+                # Scoped edit evidence is never whole-rota fresh, so do not rebuild its fingerprint here.
+                fresh = False
+            elif validation:
                 checks = {workspace.id: validation}
                 current = cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                 if current is None:

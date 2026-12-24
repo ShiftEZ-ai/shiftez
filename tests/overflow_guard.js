@@ -8,6 +8,7 @@
 //   focus-ring    a control's focus ring (as drawn when focused from the keyboard) is cut by an ancestor that clips
 //   sticky-cut    a sticky-left element (a name column, a group label) left of its scroller's or the viewport's left edge:
 //                 it no longer sticks (maintenance: a phone's timeline group labels cut to "…stration")
+//   broken-word   a table heading breaks inside a word ("Whe/re"): the free text gives way, then the table scrolls
 // `allow` is a list of CSS selectors: an element matching one (or inside one) is not reported.
 // `focus`: also focus every visible control (the page must be in keyboard modality: press a key first).
 // Boxes are measured where they come to rest: focus opens the rail and a wider window closes the phone's menu, both over
@@ -141,6 +142,23 @@ async ({allow, focus, due = () => false}) => {
     }
     const left = rectOf(el).left;
     if (left < edge - .5) report('sticky-cut', el, `left ${Math.round(left)} < ${Math.round(edge)}`);
+  }
+
+  // (f) headings that break inside a word: a word's letters lie on more than one line (vertical headings: column). A line
+  // may end at a space or after a hyphen or slash.
+  for (const [el, cs] of styles) {
+    if (!el.matches('th,[role=columnheader]')) continue;
+    const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = words.nextNode(); n; n = words.nextNode()) {
+      if (!styles.has(n.parentElement)) continue;
+      const upright = getComputedStyle(n.parentElement).writingMode.startsWith('vertical');
+      for (const {0: word, index} of n.data.matchAll(/[^\s\u00ad\u200b\-–—/]+/g)) {
+        const range = document.createRange();
+        range.setStart(n, index); range.setEnd(n, index + word.length);
+        const lines = [...range.getClientRects()].filter(r => r.width && r.height).map(r => upright ? r.left : r.top);
+        if (Math.max(...lines) - Math.min(...lines) > 4) report('broken-word', el, `${JSON.stringify(word)} on ${new Set(lines.map(Math.round)).size} lines`);
+      }
+    }
   }
 
   // (d) focus rings cut by a clipping ancestor: each visible control is focused and its ring measured (outline +

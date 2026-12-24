@@ -30,7 +30,8 @@ env:
   NODE_VERSION: '22'
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
-  # A pull request labelled full-ci runs every test, so it is sized like a full run.
+  # A pull request labelled full-ci runs every test, so it is sized like a full run. The plan job does the same for one
+  # that changes a critical path, which only it can see.
   CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
   CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
 
@@ -109,6 +110,7 @@ jobs:
       contents: read
       actions: read # Count the jobs that are running now
     outputs:
+      full_ci: ${{ steps.plan.outputs.full_ci }}
       tests: ${{ steps.plan.outputs.tests }}
       browser: ${{ steps.plan.outputs.browser }}
     steps:
@@ -129,6 +131,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           FULL_CI: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          # These size a pull request that runs every test because of what it changes (FULL_CI_PATHS in the script).
+          CI_MAIN_MAX_WORKERS: ${{ vars.CI_MAIN_MAX_WORKERS || '120' }}
+          CI_MAIN_TARGET_SHARD_SECONDS: ${{ vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90' }}
           # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
           CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}
           CI_PR_BUFFER: ${{ vars.CI_PR_BUFFER }}
@@ -147,9 +152,10 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  # Pull requests run the planned selection. Every other event, and the full-ci label, runs every test file.
+  # Pull requests run the planned selection. Every other event, the full-ci label and a change to a critical path run
+  # every test file.
   tests:
-    name: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
+    name: ${{ github.event_name == 'pull_request' && needs.plan.outputs.full_ci != 'true' && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: needs.plan.outputs.tests != '[]'
     runs-on: ubuntu-24.04

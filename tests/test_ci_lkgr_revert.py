@@ -631,6 +631,8 @@ def test_red_main_confirmed_without_migrations_opens_guarded_revert_pr_and_respe
     assert SHA_B in decision.body
     assert "tests/test_api.py::test_regression" in decision.body
     assert "never pushed directly to `main`" in decision.body
+    # ci.yml's static job fails a pull request without such a line.
+    assert decision.body.startswith("No issue: automated revert ")
 
     # Publish commands MUST push only to revert/auto-<short_sha> and create a PR targeting main with verified labels only
     cmds = ci_lkgr_revert.publish_revert_pr_commands(decision)

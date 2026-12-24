@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock, reads_settled  # noqa: F401
 from .test_browser_p2_groups import display, person, group
 
 pytestmark = pytest.mark.browser
@@ -183,28 +183,9 @@ def test_submit_says_when_its_checks_could_not_be_read(browser, live_server, h):
         context.close()
 
 
-def test_an_approval_shows_approved_even_when_the_rota_list_is_slow_to_read(browser, live_server, h):
-    """SW3-B-03: after Approve the page shows the approved rota (Publish…, no Approve) and says so at once; it no longer
-    waits on (or falls back to the pre-approval state over) a failed read of the whole rota list."""
-    w = h.lifecycle(h.shift(h.workspace('Approval reply'))['workspace'], 'submit')['workspace']
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP, route='planner/' + w['id'])
-    try:
-        page.get_by_role('button', name='Approve rota', exact=True).click()
-        form = page.get_by_role('dialog', name='Approve rota', exact=True)
-        form.get_by_label('Note', exact=True).fill('Independent review')
-        page.route('**/api/workspaces?*', lambda route: route.fulfill(status=502, body='Bad gateway'))
-        save_dialog(form, 'Approve rota')
-        expect(page.locator('.toast').filter(has_text='Approved · ready to publish')).to_be_visible()
-        expect(page.get_by_role('button', name='Publish…').first).to_be_visible()
-        expect(page.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
-    finally:
-        page.unroute_all(behavior='ignoreErrors')
-        context.close()
-
-
 def test_an_approval_shows_approved_in_the_top_bar_from_its_reply(browser, live_server, h):
     """Issue 1389: the top bar shows the approved rota (Approved, Publish…, no Approve rota) from the approval's own
-    reply, together with the confirmation; it never waits for the rota to be read again (held unanswered here)."""
+    reply, together with the confirmation: it asks for no rota and no rota list again, and none would be answered here."""
     w = h.lifecycle(h.shift(h.workspace('Approval top bar (test)'))['workspace'], 'submit')['workspace']
     context, page = sign_in(browser, live_server, 'approver', DESKTOP)
     try:
@@ -214,14 +195,16 @@ def test_an_approval_shows_approved_in_the_top_bar_from_its_reply(browser, live_
         bar.get_by_role('button', name='Approve rota', exact=True).click()
         form = page.get_by_role('dialog', name='Approve rota', exact=True)
         form.get_by_label('Note', exact=True).fill('Independent review')
-        # From here no read of this rota is answered: what the page shows comes from the approval's reply alone.
-        page.route(lambda url: f"/api/workspaces/{w['id']}?" in url or f"/api/workspaces/{w['id']}/parts" in url, lambda route: None)
+        # From here no rota read is answered: what the page shows comes from the approval's reply alone.
+        held = []
+        page.route('**/api/workspaces**', lambda route: held.append(route.request.url))
         form.get_by_role('button', name='Approve rota', exact=True).click()
         expect(page.locator('.toast').filter(has_text='Approved · ready to publish')).to_be_visible()
         expect(form).to_have_count(0)
         expect(bar.locator('.rota-status').first).to_contain_text('Approved')
         expect(bar.get_by_role('button', name='Publish…')).to_be_visible()
         expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+        assert held == []
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
@@ -239,13 +222,18 @@ def test_a_line_for_one_person_names_them_whatever_its_reach_count(browser, live
     rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Department default'), mine])
     line_id = next(l['id'] for l in rule['definition']['rule']['lines'] if l.get('note') == 'One person')
 
+    asked = []
+
     def nobody(route):
+        asked.append(route)
         rule = parse_qs(urlparse(route.request.url).query).get('policy_id', [''])[0]
         route.fulfill(json={'details': {rule: {'lines': [{'line_id': line_id, 'people': [], 'clinics': []}]}}})
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         page.route(lambda url: '/api/policies/reach' in url and 'line_id=' in url, nobody)
         panel = open_line(page, 'duties_per_week', line_id)
+        wait_held(page, asked)
+        reads_settled(page)  # drawn from the count of 0
         says = panel.locator('.rc-says')
         expect(says).to_contain_text(person(h) + ': ')
         expect(says).not_to_contain_text('No one')

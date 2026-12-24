@@ -64,10 +64,15 @@ await nothing(form,/Couldn’t load the people list\. Nothing was saved\..*Try a
 assert.ok(seen.some(t=>/Couldn’t load the people list\. Nothing was saved/.test(t)),'brought into view');
 // Pressed again without the list: the same words at once.
 submit(form);await nothing(form,/Couldn’t load the people list\. Nothing was saved/);
-if(way==='beside Save')press(form,'Try again');else await retry(form,'the people list');
+if(way==='beside Save')press(form,'Try again');
+else{
+  // The list's own box steps back while Save says it (seen in test_browser_save_waits.py); a change brings it back.
+  form.dispatchEvent(new Event('input',{bubbles:true}));assert.doesNotMatch(form.textContent,/Nothing was saved/);
+  await retry(form,'the people list');
+}
 await settle();assert.equal(lists.length,2);
 lists.at(-1).send(everyone());
-await nothing(form,/Loaded\. Press “Save draft session” to save\./);
+await nothing(form,way==='beside Save'?/Loaded\. Press “Save draft session” to save\./:/^(?!.*Loaded\. Press)/s);
 assert.doesNotMatch(form.textContent,/Couldn’t load the people list/);
 submit(form);await until(()=>writes.length);assert.equal(writes.length,1);
 """)

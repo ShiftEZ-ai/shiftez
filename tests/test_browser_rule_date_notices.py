@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, open_rota, sign_in, reads_settled, route_fetch  # noqa: F401
+from .test_browser import wait_held, browser, live_server, navigate, open_rota, sign_in, reads_settled, route_fetch  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES, command
 from .test_browser_rule_catalogue import flag
 from .test_home import identity
@@ -196,9 +196,11 @@ def test_a_rule_page_explains_its_own_rules_only(browser, live_server, h, store)
         navigate(page, 'rules/workload_limit')
         expect(heading).to_be_visible()
         expect(details(page.locator('#main'))).to_have_count(0)
-        page.route('**/api/rules/catalogue/workload_limit/detail?*', lambda route: route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}}))
+        missing = []
+        page.route('**/api/rules/catalogue/workload_limit/detail?*', lambda route: (missing.append(route), route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}})))
         navigate(page, 'rules')
         navigate(page, 'rules/workload_limit')
+        wait_held(page, missing)  # not read alone: drawn from the whole list
         expect(heading).to_be_visible()
         expect(details(page.locator('#main'))).to_have_count(0)
         # An older kind in force beside the rule of a page is named there.

@@ -24,12 +24,12 @@ def live_state(source):
 
 
 # The pause before the page is read again (read_again.ts), without its clock: `AGAIN_RUNS()` is the pause running out.
-AGAIN = 'let againOn=false;const again={failed(){againOn=true;},paused:()=>againOn,anew(){againOn=false;},shown(){}};'
+AGAIN = 'let againOn=false;const again={failed(){againOn=true;},paused:()=>againOn,anew(){againOn=false;},back(){againOn=false;return true;},shown(){}};'
 
 
 def read_again(source):
     """What a failed read owes, and what ends it, as compiled."""
-    return '\n'.join([cut(source, r'\n(let againAll = [^\n]*;)\n'), cut(source, r'\n(const readAgain = .*? \};)\n'), cut(source, r'\n(const againAnew = [^\n]*;)\n'),
+    return '\n'.join([cut(source, r'\n(let againAll = [^\n]*;)\n'), cut(source, r'\n(const readAgain = .*? \};)\n'), cut(source, r'\n(const againAnew = [^\n]*;)\n'), cut(source, r'\n(const againBack = [^\n]*;)\n'),
                       'const AGAIN_RUNS=' + cut(source, r'\nconst again = readAgainAfter\((\(\) => \{.*?\n\})\);\n').replace('() => {', '() => {againOn=false;', 1) + ';'])
 
 

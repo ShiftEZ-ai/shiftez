@@ -5,7 +5,7 @@ import pytest
 from .test_client_app_fragments import cut, node, read_again, AGAIN
 
 CLOCK = r"""
-let now=0,timers=[],id=0;
+let now=0,timers=[],id=0;Date.now=()=>now;
 globalThis.window={setTimeout:(f,ms)=>{timers.push({id:++id,at:now+ms,f});return id;},clearTimeout:x=>{timers=timers.filter(t=>t.id!==x);}};
 globalThis.document={hidden:false};
 const go=ms=>{const end=now+ms;for(;;){const next=timers.filter(t=>t.at<=end).sort((a,b)=>a.at-b.at)[0];if(!next)break;
@@ -27,7 +27,7 @@ def test_the_pause_grows_to_a_minute_and_stays_there(client_modules):
 
 def test_tabs_that_failed_together_do_not_ask_together(client_modules):
     first = "again.failed();go(20_000);console.log(JSON.stringify(at[0]));"
-    assert [run(client_modules, first, chance) for chance in (0, 0.999)] == [4, 6]
+    assert [run(client_modules, first, chance) for chance in (0, 0.999)] == [5, 6]
 
 
 def test_the_pause_starts_anew_after_an_answer_a_retry_or_another_page(client_modules):
@@ -39,8 +39,31 @@ answers=true;go(60_000);const ended=[again.paused(),timers.length];console.log(J
 
 def test_a_hidden_tab_asks_nothing_and_asks_once_when_it_is_looked_at(client_modules):
     got = run(client_modules, """again.shown();const quiet=at.length;again.failed();document.hidden=true;go(600_000);const hidden=[at.length,again.paused()];
-document.hidden=false;again.shown();const back=at.length;go(5_000);console.log(JSON.stringify([quiet,hidden,back,at.length]));""")
+document.hidden=false;again.shown();go(0);const back=at.length;go(5_000);console.log(JSON.stringify([quiet,hidden,back,at.length]));""")
     assert got == [0, [0, True], 1, 2]
+
+
+LOOK = "const look=()=>{document.hidden=false;again.shown();go(500);document.hidden=true;go(500);};"
+
+
+def test_ten_looks_at_a_tab_in_ten_seconds_are_two_reads_at_most(client_modules):
+    """A look reads only when a try was put off while the tab was hidden, once; else the running pause goes on."""
+    got = run(client_modules, LOOK + """
+again.failed();for(let i=0;i<10;i++)look();const early=at.slice();
+document.hidden=true;go(600_000);at.length=0;for(let i=0;i<10;i++)look();console.log(JSON.stringify([early,at.length]));""")
+    assert len(got[0]) <= 2 and got[1] <= 2, got
+
+
+def test_one_look_after_an_hour_is_one_read_at_once(client_modules):
+    got = run(client_modules, """again.failed();document.hidden=true;go(3_600_000);const hidden=at.length;
+document.hidden=false;again.shown();go(0);const looked=at.length;again.shown();go(1000);console.log(JSON.stringify([hidden,looked,at.length]));""")
+    assert got == [0, 1, 1]
+
+
+def test_a_connection_that_comes_and_goes_reads_at_most_every_five_seconds(client_modules):
+    got = run(client_modules, """answers=true;let now5=0;for(let i=0;i<20;i++){if(again.back())now5++;go(500);}
+const flapping=now5+at.length;go(60_000);at.length=0;console.log(JSON.stringify([flapping,again.back(),at.length,again.paused()]));""")
+    assert got == [2, True, 0, False]  # ten seconds of flapping; then one that comes back is read at once
 
 
 @pytest.mark.parametrize('ends', ['retryRefresh()', "sayFreshness(1,false,true)"], ids=['Retry', 'the page was read'])

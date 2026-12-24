@@ -7,6 +7,10 @@
 export const AGAIN_PAUSES=[5,10,20,40,60] as const;
 export const AGAIN_CHANCE=0.2;
 
+/** Never sooner than this after the last try, whoever asks: a tab looked at again and again, a connection
+ *  that comes and goes. Only the person's own Retry, or another page, does not wait. */
+export const AGAIN_FLOOR=AGAIN_PAUSES[0]*1000;
+
 export interface ReadAgain{
   /** The page's read got no answer: `run` follows after the pause. Heard once per try, whoever else says so. */
   failed():void;
@@ -14,17 +18,23 @@ export interface ReadAgain{
   paused():boolean;
   /** From the first pause again: the page was read, the person asked (Retry), or another page is on screen. */
   anew():void;
-  /** The tab is looked at again: a try that waited for it is made now. */
+  /** The server or the connection is back. True: read now, by the caller. False: too soon, `run` follows. */
+  back():boolean;
+  /** The tab is looked at: a try put off while it was hidden is made now, once. Else the pause goes on. */
   shown():void;
 }
 export function readAgainAfter(run:()=>void):ReadAgain{
-  let tries=0,timer=0,waiting=false;
-  const anew=()=>{window.clearTimeout(timer);timer=0;tries=0;waiting=false;};
+  let tries=0,timer=0,waiting=false,putOff=false,last=-Infinity;
+  const stop=()=>{window.clearTimeout(timer);timer=0;putOff=false;};
+  const after=(pause:number)=>{stop();waiting=true;
+    timer=window.setTimeout(()=>{timer=0;if(document.hidden){putOff=true;return;}waiting=false;last=Date.now();run();},pause);};
+  const early=()=>last+AGAIN_FLOOR-Date.now();
   return {
-    failed(){if(waiting)return;waiting=true;
-      const pause=AGAIN_PAUSES[Math.min(tries++,AGAIN_PAUSES.length-1)]*1000*(1-AGAIN_CHANCE+2*AGAIN_CHANCE*Math.random());
-      timer=window.setTimeout(()=>{timer=0;if(document.hidden)return;waiting=false;run();},pause);},  // hidden: it waits for shown()
-    paused:()=>waiting,anew,
-    shown(){if(!waiting)return;anew();run();},
+    failed(){if(waiting)return;last=Date.now();
+      after(Math.max(AGAIN_FLOOR,AGAIN_PAUSES[Math.min(tries++,AGAIN_PAUSES.length-1)]*1000*(1-AGAIN_CHANCE+2*AGAIN_CHANCE*Math.random())));},
+    paused:()=>waiting,
+    anew(){stop();tries=0;waiting=false;},
+    back(){stop();tries=0;waiting=false;const wait=early();if(wait>0){after(wait);return false;}last=Date.now();return true;},
+    shown(){if(!putOff)return;tries=0;after(Math.max(0,early()));},
   };
 }

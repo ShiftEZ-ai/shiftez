@@ -1743,7 +1743,7 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;againAnew();if(showConnection(true)&&(refreshFailed||pageFailed))void refresh(true);return;}
+  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void refresh(true);return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background('/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
@@ -2328,6 +2328,8 @@ const readAgain=(e:unknown,all=false)=>{if(!transientRead(e))return;againAll||=a
 /** The page was read, or is asked for by the person: no pause is left over. `againStep`: the page the pause is for. */
 let againStep='';
 const againAnew=()=>{againAll=false;again.anew();};
+/** The server or the connection is back: true when the page is read at once, false when that would be too soon. */
+const againBack=()=>{const now=again.back();againAll=!now;return now;};
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)again.shown();});
 /** The page's own list, read again in place, failed (dom.ts pageListFailed). A refusal is the page's: it is drawn as one
  *  refused in its draw, and nothing of it stays. A live read without an answer keeps it as possibly old, from when, and
@@ -14344,7 +14346,7 @@ function listen(){
     streamResumed=resumed;streamLost=false;
     if(pulse.changes===null||jobs?.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:pulse.changes===null||jobs?.some(c=>!c.id)?null:jobs?.map(c=>c.id)}));
     streamResumed=false;
-    if(resumed&&staleAfterOutage()){if(!document.hidden)againAnew();redrawOwed=true;}  // a hidden tab waits to be looked at
+    if(resumed&&staleAfterOutage()){if(!document.hidden)againBack();redrawOwed=true;}  // a hidden tab waits to be looked at
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
     if(again)return;
@@ -14493,7 +14495,7 @@ async function onPulse(given?:Row){
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   let answered=!!given;
   try{let pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
-    answered=true;if(onlineWake||!given&&pulseDown)againAnew();if(!given)pulseDown=false;  // the server is back, or the network: read at once
+    answered=true;if((onlineWake||!given&&pulseDown)&&(reconnecting||!connected||staleAfterOutage()))againBack();if(!given)pulseDown=false;  // the server is back, or the network
     if(session!==sessionKey()||drop!==drops)return;
     if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);if(sayLiveChanges(pulse))return;}  // started again for other access: that reads everything, a kept update's too
     // A kept update goes along with the next one this page reads for, which would otherwise replace it (one naming nothing:

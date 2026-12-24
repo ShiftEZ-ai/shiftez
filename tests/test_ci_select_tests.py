@@ -617,6 +617,101 @@ def busy(small, tmp_path):
     return small
 
 
+CLIENT = "tests/test_client_"
+# The files that #4425 changed. Its own run passed without the four client tests below, which then failed on main.
+PR_4425 = [*(f"apps/web/src/{name}.ts" for name in (
+    "app", "draft_impact", "duty_now", "forms", "planner_tools", "planner_week", "supervisor_options")),
+    *(f"tests/test_{name}.py" for name in (
+        "browser_refusal_messages", "browser_typed_session", "client_draft_move", "client_duty_now"))]
+MISSED_BY_4425 = {f"{CLIENT}{name}.py" for name in (
+    "supervisor_options", "untouched_supervisor", "kept_while_checking", "assign_override")}
+
+
+def client_files(chosen):
+    return {path for path in chosen if path.startswith(CLIENT)}
+
+
+@pytest.mark.parametrize("budget", [0, 2 * BUDGET])
+def test_the_change_that_broke_main_runs_the_client_tests_it_broke(repository, seed, budget):
+    chosen = select(PR_4425, repository, seed, budget, python_budget=BUDGET)
+    assert {path for path in MISSED_BY_4425 if chosen.get(path) == "full"} == MISSED_BY_4425
+
+
+def test_a_client_test_runs_for_each_module_it_names_itself(small):
+    add(small, {
+        "tests/client_page.py": "PAGE = 'week.js'", "tests/test_support.py": "PAGE = 'week.js'",
+        f"{CLIENT}compiled.py": "client_modules / 'week.js'", f"{CLIENT}source.py": "read('apps/web/src/week.ts')",
+        f"{CLIENT}computed.py": "[f'{name}.js' for name in ('other', 'week')]",
+        f"{CLIENT}helper.py": "from .client_page import PAGE\nOTHER = 'other.js'", f"{CLIENT}week.py": "'other.js'",
+        # These name another module, one that only ends the same, or take the name from another test file.
+        f"{CLIENT}other.py": "'other.js'", f"{CLIENT}longer.py": "'last_week.js' + 'other.js'",
+        f"{CLIENT}borrowed.py": "from .test_support import PAGE\nOTHER = 'other.js'"})
+    small.tests.remove("tests/client_page.py")
+    for path in ("tests/client_page.py", "tests/test_support.py"):
+        small.modules[small.module(path)] = path
+    for path in small.tests:
+        small.imports[path] = small.resolve(path)
+    small.web_modules = {"week", "last_week", "other", "nested"}
+    known = history(files=small.tests, seconds=1000)
+    chosen = select(["apps/web/src/week.ts"], small, known, budget=0)
+    direct = {f"{CLIENT}{name}.py" for name in ("compiled", "source", "computed", "helper", "week")}
+    assert client_files(chosen) == direct and all(chosen[path] == "full" for path in direct)
+    assert client_files(select(["apps/web/src/nested.ts"], small, known, budget=0)) == set()
+    small.web_modules.remove("week")  # Deleted by the change.
+    assert client_files(select(["apps/web/src/week.ts"], small, known, budget=0)) == direct
+
+
+def test_a_client_test_that_names_no_module_runs_for_every_client_change(repository, small, seed):
+    """Nothing says which modules it uses, so it must never be left out, and no list of names has to be kept."""
+    unnamed = {f"{CLIENT}{name}.py" for name in ("catalogue_finding_keys", "kept_attendance")}
+    for source in ("apps/web/src/zip.ts", "apps/web/src/new_module.ts"):
+        chosen = select([source], repository, seed, budget=0)
+        assert {path for path in unnamed if chosen.get(path) == "full"} == unnamed
+    added = {f"{CLIENT}new.py": "from .test_client_named import run", f"{CLIENT}prose.py": "# Runs in Node.js."}
+    add(small, {f"{CLIENT}named.py": "'other.js'", **added})
+    small.web_modules = {"other", "week"}
+    assert client_files(select(["apps/web/src/week.ts"], small, history(files=small.tests), budget=0)) == set(added)
+
+
+@pytest.mark.parametrize("changed", ["README.md", "apps/api/service.py", "apps/web/public/assets/app.css"])
+def test_a_change_outside_the_client_modules_requires_no_client_test(small, changed):
+    before = select([changed], small, history(files=small.tests), budget=100)
+    add(small, {f"{CLIENT}named.py": "'week.js'", f"{CLIENT}new.py": ""})
+    assert select([changed], small, history(files=small.tests), budget=100) == before
+
+
+def test_client_tests_push_out_no_other_test(mixed):
+    repository, known = mixed
+    changed = ["apps/web/src/week.ts", "apps/api/service.py"]
+    before = select(changed, repository, known, 20, EVERY_PAGE)
+    added = {f"{CLIENT}{number}.py": "'week.js'" for number in range(20)}
+    add(repository, added)
+    known["files"].update(history(files=added)["files"])
+    assert select(changed, repository, known, 20, EVERY_PAGE) == {**before, **dict.fromkeys(added, "full")}
+
+
+@pytest.mark.parametrize("limit,workers", [(None, 32), ("48", 48), ("4", 4), ("many", 32)])
+def test_client_tests_get_their_share_of_the_web_workers(planned, busy, tmp_path, limit, workers):
+    variables = {} if limit is None else {"CI_PR_WEB_MAX_WORKERS": limit}
+    source = ["apps/web/src/week.ts"]
+    _, _, before = planned(tmp_path, source, busy, tmp_path, **variables)
+    added = {f"{CLIENT}{number}.py": "'week.js'" for number in range(20)}
+    add(busy, added)
+    known = json.loads((tmp_path / "history.json").read_text(encoding="utf-8"))
+    known["files"].update(history(seconds=60, files=added)["files"])
+    (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
+    used, _, plan = planned(tmp_path, source, busy, tmp_path, **variables)
+    assert used == workers and len(plan["tests"]) + len(plan["browser"]) <= workers
+    assert added.keys() <= {path for path, _ in files_of(plan["tests"])}
+    if workers >= 32:  # Twenty more minutes of tests, but at most two for the longest shard on its four cores.
+        longest = lambda shards: max(shard["full_seconds"] + shard["unit_seconds"] for shard in shards) / 4
+        assert len(plan["tests"]) > len(before["tests"])
+        assert longest(plan["tests"] + plan["browser"]) <= longest(before["tests"] + before["browser"]) + 120
+    _, _, backend = planned(tmp_path, ["apps/api/service.py"], busy, tmp_path, **variables)
+    assert not client_files(path for path, _ in files_of(backend["tests"]))
+    assert len(backend["tests"]) + len(backend["browser"]) <= 16
+
+
 @pytest.mark.parametrize("source", ["apps/web/src/planner_week.ts", "apps/web/src/side_panel.ts", "apps/web/src/schedule_export.ts"])
 def test_a_web_module_gets_the_web_workers_and_the_browser_smoke(planned, tmp_path, source):
     workers, options, plan = planned(tmp_path, [source])

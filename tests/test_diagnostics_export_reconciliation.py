@@ -3,6 +3,7 @@ filter/sort preservation (with safety causes always first), strict multi-tenant/
 privacy, rate-limit enforcement, CSV/XLSX/HTML injection safety, and strict-CSP web export wiring."""
 import csv
 from io import BytesIO, StringIO
+from datetime import timedelta
 import json
 import re
 import subprocess
@@ -10,7 +11,7 @@ from zipfile import ZipFile
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select, text
+from sqlalchemy import select, text
 
 from apps.api import main as api_main
 from apps.api import models as m
@@ -19,11 +20,12 @@ from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.services import rota_summary as summary_service, schedule_view
 from packages.contracts import schemas as s
-from packages.domain import schedule_export as files
+from packages.domain import schedule_export as files, time as clock
 from packages.domain.rota_summary import cause_reconciliation, matching_causes, rota_summary
 from .api_reviewed_roles import TEAM
 from .conftest import TEST_PASSWORD
 from .governance_support import identity, second_department
+from . import once_a_minute
 from .test_client_empty_state_actions import EMPTY_STATE_DOM
 from .test_organisation_isolation import OTHER, second_organisation
 from .test_postgres_roles import runtime  # noqa: F401
@@ -753,20 +755,26 @@ def test_diagnostics_export_statement_count_is_constant_at_60_and_500_causes(h, 
     monkeypatch.setattr(summary_service, "summary_check", lambda db, w, **_: (
         f"synthetic-qc-{w.id}", checks[w.id], [], "2026-10-01T08:00:00+00:00"))
 
+    monkeypatch.setattr(clock, "_offset", clock._offset)
+    at = clock.now().replace(second=58, microsecond=0) + timedelta(minutes=2)
+    clock.pin_clock(at)
     client = h.client("coordinator")
     # Warm up session/rate-limit once so both measured runs start in identical state.
     assert client.get(f"/api/workspaces/{w60}/fix-list/export?format=csv").status_code == 200
+    # Cross both a clock-minute rate-limit window and the 60s session-activity threshold
+    # between warm-up and the first counted call; once_a_minute must absorb both writes.
+    clock.pin_clock(at + timedelta(seconds=65))
 
     counts = {}
     for fmt in s.DIAGNOSTICS_EXPORT_FORMATS:
         for label, wid in ((60, w60), (500, w500)):
             statements = []
             record = lambda _conn, _cur, stmt, *_: statements.append(stmt)
-            event.listen(h.app.state.engine, "before_cursor_execute", record)
+            once_a_minute.listen(h.app.state.engine, record)
             try:
                 resp = client.get(f"/api/workspaces/{wid}/fix-list/export", params={"format": fmt})
             finally:
-                event.remove(h.app.state.engine, "before_cursor_execute", record)
+                once_a_minute.remove(h.app.state.engine, record)
             assert resp.status_code == 200, (fmt, label, resp.text)
             assert int(resp.headers["x-diagnostics-total-causes"]) == label
             counts[(fmt, label)] = len(statements)

@@ -6,9 +6,9 @@ from datetime import timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Text, cast, delete, func, or_, select
+from sqlalchemy import Text, cast, func, or_, select
 
-from apps.api import models as m
+from apps.api import input_changes, models as m
 from apps.api.auth import department_roles, require_role
 from apps.api.db import current_request_parent
 from apps.api.errors import require
@@ -719,7 +719,7 @@ def restore_rows(db, actor, workspace, rows):
     for data in rows:
         row = db.get(m.Shift, data['id'])
         require(row is not None and row.workspace_id == workspace.id, 'NOT_FOUND', 'Session not found', 404)
-        db.execute(delete(m.Assignment).where(m.Assignment.shift_id == row.id))
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id == row.id)
         db.flush()
         row.cancelled, row.cancellation_reason = data['cancelled'], data.get('cancellation_reason')
         row.closure_source_absences = data.get('closure_source_absences')

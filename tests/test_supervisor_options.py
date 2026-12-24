@@ -1012,6 +1012,57 @@ def test_final_pairings_are_decided_for_the_whole_command_whatever_the_order(h):
     assert state(h, w)[1] == before[1]  # no change set, audit event, receipt or outbox from any check
 
 
+def test_final_pairing_trainee_read_skips_manifest_without_changing_refusal(h, monkeypatch):
+    """The post-save trainee classification has identical refusal details without building input evidence."""
+    from apps.api import snapshots
+    from apps.api.errors import Problem
+    from packages.domain import input_manifest
+    from apps.api.snapshots import workspace_content
+
+    case, lapsed, _ = lapsed_world(h)
+    w, shift_id = saved_links(h, fast_workspace(h), DAY, {
+        case.trainee: ('trainee', lapsed), lapsed: ('staff', None)}, case.typ)
+    set_local_dates(h, lapsed, ends_on=date(2026, 10, 1))
+    w = h.detail(w)['workspace']
+    shift = next(row for row in h.detail(w)['shifts'] if row['id'] == shift_id)
+    actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
+                  'Synthetic options reader', frozenset({'coordinator'}), None, '')
+    real_snapshot = snapshots.domain_snapshot
+    real_manifest = input_manifest.manifest
+
+    def run(*, force_manifest):
+        calls, built = [], []
+
+        def snapshot(db, workspace, *args, **kwargs):
+            if force_manifest:
+                kwargs['include_manifest'] = True
+            calls.append(kwargs.copy())
+            return real_snapshot(db, workspace, *args, **kwargs)
+
+        monkeypatch.setattr(snapshots, 'domain_snapshot', snapshot)
+        monkeypatch.setattr(input_manifest, 'manifest',
+                            lambda *args, **kwargs: built.append(1) or real_manifest(*args, **kwargs))
+        with transaction(h.app.state.engine) as db:
+            workspace = db.get(m.Workspace, w['id'])
+            row = workspace_content(db, workspace)['shifts'][0]
+            try:
+                supervisor_options.require_final_pairings(
+                    db, actor, workspace,
+                    [(row, name(row, case.trainee, lapsed), row, ())])
+            except Problem as error:
+                result = error.status, error.code, error.details
+            else:
+                result = 'kept'
+        return result, calls, built
+
+    skipped, skipped_calls, skipped_builds = run(force_manifest=False)
+    full, full_calls, full_builds = run(force_manifest=True)
+    assert skipped == full
+    assert skipped_calls == [dict(include_fairness=False, include_objectives=False, include_manifest=False)]
+    assert full_calls == [dict(include_fairness=False, include_objectives=False, include_manifest=True)]
+    assert skipped_builds == [] and full_builds == [1]
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_save_refuses_mixed_and_visible_only_lapsed_links_alike_and_changes_nothing(h):
     """Through the API: three sessions saved valid, then the supervisor's local membership, a colleague's trainee rank

@@ -773,15 +773,8 @@ def scoped_generation_manifest(result, visible):
             for key in ('baseline_manifest_hash', 'baseline_dependency_count', 'baseline_dependency_counts'):
                 generation.pop(key, None)
         else:
-            generation.update(
-                baseline_manifest_hash=manifest_summary.get('manifest_hash'),
-                baseline_dependency_count=manifest_summary.get('dependency_count'),
-                baseline_dependency_counts={
-                    'captured': manifest_summary.get('captured_count', 0),
-                    'live': manifest_summary.get('live_count', 0),
-                    'safety_overlay': manifest_summary.get('safety_overlay_count', 0),
-                    'derived': manifest_summary.get('derived_count', 0),
-                })
+            from .baseline_manifest import generation_manifest_fields
+            generation.update(generation_manifest_fields(manifest_summary))
     return {**result, 'generation_manifest': manifest}
 
 

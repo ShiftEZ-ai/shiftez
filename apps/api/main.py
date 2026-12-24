@@ -1121,11 +1121,22 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
 
-    def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
+    def pulse_state(request, workspace_id=None, changes=None, job_ids=(), *, kept=False):
+        """`kept`: read again for an open stream. A finished job does not end it after a change of access: the pulse then
+        tells the roles of now and names nothing."""
         from .services import pwa
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            authorize_live_scope(db, actor, workspace_id, job_ids)
+            # A finished generation can be continued under its own ID (requeue_conflicted_generation): it never ends here.
+            ended = set(db.scalars(select(m.Job.id).where(
+                m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids), m.Job.kind != 'generation',
+                m.Job.status.not_in(['queued', 'running'])))) if job_ids else set()
+            authorize_live_scope(db, actor, workspace_id, [job for job in job_ids if not (kept and job in ended)])
+            if kept and ended:
+                try:
+                    authorize_live_scope(db, actor, None, ended)
+                except Problem:
+                    changes = None
             org = db.get(m.Organisation, actor.organisation_id)
             # Changes when a new frontend is deployed, so open tabs can offer a reload.
             build = available_bundle_version(WEB)
@@ -1148,7 +1159,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
-                    "department_id": actor.department_id, "changes": changes, **progress}
+                    "department_id": actor.department_id, "changes": changes,
+                    **({"_ended_job_ids": ended} if job_ids else {}), **progress}
 
     @app.get("/api/pulse", response_model=s.LivePulse, response_model_exclude_unset=True)
     def pulse(request: Request, workspace_id: s.ID | None = None):
@@ -1190,7 +1202,9 @@ def create_app(settings: Settings | None = None, engine=None):
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
             state = await run_in_threadpool(pulse_state, request, workspace_id, None, job_ids)
-            topics = live_updates.subscription_topics(state, workspace_id, job_ids)
+            # Finished jobs, which are read no more: their rota may be deleted since.
+            ended = set(state.pop('_ended_job_ids', ()))
+            topics = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
             seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
             last, sent, started = None, 0.0, time.monotonic()
             advanced = False
@@ -1225,12 +1239,23 @@ def create_app(settings: Settings | None = None, engine=None):
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
                 seen = current_seen  # Capture before reading so concurrent commits wake the next wait.
                 try:
-                    state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
-                    eligible = live_updates.subscription_topics(state, workspace_id, job_ids)
+                    state = await run_in_threadpool(pulse_state, request, workspace_id, changes,
+                                                    tuple(job for job in job_ids if job not in ended), kept=True)
+                    ended.update(state.pop('_ended_job_ids', ()))
+                    eligible = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
                     if eligible != topics:
                         previous = dict(zip(topics, seen))
+                        left = {live_updates.job_topic(state['department_id'], job): job for job in job_ids if job in ended}
+                        if state['changes'] is not None and eligible == tuple(topic for topic in topics if topic not in left):
+                            # Only finished jobs left. One that ended after the changes were captured is named here: its
+                            # own event is no longer waited for.
+                            named = {change['id'] for change in state['changes'] if change['scope'] == 'jobs'}
+                            state['changes'] = [*state['changes'], *({'scope': 'jobs', 'id': job} for topic, job in left.items()
+                                                                     if topic in previous and job not in named)]
+                        else:
+                            state['changes'] = None
                         topics, seen = eligible, tuple(previous.get(topic, -1) for topic in eligible)
-                        state['changes'] = None
+                        advanced = True  # also when the periodic check found it: nothing else would say that the job ended
                 except Problem as exc:
                     if exc.status == 401:
                         yield "event: expired" + NL + "data: {}" + NL + NL
@@ -2696,26 +2721,34 @@ def create_app(settings: Settings | None = None, engine=None):
                         'fingerprint': result.get('fingerprint'), 'cause': causes[0]}
             return {**result, 'causes': causes if include_evidence else [{**cause, 'evidence': []} for cause in causes]}
 
-    @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary)
+    @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary | s.WorkerSummary)
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,
-                              view: Literal["full", "causes"] = "full"):
+                              view: Literal["full", "causes", "worker"] = "full"):
         from .services.rota_summary import workspace_cause_summary, workspace_summary
         from .services.conditional_reads import conditional_response
-        from .services.workspace_reads import summary_etag
+        from .services.workspace_reads import summary_etag, worker_summary_etag
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = summary_etag(db, actor, workspace, view, group_version_id)
+            if view == 'worker':
+                tag = worker_summary_etag(db, actor, workspace)
+            else:
+                full_view = 'causes' if view == 'causes' else 'full'
+                tag = summary_etag(db, actor, workspace, full_view, group_version_id)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
+            if view == 'worker':
+                from .services.rota_summary import workspace_worker_summary
+                return workspace_worker_summary(db, workspace)
             db.refresh(workspace, attribute_names=("validation",))
-            result = (workspace_cause_summary if view == 'causes' else workspace_summary)(
+            full_view = 'causes' if view == 'causes' else 'full'
+            result = (workspace_cause_summary if full_view == 'causes' else workspace_summary)(
                 db, actor, workspace, group_version_id=group_version_id)
-            return {key: result[key] for key in s.RotaCauseSummary.model_fields} if view == "causes" else result
+            return {key: result[key] for key in s.RotaCauseSummary.model_fields} if full_view == "causes" else result
 
     @app.post('/api/workspaces/{workspace_id}/readiness', response_model=s.PeriodReadiness)
     def workspace_readiness(workspace_id: s.ID, value: s.PlanningContextInput, request: Request):
@@ -2824,7 +2857,10 @@ def create_app(settings: Settings | None = None, engine=None):
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
             from .services.rota_summary import saved_check_fresh
-            if validation:
+            if validation.get("scope") == "command_changes":
+                # Scoped edit evidence is never whole-rota fresh, so do not rebuild its fingerprint here.
+                fresh = False
+            elif validation:
                 checks = {workspace.id: validation}
                 current = cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                 if current is None:
@@ -4572,7 +4608,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     # either changes and never compares them with a clock (web run_watch.ts).
                     from .services.generation_resume import attempts_left
                     value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job))
-            value['delta'] = complete_validation_delta(db, job, workspace)
+            value['delta'] = complete_validation_delta(db, job, workspace, actor=actor)
             value = disclose_leave(db, actor, json_value(value))
             # Asked often while a job runs, and until its first result it names nobody.
             if value['result'] or value['delta'] or (value['progress'] or {}).get('result'):

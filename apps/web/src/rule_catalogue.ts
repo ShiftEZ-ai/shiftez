@@ -26,7 +26,7 @@ import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSour
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
-import {ruleProblemDetails,type RuleNotice} from './rule_notices.js';
+import {ATTENTION_LINK,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
@@ -52,7 +52,7 @@ export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|nu
 export type Applied=NonNullable<RuleCatalogueInForceEntry['applied_strengths']>;
 export type AppliedLine=Applied[string];
 /** One fix of an issue (rule_lines.attention): line ops for the draft; none = keep. */
-export type Fix={kind:string;recommended:boolean;numbers?:string[];ops:{line_id:string;remove?:boolean;numbers?:RuleLine['numbers'];ends_on?:string}[];line_id?:string;workspace_id?:string;workspace?:string};
+export type Fix={kind:string;recommended:boolean;numbers?:string[];ops:{line_id:string;remove?:boolean;numbers?:RuleLine['numbers'];ends_on?:string;/** The same line again, for these dates. */renew?:{starts_on:string;ends_on:string}}[];line_id?:string;workspace_id?:string;workspace?:string};
 export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;lines:number[];line_ids:string[];people:number|null;facts:Row;fixes:Fix[];
   /** Whether the issue belongs to a mandatory safety rule or safety line (strictest binds; never relaxed). */
   safety?:boolean;
@@ -419,11 +419,38 @@ export const whenWords=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>{cons
   return [d!==all?d:'',c].filter(Boolean).join(' · ')||d;};
 const addDays=(iso:string,n:number)=>new Date(Date.parse(iso+'T12:00:00Z')+n*86400000).toISOString().slice(0,10);
 /** When a line holds: "Always", "1 Sep → 30 Nov" (the end shown is the last day included), "From 1 Sep", "Until 30 Nov". */
-function validParts(l:Pick<RuleLine,'starts_on'|'ends_on'>):string[]{
+function validParts(l:Pick<RuleLine,'starts_on'|'ends_on'>&Partial<RuleLine>):string[]{
+  const given=givenDates(l);
+  if(given)return [formatDate(given[0]),`→ ${formatDate(lastIncludedDate(given[1]))}`,'(end set by the app)'];
   const a=l.starts_on&&formatDate(l.starts_on),b=l.ends_on&&formatDate(lastIncludedDate(l.ends_on));
   return a&&b?[a,`→ ${b}`]:a?[`From ${a}`]:b?[`Until ${b}`]:['Always'];
 }
-export const validText=(l:Pick<RuleLine,'starts_on'|'ends_on'>):string=>validParts(l).join(' ');
+export const validText=(l:Pick<RuleLine,'starts_on'|'ends_on'>&Partial<RuleLine>):string=>validParts(l).join(' ');
+/** The dates the app gives a line nobody ended, by the server's last check of exactly this line (its `dated`): a limit
+ *  counted over one block holds for a year. One that repeats has no end, and no word here. */
+const appDates=new Map<string,{line:string;dates:[string,string]}>();
+onSessionReset(()=>appDates.clear());
+const dateKey=(l:Partial<RuleLine>)=>JSON.stringify([l.numbers,l.measure,l.period,l.settings,l.starts_on||null]);
+const givenDates=(l:Partial<RuleLine>):[string,string]|null=>{if(!l.id||l.ends_on)return null;const g=appDates.get(l.id);return g&&g.line===dateKey(l)?g.dates:null;};
+function learnDates(lines:RuleLine[],dated:Record<string,[string|null,string|null]>={}){
+  for(const l of lines){const [from,to]=dated[l.id]||[];if(from&&to&&!l.ends_on)appDates.set(l.id,{line:dateKey(l),dates:[from,to]});else appDates.delete(l.id);}
+}
+/** The same limit in a new line for these dates; the old line stays until its last day. What a conversion or an offer fixed
+ *  on that line stays with it, as do the dates of its block, in its period or in its settings. */
+export function renewedLine(line:RuleLine,dates:{starts_on:string;ends_on:string}):RuleLine{
+  const {source_bindings,source_default,overtime_pins,...again}=clone(line);
+  if(again.period?.kind==='block')again.period={kind:'block'};
+  const quota=again.settings?.block_quota as Record<string,unknown>|undefined;if(quota){delete quota.starts_on;delete quota.ends_on;}
+  return {...again,id:crypto.randomUUID(),...dates} as RuleLine;
+}
+/** Mandatory limits the app has ended and nobody has settled (the server's `ran_out` notices): they stay in the list. */
+const ranOut=new Map<string,string>();
+onSessionReset(()=>ranOut.clear());
+export const hasRunOut=(l:RuleLine)=>ranOut.has(l.id);
+export function learnRunOut(notices:readonly RuleNotice[]|undefined,rules?:ReadonlySet<unknown>){
+  for(const [line,rule] of ranOut)if(!rules||rules.has(rule))ranOut.delete(line);
+  for(const n of notices||[])if(n.effect==='ran_out'&&n.line_id)ranOut.set(n.line_id,n.rule_id);
+}
 const stripOuterQuotes=(s:string):string=>{
   const trimmed=s.trim();
   if(trimmed.length>=2){
@@ -465,7 +492,7 @@ export function effectiveOf(l:RuleLine,day:string):RuleLineValidity['effective']
 /** The Valid filter's values a line has today. */
 export function validFacets(l:RuleLine,today:string,at=effectiveOf(l,today)):string[]{
   const out=[l.ends_on?'Has an end date':'No end date'];
-  if(at==='ended')out.push('Ended');
+  if(at==='ended')out.push('Ended',...(hasRunOut(l)?[CURRENT]:[]));
   else{out.push(CURRENT);if(l.ends_on&&l.ends_on<=addDays(today,LINE_ENDING_DAYS+1))out.push(ENDS_SOON);}
   if(at==='future')out.push('Starts later');
   return out;
@@ -740,6 +767,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // Sent or failed, the page is drawn again then (editable again, or showing the new proposal).
     redrawWhenSettled(target,refresh);}
   const saved=linesOf(e),draft=pageDraft(e),own=new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id)),dateNotices=(data.rule_notices||[]).filter(n=>n.source_kind!=='fact'&&own.has(n.rule_id));
+  learnRunOut(dateNotices,own);
   const rows:LineRow[]=[];
   // The draft's changes are worked out once per change (draftEdits, which changed() moves), not per number cell: every cell
   // asked, each comparing every line (a 331-line rule took 3 s to open and 3 s per Keep change).
@@ -796,14 +824,14 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
     const warnings=actionableWarnings();
-    const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall');
+    const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall'),over=count('already_ended');
     const split=new Set(warnings.filter(w=>w.kind==='split_order').map(w=>w.line_id)).size;
     const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
     const bare=count('no_number')>0&&!dateNotices.some(n=>n.effect==='no_number');  // about the rule, not a line; a stored one is said above
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
@@ -978,7 +1006,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // Person lines go through approval like any line; a safety rule's never weaken it.
     live?el('div',{class:'rc-facts'},ruleFacts([['Person lines',e.safety&&!e.mixed_safety?'Allowed, never weaker, with approval':'Allowed, with approval'],['Checked against','Rotas being planned']])):'',
     movedNote(e,names,()=>void refresh()),waiting||'',
-    ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id)}),issues,
+    ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id),settle:()=>{o.setLeave?.(null);o.navigate(ATTENTION_LINK);}}),issues,
     editable&&e.legacy_leads?leadsNote(e.legacy_leads):'',
     editable?familyNote(e,names,changes,refresh):'',
     table.root,marks.watch(table.root,...(waiting?[waiting]:[])),add?el('div',{class:'rc-add'},add):'',
@@ -1550,7 +1578,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
               // where it has none of its own yet.
               const canon=fresh?((c as {lines?:RuleLine[]}).lines||[]).find(l=>l.id===w.id):undefined;
               if(canon){if(!w.settings||!Object.keys(w.settings).length)w.settings=canon.settings;
-                for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&!w.numbers[k].level&&x?.level)w.numbers[k]={...w.numbers[k],level:x.level};}
+                for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&!w.numbers[k].level&&x?.level)w.numbers[k]={...w.numbers[k],level:x.level};
+                learnDates([w],c.dated);}
               checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],bare:c.warnings.some(x=>x.kind==='no_number'),messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
                 ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
                 ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
@@ -2000,6 +2029,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
 }
 export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
+  /** The dates the app gives lines without: the ones it saves. */dated?:Record<string,[string|null,string|null]>;/** Lines that end when the app ends one nobody gave an end. */block_years?:string[];
   /** Who and where each line reaches today (rule_map.reach_details; rule_line_reach.ts reads it). */reach_details?:{lines:Row[]}};
 export const ackKey=(x:Row)=>`${x.line_id}>${(x.winner_ids as string[]).join(',')}`;
 /** The check in words (the server numbers lines in the order they were added, which a sorted table does not show). */
@@ -2012,7 +2042,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>w.kind==='no_number'?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>w.kind==='no_number'?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||w.kind==='already_ended'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -2096,13 +2126,14 @@ export function lineGivesWay(
 /** A line's first check finding as its row mark: words and tone. A line that adds no cover yet is a warning, never refused. */
 export const issueMark=(kind:string):{text:string;tone:'warn'|'err'}=>kind.startsWith('companion_')?{text:'⚠ No cover yet',tone:'warn'}
   :kind==='split_order'?{text:'⚠ Split order',tone:'warn'}
+  :kind==='already_ended'?{text:'⚠ Already ended',tone:'warn'}
   :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
     tone:kind==='weaker'||kind==='both'?'warn':'err'};
 /** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
 export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');
 /** The check's warnings by kind, as a line's issue title. */
 const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',
-  split_order:'Placement order split across rules',
+  split_order:'Placement order split across rules',already_ended:'Already ended',
   companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};
@@ -2135,7 +2166,7 @@ export const checkLines=(e:Entry,body:Body,_signal?:AbortSignal,fresh=false)=>{
   if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:sent})};
     checked.set(key,mine);hit=mine;
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
-  return hit.answer.then(r=>{learn(body.lines,r.line_specificity);return r;});
+  return hit.answer.then(r=>{learn(body.lines,r.line_specificity);learnDates(body.lines,r.dated);return r;});
 };
 const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e)});
 /** Withdraw or decline one proposal, with Undo (it comes back waiting for approval). A catalogue rule's Undo is the
@@ -2779,6 +2810,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,3).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id);
         const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},el('span',{class:'rc-says-label'},'This line says'),
           el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id])));
+        if((p.check as Check|undefined)?.block_years?.includes(c.line.id))box.append(el('p',{class:'rc-says-text'},yearEnd(c.line)+'.'));
         if(c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null)box.append(el('p',{class:'rc-says-text'},applyLimitWords(c.line)));
         if(r&&other)box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
         return box;}));
@@ -3076,8 +3108,11 @@ export function personFixMenu(ctx:Context,t:RelaxTarget&{policy?:Row},o:{findDut
 }
 /** The changed lines of a proposal as a small table: Change, Who, Where (chips, +N), Numbers, Days, Valid; a changed
  *  line's differing cells carry "was …" beneath. "Show N unchanged lines" adds the rest, muted, on demand. */
+/** At the approval, for a line that ends when the app ends one nobody gave an end. A person can choose the same dates, so
+ *  it does not say who chose them. */
+const yearEnd=(l:RuleLine)=>`Ends ${formatDate(lastIncludedDate(l.ends_on!))}, after one year`;
 export function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleLine[],names:Namer,openTag:(tag:Row)=>void,rule:Settings={},key?:RuleViewKey):HTMLElement{
-  const proposed=(e.proposed?.check as Check|undefined)?.applied_strengths;
+  const proposedCheck=e.proposed?.check as Check|undefined,proposed=proposedCheck?.applied_strengths;
   const beforeSettings=settingsOf(e),lines=(e.proposed?.definition.rule.lines||[]) as RuleLine[];
   const unitFor=(l:RuleLine,s:Settings=rule)=>e.measures&&l.numbers.apply||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,s)||unitWords(e,l);
   const unitCell=(l:RuleLine,s:Settings=rule)=>{const u=unitFor(l,s);return u?el('small',{class:'muted'},' '+u):'';};
@@ -3101,7 +3136,7 @@ export function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleL
         l.apply_max_deficit!=null||was?.apply_max_deficit!=null?el('div',{},applyLimitWords(l),t(applyLimitWords)):'',
         kind==='same'?'':combinationChangeList({kind,line:l,was},names)),
       el('td',{class:'rc-col-narrow'},whenCell(daysText(l)),t(daysText)),
-      el('td',{},validNode(l),t(validText)));};
+      el('td',{},validNode(l),kind!=='same'&&kind!=='removed'&&proposedCheck?.block_years?.includes(l.id)?el('small',{class:'rc-prop-note'},'after one year'):'',t(validText)));};
   // A large proposal (a move into the catalogue) lists its first 20 changes, the rest on request.
   const LIMIT=20,first=changes.slice(0,LIMIT),later=changes.slice(LIMIT);
   const body=el('tbody',{},...first.map(c=>row(c.line,c.kind,c.was)));

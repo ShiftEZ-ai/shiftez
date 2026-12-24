@@ -129,7 +129,14 @@ def test_rule_lines_table_keeps_check_reach_and_strength_badges_readable_without
         css,
     )
     assert label_match and 'white-space:normal' in label_match.group(1), 'column headings must wrap at spaces'
-    assert 'anywhere' not in label_match.group(1), 'column headings must not split short labels like Check mid-word'
+    assert 'overflow-wrap:normal' in label_match.group(1), 'column headings must not split a word (Whe/re)'
+    # The resize grip's room is the cell's own padding: a percentage width on the button is not counted in the column's
+    # least width, which then ends 24 px short of the heading's longest word.
+    head = re.search(r'\[data-table=rule-line-db\] \.dt-table th:has\(>\.dt-resize\):has\(>\.dt-sort\)\{([^}]*)\}', css)
+    assert head and 'padding-inline-end:var(--target-min)' in head.group(1)
+    # Every other table: a wrapped heading keeps whole words too, and one narrowed by hand ends in an ellipsis.
+    assert '.dt-wrap>.dt-sort .dt-column-label{white-space:normal;overflow-wrap:normal}' in css
+    assert '.dt-table th.dt-sized .dt-column-label{overflow:hidden;text-overflow:ellipsis;min-width:0}' in css
 
 
 def test_every_rule_catalogue_v2_column_is_accounted_for_in_table_layout_css():

@@ -101,7 +101,7 @@ def test_generation_queue_preparation_continuation_requeue_and_retry_bind_manife
         stripped_baseline = {k: v for k, v in row.input_snapshot["baseline"].items() if k != MANIFEST_REFERENCE}
         row.input_snapshot = {**row.input_snapshot, "baseline": stripped_baseline}
         expire(db, queued["id"])
-    retried_claim = retry_write(engine, worker.claim_job)
+    retried_claim = worker.claim_pending(engine)
     assert retried_claim["id"] == queued["id"]
     with transaction(engine) as db:
         row = db.get(m.Job, queued["id"])
@@ -201,7 +201,7 @@ def test_corrupted_baseline_dependency_rows_fail_during_solve_retry_continuation
         failed = db.get(m.Job, job_solve["id"])
         assert failed.status == "failed" and failed.error_code == "BASELINE_INVALID" and failed.result is None
 
-    # 2. Corrupt dependency rows before worker lease-expiry retry -> claim_job fails the job closed instead of retrying.
+    # 2. Corrupt dependency rows before worker lease-expiry retry -> recovery fails the job closed instead of retrying.
     ws_retry, job_retry = start(h)
     claim = retry_write(engine, worker.claim_job)
     assert claim["id"] == job_retry["id"]
@@ -210,7 +210,7 @@ def test_corrupted_baseline_dependency_rows_fail_during_solve_retry_continuation
         baseline = latest_baseline(db, ws_retry["id"])
         _corrupt_dependency(db, baseline.id, "delete_row")
         expire(db, job_retry["id"])
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         failed = db.get(m.Job, job_retry["id"])
         assert failed.status == "failed" and failed.error_code == "BASELINE_INVALID" and failed.result is None
@@ -441,7 +441,7 @@ def test_worker_generation_paths_bind_organisation_for_manifest_rls(budget_h, mo
         bound_calls.append(organisation_id)
         return real_bind(db, organisation_id)
 
-    monkeypatch.setattr(api_db, "bind_organisation", record_bind)
+    monkeypatch.setattr(worker, "bind_organisation", record_bind)
 
     _, queued = start(h)
     claim = retry_write(engine, worker.claim_job)
@@ -451,11 +451,11 @@ def test_worker_generation_paths_bind_organisation_for_manifest_rls(budget_h, mo
     worker.prepare_deferred_generation(engine, claim, h.settings)
     assert bound_calls == [org_id]
 
-    # Lease-expiry retry in claim_job also binds the job's organisation before verifying its baseline manifest.
+    # Lease recovery also binds the job's organisation before verifying its baseline manifest.
     with transaction(engine, write=True) as db:
         expire(db, queued["id"])
     bound_calls.clear()
-    retried = retry_write(engine, worker.claim_job)
+    retried = worker.claim_pending(engine)
     assert retried["id"] == queued["id"]
     assert bound_calls == [org_id]
 
@@ -645,6 +645,42 @@ def test_a_baseline_from_before_rows_were_recorded_is_not_called_damaged(h, monk
         assert baseline["manifest_state"] == "not_recorded" and "manifest" not in baseline
 
 
+def test_a_manifest_in_the_format_of_a_later_version_is_not_called_damaged(h):
+    """During an update an older API and worker meet it. They cannot check it, say so, and go on with its runs."""
+    engine = h.app.state.engine
+    draft = h.shift(h.workspace("Format of a later version"), people=[])["workspace"]
+    with transaction(engine, write=True) as db:
+        baseline = latest_baseline(db, draft["id"])
+        _rewrite_manifest(db, _manifest(db, baseline.id), manifest_hash="7" * 64,
+                          schema_version=baseline_manifest.MANIFEST_FORMAT + 1)
+        assert baseline_manifest.copy_manifest(db, baseline, baseline) is None
+    page = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/dependencies")
+    assert (page["items"], page["manifest"], page["manifest_state"]) == ([], None, "unknown_format")
+    assert h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")["manifest_state"] == "unknown_format"
+
+    queued = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
+                       revision=draft["revision"])["job"]
+    # A worker is lost on the way, so the run is bound at the queue, the preparation, the recovery and the finish.
+    claim = worker.claim_pending(engine)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    with transaction(engine, write=True) as db:
+        expire(db, queued["id"])
+    assert worker.process_one(engine)
+    with transaction(engine) as db:
+        run = db.get(m.Job, queued["id"])
+        assert (run.status, run.attempts, run.error_code) == ("succeeded", 2, None)
+        assert run.input_snapshot["baseline"][MANIFEST_REFERENCE]["manifest_hash"] == "7" * 64
+    detail = h.get("coordinator", f"/api/jobs/{queued['id']}")["job"]["result"]["generation_manifest"]["baseline"]
+    assert detail["manifest_state"] == "unknown_format" and "manifest" not in detail
+
+    # The run stays bound to its manifest: another hash is refused, whatever the format.
+    with transaction(engine, write=True) as db:
+        run = db.get(m.Job, queued["id"])
+        _rewrite_manifest(db, _manifest(db, latest_baseline(db, draft["id"]).id), manifest_hash="8" * 64)
+        with pytest.raises(Problem, match="no longer matches its reference"):
+            verify_generation_snapshot(db, db.get(m.Workspace, draft["id"]), run.input_snapshot)
+
+
 def test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page(h, monkeypatch):
     draft = h.workspace("Pages of one list")
     checked, real = [], baseline_manifest.manifest_is_intact
@@ -652,6 +688,6 @@ def test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page(h, monkey
                         lambda db, manifest: checked.append(manifest.id) or real(db, manifest))
     dependencies = f"/api/workspaces/{draft['id']}/baseline/dependencies?limit=1"
     first, second = h.get("coordinator", dependencies), h.get("coordinator", dependencies + "&offset=1")
-    assert (first["manifest_state"], second["manifest_state"]) == ("intact", None)
+    assert (first["manifest_state"], second.get("manifest_state")) == ("intact", None)
     assert len(checked) == 1
     assert second["items"] and second["items"] != first["items"] and second["manifest"] == first["manifest"]

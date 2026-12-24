@@ -15,10 +15,14 @@ from sqlalchemy.orm import object_session
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_input_specs
+from packages.contracts import schemas as s
 
 # A run's stored baseline reference names its manifest under this key. It is not "manifest": a v0.1.2 worker checks that
 # key without binding the organisation, so row security hides the manifest from it and it would fail every such run.
 MANIFEST_REFERENCE = "manifest_reference"
+# How this version makes a manifest's digest, stored in `schema_version`. A manifest with another number was made by a later
+# version and cannot be checked here.
+MANIFEST_FORMAT = 1
 
 
 def _rows(value):
@@ -64,7 +68,9 @@ def _row_revision(row):
 
 
 def _evidence_hash(evidence):
-    """The digest of a manifest's rows, whatever their order. It leaves out the baseline, so a copy keeps it."""
+    """The digest of a manifest's rows, whatever their order. It leaves out the baseline, so a copy keeps it.
+
+    A change here needs a new MANIFEST_FORMAT first, otherwise older versions read the manifest as damaged."""
     ordered = sorted(evidence, key=lambda item: (item["source"], item["entity_kind"], item["entity_id"]))
     return hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
@@ -120,7 +126,7 @@ def capture_manifest(db, baseline, payload, included_sources):
     counts["by_source"] = dict(sorted(sources.items()))
     manifest = m.WorkspaceBaselineManifest(
         department_id=baseline.department_id, workspace_id=baseline.workspace_id,
-        baseline_id=baseline.id, schema_version=1, dependency_count=len(evidence),
+        baseline_id=baseline.id, schema_version=MANIFEST_FORMAT, dependency_count=len(evidence),
         source_counts=counts, manifest_hash=_evidence_hash(evidence), completeness="complete")
     db.add(manifest)
     db.flush()
@@ -141,9 +147,10 @@ def _evidence(db, manifest):
 def copy_manifest(db, source, copy):
     """Give ``copy``, a restored copy of the baseline ``source``, the same evidence as rows of its own.
 
-    A baseline from before manifests existed has none, and neither does its copy."""
+    A baseline from before manifests existed has none, and neither does its copy. A later version's format may cover what
+    this one cannot copy, so that copy has none either."""
     earlier, evidence = require_intact_manifest(db, source.id)
-    if earlier is None:
+    if earlier is None or earlier.schema_version != MANIFEST_FORMAT:
         return None
     manifest = m.WorkspaceBaselineManifest(
         department_id=copy.department_id, workspace_id=copy.workspace_id, baseline_id=copy.id,
@@ -193,19 +200,28 @@ def manifest_is_intact(db, manifest):
 
 
 def manifest_state(db, manifest):
-    """The one place that tells a damaged manifest from one that was never recorded (contract BaselineManifestState)."""
+    """The one place that tells a damaged manifest from one that was never recorded.
+
+    `damaged`: the rows no longer match their digest and are not shown. `not_recorded`: a baseline from before rows were
+    recorded. `unknown_format`: made by a later version, so it cannot be checked here. An answer without a state was not
+    checked on that read, such as a later page of an open list."""
     if manifest is None:
         return "not_recorded"
+    if manifest.schema_version != MANIFEST_FORMAT:
+        return "unknown_format"
     return "intact" if manifest_is_intact(db, manifest) else "damaged"
 
 
 def require_intact_manifest(db, baseline_id):
     """The baseline's manifest and its rows; (None, None) only for a baseline from before manifests existed.
 
-    A damaged manifest is refused here, so no caller can take it for a missing one."""
+    A damaged manifest is refused here, so no caller can take it for a missing one. One in a later version's format is
+    returned unchecked: during an update an older worker goes on with the run, which still names the same manifest hash."""
     manifest = _manifest_of(db, baseline_id)
     if manifest is None:
         return None, None
+    if manifest.schema_version != MANIFEST_FORMAT:
+        return manifest, _evidence(db, manifest)
     evidence = _intact_evidence(db, manifest)
     require(evidence is not None,
             "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
@@ -274,6 +290,23 @@ def manifest_projection(manifest, counts, total):
     }
 
 
+def generation_manifest_fields(manifest_summary):
+    """Canonical generation-section manifest fields shared by launch records and scoped reads."""
+    if not isinstance(manifest_summary, dict):
+        return {}
+    count = lambda key: 0 if manifest_summary.get(key) is None else manifest_summary[key]
+    return s.GenerationBaselineManifestSummary(
+        baseline_manifest_hash=manifest_summary.get("manifest_hash"),
+        baseline_dependency_count=count("dependency_count"),
+        baseline_dependency_counts=s.GenerationBaselineDependencyCounts(
+            captured=count("captured_count"),
+            live=count("live_count"),
+            safety_overlay=count("safety_overlay_count"),
+            derived=count("derived_count"),
+        ),
+    ).model_dump(mode="json")
+
+
 def _manifest_of(db, baseline_id):
     return db.scalar(select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == baseline_id))
 
@@ -310,7 +343,7 @@ def visible_run_manifest(db, actor, snapshot, *, result=None, read=None):
         read[baseline_id] = visible_manifest(db, actor, baseline)
     found = read[baseline_id]
     saved = saved_manifest_reference(reference)
-    if saved is None or (isinstance(saved, dict) and found["summary"] is not None
+    if saved is None or found["state"] == "unknown_format" or (isinstance(saved, dict) and found["summary"] is not None
                          and saved.get("manifest_hash") == found["summary"]["manifest_hash"]):
         return found
     return {"state": "damaged", "summary": None}  # the run was bound to rows that are no longer there
@@ -320,7 +353,7 @@ def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_fam
     """The first page checks every row of the manifest; a later one belongs to a list opened with it and says no state."""
     manifest = _manifest_of(db, baseline_id)
     state = manifest_state(db, manifest) if offset == 0 or manifest is None else None
-    if state in ("damaged", "not_recorded"):
+    if state not in (None, "intact"):
         return {"items": [], "total": 0, "limit": limit, "offset": offset,
                 "has_more": False, "manifest": None, "manifest_state": state}
     row = m.WorkspaceBaselineDependency
@@ -350,4 +383,4 @@ def baseline_manifest_summary(baseline):
     manifest, evidence = require_intact_manifest(db, baseline.id)
     if manifest is None:
         return None
-    return manifest_projection(manifest, Counter(item["mode"] for item in evidence), len(evidence))
+    return manifest_projection(manifest, Counter(item["mode"] for item in evidence), manifest.dependency_count)

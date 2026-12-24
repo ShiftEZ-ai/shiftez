@@ -911,11 +911,12 @@ def _gives_way(line_overlaps):
     return sum(any(o["winner"] not in (line, None) for o in items) for line, items in line_overlaps.items())
 
 
-def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1):
-    """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates."""
+def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None):
+    """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates. `block_start`:
+    where a line counted over one block begins, when that is not `start`."""
     from datetime import date, timedelta
     from packages.contracts.rule_catalogue import catalogue_entry
-    from packages.domain.rule_lines import _settings, undated_quota
+    from packages.domain.rule_lines import BLOCK_YEAR, _settings, undated_quota
     rule, out = {"id": catalogue_id, "settings": settings or {}, "catalogue_version": catalogue_version}, []
     for line in lines or []:
         try:
@@ -936,7 +937,8 @@ def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1):
                     line = {**line, 'starts_on': first, 'ends_on': line.get('ends_on'),
                             'settings': {**(line.get('settings') or {}), 'block_quota': own}}
                 elif not repeating:
-                    line = {**line, "starts_on": first, "ends_on": line.get("ends_on") or (date.fromisoformat(str(first)) + timedelta(days=365)).isoformat()}
+                    first = line.get("starts_on") or str(block_start or start)
+                    line = {**line, "starts_on": first, "ends_on": line.get("ends_on") or (date.fromisoformat(str(first)) + timedelta(days=BLOCK_YEAR)).isoformat()}
         except (KeyError, TypeError, ValueError, AttributeError):
             pass
         out.append(line)
@@ -1359,7 +1361,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                         "proposed": waiting and {**waiting, "diff": diff,
                                                                          'created_by_name': authors.get(waiting.get('created_by')),
                                                                          "check": {
-                                                                             **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention")},
+                                                                             **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention", "block_years")},
                                                                              **({'applied_strengths': strengths.get(waiting['id'], {})}
                                                                                 if strengths is not None else {})},
                                                                          "line_specificity": found.get('line_specificity', {}),
@@ -1406,7 +1408,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         if not include_hidden:
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
-    issues = attention(list(tagged.values()), would, day, draft_findings(db, actor) if capture is None else [])
+    findings, planned = draft_findings(db, actor) if capture is None else ([], None)
+    issues = attention(list(tagged.values()), would, day, findings, planned=planned)
     if capture is None:
         issues = _acknowledged(db, actor, issues, stored)
     safety = {row['id']: s.safety_rule(row['definition']) for row in [*rows, *in_force]}
@@ -1774,14 +1777,14 @@ def acknowledge(db, actor, command, on):
 
 
 def draft_findings(db, actor):
-    """Every finding of the last check of each rota being planned (not discarded, not published, not over yet), with
-    its rota (id and name)."""
+    """(every finding of the last check of each rota being planned: not discarded, not published, not over yet; with its rota,
+    id and name; the day after the last one of them)."""
     from . import independence
-    from .schedule import LIVE
+    from .schedule import planned_rotas
     today = independence.today(db, actor.department_id)
-    rotas = db.scalars(select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None),
-                                                 m.Workspace.status.in_(LIVE), m.Workspace.ends_on > today).order_by(m.Workspace.starts_on))
-    return [{**f, "workspace_id": w.id, "workspace": w.name} for w in rotas for f in (w.validation or {}).get("findings") or [] if f.get("rule_id")]
+    rotas = list(db.scalars(select(m.Workspace).where(*planned_rotas(actor.department_id, today)).order_by(m.Workspace.starts_on)))
+    return ([{**f, "workspace_id": w.id, "workspace": w.name} for w in rotas for f in (w.validation or {}).get("findings") or [] if f.get("rule_id")],
+            max((w.ends_on for w in rotas), default=None))
 
 
 def _numbers_text(line):
@@ -1801,6 +1804,55 @@ def _check_issue(error):
     if error['type'] == 'invalid_number_range':
         return {'field': 'definition.rule.' + '.'.join(map(str, error['loc']))[len('rule.catalogue.'):], 'message': message}
     return {'field': '.'.join(map(str, error['loc'])), 'code': 'INVALID_RULE_DEFINITION', 'message': message}
+
+
+def day_words(day):
+    day = date.fromisoformat(str(day))
+    return f'{day.day} {day:%b %Y}'
+
+
+def already_ended(given, line, today):
+    """The refusal of a line whose start is so long ago that the end the app gives it has passed: it would never count."""
+    if given.get('ends_on') or not line.get('ends_on') or line['ends_on'] > str(today):
+        return None
+    return s.LIMIT_ALREADY_ENDED.format(day=day_words(date.fromisoformat(line['ends_on']) - timedelta(days=1)))
+
+
+def _block_start(current, rule, line, today):
+    """(where a limit counted over one block begins when it has no first day of its own, whether it is newly written). A new
+    one begins today, or with a rule that begins later; one that names the first day of its block, on that day; one with
+    only an end that has passed, which is history, with its rule. A stored one that waits for its dates, sent as it was,
+    begins with its rule."""
+    from packages.domain.rule_lines import _settings, undated_quota
+    old = current.definition['rule'] if current else {}
+    was = next((one for one in old.get('lines') or [] if one['id'] == line.get('id')), None)
+    if was is not None and all(was.get(key) == line.get(key) for key in ('starts_on', 'ends_on')) and undated_quota(old, was):
+        return current.starts_on, False
+    block = {**_settings(rule, line).get('block_quota', {}), **(line.get('period') or {})}
+    end = line.get('ends_on') or block.get('ends_on')
+    if block.get('starts_on'):
+        return block['starts_on'], not end
+    if end and str(end) <= str(today):
+        return current.starts_on if current else today, False
+    return max(today, current.starts_on) if current else today, True
+
+
+def _dated_lines(current, catalogue_id, settings, given, version, today, start):
+    """(the lines with the dates the app gives those without, the refusals of new ones that would already be over). The check
+    and the proposal both ask here, so the dates the check names are the dates that are saved. `start`: where a line begins
+    that is no limit counted over one block (`_block_start`)."""
+    rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': version}
+    out, ended = [], []
+    for n, line in enumerate(given):
+        try:
+            first, new = _block_start(current, rule, line, today)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            first, new = None, False  # one that cannot be read is for the validation to name
+        [dated] = with_blocks(catalogue_id, settings, [line], start, version, first)
+        out.append(dated)
+        if new and (refusal := already_ended(line, dated, today)):
+            ended.append({'field': f'definition.rule.lines.{n}', 'code': 'LIMIT_ALREADY_ENDED', 'message': refusal})
+    return out, ended
 
 
 def check(db, actor, catalogue_id, body, *, display_strengths=False):
@@ -1975,7 +2027,7 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b):
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
-    from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, outranking, outranking_by_number, tier, when
+    from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, ending_facts, ends_after_block_year, outranking, outranking_by_number, tier, when
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
@@ -1987,7 +2039,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     previous = {line['id']: line for line in current.definition['rule'].get('lines') or []} if current else {}
     previous_ids = previous.keys()
     given = _kept_safety_numbers(entry, body, body.get("lines") or [], previous)
-    lines = with_blocks(catalogue_id, body.get("settings"), given, today, entry.get("catalogue_version", 1))
+    lines, ended = _dated_lines(current, catalogue_id, body.get("settings"), given, entry.get("catalogue_version", 1), today, today)
     dated = {line["id"]: [line["starts_on"], line["ends_on"]] for line, was in zip(lines, given) if isinstance(line, dict) and isinstance(was, dict)
              and (line.get("starts_on"), line.get("ends_on")) != (was.get("starts_on"), was.get("ends_on"))}
     try:
@@ -1998,13 +2050,13 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     except ValidationError as error:
         if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
             raise
-        return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "counting_attention": [], "dated": dated, "inherited": {},
+        return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "counting_attention": [], "dated": dated, "block_years": [], "inherited": {},
                 "issues": [_check_issue(e) for e in error.errors(include_input=False, include_url=False)]}
     definition = value.model_dump(mode="json")
     lines = definition["rule"]["lines"]
     counting = counting_attention({'definition': definition, 'ends_on': policy_ends_on})
     from packages.domain.rule_lines import duplicates as same_lines
-    issues = definition_issues(value, stored_quota=stored)
+    issues = ended + definition_issues(value, stored_quota=stored)
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
                    "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}
@@ -2036,7 +2088,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         try:
             check_definition_count_budget(data, definition)
         except ValueError as error:
-            return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "counting_attention": counting, "dated": dated, "inherited": {},
+            return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "counting_attention": counting, "dated": dated, "block_years": [], "inherited": {},
                     "issues": [{"field": "rule.lines", "code": "INVALID_RULE_DEFINITION", "message": str(error)}]}
         [row] = _tagged(data, [row])  # a #tag who is a group, as every check reads it
         would, _ = _reach(data, [row], a, b, include_held=False)
@@ -2079,7 +2131,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                           for k, n in duplicate_pairs]
             if issues or duplicates:
                 return {'duplicates': duplicates, 'overlaps': [], 'line_overlaps': {}, 'line_replaces': {}, 'warnings': [],
-                        'counting_attention': counting, 'dated': dated, 'inherited': {}, 'issues': issues,
+                        'counting_attention': counting, 'dated': dated, 'block_years': [], 'inherited': {}, 'issues': issues,
                         'lines': lines, 'relations': {}, 'line_specificity': {}}
             row = {**row, 'definition': definition}
             [row] = _tagged(data, [row])
@@ -2145,6 +2197,11 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                              "message": f"Line {n + 1} inherits " + " and ".join(f"{k} {got[k]['value']:g}" for k in bad)
                                         + f" from line {source + 1}, which contradicts its own numbers; choose " + " and ".join(
                                             {'max': 'No limit', 'min': 'No minimum'}.get(k, f'No {k}') for k in bad)})
+        # A person may type an end that has passed, as history. A new mandatory limit with one says so before it is proposed.
+        warnings.extend({'kind': 'already_ended', 'line': n, 'line_id': line['id'], 'message': f"Already ended on {day_words(ending_facts(line, today)['last_day'])}"}
+                        for n, line in enumerate(lines) if line['id'] not in previous_ids and line.get('ends_on') and line['ends_on'] <= str(today)
+                        and any((number['level'] or 'mandatory' in (strengths.get(line['id'], {}).get(key) or ['mandatory']) and 'mandatory') == 'mandatory'
+                                and (number['value'] is not None or key == 'apply') for key, number in line['numbers'].items()))
         warnings.extend(rule_numbers.check_warnings(db, actor, definition['rule'], today, [current.id] if current else [], stored=stored))
         for k, n, count in both:
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
@@ -2181,6 +2238,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                                          "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
                                                     f"safety lines all apply, so line {k + 1} still binds"})
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
+            # The lines that end when the app ends one nobody gave an end (the approver is told).
+            "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],
             'relations': line_relations(row, would) if not issues and not duplicates else {},
             'lines': lines,
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
@@ -2275,11 +2334,16 @@ def propose(db, actor, command):
     edited = {line.id: line for line in value.lines}
     require(all(not default or ident in edited for ident, default in defaults.items()),
             'SOURCE_BINDING_IMMUTABLE', 'Keep the line carrying an approved source default', 409)
-    # A quota line without a block gets one (a year from the rule's start), shown on the line, not hidden in the rule.
+    # A quota line without a block gets one, a year at most, shown on the line, not hidden in the rule.
     start = (current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion
              else min([independence.today(db, actor.department_id), *(date.fromisoformat(str(row['starts_on'])) for row in superseded)]))
-    body = {"on": value.on, "settings": value.settings, "catalogue_version": value.catalogue_version,
-            "lines": with_blocks(value.catalogue_id, value.settings, authored, start, value.catalogue_version)}
+    if conversion or superseded and not lines_given:  # rules that already apply move into this one: their limits begin where they began
+        dated, ended = with_blocks(value.catalogue_id, value.settings, authored, start, value.catalogue_version), []
+    else:
+        dated, ended = _dated_lines(current, value.catalogue_id, value.settings, authored, value.catalogue_version,
+                                    independence.today(db, actor.department_id), start)
+    require(not ended, 'LIMIT_ALREADY_ENDED', ended[0]['message'] if ended else '', 422, ended)
+    body = {"on": value.on, "settings": value.settings, "catalogue_version": value.catalogue_version, "lines": dated}
     entry = catalogue_entry(value.catalogue_id, value.catalogue_version)
     if entry is not None:
         body['lines'] = _kept_safety_numbers(entry, body, body['lines'], previous)

@@ -1843,6 +1843,11 @@ DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the w
 # A mandatory limit without a number in any line (packages/domain/rule_numbers.py).
 NO_NUMBER = 'This rule has no number, so it limits nothing.'
 NO_NUMBER_FIX = 'Enter one, or retire the rule.'
+LIMIT_ALREADY_ENDED = 'This limit would already have ended on {day}. Enter a later start.'
+# A mandatory limit counted over one block, which the app itself ends after a year (rule_lines.limits_running_out).
+LIMIT_RUNS_OUT = 'This mandatory limit runs out. After its last day it is no longer checked.'
+LIMIT_RAN_OUT = 'This mandatory limit has run out. It is no longer checked.'
+LIMIT_RUN_OUT_FIX = 'Under Needs attention, renew it for a year or let it end.'
 NO_NUMBER_RETURN = 'The earlier version has no number, so it would limit nothing. It does not come back.'
 
 
@@ -5321,14 +5326,23 @@ INTERNAL_CAUSE_FIELDS = frozenset({
     'earlier_priority_tier', 'priority_tier', 'order_scope', 'rule_id', 'rule_version'})
 
 
+explanation_drops_logged = set()
+
+
 def _explanation_dropped(part, value, error):
-    """Codes and contract field names only: a value, or a key the contract does not know, can name people or their leave."""
+    """Codes and contract field names only: a value, or a key the contract does not know, can name people or their leave.
+    Each kind once per process: a check stored in an older shape is read again and again until its rota is rechecked."""
     code = value.get('code') if isinstance(value, dict) else None
     known = {name for model in (FindingCause, QuotaProration, FindingFixHint, FindingFixPrefill, FindingSeriesMatch,
                                 FindingCauseGroup) for name in model.model_fields}
-    logging.getLogger('rota.contracts').error('finding_explanation_dropped', extra={
-        'part': part, 'cause_code': code if code in get_args(FindingCauseCode) else 'unknown',
-        'fields': sorted({'.'.join(p if p in known else 'unknown' for p in e['loc'] if isinstance(p, str)) for e in error.errors(include_url=False, include_input=False)})})
+    code = code if code in get_args(FindingCauseCode) else 'unknown'
+    fields = sorted({'.'.join(p if p in known else 'unknown' for p in e['loc'] if isinstance(p, str))
+                     for e in error.errors(include_url=False, include_input=False)})
+    kind = (part, code, *fields)
+    if kind not in explanation_drops_logged:
+        explanation_drops_logged.add(kind)
+        logging.getLogger('rota.contracts').error('finding_explanation_dropped', extra={
+            'part': part, 'cause_code': code, 'fields': fields})
 
 
 def _public_cause(value, handler):
@@ -5707,8 +5721,8 @@ class RotaReviewItem(Schema):
 
 
 class DutyRelativeDateNotice(Schema):
-    """What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory
-    limit without a number. It never blocks a rota by itself."""
+    """What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory
+    limit without a number, or one that the app ends. It never blocks a rota by itself."""
     rule_id: str
     name: str | None = None
     status: str | None = None
@@ -5718,7 +5732,7 @@ class DutyRelativeDateNotice(Schema):
     catalogue_id: str | None = None
     line: int | None = Field(default=None, ge=0)
     line_id: str | None = None
-    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number')]
+    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number', 'runs_out', 'ran_out')]
     mandatory: bool
     starts_on: date | None = None
     ends_on: date | None = None
@@ -5797,6 +5811,14 @@ class RotaCauseSummary(Schema):
     observations: list[FindingObservationSummary] = Field(default_factory=list)
     repair_tasks: list[RotaRepairTask] = Field(default_factory=list)
     cause_groups: PublicCauseGroups = Field(default_factory=list)
+
+
+class WorkerSummary(Schema):
+    """Small workspace summary projection used by check-worker liveness controls."""
+    workspace_id: ID
+    revision: int
+    worker_liveness: WorkerLiveness
+    worker_heartbeat_max_age_seconds: int = Field(ge=1, le=86400, strict=True)
 
 
 class RotaSummary(Schema):
@@ -6280,8 +6302,8 @@ class WorkspaceBaselineScope(Schema):
 
 class WorkspaceBaselineRefreshInput(Schema):
     """Three-way refresh decisions; unresolved conflicts stay blocked."""
-    expected_baseline_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
-    expected_comparison_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+    expected_baseline_hash: Sha256 | None = None
+    expected_comparison_hash: Sha256
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
 
@@ -6315,7 +6337,19 @@ class WorkspaceBaselineResponse(Schema):
     snapshot_hash: str
 
 
+BaselineDependencySource = Literal[
+    "people", "duties", "calendars", "rules", "score", "auto", "receipts", "display", "derived"
+]
 BaselineDependencyMode = Literal["captured", "captured_safety", "live", "safety_overlay", "derived"]
+BaselineRefreshChangeStatus = Literal["department", "draft", "same", "conflict"]
+BaselineRefreshDecisionGroup = Literal["generation_defaults"]
+
+
+class BaselineDependencyMetadata(Schema):
+    """Non-sensitive classification metadata for an indexed baseline dependency row."""
+    entity_kind: str | None = None
+    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    name: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineDependency(Schema):
@@ -6324,13 +6358,14 @@ class BaselineDependency(Schema):
     source: str | None = None
     row_id: ID | None = None
     row_revision: int | None = None
-    mode: BaselineDependencyMode
+    mode: str
     field_scope: list[str] = Field(default_factory=list)
     definition_history_id: ID | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: BaselineDependencyMetadata = Field(default_factory=BaselineDependencyMetadata)
 
 
-class WorkspaceBaselineManifest(Schema):
+class WorkspaceBaselineManifest(BaseModel):
+    model_config = ConfigDict(extra="allow")
     id: ID | None = None
     baseline_id: ID
     workspace_id: ID
@@ -6340,22 +6375,59 @@ class WorkspaceBaselineManifest(Schema):
     live_count: int = 0
     safety_overlay_count: int = 0
     derived_count: int = 0
-    dependencies: list[BaselineDependency] = Field(default_factory=list)
-
-
-# `damaged`: the recorded rows no longer match their digest and are not shown. `not_recorded`: a baseline from before rows
-# were recorded. No state: not checked on this read, such as a later page of an open list.
-BaselineManifestState = Literal["intact", "damaged", "not_recorded"]
+    dependencies: list[BaselineDependency] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class WorkspaceBaselineDependenciesPage(Schema):
     items: list[BaselineDependency] = Field(default_factory=list)
-    total: int
-    limit: int
-    offset: int
+    total: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
     has_more: bool
     manifest: WorkspaceBaselineManifest | None = None
-    manifest_state: BaselineManifestState | None = None
+    manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class BaselineRuleChange(Schema):
+    id: str
+    name: str
+    baseline: list[str] | None
+    department: list[str] | None
+    draft: list[str] | None
+    baseline_known: bool
+
+
+class BaselineRefreshFieldChange(Schema):
+    field: str
+    label: str
+    baseline: Any
+    department: Any
+    draft: Any
+    baseline_known: bool
+    both_limits: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class BaselineCatalogueChange(Schema):
+    catalogue: str
+    key: str
+    id: str
+    name: str
+    fields: list[BaselineRefreshFieldChange]
+
+
+class BaselineRefreshChange(Schema):
+    source: str
+    status: str
+    snapshot_hash: str
+    department_hash: str
+    draft_hash: str
+    safety: bool
+    mandatory: bool
+    rule_changes: list[BaselineRuleChange] | None = Field(default=None, exclude_if=lambda value: value is None)
+    settings_changes: list[BaselineRefreshFieldChange] | None = Field(default=None, exclude_if=lambda value: value is None)
+    catalogue_changes: list[BaselineCatalogueChange] | None = Field(default=None, exclude_if=lambda value: value is None)
+    keep_available: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    decision_group: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineRefreshPreview(Schema):
@@ -6365,7 +6437,7 @@ class BaselineRefreshPreview(Schema):
     current_hash: str | None = None
     baseline_hash: str | None = None
     comparison_hash: str
-    changes: list[dict[str, Any]] = Field(default_factory=list)
+    changes: list[BaselineRefreshChange] = Field(default_factory=list)
     unknown_sources: list[str] = Field(default_factory=list)
     unknown_omitted_sources: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
@@ -6374,7 +6446,67 @@ class BaselineRefreshPreview(Schema):
     local_adjustments: list[dict[str, Any]] = Field(default_factory=list)
     target_overrides: list[dict[str, Any]] = Field(default_factory=list)
     manifest: WorkspaceBaselineManifest | None = None
-    manifest_state: BaselineManifestState | None = None
+    manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class GenerationBaselineDependencyCounts(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    captured: int = 0
+    live: int = 0
+    safety_overlay: int = 0
+    derived: int = 0
+
+
+class GenerationBaselineManifestSummary(BaseModel):
+    """Caller-scoped row-level manifest totals attached to a generation run."""
+    model_config = ConfigDict(extra="allow")
+    baseline_manifest_hash: str | None = None
+    baseline_dependency_count: int | None = 0
+    baseline_dependency_counts: GenerationBaselineDependencyCounts = Field(
+        default_factory=GenerationBaselineDependencyCounts
+    )
+
+
+class GenerationBaselineReference(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    id: ID | None = None
+    hash: str | None = None
+    snapshot_hash: str | None = None
+    schema_version: int | None = None
+    created_at: str | None = None
+    included_sources: list[str] = Field(default_factory=list)
+    manifest: WorkspaceBaselineManifest | None = Field(default=None, exclude_if=lambda value: value is None)
+    manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class GenerationManifestSourcesSummary(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    requested: list[str] = Field(default_factory=list)
+    included: list[str] = Field(default_factory=list)
+    omitted: list[str] = Field(default_factory=list)
+
+
+class GenerationManifestGenerationSummary(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    engine: str | None = None
+    compiler: str | None = None
+    source_digest: str | None = None
+    build_digest: str | None = None
+    baseline_manifest_hash: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    baseline_dependency_count: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    baseline_dependency_counts: GenerationBaselineDependencyCounts | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class GenerationManifestSummary(BaseModel):
+    """Typed public summary of a generation run's baseline and row-level manifest provenance."""
+    model_config = ConfigDict(extra="allow")
+    format: int | None = None
+    baseline: GenerationBaselineReference | None = None
+    sources: GenerationManifestSourcesSummary | None = None
+    generation: GenerationManifestGenerationSummary | None = None
+    input_fingerprint: str | None = None
 
 
 class WorkspaceInputPreview(Schema):
@@ -6391,7 +6523,6 @@ class WorkspaceInputPreview(Schema):
 # Per-item draft configuration (issue 195): one item is `family.key`, at most the 160-character item width.
 DRAFT_CONFIG_LIMITS = {"items": 200, "entries": 2000}
 DraftConfigItem = Annotated[str, StringConstraints(min_length=3, max_length=160, pattern=r"^[a-z_]+\.[A-Za-z0-9_.-]+$")]
-Sha256 = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 
 
 class InputUseDefault(Schema):
@@ -9872,6 +10003,7 @@ class JobResult(BaseModel):
     declined_wishes: list[DeclinedWish] = Field(default_factory=list)
     applied: GenerationApplied | None = None
     reconciliation: ProposalReconciliation | None = None
+    generation_manifest: GenerationManifestSummary | None = Field(default=None, exclude_if=lambda value: value is None)
     allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'

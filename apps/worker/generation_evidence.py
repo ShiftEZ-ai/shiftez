@@ -60,7 +60,7 @@ def store_evidence_portion(db, job_id, batch, evidence, *, start):
         if ([row.ordinal for row in stored] == list(range(start, start + len(rows)))
                 and digest_rows(row.payload for row in stored) == digest_rows(rows)):
             return False
-        connection.execute(delete(table).where(*place))
+        connection.execute(delete(JobCandidateEvidence.__table__).where(*place))
     _insert_evidence(connection, [batch])
     return True
 

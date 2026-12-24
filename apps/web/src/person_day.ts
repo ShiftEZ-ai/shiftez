@@ -110,7 +110,10 @@ export function needText(n:DayNeed,name:Name):string{
   return [total,ranks].filter(Boolean).join(' · ');
 }
 
-export type DayOptions={person:string;name:Name;open:(ruleId:string,lineId:string|null)=>void;/** The line a finding is about. */marked?:{ruleId:string;lineId?:string|null}};
+export type DayOptions={person:string;name:Name;open:(ruleId:string,lineId:string|null)=>void;/** What a finding is about: its line, or its rule and which side of a limit was broken. */marked?:Marked};
+export type Marked={ruleId:string;lineId?:string|null;side?:'min'|'max'};
+/** The lines a finding is about: the one it names, else those of its rule that hold on the side it broke. */
+export const markedLines=(lines:DayLine[],m?:Marked):DayLine[]=>!m?[]:lines.filter(l=>l.policy_id===m.ruleId&&(m.lineId?l.line_id===m.lineId:l.state==='holds'&&(!m.side||ruleLimits(l.rule)?.[m.side]!=null)));
 /** One line opens at once; a number that stands for several asks which. */
 function press(node:HTMLElement,lines:{policy_id:string;line_id:string|null;label:()=>string}[],o:DayOptions):void{
   node.addEventListener('click',()=>{
@@ -118,9 +121,8 @@ function press(node:HTMLElement,lines:{policy_id:string;line_id:string|null;labe
     popover(node,(panel,close)=>panel.append(...lines.map(l=>button(l.label(),()=>{close();o.open(l.policy_id,l.line_id);},'ghost small'))),{label:'Which line'});
   });
 }
-const isMarked=(l:DayLine,o:DayOptions)=>!!o.marked&&l.policy_id===o.marked.ruleId&&(!o.marked.lineId||l.line_id===o.marked.lineId);
-function numberEl(s:Shown,o:DayOptions,struck:boolean):HTMLElement{
-  const marked=s.lines.some(l=>isMarked(l,o)),from=[s.where,s.who].filter(Boolean).join(', ');
+function numberEl(s:Shown,o:DayOptions,struck:boolean,hit:DayLine|null):HTMLElement{
+  const marked=!!hit&&s.lines.includes(hit),from=[s.where,s.who].filter(Boolean).join(', ');
   const node=el('button',{type:'button',class:`pd-${struck?'old':'num'}${marked?' pd-marked':''}`,'aria-label':`${s.text}, ${from}${marked?', this finding':''}`},
     struck?el('s',{},s.text):el('b',{},s.text),
     struck?el('span',{},from):el('span',{class:'pd-from'},s.where?el('span',{},s.where):'',el('span',{class:`pd-who ${s.tone}`},s.who)),
@@ -128,12 +130,14 @@ function numberEl(s:Shown,o:DayOptions,struck:boolean):HTMLElement{
   press(node,s.lines.map(l=>({...l,label:()=>{const w=whereOf(l.scope,o.name);return [s.text,...w.clinics,w.rest,w.when].filter(Boolean).join(' · ');}})),o);
   return node;
 }
-function topicEl(t:Topic,lines:DayLine[],o:DayOptions):HTMLElement{
-  const small=(label:string,items:Shown[])=>items.length?el('div',{class:'pd-small'},el('em',{},label),...items.map(s=>numberEl(s,o,true))):'';
-  const words=t.words.map(text=>{const own=lines.filter(l=>wordsOf(l,o.name)===text),marked=own.some(l=>isMarked(l,o));
+function topicEl(t:Topic,lines:DayLine[],o:DayOptions,hits:DayLine[]):HTMLElement{
+  // One line is outlined itself; of several that may be meant, only the row says so.
+  const mine=hits.filter(l=>lines.includes(l)||[...t.holds,...t.replaced,...t.idle].some(s=>s.lines.includes(l))),hit=mine.length===1?mine[0]:null;
+  const small=(label:string,items:Shown[])=>items.length?el('div',{class:'pd-small'},el('em',{},label),...items.map(s=>numberEl(s,o,true,hit))):'';
+  const words=t.words.map(text=>{const own=lines.filter(l=>wordsOf(l,o.name)===text),marked=!!hit&&own.includes(hit);
     const node=el('button',{type:'button',class:'pd-words'+(marked?' pd-marked':'')},text);press(node,own.slice(0,1).map(l=>({...l,label:()=>text})),o);return node;});
-  return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title),
-    el('div',{},el('div',{class:'pd-nums'},...t.holds.map(s=>numberEl(s,o,false)),...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
+  return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title,mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
+    el('div',{},el('div',{class:'pd-nums'},...t.holds.map(s=>numberEl(s,o,false,hit)),...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
       !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):''),small('Replaced',t.replaced),small('No effect',t.idle)),
     badge(t.mandatory?'Mandatory':'Advisory','','rc-level',{'data-level':t.mandatory?'mandatory':'advisory'}));
 }
@@ -157,5 +161,6 @@ function sessionsEl(sessions:DayNeed[],o:DayOptions):HTMLElement|null{
 export function personDayView(view:DayView,o:DayOptions):HTMLElement{
   const topics=dayTopics(view.lines,o.person,o.name),sessions=sessionsEl(view.sessions,o);
   const linesOf=(t:Topic)=>t.words.length?view.lines.filter(l=>l.state==='holds'&&l.name===t.title&&!ruleLimits(l.rule)):[];
-  return el('div',{class:'person-day'},...topics.map(t=>topicEl(t,linesOf(t),o)),topics.length?'':emptyLine('No rule limits this person on this day.'),sessions);
+  const hits=markedLines(view.lines,o.marked);
+  return el('div',{class:'person-day'},...topics.map(t=>topicEl(t,linesOf(t),o,hits)),topics.length?'':emptyLine('No rule limits this person on this day.'),sessions);
 }

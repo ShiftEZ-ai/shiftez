@@ -47,6 +47,13 @@ def test_no_rule_draws_nothing(client_modules):
     assert topics(client_modules, []) == []
 
 
+def test_a_finding_marks_its_line_or_what_it_can_be_about(client_modules):
+    rows = [row(4, category_ids=['rank']), row(5, 'replaced', line=1), row(3, line=2, weekdays=[0]), row(20, kind='min_rest')]
+    marks = run(client_modules, "[{ruleId:'max_duties',lineId:'max_duties-1'},{ruleId:'max_duties',side:'max'},{ruleId:'max_duties',side:'min'},{ruleId:'min_rest',side:'min'},undefined]"
+                                ".map(x=>m.markedLines(i,x).map(l=>l.line_id))", rows)
+    assert marks == [['max_duties-1'], ['max_duties-0', 'max_duties-2'], [], ['min_rest-0'], []]
+
+
 def need(kind, clinic, least=None, most=None, groups=(), impossible=False):
     return {'assignment_type_id': kind, 'service_ids': [clinic], 'location_id': 'site', 'min': least, 'max': most, 'impossible': impossible, 'lines': [],
             'groups': [{'who': [{'field': 'category_ids', 'op': 'any', 'values': [rank]}], 'min': amount, 'max': None} for rank, amount in groups]}

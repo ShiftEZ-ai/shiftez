@@ -56,7 +56,7 @@ const personPicked=(o:SearchOptions|undefined)=>pickedPeople(o,schedFilters,sche
 let scheduleSync:(()=>void)|null=null;
 import {clashNote,cancelButtons,setClashRecheck,type Clash} from './double_booking.js';
 import {personPill} from './person_pill.js';
-import {personDayView,type DayView} from './person_day.js';
+import {personDayView,type DayView,type Marked} from './person_day.js';
 import {dutyColour,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,type FillIssue,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,setWeekLayout,plannerPanels,resolveQueue,startResolve,plannerSessions,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
 import {propertiesOf,setDepartmentProperties,itemParts,itemHead,sessionCode,shiftPlace,ITEM_DRAWS,type ItemSurface} from './schedule_item.js';
 import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,pickerEmpty,stepDone,setupCounts,type RankCodeClash} from './setup_guide.js';
@@ -9377,8 +9377,8 @@ async function peoplePage(target:HTMLElement){
   else personPanel?.redraw();
 }
 /** Which rules apply to one person on a day (Rules › Which rule applies?, the person's side panel, a finding about them:
- *  person_day.ts draws the server's answer). `at`: the day, and the rule line that the finding is about. */
-type RuleDay={day?:string;ruleId?:string;lineId?:string|null};
+ *  person_day.ts draws the server's answer). `at`: the day, and what the finding is about. */
+type RuleDay={day?:string;marked?:Marked};
 function whichRuleLookup(personId='',pickPerson=true,at:RuleDay={}):HTMLElement{
   const who=select('Person',peopleChoices(ctx()),personId),day=field('Day','date',at.day||departmentToday(),{required:true});
   const out=el('div',{'aria-live':'polite'});
@@ -9391,7 +9391,7 @@ function whichRuleLookup(personId='',pickPerson=true,at:RuleDay={}):HTMLElement{
     try{
       const result=await get<DayView>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}&view=true`);
       if(current!==request||!out.isConnected)return;
-      out.replaceChildren(personDayView(result,{person,name,marked:at.ruleId?{ruleId:at.ruleId,lineId:at.lineId}:undefined,
+      out.replaceChildren(personDayView(result,{person,name,marked:at.marked,
           open:(id,lineId)=>{leave();void openRuleSource(id,{lineId:lineId||undefined,personId:person}).catch(reportError);}}),
         // The session decides the rest (its clinic, duty type, hours): the Schedule shows that day's sessions, and each one's Why.
         el('p',{},button('See on the Schedule',()=>{leave();navigate(`schedule/week/${on}?person=${encodeURIComponent(person)}`);},'',{class:'link-button'})));
@@ -10403,7 +10403,7 @@ async function groupRulesDialog(focus:string[]=[]){
 /** Which active rules apply to a person on a day, the number they get, and why (their own line, the rule's
  *  conditions, or another rule that replaces it for them). */
 /** From a finding: its person, on the day it is about (an instant or a date), with its line marked. */
-const rulesThatDay=(person:string,at:string,ruleId:string,lineId?:string|null)=>whichRuleDialog(person,{day:at.length>10?toLocal(at,zone()).slice(0,10):at,ruleId,lineId});
+const rulesThatDay=(person:string,at:string,ruleId:string,lineId?:string|null,side?:'min'|'max')=>whichRuleDialog(person,{day:at.length>10?toLocal(at,zone()).slice(0,10):at,marked:{ruleId,lineId,side}});
 function whichRuleDialog(personId='',at:RuleDay={}){
   showDialog('Which rule applies?','',body=>{body.closest('dialog')?.classList.add('which-rule-dialog');body.append(whichRuleLookup(personId,true,at));});
 }

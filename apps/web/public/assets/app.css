@@ -2594,6 +2594,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pd-old s{font-variant-numeric:tabular-nums;white-space:nowrap}
 :is(.pd-num,.pd-old,.pd-words,.pd-need):hover{color:var(--accent-text);text-decoration:underline}
 .pd-marked{outline:2px solid var(--warn-line);outline-offset:3px}
+.pd-this{display:block;margin-top:var(--space-1)}
 .pd-sessions{border-top:1px solid var(--line);padding-top:var(--space-3)}
 .pd-sessions summary{display:flex;align-items:center;gap:var(--space-2);font-weight:600;cursor:pointer}
 .pd-sessions summary small{margin-left:auto;font-weight:400}

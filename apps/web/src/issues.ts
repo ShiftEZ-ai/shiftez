@@ -27,7 +27,7 @@ export interface IssuesHooks{
    *  or a check of it already going); `done` follows its answer while the request is still this page's. */
   check:(w:Row,done:()=>unknown)=>unknown;
   back:(workspaceId:string)=>void;/** The Fix list, this table's other view. */fixList?:(workspaceId:string)=>void;showOnSchedule:(workspaceId:string,s:Row)=>void;
-  source?:(id:string)=>Row|undefined;loadSources?:(ids:string[])=>Promise<void>;openRule?:(id:string,personId?:string)=>void;/** Which rule applies? on the finding's day, its line marked. */ruleDay?:(person:string,at:string,ruleId:string,lineId?:string)=>void;
+  source?:(id:string)=>Row|undefined;loadSources?:(ids:string[])=>Promise<void>;openRule?:(id:string,personId?:string)=>void;/** Which rule applies? on the finding's day, its line marked. */ruleDay?:(person:string,at:string,ruleId:string,lineId?:string|null,side?:'min'|'max')=>void;
   /** An open place: the Schedule's fill panel for that session (who can work it, and why others cannot), with the issue
    *  it was opened for kept in view there. */
   fill:(workspaceId:string,s:Row,issue?:FillIssue)=>void;
@@ -232,7 +232,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       // An issue over a period (no session): its rule for that person (Which rule applies, the numbers and lines), an
       // exception where the rule allows one, and Accept for an advisory one — the same actions the bar offers (SR-20).
       :r.resolved?[]:[...(r.f.rule_id&&h.openRule?[fixMenu(r)||button('Open rule',()=>h.openRule!(r.f.rule_id,r.f.person_id),'secondary small')]:[]),
-        ...(r.f.rule_id&&r.f.person_id&&r.f.start&&h.ruleDay?[button('Rules that day',()=>h.ruleDay!(r.f.person_id,String(r.f.start),r.f.rule_id,r.f.detail?.line_id),'ghost small')]:[]),
+        ...(r.f.rule_id&&r.f.person_id&&r.f.start&&h.ruleDay?[button('Rules that day',()=>h.ruleDay!(r.f.person_id,String(r.f.start),r.f.rule_id,r.f.detail?.line_id,/_BELOW_/.test(r.f.code)?'min':/_ABOVE_|^MAX_/.test(r.f.code)?'max':undefined),'ghost small')]:[]),
         ...(canEdit&&fresh&&excepted(r)?[button('Exception…',()=>h.exceptions([{policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal(r.f.start as string,zone).slice(0,10)}],()=>redraw()),'ghost small')]:[]),
         ...(canEdit&&fresh&&r.f.severity!=='error'?[button('Accept',()=>void resolve('accept',[r.key],'Accepted').catch(reportError),'ghost small')]:[])]});
   // B4: a person short under a catalogue line gets ⋯ (Relax for <name>…, Open line N) where its binding line is known.

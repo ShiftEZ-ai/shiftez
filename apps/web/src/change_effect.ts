@@ -92,8 +92,11 @@ export function changeLines(ctx:Context,changes:Row[],links:boolean):HTMLElement
   const when=(r:Row)=>{const from=formatDay(r.start,zone),to=formatDay(r.end,zone),hours=(Date.parse(r.end)-Date.parse(r.start))/36e5;
     return from===to||hours<24?`${from} · ${formatTime(r.start,zone)}–${formatTime(r.end,zone)}`:`${from} ${formatTime(r.start,zone)} – ${to} ${formatTime(r.end,zone)}`;};
   const spot=(r:Row,strong=true)=>el('span',{class:'fx-spot'},el(strong?'strong':'span',{},when(r)),el('small',{},[duty(r),place(r)].filter(Boolean).join(' · ')));
+  // Presence in parts of a session. A change of it is said whole, old beside new: "whole session" is never left to guess.
+  const parts=(p:Row)=>p.segments?.length?p.segments.map((x:Row)=>formatTime(x.start,zone)+'–'+formatTime(x.end,zone)).join(', '):'whole session';
+  const presence=(old:Row,p:Row)=>parts(old)===parts(p)?'':(p.segments?.length?'':' · whole session')+` · was ${parts(old)}`;
   const seat=(p:Row):Child[]=>{const role=links&&p.participation==='trainee'?' · Trainee':links&&p.participation==='supervisor'?' · Supervisor':'';
-    const hours=p.segments?.length?' · '+p.segments.map((x:Row)=>formatTime(x.start,zone)+'–'+formatTime(x.end,zone)).join(', '):'';
+    const hours=p.segments?.length?' · '+parts(p):'';
     return [bidi(name(p.person_id)),role,...(links&&p.supervisor_person_id?[' · supervised by ',bidi(name(p.supervisor_person_id))]:[]),hours];};
   const seats=(r:Row|null)=>new Map(((r?.participants||[]) as Row[]).map(p=>[String(p.person_id),p]));
   const mark=(kind:'in'|'out'|'is',...words:Child[])=>el('span',{class:'fx-'+kind},kind==='is'?'':el('span',{'aria-hidden':'true'},kind==='in'?'+ ':'− '),kind==='is'?'':el('span',{class:'sr-only'},kind==='in'?'Added: ':'Removed: '),...words);
@@ -104,7 +107,7 @@ export function changeLines(ctx:Context,changes:Row[],links:boolean):HTMLElement
     for(const id of now.keys())if(!was.has(id))put(into,id,c);}
   const moved=new Set([...out].filter(([id,from])=>from.length===1&&into.get(id)?.length===1).map(([id])=>id));
   const rows:HTMLElement[]=[...moved].map(id=>{const from=out.get(id)![0],to=into.get(id)![0];
-    return el('li',{class:'fx-move'},el('strong',{},...seat(seats(to.after).get(id)!)),spot(from.before,false),el('span',{class:'fx-arrow'},el('span',{'aria-hidden':'true'},'→'),el('span',{class:'sr-only'},'to')),spot(to.after));});
+    return el('li',{class:'fx-move'},el('strong',{},...seat(seats(to.after).get(id)!),presence(seats(from.before).get(id)!,seats(to.after).get(id)!)),spot(from.before,false),el('span',{class:'fx-arrow'},el('span',{'aria-hidden':'true'},'→'),el('span',{class:'sr-only'},'to')),spot(to.after));});
   for(const c of changes){
     const {before,after}=c,row=(after||before) as Row,was=seats(before),now=seats(after),what:HTMLElement[]=[];
     if(!before||!after){what.push(mark('is',el('b',{},before?'Session removed':'New session')));
@@ -121,7 +124,7 @@ export function changeLines(ctx:Context,changes:Row[],links:boolean):HTMLElement
       for(const [id,p] of was)if(!now.has(id)&&!moved.has(id))what.push(mark('out',...seat(p)));
       for(const [id,p] of now){const old=was.get(id);if(!old){if(!moved.has(id))what.push(mark('in',...seat(p)));}
         // Their times follow the session's; anything else about them is said.
-        else if(canonicalJson({...old,start:'',end:''})!==canonicalJson({...p,start:'',end:''}))what.push(mark('is',...seat(p),' · changed'));}
+        else if(canonicalJson({...old,start:'',end:''})!==canonicalJson({...p,start:'',end:''}))what.push(mark('is',...seat(p),presence(old,p)||' · changed'));}
       const others=((c.fields||[]) as string[]).filter(f=>!QUIET.has(f)&&f!=='participants'&&!(f==='cancellation_reason'&&!!before.cancelled!==!!after.cancelled)
         &&!(f==='type_snapshot'&&before.assignment_type_id!==after.assignment_type_id)).map(f=>OTHER_FIELDS[f]||'other details');
       if(others.length)what.push(mark('is',`${[...new Set(others)].join(', ')} changed`));

@@ -80,6 +80,21 @@ const got={move:lines(move),edit:lines([change('s1',was,now,['start','location_i
     assert got['many'] == '3 more'
 
 
+def test_presence_in_parts_of_a_session_is_said_with_what_it_was(client_modules):
+    got = show(client_modules, r"""
+const part=(...h)=>h.map(([a,b])=>({start:`2026-10-04T${a}:00Z`,end:`2026-10-04T${b}:00Z`})),lines=c=>ce.changeLines(cx,c,false).querySelectorAll('li').map(l=>l.textContent);
+const roster=(segments,extra={})=>({...row('2026-10-04','l1',[]),participants:[{person_id:'p1',segments}],...extra}),was=roster(part(['08:00','09:30'],['10:15','12:00']));
+const longer=roster(part(['08:00','09:30'],['10:15','12:30']),{end:'2026-10-04T12:30:00Z'}),whole=roster([],{end:'2026-10-04T09:00:00Z'}),gone={...was,participants:[]};
+const got={longer:lines([change('s1',was,longer,['end','participants'])]),whole:lines([change('s1',was,whole,['end','participants'])]),
+  same:lines([change('s1',was,{...was,locked:true},['locked'])]),
+  moved:lines([change('s1',was,gone,['participants']),change('s2',row('2026-10-05','l2',[]),row('2026-10-05','l2',['p1']),['participants'])])};
+""")
+    assert 'Person A · 08:00–09:30, 10:15–12:30 · was 08:00–09:30, 10:15–12:00' in got['longer'][0], got
+    assert 'Person A · whole session · was 08:00–09:30, 10:15–12:00' in got['whole'][0], got
+    assert 'Person A' not in got['same'][0], got
+    assert len(got['moved']) == 1 and 'Person A · whole session · was 08:00–09:30, 10:15–12:00' in got['moved'][0], got
+
+
 def test_a_drop_that_moves_nobody_says_why(client_modules):
     got = show(client_modules, r"""
 const s=(id,people=[],extra={})=>({id,participants:people.map((p,i)=>({id:id+'-'+i,person_id:p})),...extra});

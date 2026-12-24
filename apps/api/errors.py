@@ -112,6 +112,47 @@ def incompatible_supervision(value):
 def require_compatible_supervision(value):
     if incompatible_supervision(value):
         require_supervision_writer()
+    # Every persisted write path calls this guard; ranked fair turns use it with their own switch.
+    if ranked_turn_format(value):
+        require_ranked_turn_writer()
+
+
+def require_ranked_turn_writer():
+    from packages.contracts import schemas
+    require(schemas.CANDIDATE_TIER_WRITES, 'RANKED_TURNS_READ_ONLY',
+            'Ranked fair turns are switched off in this version. No ranked rule can be added or changed, and drafts '
+            'cannot be scheduled or changed while one is active. To continue, retire it in '
+            'Rules, then use Refresh draft baseline on each open draft.', 409)
+
+
+def ranked_turn_format(value):
+    """Whether a value holds the ranked fair turns format, recognised by its schema shapes only.
+
+    A Fair share rule with the strict aim, a catalogue line or rule setting choosing it, a ranked
+    turn report, or a validation result still waiting for one. Other keys of the same name (an
+    objective list's tiers, a pending flag outside a validation result) are not matched, and neither is
+    the record of a retired rule: retiring one is how a department leaves the format.
+    """
+    from packages.contracts import schemas
+    if schemas.CANDIDATE_TIER_WRITES:
+        return False
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            goal = item.get('balance_goal')
+            reports = (item.get('ranked_turns'), item.get('rejected_turns'))
+            if (item.get('kind') == 'balance_goal' and item.get('aim') == schemas.RANKED_TURNS
+                    or isinstance(goal, dict) and goal.get('aim') == schemas.RANKED_TURNS
+                    or any(isinstance(report, dict) and {'decision', 'pools'} <= report.keys() for report in reports)
+                    or item.get('_ranked_pending') is True and {'engine_version', 'findings'} <= item.keys()):
+                return True
+            retired = item.get('status') == 'retired'
+            stack.extend(v for k, v in item.items() if isinstance(v, (list, tuple, dict))
+                         and not (retired and k == 'definition'))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
 
 
 def incompatible_overtime_lines(value):

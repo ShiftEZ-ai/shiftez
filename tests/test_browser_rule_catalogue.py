@@ -16,7 +16,7 @@ from apps.api.db import transaction
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK  # noqa: F401
+from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK, pause_clock  # noqa: F401
 from .test_browser_kept_reads import FRAMES, live_pulse, rebuild
 from .rules_support import rules_by_family
 from .test_rule_catalogue_conflicts import tag_people
@@ -558,7 +558,7 @@ def test_read_only_roles_read_the_catalogue_and_staff_do_not(browser, live_serve
 
 
 @pytest.mark.parametrize('after_close', ['return', 'user_focus', 'new_panel', 'navigation'])
-def test_linked_line_closed_before_mount_keeps_focus_ownership(browser, live_server, h, after_close):
+def test_a_linked_line_opens_with_its_page_and_closed_at_once_keeps_focus_ownership(browser, live_server, h, after_close):
     rule = _flag_weekly(h)
     line_id = rule['definition']['rule']['lines'][1]['id']
     # The privacy ruling leaves credentialers without rules.read; use a rule reader to cover focus ownership.
@@ -574,36 +574,41 @@ def test_linked_line_closed_before_mount_keeps_focus_ownership(browser, live_ser
     try:
         page.emulate_media(color_scheme='dark')
         # The line is opened by its link in a tab that has not read the rules yet: a page read before opens from its
-        # kept replies at once (api.ts keptReads), so only a first read can still be on its way when the panel opens.
-        # Pause settlement, holding that real read until the page skeleton has appeared. The panel then opens while its
-        # marked card is still detached, exactly as on a loaded runner; no wait for that card before closing it.
-        page.clock.pause_at(page.evaluate('new Date(Date.now()+1000).toISOString()'))
+        # kept replies at once (api.ts keptReads), so only a first read can still be on its way.
+        # Pause settlement, holding that real read until the page skeleton has appeared: the page is then built, but the
+        # skeleton keeps its place for its 400 ms. A panel beside a page not yet shown would edit another draw's draft (#4342).
+        pause_clock(page)
         page.route(re.compile(r'/api/rules/catalogue(\?|$)'), hold_catalogue)
         page.evaluate("id => { location.hash = 'rules/duties_per_week/' + id; }", line_id)
         wait_held(page, held)
         page.clock.run_for(300)
         expect(page.locator('#main .loading.page-sk')).not_to_have_class(re.compile(r'\bsk-wait\b'))
         route, response = held.pop()
-        route.fulfill(response=response)
+        with page.expect_request(re.compile(r'/api/table-views\?table=rule-line-db')):  # sent as the page is built
+            route.fulfill(response=response)
         panel = page.locator('.rc-line-panel')
-        expect(panel).to_be_visible()
         card = page.locator(f'article.dt-card[data-line="{line_id}"] > .dt-card-open')
+        expect(page.locator('#main .loading.page-sk')).to_have_count(1)
         expect(card).to_have_count(0)
+        expect(panel).to_have_count(0)
+        page.clock.run_for(400)
+        expect(card).to_have_count(1)
+        expect(panel).to_be_visible()
         close = panel.get_by_role('button', name='Close panel', exact=True)
         close.focus()
         close.press('Escape')
         expect(panel).to_have_count(0)
         expect(page).to_have_url(re.compile(r'#rules/duties_per_week$'))
-        expect(page.locator('#main')).to_be_focused()
-        expect(card).to_have_count(0)
+        expect(card).to_be_focused()
 
         if after_close == 'user_focus':
             menu = page.get_by_role('button', name='Menu', exact=True)
             menu.focus()
             expect(menu).to_be_focused()
-            # Moving back to the fallback must not revive the cancelled intent.
+            # Moving to the page itself must not bring the focus back to the card.
             page.locator('#main').focus()
         elif after_close == 'new_panel':
+            page.locator('#main').focus()  # opened from the page itself, not from the card
             page.evaluate("""async id => {const {dockPanel,rowMark}=await window.importBundle('side_panel.js');
               dockPanel({key:'focus-successor',className:'focus-successor',title:'Another line',mark:rowMark(id),build:()=>{}});
             }""", line_id)

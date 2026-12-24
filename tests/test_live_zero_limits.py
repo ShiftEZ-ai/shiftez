@@ -8,6 +8,7 @@ from apps.api.db import transaction
 from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.validation import evaluate
+from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
 from .test_generation_superseded_apply import apply, run
 from .unit_seed import (
     PgTemplatePool,
@@ -102,8 +103,8 @@ def test_zero_maximum_binds_live_after_draft_capture(request, backend, change, p
         assert any(f['code'] == 'MAX_DUTIES' and f['severity'] == 'error' for f in validation['findings'])
     elif path in {'greedy', 'cp_sat'}:
         generate = cp_sat_generate if path == 'cp_sat' else greedy_generate
-        assert generate(control, 2)['additions']
-        assert generate(h.snapshot(draft), 2)['additions'] == []
+        finished_run(generate, control, 1, case='before the change')
+        finished_run(generate, h.snapshot(draft), 0, LEFT_OPEN, 'after the change')
         if path == 'greedy':
             job = h.command('coordinator', 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'},
                             revision=h.detail(draft)['workspace']['revision'])['job']
@@ -379,9 +380,8 @@ def test_nonzero_live_overtime_cap_stays_out(request, backend):
     assert sum(row['id'] == cap['id'] for row in apply_data['policies']) == 1
     data['people'] = {person: data['people'][person]}
     for generate in (greedy_generate, cp_sat_generate):
-        result = generate(deepcopy(data), 2)
         # #797 ruling 19 Nov: every late mandatory rule, positive included, binds drafts
-        assert len(result['additions']) == 1 and result['validation']['valid']
+        assert finished_run(generate, data, 1)['validation']['valid']
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -393,8 +393,8 @@ def test_zero_live_overtime_cap_binds_both_solvers(h, metric):
               'metric': metric, 'comparison': 'maximum', 'amount': 0, 'overtime': 'only'}, {'person_id': person})
     after = h.snapshot(draft)
     for generate in (greedy_generate, cp_sat_generate):
-        assert len(generate(empty_for_person(before, person), 2)['additions']) == 2
-        assert generate(empty_for_person(after, person), 2)['additions'] == []
+        finished_run(generate, empty_for_person(before, person), 2, case='before the cap')
+        finished_run(generate, empty_for_person(after, person), 0, case='after the cap')
 
 
 @pytest.mark.parametrize('style', ['legacy', 'catalogue', 'mixed_catalogue'])
@@ -449,7 +449,7 @@ def test_late_zero_quota_is_one_obligation_in_check_generation_and_apply(h, styl
 
     empty = empty_for_person(snapshot, person)
     models = []
-    assert cp_sat_generate(deepcopy(empty), 2, feasibility_only=True, _on_model=models.append)['status'] == 'model_ready'
+    assert cp_sat_generate(deepcopy(empty), 60, feasibility_only=True, _on_model=models.append)['status'] == 'model_ready'
     model, = models
     aliases = {policy['id'] for policy in snapshot['policies']
                if policy.get('_source_policy_id', policy['id']) == cap['id']}
@@ -457,9 +457,8 @@ def test_late_zero_quota_is_one_obligation_in_check_generation_and_apply(h, styl
                         if policy_id(constraint.name) in aliases
                         and json.loads(constraint.name.removeprefix('policy:'))['line_id'] == zero_line]
     assert len(zero_constraints) == 1
-    assert cp_sat_generate(deepcopy(empty), 2)['additions'] == []
-    greedy = greedy_generate(empty, 2)
-    assert greedy['additions'] == []
+    finished_run(cp_sat_generate, empty, 0)
+    greedy = finished_run(greedy_generate, empty, 0)
     row, = [row for row in greedy['validation']['quota_report']['rows']
             if row['policy_id'] == cap['id'] and row['person_id'] == person]
     assert (row['amount'], row['actual']) == (0, 0)
@@ -482,8 +481,7 @@ def test_late_positive_overtime_quota_binds_a_draft_at_two(h):
     row, = [row for row in check['quota_report']['rows'] if row['policy_id'] == cap['id']]
     assert (row['person_id'], row['amount']) == (person, 2)
     for generate in (greedy_generate, cp_sat_generate):
-        result = generate(empty_for_person(h.snapshot(draft), person), 2)
-        assert len(result['additions']) == 2 and result['validation']['valid']
+        assert finished_run(generate, empty_for_person(h.snapshot(draft), person), 2)['validation']['valid']
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -510,7 +508,7 @@ def test_more_specific_nonzero_live_line_cannot_loosen_zero(request, backend):
         empty = h.snapshot(draft)
         empty['shifts'] = [{**row, 'participants': []} for row in empty['shifts']]
         empty['people'] = {pid: empty['people'][pid] for pid in h.seed['people'][:2]}
-        result = generate(empty, 2)
+        result = finished_run(generate, empty, 1)
         # Master ruling 19 Nov: for non-safety maxima the most specific approved line wins
         assert [row['participant']['person_id'] for row in result['additions']] == [allowed]
     from .test_assignment_override_reason import payload
@@ -598,7 +596,8 @@ def test_live_zero_copy_preserves_approved_exception_identity_and_validity(h):
             assert any(f['code'] == 'RULE_EXCEPTION' and f['rule_id'] == source['id']
                        and f['detail']['exception_id'] == approved['id'] for f in findings)
         for generate in (greedy_generate, cp_sat_generate):
-            assert bool(generate(empty_for_person(trial, h.seed['people'][0]), 2)['additions']) is allowed
+            finished_run(generate, empty_for_person(trial, h.seed['people'][0]), int(allowed),
+                         COMPLETE if allowed else LEFT_OPEN, f'exception with {changes}')
     from .test_assignment_override_reason import payload
     draft = h.detail(draft)['workspace']
     shift = h.detail(draft)['shifts'][0]
@@ -622,7 +621,7 @@ def test_rota_adjustment_reaches_live_zero_copy(h):
     assert live['rota_adjusted'] and live['definition']['rule']['maximum'] == 2
     assert not any(f['code'] == 'MAX_DUTIES' for f in evaluate(data)['findings'])
     for generate in (greedy_generate, cp_sat_generate):
-        assert generate(empty_for_person(data, h.seed['people'][0]), 2)['additions']
+        finished_run(generate, empty_for_person(data, h.seed['people'][0]), 1)
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -668,7 +667,8 @@ def test_scoped_rota_adjustment_reaches_live_zero_only_for_its_person_and_dates(
             assert any(f['code'] == 'MAX_DUTIES' and f['rule_id'] == source['id']
                        for f in evaluate(trial)['findings']) is not allowed
             for generate in (greedy_generate, cp_sat_generate):
-                assert bool(generate(empty_for_person(trial, pid), 2)['additions']) is allowed
+                finished_run(generate, empty_for_person(trial, pid), int(allowed), COMPLETE if allowed else LEFT_OPEN,
+                             f"{day} October, {'the adjusted' if pid == h.seed['people'][0] else 'another'} person")
 
 
 @pytest.mark.parametrize('entry,kind', [('days_in_a_row', 'max_consecutive_days'),
@@ -704,7 +704,8 @@ def test_target_override_changes_captured_target_but_cannot_waive_live_zero(h):
     draft = h.command('coordinator', 'workspace.target_override', {'policy_id': source['id'],
         'person_id': h.seed['people'][0], 'amount': 1, 'reason': 'Synthetic target adjustment'},
         draft['id'], draft['revision'])['workspace']
-    tighten(h, source, {**rule, 'comparison': 'maximum', 'amount': 0})
+    # Department-day proration is for targets alone: a maximum that keeps it is refused by CP-SAT, not applied.
+    tighten(h, source, {**rule, 'comparison': 'maximum', 'amount': 0, 'prorate_department_days': False})
     data = h.snapshot(draft)
     live, = [row for row in data['policies'] if row.get('_live_zero')]
     report = evaluate(data)['quota_report']
@@ -716,7 +717,7 @@ def test_target_override_changes_captured_target_but_cannot_waive_live_zero(h):
     assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['rule_id'] == source['id']
                and 'current department rule' in f['message'] for f in evaluate(data)['findings'])
     for generate in (greedy_generate, cp_sat_generate):
-        assert generate(empty_for_person(data, h.seed['people'][0]), 2)['additions'] == []
+        finished_run(generate, empty_for_person(data, h.seed['people'][0]), 0, LEFT_OPEN)
     updated = h.command('coordinator', 'workspace.target_override', {'policy_id': source['id'],
         'person_id': h.seed['people'][0], 'amount': 4.57, 'reason': 'Reconfirm the captured target'},
         draft['id'], draft['revision'])
@@ -777,8 +778,8 @@ def test_live_zero_dates_and_synchronous_edit_refusal_use_the_shared_reader(h, k
         assert any(f['rule_id'] == source['id'] and f['severity'] == 'error'
                    for f in evaluate(trial)['findings']) is blocked
         for generate in (greedy_generate, cp_sat_generate):
-            result = generate(empty_for_person(trial, pid), 2)
-            assert bool(result['additions']) is not blocked, (kind, day, generate.__module__, result)
+            finished_run(generate, empty_for_person(trial, pid), int(not blocked), LEFT_OPEN if blocked else COMPLETE,
+                         f'{kind}, {day} October')
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -808,7 +809,7 @@ def test_seeded_zero_default_binds_without_duplicate_obligations(h, timing):
     assert any(f['code'] == 'MAX_DUTIES' and f['rule_id'] == source['id'] for f in findings)
     assert h.lifecycle(draft, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
     for generate in (greedy_generate, cp_sat_generate):
-        assert generate(empty_for_person(data, h.seed['people'][0]), 2)['additions'] == []
+        finished_run(generate, empty_for_person(data, h.seed['people'][0]), 0, LEFT_OPEN)
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

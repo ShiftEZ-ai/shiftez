@@ -365,12 +365,15 @@ for _e in RULE_CATALOGUE:
                                 'share_bound': 'Share bound',
                                 'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
                                 'alternation_unit': 'Alternation unit',
-                                'sequence_starts_on': 'Sequence starts on'}
+                                'sequence_starts_on': 'Sequence starts on',
+                                'tiers': 'Tier eligibility, in order'}
         _e['setting_help'] = {
             'share_bound': 'Target aims at the share from both sides; maximum caps the share with zero penalty below it and may be mandatory.',
             'exclude_fixed_schedule': 'Leave people with fixed recurring sessions out of this fair-share redistribution. Their own workload rules and safety checks still apply.',
             'alternation_unit': 'Whole day counts AM and PM sessions on the same local day as one turn and keeps the same lead across the day.',
-            'sequence_starts_on': 'Optional start date anchoring the alternating turn sequence.'}
+            'sequence_starts_on': 'Optional start date anchoring the alternating turn sequence.',
+            'tiers': 'Ranked fair turns: each place goes to the first tier with someone who can take it, '
+                     'then to whoever in that tier has the fewest turns.'}
         _e['setting_option_labels'] = {
             'comparison': {'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'},
             'share_bound': {'target': 'Target share', 'maximum': 'Maximum share (cap)'},
@@ -432,7 +435,7 @@ _V2_ENTRIES['duty_alternation'].update(
                     'tolerance_percent': 'Fair rotation tolerance (%)', 'tolerance_units': 'Fair rotation tolerance (turns)',
                     'lead_only': 'Team lead opportunities only', 'priority_groups': 'Priority groups in order'},
     setting_help={'alternation_unit': 'Whole day keeps AM and PM sessions on the same local day with one person and counts them as one turn.',
-                  'sequence_starts_on': 'Optional start date anchoring the alternating sequence; earlier days do not count.',
+                  'sequence_starts_on': 'Optional start date anchoring the alternating sequence; earlier days do not count. Blank counts turns over the default Fair share period, from when this rule starts.',
                   'tolerance_percent': 'Percentage leeway above the lowest turn count before rotation warns.',
                   'tolerance_units': 'Minimum turn leeway above the lowest turn count (0 or blank for strict alternation).',
                   'lead_only': 'On: alternate who is named team lead. Off: alternate who is assigned to the clinic or duty.',

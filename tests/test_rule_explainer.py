@@ -184,8 +184,8 @@ def test_shared_edit_context_keeps_authored_tags_only_for_explanations(monkeypat
     scope = {'service_ids': ['group']}
 
     def context(db, workspace, *, explain_rules, **options):
-        data = {'tags': {'group': {'name': 'Group', 'members': {'services': ['clinic']}}},
-                'policies': [{'definition': {'scope': scope}}]}
+        data = snapshots.DomainSnapshot({'tags': {'group': {'name': 'Group', 'members': {'services': ['clinic']}}},
+                                         'policies': [{'definition': {'scope': scope}}]})
         return snapshots.with_tags(data, explain=explain_rules), {}
 
     monkeypatch.setattr(snapshots, '_snapshot_context', context)

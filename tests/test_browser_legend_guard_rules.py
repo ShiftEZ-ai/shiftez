@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches, legend_entries
 from .test_browser import ACTION_MS, browser, holding, live_server, navigate, planner_tool, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser_overflow import GUARD_SETTLED
 from .test_browser_resolve_issues import conflicted, issues_page
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 from .test_browser_rules_in_planner import open_planner, rota, synthetic_rules
@@ -301,5 +302,28 @@ def test_legend_guard_takes_a_key_fitted_within_a_pixel(browser, width):
         assert assert_legend_matches(page, expect_marks=['a']) == {'a'}
         with legend_entries(page, '.view-legend') as entries:
             expect(entries).to_have_text(['A'])
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(('refits', 'kinds'), [(True, []), (False, ['clipped'])])
+def test_overflow_guard_measures_a_key_after_its_refit(browser, refits, kinds):
+    """A slow machine draws the frame that refits a narrowed key after the guard's two frames: the guard waits for the
+    refit. A key that never refits is cut for a reader too, and is still reported."""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.set_content("""<style>.view-legend { display: flex; overflow: hidden; width: 200px; padding: 0; list-style: none }
+            li { flex: none; width: 150px } [hidden] { display: none }</style>
+            <ul class="view-legend" data-lg-width="400"><li>Published</li><li>Draft</li></ul>""")
+        found = page.evaluate("""([guard, args, refits]) => {
+            if (refits) setTimeout(() => {
+                const key = document.querySelector('.view-legend');
+                key.lastElementChild.hidden = true;
+                key.dataset.lgWidth = key.clientWidth;
+            }, 250);
+            return eval(guard)(args);
+        }""", [GUARD_SETTLED, {'allow': [], 'focus': False}, refits])
+        assert [f['kind'] for f in found] == kinds, found
     finally:
         context.close()

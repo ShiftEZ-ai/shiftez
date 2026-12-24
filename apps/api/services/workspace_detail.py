@@ -8,7 +8,8 @@ from apps.api.serialization import record
 from apps.api.snapshots import fingerprints, full_shifts, project_draft_type_labels, project_series_shifts, shift_records
 from packages.domain.time import aware
 from .common import local_date_span, visible_rota_name
-from . import reviews
+from .former_staff import published_check
+from . import approved_rules, reviews
 from .planning import allowed_actions, edit_availability
 from .planning_groups import unrestricted
 from .workspace_access import access_record
@@ -131,6 +132,7 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
         'current_input_revision': org.input_revision, 'current_availability_revision': org.availability_revision,
         'current_fingerprint': current, 'health': health, 'summary': health.get('summary'),
         'review_progress': review_progress,
+        'rule_changes': approved_rules.for_reader(db, actor, workspace, outdated=review_progress.get('stale_inputs')),
         'review_items': review_items, 'reviewer_involved': reviews.contributed(db, workspace, actor.identity_id),
         'can_change_fixed': actor.permits('coordinator') and unrestricted(db, actor, access_record(db, workspace)),
         'can_redo': can_redo,
@@ -194,14 +196,13 @@ def part(db, actor, workspace, query, settings):
                     return True  # Unlocated, rota-wide findings must never disappear.
             return False
 
-        validation = workspace_validation(db, workspace) or {}
+        validation = published_check(db, workspace, workspace_validation(db, workspace) or {})
         rows = [row for row in validation.get('findings', []) if in_window(row)]
         coverage = [row for row in validation.get('coverage', []) if row['shift_id'] in ids
             and (not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo))]
         total = len(rows)
         projected = finding_actions(db, actor, {'findings': rows[query.offset:query.offset + limit]})
-        disclose_leave(db, actor, projected)
-        items = projected['findings']
+        items = disclose_leave(db, actor, projected)['findings']
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
         'start': query.start, 'end': query.end, 'items': items, 'total': total, 'offset': query.offset,
         'limit': limit, 'has_more': query.offset + len(items) < total,

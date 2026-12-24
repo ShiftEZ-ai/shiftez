@@ -165,6 +165,9 @@ def test_the_keyboard_moves_a_bar_and_places_a_chip(browser, live_server, all_ro
     _, _, types, (trainee, _, _), _ = residency(h)
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
+        # Interception is on before the keys: the browser tells the page of its first route late, and a save sent within
+        # those milliseconds passes the hold below unseen (Playwright reports no request event for it either).
+        page.route("**/api/commands", lambda route: route.continue_())
         region, lane = board(page, trainee)
         bar = lane.get_by_role("button", name=re.compile(r", 1 Dec – 31 Dec 2026"))
         expect(bar).to_have_attribute("aria-keyshortcuts", re.compile(r"ArrowRight.*Alt\+ArrowRight"))
@@ -419,14 +422,17 @@ def test_a_chip_dropped_after_a_cohort_ends_goes_into_the_next_cohort(browser, l
         context.close()
 
 
-def test_keyboard_arrow_is_not_dropped_while_a_live_pulse_joins_the_save_refresh(browser, live_server, all_roles):
+@pytest.mark.parametrize("saved", ["move", "placement"])
+def test_keyboard_arrow_is_not_dropped_while_a_live_pulse_joins_the_save_refresh(browser, live_server, all_roles, saved):
     """Issue #2734: a live pulse joining a keyboard save's refresh runs a second refresh before the flight settles.
-    Once the saved board draws, the moved bar regains focus and the next arrow key starts a preview immediately,
-    even while the joined refresh's second board read is still held open."""
+    Once the saved board draws, the moved bar has the focus and the next arrow key starts a preview immediately,
+    even while the joined refresh's second board read is still held open.
+    One save per page: the preview at the end leaves the page a live update to apply later. Its 10 s check could do that
+    in the middle of a second save's held refresh, and the page asks for no other pulse until that is done."""
     h = all_roles
     _, _, types, (trainee, _, _), _ = residency(h)
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
-    held_reads = []
+    held_reads, joined = [], []
     try:
         region, lane = board(page, trainee)
         # Establish seenActivity so a live pulse with a newer activity joins the save's refresh flight.
@@ -441,78 +447,69 @@ def test_keyboard_arrow_is_not_dropped_while_a_live_pulse_joins_the_save_refresh
             else:
                 route.continue_()
 
-        # 1) Keyboard bar move: move Dec 2026 -> Jan 2027 while a live pulse joins the refresh.
-        bar = lane.get_by_role("button", name=re.compile(r", 1 Dec – 31 Dec 2026"))
-        bar.focus()
-        page.keyboard.press("Shift+ArrowRight")
-        expect(lane.locator(".tl-drag-tip")).to_contain_text("1 Jan – 31 Jan 2027")
-        expect(lane.locator(".tl-drag-tip")).not_to_contain_text("Checking")
+        def newer_pulse(route):  # once; the route stays: taking it away could lose a request sent at that moment
+            if joined:
+                route.continue_()
+                return
+            joined.append(True)
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({**pulse, "activity": pulse["activity"] + 10, "changes": [{"scope": "catalogue"}]}))
 
-        page.route("**/api/rotation-board*", hold_board_reads)
-        page.keyboard.press("Enter")
-        wait_held(page, held_reads, count=1)
-
-        # Deliver a live pulse while the first refresh is mid-flight so flight.join() queues a second refresh.
-        joined_pulse = {**pulse, "activity": pulse["activity"] + 10, "changes": [{"scope": "catalogue"}]}
-        page.route("**/api/pulse", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(joined_pulse)), times=1)
-        with page.expect_response(lambda r: r.url.endswith("/api/pulse")):
-            page.evaluate("window.dispatchEvent(new Event('online'))")
-
-        # Release the first board read; the saved board draws while the joined second board read stays held.
-        held_reads[0].continue_()
-        wait_held(page, held_reads, count=2)
-        moved = region.locator(f'.tl-row[data-row="{trainee}"] .tl-lane').get_by_role("button", name=re.compile(r", 1 Jan – 31 Jan 2027"))
-        expect(moved).to_be_visible()
-        expect(region.locator(".tl-ghost")).to_have_count(0)
-        expect(moved).to_be_focused()
-
-        # Pressing Shift+ArrowRight right now (while the second refresh is still held) must start a preview.
-        page.keyboard.press("Shift+ArrowRight")
-        expect(region.locator(".tl-drag-tip")).to_contain_text("1 Feb – 3 Mar 2027")
-        expect(region.locator(".tl-ghost")).to_have_count(1)
-
-        # Releasing the held live refresh must respect the active ghost (readerBusy) and leave the preview intact.
-        held_reads[1].continue_()
-        page.unroute("**/api/rotation-board*")
-        expect(region.locator(".tl-drag-tip")).to_contain_text("1 Feb – 3 Mar 2027")
-        page.keyboard.press("Escape")
-        expect(region.locator(".tl-ghost")).to_have_count(0)
-
-        # 2) Keyboard chip placement: place a chip while a live pulse joins the refresh, then move a bar.
-        held_reads.clear()
-        region.locator(f'.tl-row[data-row="{trainee}"] .tl-who').focus()
-        chip = page.get_by_role("complementary", name="Rotations to place on the board").get_by_role("button", name=re.compile(f"^{types[2]['name']},"))
-        chip.focus()
-        page.keyboard.press("Enter")
-        for _ in range(4):
+        # 1) A save by keyboard.
+        tip = region.locator(".tl-drag-tip")
+        if saved == "move":  # Dec 2026 -> Jan 2027
+            lane.get_by_role("button", name=re.compile(r", 1 Dec – 31 Dec 2026")).focus()
             page.keyboard.press("Shift+ArrowRight")
-        expect(region.locator(".tl-drag-tip")).to_contain_text("Feb 2027")
-        expect(region.locator(".tl-drag-tip")).not_to_contain_text("Checking")
-
+            expect(tip).to_contain_text("1 Jan – 31 Jan 2027")
+        else:  # a chip placed in Feb 2027
+            region.locator(f'.tl-row[data-row="{trainee}"] .tl-who').focus()
+            page.get_by_role("complementary", name="Rotations to place on the board").get_by_role("button", name=re.compile(f"^{types[2]['name']},")).focus()
+            page.keyboard.press("Enter")
+            for _ in range(4):
+                page.keyboard.press("Shift+ArrowRight")
+            expect(tip).to_contain_text("Feb 2027")
+        expect(tip).not_to_contain_text("Checking")
         page.route("**/api/rotation-board*", hold_board_reads)
+        page.route("**/api/pulse", newer_pulse)
         page.keyboard.press("Enter")
         wait_held(page, held_reads, count=1)
 
-        joined_pulse_2 = {**pulse, "activity": pulse["activity"] + 20, "changes": [{"scope": "catalogue"}]}
-        page.route("**/api/pulse", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(joined_pulse_2)), times=1)
+        # 2) A live pulse while the first refresh is mid-flight: flight.join() queues a second refresh.
         with page.expect_response(lambda r: r.url.endswith("/api/pulse")):
             page.evaluate("window.dispatchEvent(new Event('online'))")
 
+        # 3) Release the first board read; the saved board draws while the joined second board read stays held.
         held_reads[0].continue_()
         wait_held(page, held_reads, count=2)
-        expect(region.locator(f'.tl-row[data-row="{trainee}"]').get_by_role("button", name=re.compile(rf"^{types[2]['name']}, 1 Feb – 28 Feb 2027"))).to_be_visible()
-        expect(region.locator(".tl-ghost")).to_have_count(0)
+        row = region.locator(f'.tl-row[data-row="{trainee}"]')
+        if saved == "move":
+            bar, then = row.locator(".tl-lane").get_by_role("button", name=re.compile(r", 1 Jan – 31 Jan 2027")), "1 Feb – 3 Mar 2027"
+            expect(bar).to_be_visible()
+            expect(region.locator(".tl-ghost")).to_have_count(0)
+            expect(bar).to_be_focused()
+        else:
+            expect(row.get_by_role("button", name=re.compile(rf"^{types[2]['name']}, 1 Feb – 28 Feb 2027"))).to_be_visible()
+            expect(region.locator(".tl-ghost")).to_have_count(0)
+            bar, then = row.locator(".tl-lane").get_by_role("button", name=re.compile(r", 1 Dec – 31 Dec 2026")), "1 Jan – 31 Jan 2027"
+            bar.focus()
 
-        # Next arrow key on the moved bar must start a preview while the joined refresh is still held.
-        moved = region.locator(f'.tl-row[data-row="{trainee}"] .tl-lane').get_by_role("button", name=re.compile(r", 1 Jan – 31 Jan 2027"))
-        moved.focus()
+        # 4) One more live update now waits its turn: the page applies one at a time, and this one's read is held.
+        asked = []
+        page.on("request", lambda r: asked.append(r.url) if r.url.endswith("/api/pulse") else None)
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+
+        # 5) Shift+ArrowRight right now, with that read held and an update waiting, must start a preview.
         page.keyboard.press("Shift+ArrowRight")
-        expect(region.locator(".tl-drag-tip")).to_contain_text("1 Feb – 3 Mar 2027")
+        expect(tip).to_contain_text(then)
         expect(region.locator(".tl-ghost")).to_have_count(1)
 
-        held_reads[1].continue_()
-        page.unroute("**/api/rotation-board*")
-        expect(region.locator(".tl-drag-tip")).to_contain_text("1 Feb – 3 Mar 2027")
+        assert not asked, "the live update did not wait"
+
+        # 6) Releasing the held live refresh, and the update that waited for it, must respect the active ghost
+        # (readerBusy) and leave the preview intact.
+        with page.expect_response(lambda r: r.url.endswith("/api/pulse")):
+            held_reads[1].continue_()
+        expect(tip).to_contain_text(then)
         page.keyboard.press("Escape")
         expect(region.locator(".tl-ghost")).to_have_count(0)
     finally:

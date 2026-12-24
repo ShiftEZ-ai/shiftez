@@ -100,7 +100,7 @@ def test_start_up_clock_matches_the_shared_clock(client_modules, tmp_path):
               "const ms=[0,999,1000,18000,59999,60000,754000,3600000,3725000];"
               f"const startup={json.dumps(startup)};"
               "const boot=runInNewContext(startup+'\\nms.map(loadingClock)',"
-              "{ms,document:{querySelector:()=>null,addEventListener(){}},setTimeout(){}});"
+              "{ms,document:{querySelector:()=>null,addEventListener(){},documentElement:{classList:{add(){}}}},setTimeout(){}});"
               "console.log(JSON.stringify({boot,shared:ms.map(m.clock),limit:m.timedOutWords()}));")
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stderr
@@ -181,6 +181,25 @@ def test_a_skeleton_shows_only_itself_then_its_elapsed_time_after_15_s(client_mo
         assert o['at'] == (o['count'] - 1 if shape == 'boot' else 0), (shape, o)  # under the bar; else at the top
         assert o['said'] == ['Still loading', 'Still loading'], (shape, o)  # said once, never the ticking clock
         assert o['stopped'] == ['Still loading · 0:18'], (shape, o)  # the clock stops once the wait is over
+
+
+def test_the_line_over_a_page_that_stays_goes_with_its_own_wait(client_modules):
+    """A page read again keeps its content under the line (app.ts drawPage). A newer read takes over and fails: the page it
+    gives back must not go on saying that it is still loading."""
+    script = (f"{FAKE_DOM}const m=await import({json.dumps((client_modules / 'loading.js').as_uri())});"
+              "const first=new N('div'),second=new N('div');first.append(new N('table'));second.append(first);"
+              "const lines=()=>second.all().filter(n=>n.classList.contains('sk-slow')).map(n=>n.textContent),seen={};let waits=1;"
+              "m.stillLoading(first,()=>waits===1);advance(m.RETRY_AFTER-1);seen.early=lines();advance(1);seen.slow=lines();"
+              "waits=2;m.stillLoading(second,()=>waits===2);seen.newer=lines();"
+              "advance(3000);waits=0;seen.failed=lines();advance(m.RETRY_AFTER*2);seen.later=lines();"
+              "waits=3;m.stillLoading(second,()=>waits===3);advance(m.RETRY_AFTER);seen.again=lines();"
+              "waits=0;advance(1000);seen.over=lines();seen.kept=second.all().filter(n=>n.tag==='table').length;"
+              "console.log(JSON.stringify(seen));")
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {
+        'early': [], 'slow': ['Still loading · 0:15'], 'newer': [], 'failed': [], 'later': [],
+        'again': ['Still loading · 0:15'], 'over': [], 'kept': 1}
 
 
 def test_layout_matched_skeleton_variants_and_no_visible_loading_text(client_modules):

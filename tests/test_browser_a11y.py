@@ -381,6 +381,59 @@ FIRST_FIELD = ("() => {const d = [...document.querySelectorAll('dialog[open]')].
                " return {inside: d.contains(a), close: a.matches('.dialog-head .icon-button'), first: a === first, label: a.getAttribute('aria-label') || a.id}}")
 
 
+# A dialog as the app builds one: `lines` of text, then a button, a primary button or a field.
+OPEN_DIALOG = """async ([lines, control]) => {const {showDialog} = await importBundle('dom.js');
+    showDialog('About this change', '', body => {for (let i = 1; i <= lines; i++) {const p = document.createElement('p'); p.textContent = 'Line ' + i; body.append(p);}
+        const n = document.createElement(control === 'field' ? 'input' : 'button');
+        if (control === 'field') n.setAttribute('aria-label', 'Name'); else {n.className = control; n.textContent = 'Done';} body.append(n);});}"""
+
+
+@pytest.mark.parametrize('width,height', [(390, 568), (390, 420), (1280, 720)], ids=['phone', 'keyboard-open', 'desktop'])
+def test_a_dialog_opens_at_its_beginning_and_a_field_in_view(browser, live_server, width, height):
+    """Issue 4253: a long text with its only button at the end opened at that end. The reader starts at the beginning, with
+    the focus inside; only a field, which a person came to fill in, is scrolled to."""
+    context, page = sign_in(browser, live_server, 'staff', viewport={'width': width, 'height': height})
+    dialog = page.get_by_role('dialog', name='About this change')
+    body, name, done = dialog.locator('.dialog-body'), dialog.get_by_label('Name', exact=True), dialog.get_by_role('button', name='Done', exact=True)
+    try:
+        for control in ('button', 'button primary', 'field'):
+            for lines in (2, 30):
+                page.evaluate(OPEN_DIALOG, [lines, control])
+                last, long_text = name if control == 'field' else done, lines == 30 and control != 'field'
+                expect(body if long_text else last).to_be_focused()
+                if not long_text:
+                    expect(last).to_be_in_viewport(ratio=1)
+                if control != 'field':
+                    expect(dialog.get_by_text('Line 1', exact=True)).to_be_in_viewport(ratio=1)
+                    assert body.evaluate('n => n.scrollTop') == 0
+                if long_text:  # read on with the keyboard, then on to the button
+                    page.keyboard.press('PageDown')
+                    page.wait_for_function("() => document.querySelector('dialog .dialog-body').scrollTop > 0")
+                    page.keyboard.press('Tab')
+                    expect(last).to_be_focused()
+                    expect(last).to_be_in_viewport(ratio=1)
+                page.keyboard.press('Escape')
+                expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_double_bookings_are_read_from_the_first_one(browser, live_server):
+    """Issue 4253: with several clashes on a phone the dialog opened at its last button, past the clashes it is about."""
+    context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 568})
+    try:
+        page.evaluate("""async () => {const {clashDialog} = await importBundle('double_booking.js');
+            clashDialog([1, 2, 3, 4, 5, 6].map(n => ({code: 'TIME_OVERLAP', person_id: 'p' + n, person_name: 'Staff 0' + n, shift_id: 's' + n, other_shift_id: 'o' + n, session_name: 'Clinic', other_session_name: 'Ward round',
+                date: '2026-10-0' + n, start: `2026-10-0${n}T08:00:00Z`, end: `2026-10-0${n}T12:00:00Z`, cancel_actions: []})), () => undefined);}""")
+        dialog = page.get_by_role('dialog', name='Double bookings')
+        expect(dialog.locator('.dialog-body')).to_be_focused()
+        expect(dialog.get_by_text('Staff 01 is already in Ward round', exact=False)).to_be_in_viewport(ratio=1)
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role,page_key,opener,title', [
     ('admin', 'people', 'New person', 'New person'), ('staff', 'requests', 'New request', 'New request')])
 def test_every_form_dialog_opens_on_its_first_field_and_gives_focus_back(browser, live_server, h, role, page_key, opener, title):

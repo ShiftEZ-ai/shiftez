@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -37,7 +37,8 @@ function mountDock(shell:HTMLElement,aside:HTMLElement){
  */
 export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:number;close?:()=>void;
   /** A page's own panel (the Schedule's session, Auto-schedule or rules panel): how to close it when a docked panel
-   *  replaces it (see the one slot below). */dismiss?:()=>void;dock?:boolean}):T{
+   *  replaces it (see the one slot below). */dismiss?:()=>void;
+  /** A page's own panel: asks about what is typed in it before a docked panel replaces it, then goes on. */leave?:Leave;dock?:boolean}):T{
   const base=o.width||384,min=MIN;
   aside.classList.add('side-panel');
   const room=()=>aside.parentElement?.getBoundingClientRect().width||innerWidth;
@@ -69,6 +70,7 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
     if(e.key==='ArrowLeft'){e.preventDefault();set(width+d);}else if(e.key==='ArrowRight'){e.preventDefault();set(width-d);}
     else if(e.key==='Home'){e.preventDefault();set(min);}else if(e.key==='End'){e.preventDefault();set(max());}});
   aside.prepend(grip);
+  if(o.leave)leaves.set(aside,o.leave);
   if(!o.dock)pagePanel(aside,o.key,o.dismiss);
   if(o.close)aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open],.popover')){e.preventDefault();e.stopPropagation();o.close!();}});
   return aside;
@@ -137,7 +139,7 @@ const backLink=(b:{label:string;go:()=>void})=>{const n=el('button',{type:'butto
  *  guard) and setHead (a title or subtitle known only once the item has loaded; `back`: a step inside the panel, e.g.
  *  Replace inside a session, offers "‹ Back to <it>"; null removes it) and clean (a step left without saving, e.g. Keep
  *  session after typing a cancel reason: nothing unsaved remains). */
-export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void};
+export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void;/** It opens with values that are not saved: closing asks about them. */touched:()=>void};
 export type DockOptions={key:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
   /** A message action can disappear before its panel opens. Only that exact control may take focus back. */
   trigger?:WeakRef<HTMLElement>;
@@ -202,6 +204,9 @@ function refocus(body:HTMLElement,to:Return,fallback:HTMLElement){
   watch.observe(body,{childList:true,subtree:true});document.addEventListener('focusin',moved);stopRefocus=stop;
 }
 const dismissOf=new WeakMap<HTMLElement,(()=>void)|undefined>();
+/** Runs the next step at once, or after "Discard changes" when something is typed. */
+export type Leave=(next:()=>void)=>void;
+const leaves=new WeakMap<HTMLElement,Leave>();
 const shownPagePanels=new Map<string,HTMLElement>();
 const slotLabel=(aside:HTMLElement)=>aside.getAttribute('aria-label')||aside.querySelector('h2')?.textContent?.trim()||'the panel';
 const shown=(n:HTMLElement)=>n.isConnected&&!n.hidden&&!n.classList.contains('slot-covered')&&n.getClientRects().length>0;
@@ -284,11 +289,15 @@ export function markOpen(scope:ParentNode=document,scroll=false,locate?:(mark:st
  * away closed it.
  */
 export function dockPanel(o:DockOptions){
-  const cur=live(),from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
+  const cur=live();
+  // Drawn again in place while one of its buttons is held down: once it is let go, unless another item took its place.
+  if(o.refresh&&cur?.key===o.key&&pressing(cur.aside)){redrawAfterPress(cur.aside,()=>{const now=live();if(now?.at===cur.at&&now.key===o.key)dockPanel(o);});return;}
+  const from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
   // Opened from inside the panel in the slot (not ↑ ↓ or a redraw of the same one): it can go back there.
   const how=!o.refresh&&cur?.key!==o.key&&!!from&&!!slot?.contains(from)?'within':'replace';
   if(cur&&cur.g.dirty()){pending=()=>show(o,how);cur.g.tryClose();return;}
-  show(o,how);
+  const leave=!cur&&how==='replace'&&!o.refresh&&slot?leaves.get(slot):undefined;
+  if(leave)leave(()=>show(o,how));else show(o,how);
 }
 function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   if(!o.refresh)suppressRestingHover();
@@ -333,7 +342,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     if(sub===undefined)return;
     const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{...(subId?{id:subId}:{})},sub);if(old)old.replaceWith(next);else text.append(next);
     if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
-  o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset()});
+  o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset(),touched:()=>g.touch()});
   if(scrollTop)body.scrollTop=scrollTop;
   markOpen(document,!o.refresh);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;
@@ -380,6 +389,8 @@ export function closeDockKey(key:string,scope?:string){
   const cur=live();
   if(cur&&hit(cur.o)||stack.some(x=>hit(x.o)))closeDock();
 }
+/** Which panel is docked now ('' for none). */
+export const dockKey=()=>live()?.key||'';
 /** Whether the docked panel holds unsaved changes (live updates wait). */
 export const dockDirty=()=>!!live()?.g.dirty();
 /** Navigation: a clean panel closes; one with unsaved changes asks first and the navigation waits for the answer.

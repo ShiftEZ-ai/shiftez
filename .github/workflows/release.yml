@@ -3,16 +3,16 @@ name: Release
 # Builds, scans, attests and publishes the public image, then hands its digest to a private repository, which deploys it.
 # This repository's logs are public, so nothing here connects to a host or holds deploy settings.
 on:
-  # ci.yml calls this after ci-gate passes on main. A called workflow keeps the caller's github context, so
+  # ci.yml calls this after ci-gate passes on main or release/*. A called workflow keeps the caller's github context, so
   # github.event_name is 'push' here, never 'workflow_call': only a set ci_run_id marks a release from CI.
   workflow_call:
     inputs:
       ci_run_id:
-        description: 'Verified green main CI workflow run ID'
+        description: 'Verified green main or release/* CI workflow run ID'
         required: true
         type: string
       ci_head_sha:
-        description: 'Verified green main commit SHA'
+        description: 'Verified green main or release/* commit SHA'
         required: true
         type: string
   push:
@@ -55,12 +55,12 @@ env:
 jobs:
   plan-release:
     name: Plan release & check scope
-    # Fail closed: ci.yml calls this only after ci-gate passes, and the call must be a push to main for exactly
-    # the verified commit. Without both CI inputs, only a version tag or a manual dispatch may run.
+    # Fail closed: ci.yml calls this only after ci-gate passes, and the call must be a push to main or
+    # release/* for exactly the verified commit. Without both CI inputs, only a version tag or a manual dispatch may run.
     if: >-
       (inputs.ci_run_id != '' &&
        github.event_name == 'push' &&
-       github.ref == 'refs/heads/main' &&
+       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
        github.sha == inputs.ci_head_sha) ||
       (inputs.ci_run_id == '' && inputs.ci_head_sha == '' &&
        (github.event_name == 'workflow_dispatch' ||
@@ -303,7 +303,15 @@ jobs:
               echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_CI_HEAD_SHA})." >&2
               exit 1
             fi
-            if [[ "${lkgr_prior_valid}" == "true" ]]; then
+            if [[ "${GITHUB_REF:-}" == refs/heads/release/* ]]; then
+              # A hotfix always gets its own image and never requests a deploy. main's LKGR says nothing about this branch.
+              mode="build"
+              deployable_changed="true"
+              change_reason="release_branch_hotfix"
+              run_dev="false"
+              run_stg="false"
+              run_prod="false"
+            elif [[ "${lkgr_prior_valid}" == "true" ]]; then
               python3 scripts/ci_change_scope.py \
                 --base-sha "${lkgr_prior_sha}" \
                 --head-sha "${commit_sha}" \
@@ -402,14 +410,16 @@ jobs:
   build-and-publish:
     name: Build, scan, and publish image
     needs: [plan-release]
-    # Fail closed: a release from CI attests only the verified main commit. Change-aware
+    # Fail closed: a release from CI attests only the verified main or release/* commit. Change-aware
     # skip_build and Tier 0 rollback runs skip the build.
     if: >-
       needs.plan-release.result == 'success' &&
       needs.plan-release.outputs.mode == 'build' &&
       (
         inputs.ci_run_id == '' ||
-        (github.ref == 'refs/heads/main' && github.sha == inputs.ci_head_sha)
+        (github.event_name == 'push' &&
+         (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
+         github.sha == inputs.ci_head_sha)
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -493,6 +503,30 @@ jobs:
             echo "release_tag=${release_tag}"
           } >> "$GITHUB_OUTPUT"
 
+      # Parallel layer uploads to GHCR can fail with "unknown blob". This restarts Docker, so it runs before Buildx starts.
+      - name: Limit Docker concurrent layer uploads
+        env:
+          DAEMON_CONFIG: /etc/docker/daemon.json
+        run: |
+          set -euo pipefail
+          # Only root may be able to read the config, so every access uses sudo.
+          existing='{}'
+          if sudo test -e "${DAEMON_CONFIG}"; then
+            existing="$(sudo cat "${DAEMON_CONFIG}")"
+          fi
+          updated="$(mktemp)"
+          EXISTING="${existing}" python3 - > "${updated}" <<'PY'
+          import json, os
+          config = json.loads(os.environ["EXISTING"])
+          if not isinstance(config, dict):
+              raise SystemExit("The Docker daemon config is not a JSON object.")
+          config["max-concurrent-uploads"] = 1
+          print(json.dumps(config, indent=2))
+          PY
+          sudo install -D -m 0644 "${updated}" "${DAEMON_CONFIG}"
+          sudo systemctl restart docker
+          docker info >/dev/null
+
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Build image for vulnerability scan
@@ -558,10 +592,28 @@ jobs:
           PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
+          set -euo pipefail
+          # GHCR can fail an upload part way with "unknown blob". Pushing the same image again reuses uploaded layers.
+          push_with_retry() {
+            local target_tag="$1" attempt delay
+            local max_attempts=4
+            for (( attempt = 1; attempt <= max_attempts; attempt++ )); do
+              if docker push "${target_tag}"; then
+                return 0
+              fi
+              if (( attempt < max_attempts )); then
+                delay=$(( 5 * 2 ** (attempt - 1) ))
+                echo "Push attempt ${attempt}/${max_attempts} failed for ${target_tag}; retrying in ${delay}s." >&2
+                sleep "${delay}"
+              fi
+            done
+            echo "::error::Push failed for ${target_tag} after ${max_attempts} attempts." >&2
+            return 1
+          }
           IFS=',' read -r -a target_tags <<< "${TAGS}"
           for target_tag in "${target_tags[@]}"; do
             docker tag "${LOCAL_TAG}" "${target_tag}"
-            docker push "${target_tag}"
+            push_with_retry "${target_tag}"
           done
           digest="$(docker buildx imagetools inspect "${PRIMARY_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '\"')"
           test -n "${digest}"

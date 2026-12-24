@@ -261,15 +261,16 @@ def test_reapplying_an_undone_import_does_not_bring_contact_values_back(database
                        work_email=VALUES["work_email"]))
     batch = apply(h, "coordinator", preview(h, sheet)["batch"])["batch"]
     person_id = next(p["id"] for p in h.get("admin", PEOPLE)["people"] if p["display_name"] == "Synthetic imported leaver")
-    undone = h.command("coordinator", "staff_import.undo", REASON, batch["id"], batch["revision"])["batch"]
+    h.command("coordinator", "staff_import.undo", REASON, batch["id"], batch["revision"])
     anonymise(h, current(h, person_id))
     if back:
         person = current(h, person_id)
         h.configure("people", {"display_name": person["display_name"], "active": True}, person_id, person["revision"])
-    planned, = h.get("coordinator", "/api/staff-imports/" + batch["id"])["rows"]
-    assert planned["person"]["id"] == person_id and not VALUES.keys() & planned["person"]["changes"].keys()
-    assert planned["person"]["action"] == ("update" if back else "left")
-    apply(h, "coordinator", undone)
+    shown = h.get("coordinator", "/api/staff-imports/" + batch["id"])
+    planned, = shown["rows"]
+    assert planned["person"] == {"id": person_id, "by": "import", "action": "removed", "changes": {}} and planned["data"] == {}
+    assert shown["batch"]["status"] == "undone"
+    apply(h, "coordinator", shown["batch"])
     assert current(h, person_id)["active"] is back
     assert_cleared(h, person_id)
 
@@ -287,8 +288,8 @@ def test_import_reads_do_not_return_the_values_an_import_replaced(database):
     assert all(VALUES["pager"] in json.dumps(shown) for shown in reads())
     anonymise(h, leave(h, person_id))
     assert absent(reads())
-    with transaction(h.app.state.engine) as db:  # The import's own record is kept as it was.
-        assert VALUES["pager"] in json.dumps(db.get(m.StaffImportBatch, batch["id"]).applied)
+    with transaction(h.app.state.engine) as db:
+        assert absent(record(db.get(m.StaffImportBatch, batch["id"])))
 
 
 def test_reads_hide_a_removed_persons_contacts_whatever_the_row_holds(database):

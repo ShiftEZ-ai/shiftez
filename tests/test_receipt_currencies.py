@@ -12,6 +12,8 @@ from apps.api.serialization import effective_input_fingerprint
 from apps.api.settings import quota_policy_limit
 from packages.domain.input_manifest import FEASIBILITY_COMPONENTS, FORMAT, digest, feasibility_digest, toolchain
 from packages.domain.solver_rules import COMPILER_VERSION
+# Loaded before a test replaces a name in snapshots: on a first import it would keep the stand-in for good.
+import apps.api.services.jobs  # noqa: F401
 
 HINT = {'organisation': 7, 'department': 3}
 WORKSPACE = SimpleNamespace(id='w1')
@@ -100,7 +102,8 @@ def test_current_receipt_proves_currency_without_a_rebuild(currencies, kind):
 @pytest.mark.parametrize('kind', ['feasibility', 'generation'])
 @pytest.mark.parametrize('component,version', [('score', 'score-v13'), ('score', 'score-v14'),
     ('fairness', 'fairness-v12'), ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'),
-    ('validator', 'manual-core-72'), ('compiler', 'cp-sat-62')])
+    ('validator', 'manual-core-72'), ('validator', 'manual-core-73'), ('validator', 'manual-core-74'),
+    ('compiler', 'cp-sat-62'), ('compiler', 'cp-sat-69')])
 def test_earlier_engine_receipt_needs_the_authoritative_fingerprint(currencies, kind, component, version):
     result, builds = currencies(receipt('j1', 'recorded', earlier_toolchain(component, version), kind=kind,
                                        compiler=version if component == 'compiler' else COMPILER_VERSION))

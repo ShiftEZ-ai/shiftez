@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, pause_clock  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 
 pytestmark = pytest.mark.browser
@@ -70,7 +70,7 @@ def test_rules_search_waits_for_a_pause_in_typing(browser, live_server, h):
         box = main.get_by_role('searchbox', name='Search rules')
         box.click()
         # The installed clock still advances in real time until paused, including between keystrokes.
-        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        pause_clock(page)
         page.evaluate("""() => {const body=document.querySelector('.rt-body');const replace=body.replaceChildren.bind(body);window.__draws=0;
             body.replaceChildren=(...children)=>{window.__draws++;return replace(...children);};}""")
         page.keyboard.type('Duties per week')

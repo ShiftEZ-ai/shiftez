@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, wait_until, wait_held, expect_loaded  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, run_checks, wait_until, wait_held, expect_loaded  # noqa: F401
 from .test_browser_uiux_sessions import switch_account
 
 pytestmark = pytest.mark.browser
@@ -165,7 +165,7 @@ def test_a_deferred_inbox_pulse_does_not_reboot_the_next_accounts_page(browser, 
         # Wait for the next real timer tick (its pulse read) instead of a fixed sleep: a stale deferred pulse would
         # have been applied on that tick instead of reading a new one.
         with page.expect_response(lambda response: urlsplit(response.url).path == '/api/pulse', timeout=25000):
-            page.clock.run_for(71_000)  # past the next minute's check of the app's 10 s timer
+            run_checks(page)  # past the next minute's check of the app's 10 s timer
         assert '/api/me' not in reads, 'The former account pulse rebooted the staff session: ' + repr(reads)
         assert current.evaluate('(node) => node.isConnected'), 'The old account replaced the current page'
     finally:
@@ -336,11 +336,13 @@ def test_notification_arriving_between_startup_and_first_stream_pulse_shows_one_
         pytest.param('second-finishes-first', {'width': 390, 'height': 844}, 'dark', id='out-of-order-phone-dark'),
     ],
 )
-def test_back_to_back_notification_arrivals_while_first_read_is_in_flight_show_both_toasts(
+def test_back_to_back_notification_arrivals_while_first_read_is_in_flight_are_each_told_once(
     browser, live_server, h, order, viewport, scheme,
 ):
     """Issue 2427: a second unread rise while the first /api/notifications read is still in flight starts a fresh
-    read rather than reusing the older one, showing each arrival's toast once regardless of response order."""
+    read rather than reusing the older one, telling each arrival once regardless of response order. On a phone they share
+    one place (issue 4275): the newest is named and counts the other."""
+    phone = viewport['width'] < 720
     recipient = h.get('coordinator', '/api/me')['identity_id']
     context, page = sign_in(browser, live_server, 'coordinator', viewport, color_scheme=scheme)
     held, holding = [], [True]
@@ -401,7 +403,6 @@ def test_back_to_back_notification_arrivals_while_first_read_is_in_flight_show_b
             second_route.fulfill(response=second_resp)
         else:
             second_route.fulfill(response=second_resp)
-            expect(toasts.filter(has_text='First close arrival')).to_have_count(1)
             expect(toasts.filter(has_text='Second close arrival')).to_have_count(1)
             first_route.fulfill(response=first_resp)
             page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
@@ -409,12 +410,22 @@ def test_back_to_back_notification_arrivals_while_first_read_is_in_flight_show_b
 
         first_toast = toasts.filter(has_text='First close arrival')
         second_toast = toasts.filter(has_text='Second close arrival')
-        expect(first_toast).to_have_count(1)
-        expect(first_toast).to_be_visible()
+        if phone:
+            expect(toasts).to_have_count(1)
+            expect(second_toast).to_contain_text('Second close arrival · 1 more')
+        else:
+            expect(first_toast).to_have_count(1)
+            expect(first_toast).to_be_visible()
         expect(second_toast).to_have_count(1)
         expect(second_toast).to_be_visible()
         expect(second_toast.get_by_role('button', name='Open inbox', exact=True)).to_be_visible()
         expect(page.locator('.topbar .bell')).to_have_attribute('aria-label', 'Inbox · 2 unread')
+        if phone:
+            # Nothing is lost with the shared place: both wait in the Inbox it opens, which shows what is unread.
+            second_toast.get_by_role('button', name='Open inbox', exact=True).click()
+            rows = page.locator('.note-item')
+            for title in ('First close arrival', 'Second close arrival'):
+                expect(rows.filter(has_text=title)).to_have_count(1)
     finally:
         release_all()
         context.close()

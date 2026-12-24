@@ -233,7 +233,7 @@ can act on its next step and never repeats a Needs you row; a credentialer gets 
 is not a coordinator **Decided requests**. Needs you holds only what this person may act
 on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column holds **My next duties**
 (staff: **Coming up**, after a hero card for the next duty with Offer swap and Add to calendar), **My requests** (own,
-waiting), **Away today** (a dot per kind, "N people"; the reason only as Department settings allow) and **Notices**. Every card loads, fails and retries alone; a planner's footer
+not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind, "N people"; the reason only as Department settings allow) and **Notices**. Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
 A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): today's duty as one quiet card (`--sub`, no border; its team box keeps the team style without a second border unless a problem changes it); every contact the reader may see as one grouped list like a native contact card (`--sub`, hairlines starting at the text, no borders or nested boxes): the type's label over the value in full, then right-aligned icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone; and **More** (a text button, More / Show less) with next duty, hours, fairness, can work, leave and rules, exactly as `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
 docked beside the content, which reflows (never floating over it), carry no coloured edge stripe and resize from a grip
@@ -336,6 +336,10 @@ and a desktop window narrowed below it gets the same rule at once.
   acknowledged gaps: only causes that are not safety kinds, one reason each, press twice; the approver accepts or
   rejects each item (a reject with its reason) and may add an optional note, never a fixed one (a self-approval still
   gives its reason). On these surfaces its words replace blocking, warning, issue, task and finding.
+  A long list opens on `FIX_LIST_PAGE_SIZE` rows, then says "50 of N" (and "M safety rules not shown" when any safety
+  causes sit beyond the page) with **Show 50 more** and **Show all N**; safety causes always come first and it never
+  cuts rows in silence. Keyboard presses on **Show 50 more** or **Show all N** move focus into the first newly revealed
+  row while mouse clicks never jump scroll, and live redraws keep focus, scroll position, Filter, Group, Sort and open rows.
 - **Fix list beside the Planner** (the approved Fix list mockup): on a desktop the Fix list is the Planner's docked side
   panel (`dockPanel` key `fix-list`), opened by the footer's health, Rota tools, Home, the run card and a must-fix marker's
   **Fix** (the same item). Must fix is open, Could improve collapsed (Show), grouped by what to do when the server
@@ -393,6 +397,11 @@ and a desktop window narrowed below it gets the same rule at once.
   that affects them with its winning line and a source chip (person, rank or programme, tag or skill, everyone); a
   safety kind lists every matching line; outranked lines expand under the winner; the view has an "as of" date. It is
   a view of Rules, never a second store (issue 378).
+- **Ranked fair turns** (issue 3851) are switched off in this version (`CANDIDATE_TIER_WRITES` in
+  `packages/contracts/schemas.py`, a release constant, not a setting): neither rule editor offers them, and a rule stored
+  earlier reads in plain words, says what it blocks and offers no change. Known limit: on a department-sized rota (150
+  people, 532 sessions, 60 s of search) the order is not proven in time and the run ends without a proposal, so the
+  switch stays off until such a run works.
 - Screens show the work, not the configuration. Secondary settings live behind icon
   buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
@@ -507,10 +516,11 @@ and a desktop window narrowed below it gets the same rule at once.
   reason is gone or until the person leaves the rota; a message stays while focus or the pointer is in it, and Esc, Undo or Dismiss hand focus back to the control it came
   from, as does an Undo that turns its message into a saving note. Not F6 (the browser's move to its address bar).
 - A failed refresh (server error or offline) never presents saved data as current: a page showing data keeps its header,
-  toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
-  `showStale`); a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
+  toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (with the day when it is not today; a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
+  `showStale`); on a rota, its Fix list, a person's own schedule or a published rota the footer and an open session's panel say "May be out of date" too, "Ready" becomes "Was ready" and "All clear" "Was clear", a refusal (403, 404) takes everything of it away at once, another week, view or version that fails is an error and never the old days, and Submit, Approve and Publish wait for a read; a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
   running an older bundle than the pulse's `build`, that failure reloads once onto the new one ("Updated to the latest
-  version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. An
+  version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. A
+  reload waits for a save of the person's own; one that was refused or not confirmed keeps the page and its reason. An
   error message, an error notice or an uncaught error there (a bug or server fault) takes the same one step
   (`stale_bundle.ts` `updateAfter`, once per bundle).
 - Feedback (`feedback.ts`): one dialog from the account menu, the footer, Ctrl Shift F, Ctrl K
@@ -574,15 +584,38 @@ and a desktop window narrowed below it gets the same rule at once.
   over another never shows the other beneath it. `tests/test_browser_sticky.py` sweeps every screen for it, and the
   Schedule's Week, Month and People with each docked panel open (Fix list, rules, session).
 - **A press always ends in what it asked for, or in words.** A live update never costs it: a list forgotten while a press
-  reads it is read again (`readFixList`), and a press that began on a top-bar button the redraw replaced acts on the same
-  button drawn again (`keepPresses`). One that has to stop (the rota moved on, its check is running) says so and what to
+  reads it is read again (`readFixList`). While a button is held down (mouse, finger or Space) its part of the page waits:
+  a background redraw, a docked panel drawn again, the Auto-schedule panel's reads and the messages move or replace
+  nothing under it until it is let go (`dom.ts` `redrawAfterPress`, `whenPressEnds`), so the press reaches the very button
+  pressed. New code that redraws buttons on its own (a poll, a live update) waits the same way, through the same
+  functions. Each part of the page has one such wait, with one end: the release, a cancelled touch, the browser's own menu
+  or a drag, the window or tab left, a dialog opened, the button gone, a sign-out or changed access, or five seconds after
+  the wait began, however many presses follow each other. Only its newest redraw is drawn. Until it is drawn the part
+  counts as out of date (`behind`) and never passes for current: Submit, Approve and Publish are closed at once, beside
+  any other reason they have (`addStepHold`, reason `redraw`), and from 0.3 s on the footer says "Updating…" and the checks' counts are
+  dimmed. A dialog, menu or field that the press opened puts the redraw off until it is closed, and no longer. What cannot wait keeps
+  the press: the top bar and footer are drawn again at once and it acts on the same button for the same thing
+  (`keepPresses`, whose key names it), and a message a dialog takes along acts by its own button. A message that lands on
+  a held button lets its release through. One that has to stop (the rota moved on, its check is running) says so and what to
   do; only a page left, a sign-out or a withdrawn role ends it quietly.
+- **On a phone a message never keeps a control out of reach.** What it lies over (the page, a sheet) gets room at its end
+  while it shows (`dom.ts` `makeRoom`), so the last control scrolls clear of it. Nothing on the screen moves when a message
+  arrives or leaves: a sheet keeps its height, and the room goes only once the person has scrolled up. In a form the room
+  lies above its buttons, which stay at the bottom edge. Inbox messages share one place: the newest says "· 2 more".
+  `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
-  shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
-  in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
+  shown a state stays at least 400 ms; content fades in as one block, never pops.
+  What a page says never waits for an animation, as a busy browser may stay on its first frame. So no entrance starts
+  invisible: content in its place starts pale (opacity .4; in Auto-schedule's live view .6 and nearly in place) and what
+  floats over other content only moves. In the live view what left is gone at once, and names, counts, the step and the
+  time bar show their new value at once. Paper shows every animation finished, and the start screen without its wait. Two
+  movements still start elsewhere (#4232): a chip that flies in the live grid, from its old cell, and the phone menu, from
+  outside the screen. Waits are aria-busy and said once in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
+  a page read again at its own address (after a save made on it, Refresh, Retry) stays on screen, inert, until the new one is
+  ready, with the **Still loading line** below past 15 s (`app.ts` `sameShown`, `loading.ts` `stillLoading`);
   a background redraw keeps the page on screen and usable and swaps it quietly: never a placeholder over content already
   shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`; the Schedule's grid and
   Auto-schedule panel: `app.ts` `plannerScroll`, `autoPanelScroll`). A skeleton in the page's own layout
@@ -597,8 +630,8 @@ and a desktop window narrowed below it gets the same rule at once.
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
   call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
   generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
-  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). The screen fades in after
-  300 ms (a quick start never shows it) and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
+  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). For the first
+  300 ms only the background shows (a quick start never flashes the screen; a timer, no fade), then it stands there and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
   all, standing still, the line a full bar. Nothing else shows while it waits; past 15 s the Still loading line sits
   under the bar and moves nothing. The same 15 s applies before the app's code has run
   (`startup.ts`), so a module that never answers ends in the timeout with Retry (a reload); a module that fails, or a failed
@@ -607,7 +640,9 @@ and a desktop window narrowed below it gets the same rule at once.
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
   cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and one the server
-  refused before it ran says "The check didn’t run." with no elapsed time, and a
+  refused before it ran says "The check didn’t run." with no elapsed time. A stopped run or check says what happened,
+  whether anything changed and what to do next, by its stored code: run it again, do something first, or report it. The
+  contract's `JOB_STOPS` is the one source (`job_stops.ts`), and a button that is the next step is not repeated in words. A
   cancelled check keeps the last results marked "Not checked" (grey). A check that ends while its results wait for an open
   form stops its clock at once ("Check finished · awaiting results", counts marked as the last check's; "Newer rota
   information to load" when rules, people or availability moved on from what is drawn). Offline says "Offline · retrying" and "Not
@@ -762,8 +797,8 @@ and a desktop window narrowed below it gets the same rule at once.
     record ids (`Column.ids`, e.g. Requests' Person) and the contract names its field (`TABLE_CONDITION_DEFINITIONS`).
   - **Saved views** store each operand as chosen; the saved-view menu marks a view with relative values with a clock
     and today's range or "per viewer".
-  - Phone: the picker is the bottom sheet (48px rows, Relative first, Clear / Done). Popovers and pickers fade/slide in
-    120ms; reduced motion turns it off. Keys: ↑ ↓ Enter in lists and menus, Esc closes only what is open, Backspace in an
+  - Phone: the picker is the bottom sheet (48px rows, Relative first, Clear / Done). Popovers and pickers slide in,
+    120ms, never see-through; reduced motion turns it off. Keys: ↑ ↓ Enter in lists and menus, Esc closes only what is open, Backspace in an
     empty search takes back the last value chosen.
   The first row reads "Where"; later
   rows choose And / Or, one joiner per level — the second row's choice sets the level (as in Notion); choosing the
@@ -789,7 +824,7 @@ and a desktop window narrowed below it gets the same rule at once.
   does it apply to? · Where? · How much, and how strict? · What does it count, and over how long? · When? · More settings.
   - Who and where are the shared condition builder, whole; empty reads "Everyone" / "All clinics". Each number has its
     strength under it (Mandatory, Advisory · low … critical, Same as the broader line); an untouched level is kept, a new
-    number takes the strength of the line it overrides, else advisory (medium) unless only Mandatory is allowed.
+    number takes the strength of the line it overrides, else advisory (medium) unless only Mandatory is allowed. "No limit" ("No minimum", "No target") is the one wording for a number a line removes.
   - Opening, or keeping without a change, changes nothing. **Keep change** adds the line to the rule's draft; **Propose…**
     keeps it and sends the draft with a reason. A new line is only in the panel until it has a number.
   - The duplicate check runs as soon as kind and where are chosen and offers **Open the existing rule** or **Add an
@@ -1223,6 +1258,8 @@ and a desktop window narrowed below it gets the same rule at once.
   new mandatory conflicts and incomplete or failed checks stay visible beside the affected action.
 - Displayed dates stay whole. Ranges may wrap between dates, never between a date's day, month and year; narrow tables
   scroll within their own viewport, and pinned names must not cover other columns or their controls.
+- A table heading keeps whole words. Free text columns give way first, then the table scrolls inside its box; a column
+  narrowed by hand ends its heading in an ellipsis. The layout crawl reports a heading that breaks inside a word.
 
 ## Changes to a published rota (approved mockups)
 

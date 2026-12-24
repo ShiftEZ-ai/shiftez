@@ -519,7 +519,8 @@ def test_rota_spread_review_is_local_and_publication_is_unchanged(h, monkeypatch
     assert unchanged_records() == before
 
 
-def test_pending_native_rule_stays_reviewable_if_last_native_rule_retires(h):
+def test_pending_native_rule_stays_reviewable_and_starts_if_last_native_rule_retires(h):
+    from .governance_support import retire_rule
     from .test_rule_catalogue_api import approve, entry, propose
     order = approve(h, propose(h, 'allocation_order', [], catalogue_version=2, on=False)['record'])
     h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
@@ -527,9 +528,12 @@ def test_pending_native_rule_stays_reviewable_if_last_native_rule_retires(h):
                       catalogue_version=2)['record']
     h.command('approver', 'policy.retire', {'reason': 'Remove last native rule'}, order['id'], order['revision'])
     assert entry(h, 'spread_evenly')['proposed']['id'] == pending['id']
-    assert h.command('approver', 'policy.activate', {'reason': 'Stale review'}, pending['id'],
-                     pending['revision'], status=409)['error']['code'] == 'STALE_REVISION'
-    h.command('approver', 'policy.decline', {'reason': 'Review conversion first'}, pending['id'], pending['revision'])
+    # A waiting rule blocks the conversion as much as an active one, so approving it takes nothing away.
+    assert [row['reason_code'] for row in preview(h, proof=False)['blocked']] == ['pending_proposals']
+    rule = approve(h, pending)
+    assert entry(h, 'spread_evenly')['rule']['id'] == rule['id']
+    assert [row['reason_code'] for row in preview(h, proof=False)['blocked']] == ['already_converted']
+    retire_rule(h, rule, 'Convert the department instead')
     assert not preview(h, proof=False)['blocked']
 
 

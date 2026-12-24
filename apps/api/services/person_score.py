@@ -15,10 +15,11 @@ from packages.domain.score import schedule_score
 from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, finding_observations, index_person_rows, person_active_end
 from packages.contracts import schemas as s
+from . import former_staff
 from .common import scoped
 from .fairness import READERS, sees_everyone, viewer
 from .person_record import require_person
-from .schedule_view import STAFF_SHARED_LINE, staff_finding_message
+from .schedule_view import STAFF_SHARED_LINE, staff_rows
 from .staffing import (MAX_SCOPE_SHIFTS, _new_candidate_findings, _quota_finding, _with_unresolved_quotas,
                        candidate_status, check_people, people_index)
 from apps.api.services.common import neutral_rota_name
@@ -75,7 +76,8 @@ def contributions(db, actor, person_id, workspace_id=None, open_limit=20, open_o
 
 def _record(db, actor, person, workspace, publication, limit, offset):
     person_id, team = person.id, sees_everyone(actor)
-    check = normalized_check(publication.validation if publication else workspace.validation) or {}
+    check = normalized_check(former_staff.checked(db, publication.validation, publication.snapshot.get('people')) if publication
+                             else workspace.validation) or {}
     issued = check.get('score') or {}
     complete = 'contributions' in issued
     lines = issued.get('contributions', issued.get('why', []))
@@ -106,16 +108,12 @@ def _record(db, actor, person, workspace, publication, limit, offset):
     by_copy = {(row['rule_id'], row.get('line'), row.get('slot'), row['severity'], row['strength']): row
                for row in issued_weights}
     findings = []
-    for row in check.get('findings', []):
-        if not involves(row):
-            continue
-        message = row.get('message') if team else staff_finding_message(row, person_id, assigned)
-        if message is None and not team:
-            continue
+    stored = [row for row in check.get('findings', []) if involves(row)]
+    for row, shown in ([(row, {}) for row in stored] if team else staff_rows(db, actor, stored, person_id, assigned)):
         source = {key: (row.get('detail') or {}).get(key) for key in copy_fields}
         weight = by_copy.get((row.get('rule_id'), *(source[key] for key in copy_fields)))
         findings.append({**{key: row.get(key) for key in ('code', 'severity', 'message', 'rule_id', 'shift_id',
-                                                         'person_id', 'start', 'end')}, 'message': message, **source,
+                                                         'person_id', 'start', 'end')}, **shown, **source,
                          'rule_weight': weight['weight'] if weight else None})
     related = {}
     for row in own + findings:

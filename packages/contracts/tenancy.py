@@ -193,6 +193,7 @@ TABLES = {
     "programmes": Table(DEPARTMENT),
     "publication_change_lists": Table(DEPARTMENT, "changes"),
     "publication_people": Table(via("publication_id", "publications")),
+    "publication_rules": Table(DEPARTMENT, "rules"),
     "publications": Table(DEPARTMENT, "snapshot validation"),
     "push_attempts": Table(via("delivery_id", "push_deliveries")),
     "push_deliveries": Table(DEPARTMENT),
@@ -276,13 +277,16 @@ JOB_PAYLOADS = dict.fromkeys((
 
 # The key before ':' identifies the writer module or storage mechanism.
 FORMATS_BY_WRITER = {
+    "api/baseline_manifest:MANIFEST_FORMAT": scoped("workspace_baseline_manifests"),
     "api/serialization:CANDIDATE_EVIDENCE_VERSION": scoped("job_candidate_evidence"),
+    "api/publication_rules:FORMAT": scoped("publication_rules"),
     "api/snapshots:COVER_EVIDENCE_FORMAT": scoped("publications"),
     "api/workspace_baselines:BASELINE_WRITE_SCHEMA_VERSION": scoped("workspace_baselines"),
     "api/workspace_baselines:FULL_CAPTURE_SCHEMA_VERSION": scoped("workspace_baselines"),
     "api/workspace_baselines:GENERATION_MANIFEST_VERSION": scoped("workspaces"),
     "contracts/schemas:ROTATION_REFERENCE_FORMAT": scoped("reference_imports"),
     "contracts/schemas:BRANDING_IMAGE_FORMATS": platform("Installation artwork"),
+    "contracts/schemas:DIAGNOSTICS_EXPORT_FORMATS": scoped("workspaces"),
     "api/services/branding:IMAGE_FORMATS": platform("Installation artwork"),
     "domain/input_manifest:FORMAT": scoped("workspaces"),
     "domain/solver_resume:PREPARATION_FORMAT": scoped("jobs"),
@@ -290,7 +294,7 @@ FORMATS_BY_WRITER = {
     "api/identity_store:_write:fdopen": platform("Sign-in accounts file"),
     "process_memory:memory_probe:open": platform("Process memory diagnostics"),
     "worker/main:_touch_alive_file:open": platform("Worker heartbeat file"),
-    "domain/schedule_export:schedule_xlsx:open": scoped("workspaces"),
+    "domain/schedule_export:_xlsx_workbook:open": scoped("workspaces"),
     "api/services/score_check_isolation:_main:fdopen": scoped("score_check_extraction_jobs"),
     "api/services/score_check_isolation:_main:open": platform("Isolated parser output sink"),
     "web/src/account_memory:KEY": platform("Remembered sign-in"),
@@ -343,9 +347,9 @@ CACHES = {
         _observation_neutral_content
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
-        _snapshot_input_revisions _verified_baselines announcement_recipient_contexts anonymised_records
+        _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
         bulk_department_people bulk_relationship_references bulk_staged_authorized condition_contexts
-        condition_viewer_facts default_rotas event_recipient_contexts read_projection_inputs read_snapshots
+        condition_viewer_facts former_staff default_rotas event_recipient_contexts read_projection_inputs read_snapshots
         write_domain_snapshots
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
@@ -371,10 +375,13 @@ CACHES = {
              scoped("departments")),
     "api/services/rule_masks:_MASKS": scoped("workspaces"),
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
+    "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
-    **_names("api/services/staffing", "_WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
+    **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
+    "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
+    **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END", platform("Worker retry times by job id")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
     "api/db:_deadline_connection": platform("Database deadline state"),
@@ -382,14 +389,17 @@ CACHES = {
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
     **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),
+    "api/workspace_baselines:_VERIFIED_BASELINES": scoped("workspaces"),
     **_names("contracts/schemas", "_primitive_adapter table_condition_definitions table_condition_registry "
              "condition_field_definition", platform("Validation schema")),
     "domain/conditions:_is_date_field": platform("Field metadata"),
     **_names("domain/conditions", "_bucket_descriptor _bucket_tree", scoped("departments")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
+    "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),
     **_names("domain/rule_lines", "_valid _sources _expanded", scoped("policies")),
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
-    **_names("domain/time", "_parsed local_midnight _local_stamp", platform("Calendar arithmetic")),
-    **_names("domain/validation", "_midnight _workload_windows", platform("Calendar arithmetic")),
+    "domain/rule_damage:_judged": scoped("policies"),
+    **_names("domain/time", "_parsed local_midnight _local_stamp zone_info parse_date", platform("Calendar arithmetic")),
+    **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
 }

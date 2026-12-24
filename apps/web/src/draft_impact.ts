@@ -548,6 +548,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         ?!samePreview(before,freshSnap)
         :(!freshSnap.valid||freshSnap.errorCount>0||freshSnap.warningCount>0||freshSnap.findings.length>0));
       if(changed){
+        // What is drawn now is the check of these values at this revision: the next Save is for exactly that.
+        if(!session)checkedAt=freshW.revision;
+        captured=same(freshCmd);fingerprint=preview.source_fingerprint;capturedPreview=freshSnap;
         lay(false,[...(second.length?second:[
           note(maybeSaved
             ?'The rota changed, and an earlier save of yours could not be confirmed: it may be in the rota already. Look at the rota first, then save again only if it is missing.'
@@ -560,9 +563,6 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
             // What was not in the check they saw is why this waits: it leads, whoever's session it is on.
             ?sinceSeen(preview.validation.findings||[],preview.impact.changes,(was=>(f:Row)=>!was.has(findingSignature(f)))(new Set(before.findings)))
             :effectOf(freshW.id,freshW.revision,preview.validation,preview.impact.changes))]);
-        // What is on screen now is the check of these values at this revision: the next Save is for exactly that.
-        if(!session)checkedAt=freshW.revision;
-        captured=same(freshCmd);fingerprint=preview.source_fingerprint;capturedPreview=freshSnap;
         reviewed={values:valuesOf(freshCmd),preview:freshSnap};rechecking=false;session?.asked();
         void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
         throw new Error('');

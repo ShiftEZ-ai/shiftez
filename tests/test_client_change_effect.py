@@ -186,6 +186,19 @@ const got={waiting,stopped,last:saved.at(-1).payload.reason,revision:saved.at(-1
     assert got['last'] == 'Second reason' and got['revision'] == 4, got
 
 
+def test_after_a_changed_impact_was_shown_the_next_press_saves_it(client_modules):
+    """What the save's own check brought is on screen as any other check is: the person is stopped once, never shut out."""
+    got = show(client_modules, MOVING + r"""
+const before=globalThis.fetch;let found=[];globalThis.fetch=async(path,options)=>{const r=await before(path,options);if(!String(path).includes('/planner/preview'))return r;
+  const b=await r.json();return reply({...b,validation:{valid:!found.length,error_count:found.length,warning_count:0,findings:found}});};
+await wait(150);type('Double entry');revision=4;found=[f('GAP','s1')];press();submit();await wait(150);
+const stopped={saved:saved.length,open:form.isConnected,text:form.textContent};press();submit();await wait(150);
+const got={stopped,revisions:saved.map(q=>q.expected_revision),print:saved.at(-1).expected_fingerprint};
+""")
+    assert got['stopped']['saved'] == 1 and got['stopped']['open'] and 'GAP words' in got['stopped']['text'], got
+    assert got['revisions'] == [3, 4] and got['print'] == 'at-4', got
+
+
 def test_a_check_that_lands_under_a_held_save_button_waits_for_the_next_press(client_modules):
     """Drawn only as the button is let go, it was not there to be read when that press began."""
     got = show(client_modules, MOVING + r"""

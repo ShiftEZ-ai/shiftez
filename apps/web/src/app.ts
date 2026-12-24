@@ -102,7 +102,7 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ATTENTION_LINK,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
+import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
@@ -6648,13 +6648,15 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
   const sessions=data.shifts.filter(x=>!x.cancelled&&!x.context).length,prerequisite=mode==='submit'?s.submission_issue:null;
   const item=(k:string,v:string,tone='')=>el('div',{class:'summary-item '+tone},el('span',{},k),el('strong',{},v));
   const replaced=o.publications.find(p=>p.relation==='replaces');
-  form.append(el('div',{class:'span-2 publish-summary'},item('Sessions',String(sessions)),
+  // A rule that does not do what it says never blocks the rota, but nobody submits, approves or publishes it unaware: a
+  // damaged safety rule stands before everything else.
+  const notices=(first:boolean)=>ruleProblemMark(fix.rule_notices?.filter(n=>damagedSafety(n)===first),(n,all)=>{close();openNotice(n,all);}).map(x=>el('div',{class:'span-2'},x));
+  form.append(...notices(true),el('div',{class:'span-2 publish-summary'},item('Sessions',String(sessions)),
     item('Places filled',s.places_total?`${s.places_filled} of ${s.places_total}`:'None to fill',s.places_filled<s.places_total?'warn':''),
     // SW-21 (A5): the Fix list's could-improve count and, once nothing must be fixed (A7), the score, from the same summary.
     s.could?item('Could improve',String(s.could)):'',s.score!=null&&!s.must?item('Score',String(s.score)):''));  // SW3-A-25: the server's one-decimal score, as the footer
-  // A rule that does not do what it says never blocks the rota, but nobody submits, approves or publishes it unaware. Then
-  // what was submitted and which rules changed since (submittedFacts).
-  form.append(...ruleProblemMark(fix.rule_notices,(n,all)=>{close();openNotice(n,all);}).map(x=>el('div',{class:'span-2'},x)),
+  // Then what was submitted and which rules changed since (submittedFacts).
+  form.append(...notices(false),
     ...submittedFacts(now?.rule_changes!==undefined?{...data,rule_changes:now.rule_changes}:data,mode!=='submit',fix),...closedSessionReview(data,o.starts_on,o.ends_on));
   // Every rota adjustment (D16) is reviewed once with the rota, its justification quoted; the approver decides each.
   const items=reviewItemsOf(fix,data,data.workspace),reviewHooks={...hooks,personName:(id:string)=>name('people',id)};
@@ -7720,7 +7722,8 @@ function otherFixes(c:FixCause,data:WorkspaceData|null):HTMLElement[]{
   return [...leaveActions,...fixActions(data,hints,()=>{},[],{except:c.action?.kind,quiet:true}),...(people?[people]:[])];
 }
 // A cause with sessions is shown in focus (R3); one about people only (a quota) marks them in the People view.
-const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>runsOut(n)?void navigate(ATTENTION_LINK):void openRuleSource(n.rule_id,{personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind,notices}).catch(reportError);
+// A damaged rule opens in its own sheet: the page of its kind may not open beside it.
+const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>runsOut(n)?void navigate(ATTENTION_LINK):void openRuleSource(n.rule_id,{sheet:damagedRule(n),personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind,notices}).catch(reportError);
 /** The rule of a Fix list cause, with what this rota already says about it. */
 const openCauseRule=(rota:string,l:FixRuleLine,person?:string)=>void openRuleSource(l.rule_id,{personId:l.person_id||person||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision,notices:rotaNotices(rota)?.filter(n=>n.rule_id===l.rule_id)}).catch(reportError);
 /** The rules that do not do what they say on these rotas' days, from the list held or the rota list. */
@@ -9805,7 +9808,7 @@ function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,posit
     const panel=el('div',{class:'rule-detail-content rl-sheet-body'});
     // A date compared with the duty itself: what the rule does now, in the server's words (read only where one is stored
     // and the page it was opened from does not know it: the Rules pages leave out an ended rule and one of a single rota).
-    if(policy.status!=='retired'&&/"token":"(?:duty_|days_\w+_duty")/.test(JSON.stringify(definition))){const said=el('div');panel.append(said);
+    if(policy.status!=='retired'&&(notices?.some(damagedRule)||/"token":"(?:duty_|days_\w+_duty")/.test(JSON.stringify(definition)))){const said=el('div');panel.append(said);
       const read=()=>{said.replaceChildren();void readRuleCatalogue(ctx()).then(c=>said.replaceChildren(...ruleProblemDetails(c.rule_notices?.filter(n=>n.rule_id===policy.id))))
         .catch(e=>{if(alive(said)&&!sessionChanged(e))said.replaceChildren(readFailed('what its dates do',e,read));});};
       if(notices?.length)said.append(...ruleProblemDetails(notices));else read();}

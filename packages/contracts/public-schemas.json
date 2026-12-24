@@ -10088,10 +10088,24 @@
               "no_effect",
               "no_number",
               "runs_out",
-              "ran_out"
+              "ran_out",
+              "damaged",
+              "unreadable"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -29602,10 +29616,24 @@
               "no_effect",
               "no_number",
               "runs_out",
-              "ran_out"
+              "ran_out",
+              "damaged",
+              "unreadable"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -91186,10 +91214,24 @@
               "no_effect",
               "no_number",
               "runs_out",
-              "ran_out"
+              "ran_out",
+              "damaged",
+              "unreadable"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -92231,10 +92273,24 @@
               "no_effect",
               "no_number",
               "runs_out",
-              "ran_out"
+              "ran_out",
+              "damaged",
+              "unreadable"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",

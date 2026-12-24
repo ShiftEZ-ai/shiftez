@@ -45,7 +45,7 @@ def rota(h):
     made = h.shift(h.workspace())['workspace']
     data = h.snapshot(made)
     booked = data['locations'][data['shifts'][0]['location_id']]
-    data['locations'].update({place: {**copy.deepcopy(booked), 'id': place, 'name': 'Synthetic place', 'parent_id': above, 'capacity': None} for place, above in PLACES.items()})
+    data['locations'].update({place: {**copy.deepcopy(booked), 'id': place, 'name': 'Synthetic place', 'parent_id': above, 'capacity': 1000} for place, above in PLACES.items()})
     data['policies'], data['exceptions'] = [], []
     return data
 

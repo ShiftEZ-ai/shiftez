@@ -257,3 +257,37 @@ def test_a_must_of_one_week_counts_no_work_of_another(kind):
     assert errors(world([0, 1, 2, 3]), policy) == {2} and errors(world([7, 8, 9, 10, 11, 12]), policy) == {0}
     for engine in (cp_sat, greedy):
         assert len(engine({**world(days, placed=False), 'policies': [policy]}, 5, deterministic=True)['additions']) == len(days)
+
+
+UNWINDOWED = {
+    'rolling duties': ('workload_limit', {'max_duties': {'window': 'rolling', 'window_days': 7}}, 1),
+    'rolling hours': ('workload_limit', {'max_hours': {'window': 'rolling', 'window_days': 14}}, 8),
+    'duties a day': ('workload_limit', {'max_duties': {'window': 'day'}}, 1),
+    'days in a row': ('days_in_a_row', {'max_consecutive_days': {}}, 1),
+    'weekends in a row': ('weekends_in_a_row', {'max_consecutive_weekends': {}}, 1),
+}
+
+
+@pytest.mark.parametrize('name', UNWINDOWED)
+def test_without_a_fixed_window_a_blank_reads_like_the_same_line_written_out(name):
+    """The person's blank line beside advice that begins on a day is the same rule as two written lines: a must until that day and
+    advice from it. So counting all work of a must neither loses an error nor invents one."""
+    entry, settings, unit = UNWINDOWED[name]
+    rng, broken = random.Random(name), 0
+
+    def policy(lines):
+        rows = rule('a limit a week', lines)
+        rows['definition']['rule'].update(id=entry)
+        for line in rows['definition']['rule']['lines']:
+            line['settings'] = copy.deepcopy(settings)
+            line['numbers']['max']['value'] = min(4 if entry == 'weekends_in_a_row' else 999, line['numbers']['max']['value'] * unit)
+        return rows
+    for _ in range(60):
+        change, one, two, three = rng.randint(3, 24), rng.randint(1, 3), rng.randint(1, 4), rng.randint(1, 5)
+        days = sorted(rng.sample(range(DAYS), rng.randint(6, 20)))
+        everyone, rank = (1, one, MUST, None, None), (2, two, ADVICE, change, None)
+        blank = errors(world(days), policy([everyone, rank, (3, three, BLANK, None, None)]))
+        written = errors(world(days), policy([everyone, rank, (3, three, MUST, None, change), (3, three, ADVICE, change, None)]))
+        assert blank == written, (days, change, one, two, three)
+        broken += bool(written)
+    assert broken > 10 or name == 'duties a day'

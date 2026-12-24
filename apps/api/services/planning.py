@@ -342,6 +342,12 @@ def _fix_list_context_stamp(data):
     )
 
 
+def fresh_caches():
+    """What one check remembers while it runs. Two states of a rota never share it."""
+    return {'_distribution_cache': {}, '_workload_normalization_cache': {}, '_workload_matches_cache': {},
+            '_scope_interval_cache': {}, '_policy_applies_cache': {}, '_allocation_match_cache': {}}
+
+
 def evaluate_complete(data, **options):
     """A check of the whole rota that is to be stored: with the parts later edits reuse, and its weekly rounds proven.
 
@@ -379,10 +385,9 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     original_focus = set(data["focus_ids"])
     from .published_changes import validation_scope as published_scope
     amendment_scope = published_scope(db, workspace, data)
-    checked = {**data, '_distribution_cache': {}, '_workload_normalization_cache': {},
-               '_workload_matches_cache': {}, '_scope_interval_cache': {}, '_policy_applies_cache': {},
-               '_allocation_match_cache': {},
-               '_policy_applies_people': True}
+    from .published_changes import published_comparison
+    comparison = published_comparison(db, workspace, data) if amendment_scope else None
+    checked = {**data, **fresh_caches(), '_policy_applies_people': True}
     if _overlap_witness is not None:
         checked['_overlap_witness'] = _overlap_witness
     if check := db.info.get('_check_budget'):
@@ -410,6 +415,14 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         checked['_supervision_commitments'] = supervision_commitments(data)
         validation_data = {**checked, '_partial': partial} if partial is not None else checked
         result = evaluate_complete(validation_data, _skip_rounds=_skip_rounds)
+        if comparison is not None and any(f['severity'] == 'error' for f in result['findings']):
+            from packages.domain.feasibility import unworsened_observations
+            published, comparable = comparison()
+            # Nothing derived from the changed rota may reach this check: it would excuse what the change causes.
+            published.update(fresh_caches(), _policy_applies_people=True, _supervision_commitments=supervision_commitments(published),
+                             **{key: checked[key] for key in ('_check_budget',) if key in checked})
+            result['already_published'] = unworsened_observations(
+                evaluate_complete(published, _skip_rounds=_skip_rounds), result, comparable)
         if not amendment_scope:
             result['score'] = schedule_score(checked, result, defaults)
             if preparation is not None:

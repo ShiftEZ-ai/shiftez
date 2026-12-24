@@ -13,7 +13,7 @@ from packages.contracts.schemas import RuleCheckComparison
 from .cp_sat import generate
 from .solver_rules import COMPILER_VERSION
 from .validation import evaluate, finding_observations
-from .finding_identity import finding_index, finding_key, finding_substance, recited_findings
+from .finding_identity import finding_index, finding_key, finding_substance, observation_key, recited_findings
 from .generation import citation_finding_key
 from .input_manifest import digest
 
@@ -280,6 +280,17 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                                comparison_complete=complete, no_new_problems=complete and not new,
                                recited=[*recited_findings(*indexes),
                                         *recited_findings(recited_sources, indexes[1])]).model_dump()
+
+
+def unworsened_observations(before, after, comparable):
+    """Keys of the errors of `after` that `before` has as well, no worse; what has no exact match counts as new.
+
+    `comparable` says for which errors `before` can answer at all."""
+    worse = {observation_key(row) for row in compare_findings(before, after)['new_or_worse_findings']}
+    rows = [row for row in finding_observations(after) if row.get('severity') == 'error']
+    return sorted({key for row in rows if (key := observation_key(row)) not in worse and comparable(row)}
+                  # Equal rows have one key: one that is not comparable speaks for all.
+                  - {observation_key(row) for row in rows if not comparable(row)})
 
 
 def unchanged_input_issues(checks):

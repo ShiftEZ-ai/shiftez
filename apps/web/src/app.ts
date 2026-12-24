@@ -6739,7 +6739,9 @@ function closedSessionReview(data:WorkspaceData,start:string,end:string):HTMLEle
  *  Returns what the command adds and whether it may go ahead; `changed` runs when that changes. */
 function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Awaited<ReturnType<typeof readRotaReview>>,mode:'submit'|'publish'|'approve',opt:{gaps?:boolean;changed?:()=>void}={}){
   const w=data.workspace,close=()=>(form.closest('dialog') as HTMLDialogElement|null)?.remove(),s=fix.summary;
-  const must=fix.causes.filter(c=>c.level==='must'),hooks={...fixHooks(w.id,data),act:undefined};
+  // What the published rota has already stops no change to it (the server's word): shown apart, nothing to decide.
+  const older=fix.causes.filter(c=>c.already_published&&!c.acknowledgement),must=fix.causes.filter(c=>c.level==='must'&&!older.includes(c)),hooks={...fixHooks(w.id,data),act:undefined};
+  const olderNodes=()=>older.length?[el('div',{class:'span-2 publish-issues'},fixLevel('must',older,hooks,{tag:'h3',panel:false,heading:'Already in the published rota'}))]:[];
   const sessions=data.shifts.filter(x=>!x.cancelled&&!x.context).length,prerequisite=mode==='submit'?s.submission_issue:null;
   const item=(k:string,v:string,tone='')=>el('div',{class:'summary-item '+tone},el('span',{},k),el('strong',{},v));
   const replaced=o.publications.find(p=>p.relation==='replaces');
@@ -6789,7 +6791,7 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
     form.append(el('div',{class:'span-2'},open.length?fixGate(s,el('span',{},el('strong',{},`${mustWords(open.length)}`),' new since it was submitted'))
       :fixGate({...s,must:0,places_total:0},el('span',{},el('strong',{},'Nothing new since it was submitted'),s.could?` · ${couldWords(s.could)}`:''))));
     if(open.length)form.append(el('div',{class:'span-2 publish-issues'},fixLevel('must',open,hooks,{tag:'h3',panel:false})));
-    form.append(...review.nodes);
+    form.append(...olderNodes(),...review.nodes);
     state.gaps=review.total;
     state.label=()=>review.rejected()?TERMS.returnToCoordinator:data.workspace.base_publication_id?'Approve changes':'Approve rota';
     // maintenance: every current review item decided exactly once (accepted items carry the overall review reason).
@@ -6800,7 +6802,7 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
   }
   // Submit and Publish list the adjustments the approver will see, read only.
   const shown=reviewedWithRota(items.filter(i=>i.kind!=='acknowledged_gap'),fix.causes,reviewHooks,{groups});
-  if(!must.length){form.append(...shown.nodes);return state;}
+  if(!must.length){form.append(...olderNodes(),...shown.nodes);return state;}
   // Submitting: the gate says what stops it, with the way there. A cause that is not a safety rule may be submitted
   // as an acknowledged gap with its own reason (D3); when every remaining cause allows it, one tick offers that.
   const open=button('Open Fix list',()=>{close();openIssues(w.id);},'secondary small');

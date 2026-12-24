@@ -323,7 +323,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker.
 - **Fix list** (the approved Fix list mockup; `fix_list.ts`): one server object (`rota_summary.py`,
   `GET /api/workspaces/{id}/fix-list`) is every surface's count: Home, the footer, Rota tools, Submit, the approver's
-  review and the auto-schedule result. Two levels only, **Must fix** (a mandatory rule is broken: Submit is blocked) and
+  review and the auto-schedule result. A change to a published rota is stopped by what it adds or makes worse; a Must fix
+  the published rota has already is marked **Already published** and stops nothing (`already_published`, the server's word).
+  Two levels only, **Must fix** (a mandatory rule is broken: Submit is blocked) and
   **Could improve** (advisory goals and fairness; never blocks). The count is of causes, ranked by the checks one fix
   clears (the row's pill, "Clears 53 checks"). A row is the Home Needs-you row: one sentence, one muted line, one action
   (the surface's top cause primary), Show evidence for the evidence, its exact rule lines and the cause's other fixes (Open leave,

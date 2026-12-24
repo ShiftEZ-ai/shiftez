@@ -30,7 +30,7 @@ from .planning_preparation import command_id
 from .leave_disclosure import leave_wording, with_leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 9
+PUBLISHED_CHECK_VERSION = 10
 COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement', 'handover_overlap'}
 
 
@@ -397,6 +397,79 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     return True
 
 
+# What a change to a published session can alter (`command`); the rest of the session is the issued one.
+CHANGED_FIELDS = ('cancelled', 'cancellation_reason', 'closed', 'closure_reason', 'auto_closed', 'closure_source_absences',
+                  'closure_policy_id', 'series_modified', 'series_snapshot')
+
+
+def published_comparison(db, workspace, data):
+    """What compares the change list with the published rota as it stands today, or None for any other rota.
+
+    Called, without the database and only for a check with errors, it gives that rota's inputs and which errors it can
+    answer for.
+
+    Leave and eligibility change after a rota is published, so its stored check does not say what is wrong with it now.
+    The same scope is therefore checked once more without the listed changes, on today's facts. That can never excuse:
+    - anything outside the publication's change list: a full amendment is made to put the rota right;
+    - a rule or its exceptions that this publication was not checked with (publication_rules), or a session whose duty type
+      asks for something else since: what became stricter stops the change, as before;
+    - a person the change puts on the session, and evidence that is incomplete."""
+    from apps.api.publication_rules import checked_rules
+    from packages.domain.conditions import reported_rule_id
+    from packages.domain.quotas import global_quota_error
+    from packages.domain.recurrence import with_series_state
+    from packages.domain.validation import effective_type_definition, index_person_rows
+
+    publication = db.get(m.Publication, workspace.base_publication_id)
+    row = change_list(db, publication.id)
+    if row is None or workspace.id not in change_list_owners(row):
+        return None
+    before, workspace_id = schedule.in_force_snapshot(db, publication)['shifts'], workspace.id
+    kept = checked_rules(db, publication, data.get('source_bindings') or [])
+    staged = {absence['id'] for absence in staged_availability(db, workspace)}
+
+    def versions(rows, rule_of):
+        result = defaultdict(set)
+        for value in rows:
+            result[rule_of(value)].add((value['id'] if 'policy_id' in value else None, value['revision']))
+        return result
+
+    def compare():
+        issued, stricter, joined, unpaired = {}, set(), set(), False
+        for old, new in pairs(before, [sh for sh in data['shifts'] if sh.get('workspace_id') == workspace_id]):
+            if old is None or new is None:
+                unpaired = True
+                continue
+            now, then = effective_type_definition(data, new), issued_type_definition(old)
+            if any((now.get(key) or None) != (then.get(key) or None) for key in ('requirements', 'supervision')):
+                stricter.add(new['id'])
+            if _duty_changed(old, new):
+                joined |= {(new['id'], pid) for pid in {p['person_id'] for p in new['participants']}
+                           - {p['person_id'] for p in old['participants']}}
+                issued[new['id']] = {**new, **{key: old[key] for key in CHANGED_FIELDS if key in old},
+                                     'participants': [{**p, 'shift_id': new['id']} for p in old['participants']]}
+        known = set()
+        if not kept.get('_rules_note'):
+            then, now = (versions(rows, reported_rule_id) for rows in (kept['policies'], data['policies']))
+            excused, excuses = (versions(rows, lambda e: e['policy_id']) for rows in (kept['exceptions'], data['exceptions']))
+            known = {rule for rule in now if now[rule] <= then.get(rule, set()) and excused.get(rule) == excuses.get(rule)}
+
+        def comparable(finding):
+            sessions = {finding.get('shift_id'), *((finding.get('detail') or {}).get('affected_shift_ids') or ())}
+            return (not unpaired and not global_quota_error(finding) and finding.get('proven') is not False
+                    and not finding.get('implementation_error') and not sessions & stricter
+                    and (not finding.get('rule_id') or finding['rule_id'] in known)
+                    and (finding.get('shift_id'), finding.get('person_id')) not in joined)
+
+        state = {key: value for key, value in data.items() if key != '_series_state_cache'}
+        state.update(shifts=[issued.get(sh['id'], sh) for sh in data['shifts']],
+                     availability=[absence for absence in data['availability'] if absence.get('id') not in staged])
+        state['_person_rows'] = index_person_rows(state)
+        return dict(with_series_state(state)), comparable
+
+    return compare
+
+
 def retain_issued_checks(db, workspace, data, result):
     """Carry the unchanged issued checks forward; never re-evaluate them under today's configuration."""
     publication = db.get(m.Publication, workspace.base_publication_id)
@@ -534,6 +607,7 @@ def pending(db, actor, publication_id, *, settings=None):
                 if change['id'] in reach:
                     change['reach'] = reach[change['id']]
     return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes,
+                                           'sending': sending(db, workspace, validation),
                                            'urgent_route': urgent_route(db, workspace)})
 
 
@@ -613,10 +687,55 @@ def change_reach(db, actor, publication, workspace, changes, settings):
     return result
 
 
+def stopping_findings(validation):
+    """The errors that keep the changes from being sent: found now, and not already in the published rota."""
+    from packages.domain.finding_identity import already_published
+
+    published = already_published(validation)
+    return [f for f in validation.get('change_findings', validation.get('findings', []))
+            if f['severity'] == 'error' and not published(f)]
+
+
+def described_finding(validation, finding, shift):
+    """A finding with its person, days and rule in words, for the change list."""
+    context, detail = validation.get('fix_list_context') or {}, finding.get('detail') or {}
+    zone, days = ZoneInfo(context.get('timezone', DEFAULT_TIME_ZONE)), context.get('workspace', {})
+    source = context.get('sources', {}).get(json.dumps([finding.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
+    start, end = finding.get('start') or shift.get('start'), finding.get('end') or shift.get('end')
+    return {**finding, 'person_name': context.get('people', {}).get(finding.get('person_id')),
+            'starts_on': aware(start).astimezone(zone).date().isoformat() if start else days.get('starts_on'),
+            'ends_on': aware(end).astimezone(zone).date().isoformat() if end else days.get('ends_on'),
+            'level': 'must' if finding['severity'] == 'error' else 'could',
+            'rule_name': source.get('name') or finding.get('message')}
+
+
+def sending(db, workspace, validation):
+    """Whether the changes can be sent for approval, by the gate that `submit` uses, and what stops them.
+
+    Each finding names the published session it is about, which is the one the page can open."""
+    from . import acknowledged_gaps
+
+    stops = stopping_findings(validation) if validation else []
+    # Without an error there is no mandatory cause; with one, the gate has the word.
+    blocked = bool(stops) and acknowledged_gaps.projection(workspace, validation)['summary']['submit_blocked']
+    stops = stops if blocked else []
+    published, shifts = {}, {}
+    if any(f.get('shift_id') for f in stops):
+        own = workspace_shifts(db, workspace.id)
+        shifts = {sh['id']: sh for sh in own}
+        issued = db.get(m.Publication, workspace.base_publication_id).snapshot['shifts']
+        published = {new['id']: old['id'] for old, new in pairs(issued, own) if old and new}
+    return {'blocked': blocked, 'findings': [
+        {**described_finding(validation, f, shifts.get(f.get('shift_id'), {})), 'shift_id': published.get(f.get('shift_id'))}
+        for f in stops]}
+
+
 def public_changes(row, validation=None, *, db=None, actor=None):
+    from packages.domain.finding_identity import observation_key
     from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
     validation = validation or {}
+    stopping = {observation_key(f) for f in stopping_findings(validation)}
     places = {r['shift_id']: r['places_open'] for r in rota_summary(validation)['sessions']} if validation else {}
     quota_report = validation.get('quota_report') or {}
     scope_errors = ([f for f in validation.get('change_findings', []) if global_quota_error(f)]
@@ -653,21 +772,13 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                                  places.get(aliases.get(sh['id'], sh['id']), places.get(sh['id'], max(0, len(first) - len(last)))),
                              'replace_available': bool(first) and not explicitly_closed and not sh.get('closed', False)})
         ids = {sh['id'] for sh in change['after']} | set(aliases.values())
-        context = validation.get('fix_list_context') or {}
-        zone = ZoneInfo(context.get('timezone', DEFAULT_TIME_ZONE))
         shifts = {sh['id']: sh for sh in change['before'] + change['after']}
         shifts.update({candidate: shifts[hidden] for hidden, candidate in aliases.items() if hidden in shifts})
         findings = []
         for f in [*scope_errors, *(f for f in validation.get('findings', [])
                                    if f.get('shift_id') in ids or f.get('person_id') in people)]:
-            detail = f.get('detail') or {}
-            source = context.get('sources', {}).get(json.dumps([f.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
-            sh = shifts.get(f.get('shift_id'), {})
-            start, end = f.get('start') or sh.get('start'), f.get('end') or sh.get('end')
-            findings.append({**f, 'person_name': context.get('people', {}).get(f.get('person_id')),
-                'starts_on': aware(start).astimezone(zone).date().isoformat() if start else context.get('workspace', {}).get('starts_on'),
-                'ends_on': aware(end).astimezone(zone).date().isoformat() if end else context.get('workspace', {}).get('ends_on'),
-                'level': 'must' if f['severity'] == 'error' else 'could', 'rule_name': source.get('name') or f.get('message')})
+            findings.append({**described_finding(validation, f, shifts.get(f.get('shift_id'), {})),
+                'already_published': f['severity'] == 'error' and observation_key(f) not in stopping})
         returned = change.get('return_note')
         status = change.get('status', 'draft')
         editable = status == 'draft' or status in {'submitted', 'approved'} and bool(returned)
@@ -675,7 +786,7 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                     {'status': 'submitted' if returned and status == 'draft' else status,
                      'returned': returned,
                      'can_edit': editable, 'can_undo': editable, 'can_resubmit': editable,
-                     'sessions': sessions, 'must_fix': [f for f in findings if f['severity'] == 'error'], 'findings': findings})
+                     'sessions': sessions, 'must_fix': [f for f in findings if f['severity'] == 'error' and not f['already_published']], 'findings': findings})
     return rows
 
 
@@ -881,6 +992,7 @@ def command(db, actor, command, settings):
     result = planning.changed(db, actor, workspace, before, value.reason)
     return {**result, 'change': public_changes(SimpleNamespace(changes=[change]), result['validation'], db=db, actor=actor)[0],
             'changes': public_changes(row, result['validation'], db=db, actor=actor),
+            'sending': sending(db, workspace, result['validation']),
             'urgent_route': urgent_route(db, workspace), **review_payload(db, workspace, actor)}
 
 
@@ -905,7 +1017,8 @@ def undo(db, actor, row, workspace, command):
     row.changes, row.revision = changes, row.revision + 1
     history(db, actor, 'publication_change_lists', row, value.reason)
     result = planning.changed(db, actor, workspace, before, value.reason)
-    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor)}
+    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor),
+            'sending': sending(db, workspace, result['validation'])}
 
 
 def submit(db, actor, row, workspace, command):

@@ -5619,6 +5619,7 @@ class FixListCause(Schema):
     eligible_people: int | None = Field(default=None, ge=0)
     group: FixListGroup | None = None
     evidence: list[dict[str, Any]]
+    already_published: bool = Field(default=False, description='The published rota has it already; a change to it is not stopped by it')
     score_gain: float | None = None
     score_gain_estimated: bool = False
     rule_lines: list[dict[str, Any]]
@@ -5695,6 +5696,7 @@ class FixListLeanCause(Schema):
     adjustable: bool | None = None
     exception_allowed: bool | None = None
     acknowledgement: dict[str, Any] | None = None
+    already_published: bool = False
     attribution: FixListLeanAttribution | None = None
 
 

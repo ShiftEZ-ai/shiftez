@@ -182,7 +182,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     """
     from .validation import finding_observations
     from .finding_causes import APPROVED_LEAVE_SENTENCE, COVERAGE_CODES, DUTIES_DURING_APPROVED_LEAVE
-    from .finding_identity import public_finding_key
+    from .finding_identity import already_published, public_finding_key
     from packages.contracts.schemas import NEVER_OVERRIDDEN
     from packages.contracts.rule_catalogue import V2_CATALOGUE_BY_ID, catalogue_entry
     from .score import NOT_BREACHES
@@ -359,7 +359,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
               for n, indices in decisions.items()}
     accepted = {a['key']: a for a in accepted_issues if isinstance(a, dict)}
     assignment_limits = (check.get('fix_list_state') or {}).get('assignment_limits', {})
-    causes = []
+    causes, published = [], already_published(check)
     for identity, (indices, adjust_unavailable_reason) in groups.items():
         family, level = identity[:2]
         keys = sorted({issue_key(findings[i]) for i in indices})
@@ -650,6 +650,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             versions = [v for v in (row.get('policy_revision') for row in ordered_lines) if isinstance(v, int) and v >= 1]
         cause_rule_version = versions[0] if versions else None
         causes.append({'id': cid, 'level': level, 'checks': checks,
+            'already_published': level == 'must' and all(published(findings[i]) for i in indices if findings[i]['severity'] == 'error'),
             'who': list(who.values()), 'person_ids': sorted(pids), 'shift_ids': sorted(sids),
             'safety': identity[4], 'new': cid not in check['fix_list_state']['previous_ids'] if check.get('fix_list_state') else False,
             'sentence': display_sentence,
@@ -704,7 +705,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'could_score_gain': (round(sum(c['score_gain'] for c in causes if c['level'] == 'could'), 1)
                 if score and all(c['score_gain'] is not None for c in causes if c['level'] == 'could') else None),
             'submission_issue': prerequisite,
-            'submit_blocked': bool(prerequisite) or any(not c['acknowledgement'] for c in must)}, 'causes': causes}
+            'submit_blocked': bool(prerequisite) or any(
+                not c['acknowledgement'] and not c['already_published'] for c in must)}, 'causes': causes}
 
 
 def population_note(check):

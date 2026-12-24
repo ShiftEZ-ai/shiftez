@@ -17,7 +17,7 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   target_shift_id?:string|null;target_assignment_id?:string|null;absence_reason?:string;reason?:string;status:ChangeStatus;workspace_id:string;created_at:string;
   /** The sessions it changed, with who was on them before and after (still readable after an urgent subset publishes). */
   sessions?:{id:string;start:string;end:string;location_id:string;service_ids:string[];before_person_ids:string[];after_person_ids:string[];cancelled:boolean}[];
-  /** The change's own Must fix: mandatory findings of the scoped check on its sessions or people (the finding shape). */
+  /** The change's own Must fix: what stops it, on its sessions or people (the finding shape). */
   must_fix?:Row[];
   /** How a submitted change was sent and when (maintenance); null once withdrawn, absent on older rows. */
   urgency?:Urgency|null;submitted_at?:string|null;
@@ -27,13 +27,16 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   reach?:PublicationChangeReach}
 /** Whether an urgent approval route is configured (D5): Urgent is offered only when `active`. */
 export interface UrgentRoute{active:boolean;approver_count:number}
+/** The server's one answer on sending the changes: whether anything stops them, and what (each names its published session).
+ *  A finding the published rota has already never does. */
+export interface Sending{blocked:boolean;findings:Row[]}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */
-export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute}
+export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute;sending?:Sending}
 export interface ChangeCommand{kind:ChangeKind;shift_id:string;assignment_id?:string;person_id?:string;target_shift_id?:string;
   target_assignment_id?:string;absence_reason?:string;reason:string}
 /** A change's reply: the hidden workspace (its revision binds the next change), the scoped check (summary) and the
  *  findings it added. */
-export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute}
+export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute;sending?:Sending}
 
 const at=(publication:string)=>`/api/publications/${encodeURIComponent(publication)}`;
 /** Kept out of shared helpers: the hidden workspace's revision is the change list's (expected_revision). */
@@ -44,7 +47,7 @@ export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)
 export const makeChange=(publication:string,change:ChangeCommand,set?:{workspace?:Row|null})=>
   command<ChangeReply>('publication.change',{...change},publication,set?revisionOf(set):undefined);
 export const undoChange=(publication:string,id:string,set:{workspace?:Row|null},reason='Undo')=>
-  command<{workspace:Row;changes:PublishedChange[]}>('publication.change.undo',{change_id:id,reason},publication,revisionOf(set));
+  command<{workspace:Row;changes:PublishedChange[];sending?:Sending}>('publication.change.undo',{change_id:id,reason},publication,revisionOf(set));
 /** Sends changes for approval: omitted ids send every unsent change; a subset must be urgent (D12). */
 export const submitChanges=(publication:string,o:{ids?:string[];urgency:Urgency;reason:string},set:{workspace?:Row|null})=>
   command<{workspace:Row;changes:PublishedChange[]}>('publication.changes.submit',{...(o.ids?{change_ids:o.ids}:{}),urgency:o.urgency,reason:o.reason},publication,revisionOf(set));

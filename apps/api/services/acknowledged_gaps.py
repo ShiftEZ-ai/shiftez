@@ -16,11 +16,17 @@ def projection(workspace, validation=None, *, summary=None):
             'review_items': review_items(workspace, current=value)}
 
 
+def open_causes(value):
+    """The mandatory causes a review step has to deal with. One the published rota has already, unchanged by this change,
+    is shown and stops nothing."""
+    return [c for c in value['causes'] if c['level'] == 'must' and (c['acknowledgement'] or not c['already_published'])]
+
+
 def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
     require(not result.get('scope') or bool(workspace.base_publication_id), 'PARTIAL_CHECK',
             'A partial check cannot qualify a whole rota; check the complete rota before review or publication', 422)
     value = projection(workspace, result)
-    must = [c for c in value['causes'] if c['level'] == 'must']
+    must = open_causes(value)
     blocked = value['summary']['submit_blocked']
     refresh = blocked and any(
         row.get('rule_id') in changed_rules or (row.get('detail') or {}).get('refresh_baseline')
@@ -66,7 +72,7 @@ def submit(db, actor, workspace, result, acknowledgements, reason, *, changed_ru
 
 def require_gap_decisions(workspace, result, value):
     current = require_accepted(workspace, result)
-    must = [c for c in current['causes'] if c['level'] == 'must']
+    must = open_causes(current)
     accepted = {d.item_id for d in value.decisions if d.kind == 'gap' and d.accept}
     require(accepted == {c['id'] for c in must}, 'GAP_DECISION_REQUIRED',
             'Explicitly accept every acknowledged cause or return the rota to its coordinator', 409)

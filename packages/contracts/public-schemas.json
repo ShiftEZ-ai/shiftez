@@ -10433,6 +10433,12 @@
             "title": "Evidence",
             "type": "array"
           },
+          "already_published": {
+            "default": false,
+            "description": "The published rota has it already; a change to it is not stopped by it",
+            "title": "Already Published",
+            "type": "boolean"
+          },
           "score_gain": {
             "anyOf": [
               {
@@ -30741,6 +30747,12 @@
             },
             "title": "Evidence",
             "type": "array"
+          },
+          "already_published": {
+            "default": false,
+            "description": "The published rota has it already; a change to it is not stopped by it",
+            "title": "Already Published",
+            "type": "boolean"
           },
           "score_gain": {
             "anyOf": [
@@ -77828,6 +77840,12 @@
             "title": "Evidence",
             "type": "array"
           },
+          "already_published": {
+            "default": false,
+            "description": "The published rota has it already; a change to it is not stopped by it",
+            "title": "Already Published",
+            "type": "boolean"
+          },
           "score_gain": {
             "anyOf": [
               {
@@ -91477,6 +91495,12 @@
             "title": "Evidence",
             "type": "array"
           },
+          "already_published": {
+            "default": false,
+            "description": "The published rota has it already; a change to it is not stopped by it",
+            "title": "Already Published",
+            "type": "boolean"
+          },
           "score_gain": {
             "anyOf": [
               {
@@ -92847,6 +92871,11 @@
             "default": null,
             "title": "Acknowledgement"
           },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
           "attribution": {
             "anyOf": [
               {
@@ -93558,6 +93587,12 @@
             },
             "title": "Evidence",
             "type": "array"
+          },
+          "already_published": {
+            "default": false,
+            "description": "The published rota has it already; a change to it is not stopped by it",
+            "title": "Already Published",
+            "type": "boolean"
           },
           "score_gain": {
             "anyOf": [

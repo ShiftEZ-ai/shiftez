@@ -232,7 +232,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     // A short form ("Emer · GM") is said too, after the full words it stands for.
     const aria=words&&!b.aria.includes(words)?`${b.aria}, shown as ${words}`:b.aria;
     const n=el('button',{type:'button',class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.draft?' draft':''}${b.external?' ext':''}${p.joined?' joined':''}${p.mode==='thin'||p.mode==='bare'?' '+p.mode:''}`,'data-bar':b.id,
-      'aria-label':aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);
+      'aria-label':aria,tabindex:first?'0':'-1',...(b.card&&!b.open&&!canHover()?{'aria-haspopup':'dialog'}:{})},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);
     place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
     if(b.card){hoverCard(n,b.card);
       // A tap (no hover) opens the same card.

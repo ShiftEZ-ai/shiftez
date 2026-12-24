@@ -2182,9 +2182,13 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 continue
             policy = {k: v for k, v in policy.items() if k != '_draft_exclusions'}
         safety = safety_rule(definition) and not policy.get('_advisory_catalogue_slot')
-        if safety and policy.get('_skip_safety_scope'):
+        ordinary = not safety and definition['severity'] == 'mandatory'
+        # True marks the safety limits of a rule, 'mandatory' its other mandatory limits (workspace_baselines).
+        skipped, current = policy.get('_skip_safety_scope'), policy.get('_current_safety_scope')
+        if (safety and skipped in (True, 'all') or ordinary and skipped in ('mandatory', 'all')
+                or current == 'mandatory' and not ordinary):
             continue
-        if safety and policy.get('_current_safety_scope'):
+        if safety and current or ordinary and current == 'mandatory':
             policy = {**policy, 'definition': {**definition,
                 'scope': {**definition['scope'], '_current_safety_scope': True},
                 'rule': {**definition['rule'], '_current_safety_scope': True}}}

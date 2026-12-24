@@ -824,8 +824,8 @@ def _scope_revision(row):
     return row["id"], row.get("revision", 1)
 
 
-def _current_safety_scopes(frozen, current, policies):
-    """Split differently bound safety obligations before combining numeric limits."""
+def _changed_lists(frozen, current):
+    """Return today's rows of every list that moved since the draft was made, and the entries that moved."""
     captured_tags = frozen.get("tags") or {}
     live_tags = current.get("tags") or {}
 
@@ -852,6 +852,15 @@ def _current_safety_scopes(frozen, current, policies):
     if "tags" in changes:
         changes["tags"].update(row[ident]["name"].lower() for row in (captured_tags, live_tags)
                                for ident in changes["tags"] & row.keys())
+        # Preserve the normal tag names held by each person when today's view has a different definition.
+        inputs["_safety_person_tags"] = {ident: {"tags": row.get("tags", [])}
+                                         for ident, row in (current.get("people") or {}).items()}
+    return inputs, changes, (captured_tags, live_tags)
+
+
+def _current_safety_scopes(frozen, current, policies, *, lists=None):
+    """Split differently bound safety obligations before combining numeric limits."""
+    inputs, changes, tag_views = lists or _changed_lists(frozen, current)
     if not changes:
         return inputs, {}
     affected = {}
@@ -861,13 +870,70 @@ def _current_safety_scopes(frozen, current, policies):
         projected = (_captured_safety_numbers(policy)
                      if policy["definition"]["rule"]["kind"] == "catalogue" else policy)
         if projected is not None and safety_scope_uses_changes(
-                projected["definition"], changes, tag_views=(captured_tags, live_tags)):
+                projected["definition"], changes, tag_views=tag_views):
             affected[_scope_revision(policy)] = projected
-    if affected and "tags" in inputs:
-        # Preserve the normal tag names held by each person when the safety view has a different definition.
-        inputs["_safety_person_tags"] = {ident: {"tags": row.get("tags", [])}
-                                         for ident, row in (current.get("people") or {}).items()}
     return inputs, affected
+
+
+def _may_bind_ordinary(policy):
+    """Whether a rule can hold a mandatory limit that is no safety kind; expansion decides a blank strength."""
+    from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
+    from packages.domain.rule_lines import strength_of
+
+    definition = policy["definition"]
+    rule = definition["rule"]
+    if policy.get("status", "active") != "active" or not policy.get("active", True):
+        return False
+    if rule["kind"] != "catalogue":
+        return definition.get("severity", "mandatory") == "mandatory" and not s.safety_rule(definition)
+    entry = catalogue_entry(rule["id"], rule.get("catalogue_version", 1))
+    if entry is None:
+        return False
+    for line in rule.get("lines") or ():
+        numbers = line.get("numbers") or {}
+        for key, number in numbers.items():
+            if (strength_of(number) in (None, "mandatory")
+                    and slot_for_number(entry, key, rule, line, numbers)["kind"] not in s.NEVER_OVERRIDDEN):
+                return True
+    return False
+
+
+def bind_todays_lists(data, lists):
+    """Let every mandatory limit read today's lists, as safety kinds do; advice keeps the draft's lists.
+
+    A rule that names a moved entry is split: a copy holds its ordinary mandatory limits and reads today's lists, the
+    rule itself keeps the rest. ``active_rules`` selects, because only expansion knows a strength left blank.
+    """
+    inputs, changes, tag_views = lists
+    if not changes:
+        return
+    policies, copies = [], {}
+    for policy in data["policies"]:
+        if (policy.get("_current_safety_scope") or not _may_bind_ordinary(policy)
+                or not safety_scope_uses_changes(policy["definition"], changes, tag_views=tag_views)):
+            policies.append(policy)
+            continue
+        source_id = policy.get("_source_policy_id", policy["id"])
+        copy = {**_projected_policy_alias(policy, (), role=f"todays-lists:{policy.get('revision', 1)}"),
+                "_source_policy_id": source_id, "_current_safety_scope": "mandatory", "_live_mandatory_recheck": True}
+        copy.pop("_skip_safety_scope", None)
+        policies += [{**policy, "_skip_safety_scope": "all" if policy.get("_skip_safety_scope") else "mandatory"}, copy]
+        copies.setdefault(policy["id"], []).append(copy["id"])
+    if not copies:
+        return
+    data["policies"] = policies
+    data["_current_safety_scope_inputs"] = inputs
+    data["exceptions"] = [*data["exceptions"], *({**row, "policy_id": ident} for row in data["exceptions"]
+                                                 for ident in copies.get(row.get("policy_id"), ()))]
+
+
+def reads_todays_lists(before, current, policy):
+    """Whether a changed rule needs the split above, or had it before."""
+    _, changes, tag_views = _changed_lists(before, current)
+    return bool(changes) and (any(row.get("_source_policy_id") == policy["id"] and row.get("_current_safety_scope") == "mandatory"
+                                  for row in before["policies"])
+                              or _may_bind_ordinary(policy)
+                              and safety_scope_uses_changes(policy["definition"], changes, tag_views=tag_views))
 
 
 def prospective_safety_policies(frozen, current, overrides):
@@ -1339,8 +1405,9 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
              if prospective_facts is None else prospective_facts)
     protection = [fact for fact in facts if fact["kind"] == "protected_time"
                   and fact.get("status", "active") == "active" and fact.get("on", True)]
+    lists = result["_todays_lists"] = _changed_lists(frozen, current)
     scope_inputs, current_scopes = _current_safety_scopes(
-        frozen, current, chain(active_current_policies, map(fact_policy, protection)))
+        frozen, current, chain(active_current_policies, map(fact_policy, protection)), lists=lists)
     fact_scopes = {_scope_revision(fact) for fact in protection if _scope_revision(fact) in current_scopes}
     for version in fact_scopes:
         del current_scopes[version]

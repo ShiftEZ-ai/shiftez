@@ -178,6 +178,7 @@ import {sessionBack,notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,st
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {ruleChangeLines} from './rule_changes.js';
 import {departmentDateTime} from './dom.js';  // a duty reminder's current start
+import {drawSessionsNow} from './kept_cells.js';
 import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 
 applyTheme();
@@ -596,6 +597,10 @@ async function readWindow(meta:Awaited<ReturnType<typeof rotaMeta>>,days:string[
 // redraws reading only the draft. `inPlace`: every save since the last refresh was patched so (refreshOnce).
 let inPlace=true;
 window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(!patchDraft(d?.result,d?.kind||'')){forgetSchedule();inPlace=false;}});
+// The change itself is on the grid before its message and before the redraw of the page (kept_cells.ts shownFirst).
+window.addEventListener('rota-saved',e=>{const {kind,result,replayed}=(e as CustomEvent).detail||{},id=String(result?.workspace?.id||'');
+  if(kind!=='shift.update'||replayed||view!=='schedule'||schedSubPage()||id!==workspaceId)return;
+  const now=scheduleCache.drafts.get(id);if(now&&Number(now.workspace.revision)===Number(result.workspace.revision))drawSessionsNow(((result.shifts||[]) as Row[]).map(s=>String(s.id)));});
 // Session saves use the same must-fix total as the Fix list and footer.
 window.addEventListener('rota-saved',e=>{
   const {kind,result}=(e as CustomEvent).detail||{};

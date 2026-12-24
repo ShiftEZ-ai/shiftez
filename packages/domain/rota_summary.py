@@ -147,6 +147,33 @@ def refresh_fix_list_context(context, data, scope):
         'workspace': {k: data.get('workspace', {}).get(k) for k in ('id', 'starts_on', 'ends_on')}}
 
 
+def cause_order(cause):
+    """The one order of causes. Its last part is the cause's own identity, so no two causes ever tie."""
+    return cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']
+
+
+def matching_causes(causes, *, level=None, remediation_type=None, sort='priority'):
+    """Filter and deterministically order Fix-list causes; safety causes stay first in every sort order."""
+    rows = [cause for cause in causes if (level is None or cause['level'] == level)
+            and (remediation_type is None or cause['remediation_type'] == remediation_type)]
+    if sort == 'new':
+        return sorted(rows, key=lambda cause: (cause['level'] != 'must', not cause['safety'],
+                                               not cause.get('new', False), -cause['checks'], cause['id']))
+    return sorted(rows, key=cause_order)
+
+
+def cause_reconciliation(causes):
+    """Reconcile cause rows with their raw evidence and canonical finding keys."""
+    from .finding_identity import public_finding_key
+    raw = sum(len(cause.get('evidence') or ()) for cause in causes)
+    unique = len({
+        str(row.get('finding_key') or public_finding_key(row))
+        for cause in causes for row in (cause.get('evidence') or ()) if isinstance(row, dict)
+    })
+    return {'raw_finding_count': raw, 'unique_finding_key_count': unique,
+            'merged_finding_count': raw - unique, 'deduplicated': raw > len(causes) or raw > unique}
+
+
 def fix_list(check, places, accepted_issues=(), *, context=None):
     """The single cause-counting projection. Findings and strict validation remain immutable evidence.
 
@@ -636,7 +663,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'remediation_type': cause_remediation_type,
             'finding_keys': keys, 'evidence_hash': evidence_hash, 'acknowledgeable': bool(acknowledgeable and not identity[4]),
             'acknowledgement': matches[0] if acknowledged and not identity[4] else None})
-    causes.sort(key=lambda cause: (cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']))
+    causes.sort(key=cause_order)
     must = [c for c in causes if c['level'] == 'must']
     # Attribute existing scorer losses once, without inventing an alternate score or solver promise.
     score = (check.get('score') or {}) if not check.get('scope') else {}

@@ -316,6 +316,9 @@ def test_a_finished_undo_check_clears_the_footer_and_stops_polling(browser, cp_s
             joined = _joins(page)
             recent = panel.locator('.run-list')
             recent.get_by_role('button', name=re.compile('^Undo Auto-schedule ')).click()
+            # A press ends in the page's next timer (dom.ts wirePresses). With the clock stopped the button would count as
+            # still held, and the redraw that comes before "Undone." would wait for it for good.
+            page.clock.run_for(10)
             expect(page.locator('.toast').filter(has_text='Undone.')).to_be_visible()
             check = next(j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']
                          if j['kind'] == 'validation' and j['status'] == 'queued')

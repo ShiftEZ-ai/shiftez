@@ -7,9 +7,9 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_block_limit_dates import limit
-from .test_browser import browser, live_server, navigate, open_rota, sign_in  # noqa: F401
-from .test_browser_rule_catalogue import flag
+from .test_block_limit_dates import WEEK, checked, limit
+from .test_browser import browser, live_server, navigate, open_rota, reads_settled, sign_in  # noqa: F401
+from .test_browser_rule_catalogue import flag, shot
 from .test_browser_rule_catalogue_v2 import v2_rule
 
 pytestmark = pytest.mark.browser
@@ -105,3 +105,48 @@ def test_after_its_end_it_is_said_everywhere_and_renewed_it_counts_again(browser
     assert (new['starts_on'], new['ends_on']) == ('2026-10-02', '2027-10-02')
     h.command('approver', 'policy.activate', {'reason': 'Independent review'}, waiting['id'], waiting['revision'])
     assert errors() == ['QUOTA_ABOVE_MAXIMUM']
+
+
+def ran_out(h, *more, **stored):
+    """A workload rule whose first line, a limit, ended yesterday."""
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'workload_limit', [limit(1), *more])
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Policy, rule['id'])
+        first, *others = row.definition['rule']['lines']
+        lines = [{**first, 'starts_on': '2025-10-02', 'ends_on': '2026-10-02'}, *others]
+        row.starts_on = date(2025, 10, 2)
+        row.definition = {**row.definition, 'rule': {**row.definition['rule'], 'lines': lines, **stored}}
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    return lines
+
+
+def test_on_its_own_page_the_end_is_said_and_not_also_the_missing_number(browser, live_server, h):  # noqa: F811
+    """Beside a "No limit" the rule has no number left: the reason stands above the lines, and the bar does not repeat it."""
+    lines = ran_out(h, limit(None, **WEEK))
+    assert 'no_number' in [one['kind'] for one in checked(h, lines)['warnings']]
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    navigate(page, 'rules/workload_limit')
+    said = page.locator('#main .rule-problem-details')
+    expect(said).to_have_count(1)
+    expect(said).to_contain_text('This mandatory limit has run out.')
+    reads_settled(page)
+    expect(page.locator('#main .rc-checkbar')).not_to_contain_text('Without a number')
+    context.close()
+
+
+@pytest.mark.parametrize('broken,badge,said', [({'on': 'true'}, '⚠ Damaged', 'This rule is damaged'), ({'unknown_field': 1}, '⚠ Cannot be read', 'This version cannot read this rule')])
+def test_a_broken_rule_keeps_its_ended_limit_in_view(browser, live_server, h, broken, badge, said):  # noqa: F811
+    """Its one notice is what is broken, so that keeps the line on the Rules list and on the rule's page."""
+    ran_out(h, **broken)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    navigate(page, 'rules')
+    rule = page.locator('#main li.rt-item').filter(has_text='Workload limit')
+    rule.get_by_role('button', name='Workload limit lines', exact=True).click()
+    expect(rule.locator('.rule-valid')).to_have_text('2 Oct 2025 → 1 Oct 2026')
+    expect(rule.locator('.rt-title')).to_contain_text(badge)
+    shot(page, 'broken-row-' + badge.split()[1].lower(), full_page=False)
+    navigate(page, 'rules/workload_limit')
+    expect(page.locator('#main .rule-problem-details')).to_have_text(re.compile('^' + said))
+    expect(page.locator('#main tbody .rule-valid')).to_have_text('2 Oct 2025 → 1 Oct 2026')
+    context.close()

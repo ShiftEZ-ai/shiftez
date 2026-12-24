@@ -9981,7 +9981,7 @@
       },
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, or one that the app ends. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -10090,7 +10090,8 @@
               "runs_out",
               "ran_out",
               "damaged",
-              "unreadable"
+              "unreadable",
+              "advice_only"
             ],
             "title": "Effect",
             "type": "string"
@@ -29521,7 +29522,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, or one that the app ends. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -29630,7 +29631,8 @@
               "runs_out",
               "ran_out",
               "damaged",
-              "unreadable"
+              "unreadable",
+              "advice_only"
             ],
             "title": "Effect",
             "type": "string"
@@ -91119,7 +91121,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, or one that the app ends. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -91228,7 +91230,8 @@
               "runs_out",
               "ran_out",
               "damaged",
-              "unreadable"
+              "unreadable",
+              "advice_only"
             ],
             "title": "Effect",
             "type": "string"
@@ -92178,7 +92181,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, or one that the app ends. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -92287,7 +92290,8 @@
               "runs_out",
               "ran_out",
               "damaged",
-              "unreadable"
+              "unreadable",
+              "advice_only"
             ],
             "title": "Effect",
             "type": "string"

@@ -16,7 +16,7 @@ import {draftImpact} from './draft_impact.js';
 import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,focusRedrawnMain,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {holdOnRefusal,passArmed,pressLostWords,popoverWouldClose,FOCUS_CONTROLS,returnFocus,focusRedrawnMain,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -290,6 +290,14 @@ const openStep=(w:Row,start:(open:(d:WorkspaceData)=>unknown)=>unknown,opt?:{gap
     // Pressed for one step, never run as another (a draft submitted elsewhere while the rota was read).
     return d.workspace.status===w.status?publishDialog(d,opt,resumed,live):refuseStep(d.workspace,'This action is no longer available.');}))
     .catch(e=>{if(live())refuseStep(w,(e as Error).message,{error:e});});});
+/** Apply or Undo of one auto-schedule run (`step` names it) on its way: sent once, wherever the person goes meanwhile.
+ *  Only the answer or a new session ends it; until then the button drawn for it is held (holdPress). */
+const sending=new Map<`apply:${string}`|`undo:${string}`,Promise<unknown>>();
+onSessionReset(()=>sending.clear());
+const sendOnce=<T>(step:Parameters<typeof sending.get>[0],send:()=>Promise<T>):Promise<T>=>{
+  if(sending.has(step))return Promise.reject(new Error('This is already on its way.'));
+  const sent=send(),ended=()=>{if(sending.get(step)===way)sending.delete(step);},way:Promise<unknown>=sent.then(ended,ended);
+  sending.set(step,way);return sent;};
 /** The redrawn button of a step: preserves existing check/load holds, composes saving/unconfirmed holds, or shows busy if still opening. */
 const holdStep=(b:HTMLButtonElement,w:Row)=>{
   if(b.getAttribute('aria-disabled')==='true'&&!hasStepHold(b)){
@@ -1072,7 +1080,7 @@ function wrongOrigin(err:unknown,card:HTMLElement){
  *  the page's state, every cache (api.ts clearSessionState), the live stream and the periodic check (both need `me`),
  *  and what was drawn beside the app (dialogs, messages, a result card): nothing of the account stays on the page. */
 function forgetSession(){endRotaVisit();  // while the page can still close what belongs to it
-  stopSigninRecovery();setTableAccount();watchPanelJob('');stopPanelPoll?.();stopPanelPoll=null;
+  endPresses();stopSigninRecovery();setTableAccount();watchPanelJob('');stopPanelPoll?.();stopPanelPoll=null;
   if(panelVisibility){document.removeEventListener('visibilitychange',panelVisibility);panelVisibility=null;}
   window.clearTimeout(burstTimer);burstTimer=0;window.clearTimeout(streamTimer);streamTimer=0;
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
@@ -1702,11 +1710,27 @@ function feedbackButton(){
   return b;
 }
 /** Footer, left: "Updating…" while a background read is slow (api.ts updatingNow): neutral, never the connection's. */
-const paintUpdating=(n:HTMLElement)=>{const on=updatingNow();n.hidden=!on;
+const paintUpdating=(n:HTMLElement)=>{const on=updatingNow()||behindShown&&!ownSavingNow();n.hidden=!on;
   n.replaceChildren(...(on?[el('span',{class:'spinner','aria-hidden':'true'}),el('span',{},UPDATING_WORDS)]:[]));};
 function updatingState(){const node=el('span',{class:'footer-updating',role:'status'});paintUpdating(node);return node;}
 // A save starting or ending hands the word back and forth with the save state (updatingNow).
 for(const t of ['reads-updating','rota-save-pending','rota-saving','rota-saved','rota-save-settled'])window.addEventListener(t,()=>document.querySelectorAll<HTMLElement>('.footer-updating').forEach(paintUpdating));
+/** A redraw waits for a press (dom.ts behind): the status on screen may be out of date. The rota's next steps (Submit,
+ *  Approve, Publish) close at once, until it is drawn; one already held down then says why, never nothing. A wait longer
+ *  than an ordinary click is seen too: the footer says "Updating…" and the checks' counts are dimmed. */
+const BEHIND_WHY='The page is being updated. Try again in a moment.';
+let behindShown=false,behindTimer=0;
+const showBehind=(on:boolean)=>{behindShown=on;document.body.classList.toggle('page-behind',on);document.querySelectorAll<HTMLElement>('.footer-updating').forEach(paintUpdating);};
+const behindSteps=new Set<HTMLButtonElement>();
+/** The redraw is one reason of its own on these buttons (dom.ts addStepHold): it opens none that a save or a check holds. */
+const holdBehind=()=>{if(behind.size)for(const b of document.querySelectorAll<HTMLButtonElement>(STEP_BUTTONS+',.bm-primary [data-rota-step]')){if(!hasStepHold(b,'redraw'))addStepHold(b,'redraw',BEHIND_WHY);behindSteps.add(b);}
+  else{for(const b of behindSteps)removeStepHold(b,'redraw');behindSteps.clear();}};
+window.addEventListener('page-behind',()=>{const on=behind.size>0;holdBehind();
+  if(on)behindTimer||=window.setTimeout(()=>showBehind(true),300);
+  else{window.clearTimeout(behindTimer);behindTimer=0;if(behindShown)showBehind(false);}});
+// The account, its access or its department changed: what it showed goes at once, whatever is held down.
+onSessionReset(()=>endPresses());
+window.addEventListener('session-expired',()=>endPresses());
 function saveState(){
   const node=el('span',{class:'save-state status-icon',id:'save-state',role:'status','aria-live':'polite'});
   queueMicrotask(paintSave);return node;
@@ -1759,9 +1783,16 @@ let stale=false,staleError:unknown=null,freshAt=Date.now(),staleBanner:{text:str
 let pageReadsFrom=-1;
 function showStale(on:boolean,error?:unknown){
   if(!on){stale=false;staleError=null;freshAt=Date.now();}else{if(!stale)staleError=null;stale=true;if(error)staleError=error;}
-  const main=document.querySelector<HTMLElement>('#main');main?.querySelector(':scope>.stale-banner')?.remove();
-  if(!stale)document.querySelector('.dock-panel [data-may-be-old]')?.remove();
-  if(!stale||!main?.hasAttribute('data-loaded-view')||readsDone()<=pageReadsFrom||['restricted','unavailable','desktop-only'].includes(main.dataset.loadedView||''))return;
+  const main=document.querySelector<HTMLElement>('#main'),old=stale?null:document.querySelector<HTMLElement>('.dock-panel [data-may-be-old]');
+  // The notices push what is below them: they go in, or away, once no button there is held down. The rest is said at once.
+  if(main)whenPressEnds(main,()=>paintStale(main));
+  if(old)whenPressEnds(old.parentElement!,()=>{if(!stale)old.remove();});
+  if(staleSaid(main)&&refreshFailed&&view==='schedule')rotaMayBeOld();
+}
+const staleSaid=(main:HTMLElement|null)=>stale&&!!main?.hasAttribute('data-loaded-view')&&readsDone()>pageReadsFrom&&!['restricted','unavailable','desktop-only'].includes(main.dataset.loadedView||'');
+function paintStale(main:HTMLElement){
+  main.querySelector(':scope>.stale-banner')?.remove();
+  if(!main.isConnected||!staleSaid(main))return;
   // One line (N-11): what failed and how old the data is; a server's own words (errorWords) follow it as text (read on
   // touch and by keyboard too) with Report this problem (lost connection: nothing for the team to fix, so no report, N-10).
   // Worded again when offline becomes a server error.
@@ -1773,7 +1804,6 @@ function showStale(on:boolean,error?:unknown){
     if(said)banner.querySelector(':scope>span')?.append(' · '+said);
     banner.prepend(icon('alert'));banner.append(button('Retry',retryRefresh,'secondary small'));staleBanner={text:key,node:banner};}
   main.prepend(staleBanner.node);
-  if(refreshFailed&&view==='schedule')rotaMayBeOld();
 }
 /** After a draw: whether what it shows was read. One that went on without its rota (unreadRota) is out of date, whatever
  *  else answered: the notice with Retry, "May be out of date" and the held steps stay until a draw reads the rota. */
@@ -1797,7 +1827,8 @@ function rotaMayBeOld(){
   document.querySelectorAll('.fix-gate .fix-ready').forEach(n=>n.remove());
   // A session's panel can cover the notice (a phone's sheet), and it is where people act.
   const dock=document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]');
-  if(dock&&!dock.parentElement!.querySelector(':scope>[data-may-be-old]')){const said=note('Couldn’t refresh. May be out of date.','warning');said.dataset.mayBeOld='';dock.before(said);}
+  if(dock)whenPressEnds(dock.parentElement!,()=>{if(!stale||!dock.isConnected||dock.parentElement!.querySelector(':scope>[data-may-be-old]'))return;
+    const said=note('Couldn’t refresh. May be out of date.','warning');said.dataset.mayBeOld='';dock.before(said);});
 }
 // #1436: an edit whose complete check follows its reply (the server's deferred kinds) starts the save-to-check clock on
 // a draft's Submit/Merge (data-step). Every step button holds a composable set of named hold reasons (dom.ts addStepHold /
@@ -1849,7 +1880,7 @@ const holdCheckSteps=(rota=checkViewDraft()||workspaceId)=>{const since=saveChec
     const id=b.dataset.stepRota||rota;
     if(rota&&id&&id!==rota)continue;
     if(hasStepHold(b,'checking'))continue;
-    b.dataset.stepTip=b.dataset.tip||'';
+    if(!hasStepHold(b))b.dataset.stepTip=b.dataset.tip||'';  // under another reason the tip is that reason's words
     addStepHold(b,'checking',{why:checkWait(since),shown:true,checkSince:since});}};
 const holdSteps=()=>{
   const fallback=checkViewDraft()||workspaceId;
@@ -2526,25 +2557,32 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
   // session, lists in memory and the other counts cannot have changed). Anything else reads what it can affect.
   if(local&&view==='schedule'&&plannerMemo)return redraw();
   // Read the account first: changed roles or an inactive staff binding must gate the catalogue requests too.
+  let waited:Element|null=null;
   try{const session=sessionKey(),account=touches(ME_SCOPES)?await background<Me>('/api/me'):me;
     if(session!==sessionKey()||over())return;
     if(account!==me&&followAccess(account))return;
-    me=account;manualAccessRead();applyDisplay();
+    const shownFor=frameKey();me=account;manualAccessRead();applyDisplay();
     if(touches(LIST_SCOPES))await loadCatalogues();
     if(session!==sessionKey()||over())return;
     if(drop===drops)showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
     // A save can close its dialog before the follow-up reads finish. The page opened since then owns its draw.
     if(!quiet&&pageStep()!==from)return;
-    if(quiet&&readerBusy()){redrawOwed=true;refreshSkipped=true;return;}
+    // A button held down is let go first: the redraw takes the page's parts out and back at once, or locks them (after an own
+    // save), and the press with them. (The Schedule keeps its parts while it reads, so there only the swap waits: drawPage.)
+    const shown=document.querySelector('#main'),heldBack=!!shown&&(view!=='schedule'||schedSubPage())&&shownFor===frameKey()&&pressing(shown);
+    if(heldBack){waited=shown;await pressEnds(shown);if(session!==sessionKey()||over())return;
+      if(!quiet&&pageStep()!==from){setBehind(shown,false);return;}}  // the press opened another page: that one owns its draw
+    if(quiet&&readerBusy()){redrawOwed=true;refreshSkipped=true;if(behind.size)payWhenFree();return;}  // still marked as out of date (pressEnds)
     // Drawn from here on, by either path: an owed redraw is paid (else every pulse would refresh again).
     redrawOwed=false;
     // A "Show their…" child list re-reads in place (keeps Show more; bulk_children.ts). A failed re-read shows its own
     // error and keeps the stale banner.
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
     if(session!==sessionKey()||over())return;
-    if(inPlace!==undefined){if(inPlace){refreshFailed=false;showStale(false);}return;}
-    foregroundRender=!quiet;await renderPage(quiet,readsBefore);}
+    if(inPlace!==undefined){if(heldBack)setBehind(shown,false);if(inPlace){refreshFailed=false;showStale(false);}return;}
+    foregroundRender=!quiet;await renderPage(quiet,readsBefore);if(heldBack&&!redrawOwed)setBehind(shown,false);}
   catch(e){if(sessionChanged(e)||over())return;refreshHeard||=heard;
+    if(waited)setBehind(waited,false);  // nothing is on its way any more: what follows says that it failed
     // The person sees the same wherever the refusal lands: the reason, their typed text, and the question before leaving.
     // A page opened since asks for what it needs itself: a refusal for the page they left is not shown on it.
     // Either way nothing was read: "Check the rota" must not take it for a reading (checkRotaAfterUnconfirmed).
@@ -2583,7 +2621,8 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
   // Each start (Retry, a role change) supersedes the one before: it asks afresh instead of joining a read that may be
   // stuck, and a late answer to an older start is dropped. The older start's account read is aborted, so even its late
   // 401 cannot report the session as ended (api.ts drops an aborted read's answer before the session-expired event).
-  const mine=++bootAttempt,stale=()=>mine!==bootAttempt;booting=true;readAfresh();bootRead?.abort();const own=bootRead=new AbortController();let framed=false;
+  // Nothing held down keeps the page before it, and a redraw that waited for that press is overtaken.
+  const mine=++bootAttempt,stale=()=>mine!==bootAttempt;booting=true;endPresses(true);readAfresh();bootRead?.abort();const own=bootRead=new AbortController();let framed=false;
   try{if(!card)await rotateIfDue();else clearOfflineDuties();
     // SW3-C-P01: after /api/me confirms the viewer may read leave types, start that read beside the catalogues. An
     // inactive staff account gets no forbidden background request; the account response is the permission boundary.
@@ -2634,7 +2673,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
 }
 /** Signed in with the frame drawn, a page whose lists did not load says only that, in the page with Retry (as a page
  *  that fails later does), never that the app can't be reached; the Schedule keeps the start-up screen's words. */
-function startFailed(e:unknown,framed:boolean){
+function startFailed(e:unknown,framed:boolean){endPresses();  // no draw follows that would end "Updating…"
   if(!framed||view==='schedule'){bootFailure(e,()=>void boot(),true);return;}
   pageFailed=true;document.querySelector('#main')?.replaceChildren(el('div',{},readFailed(failedPageName(),e,()=>void boot())));
 }
@@ -2706,10 +2745,10 @@ function openPlannerDrafts(anchor:HTMLElement,cfg:Omit<PickerConfig,'key'|'label
 function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement,w?:Row|null){
   const slot=document.querySelector('.topbar .department-title, .topbar .planner-bar');
   // A press belongs to the rota and the stage it was made for; one that acts at once (no dialog), to its revision too.
-  keepPresses(bar,b=>w?[w.id,w.status,...(b.matches('[data-undo-edit],[data-shortcut=redo],[data-at-once]')?[w.revision]:[])].join(':'):'');
+  keepPresses(bar,b=>w?[w.id,w.status,...(b.matches('[data-undo-edit],[data-shortcut=redo],[data-at-once]')?[w.revision]:[])].join(':'):'no-rota');
   settleRefusal(w);if(w){leaveSteps();for(const b of bar.querySelectorAll<HTMLButtonElement>('[data-rota-step],[data-step]'))holdStep(b,w);}
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
-  adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));
+  adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));holdBehind();
 }
 /** Quiet live-update renders that may still yield to an open popover/dialog/save defer top-bar swaps until commit and
  *  never replace the live planner body with a skeleton while reading. */
@@ -2979,24 +3018,30 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   // update is read again at once, after the save (refresh joins the run on its way: it runs once more).
   // The kept grid can adopt a menu, but a dialog needs its original opener and an active field or save
   // must not be wiped by a background check or pulse that started reading earlier. Explicit navigation and resize still win.
+  // A button held down on the page is let go first: its press counts, and what it opened is then seen here.
+  // Never for a rota the server just refused: that one goes at once, whatever is held down.
+  const rotaGone=sameRota&&!workspaceId&&!!lostRota;
+  const heldBack=serial===renderSerial&&!rotaGone&&!changedPage&&(!frame||frame.key===frameKey())&&pressing(main);if(heldBack)await pressEnds(main);
   const savedMeanwhile=ownSaveCount!==savesAtStart;
-  const holdPlanner=keep&&quiet&&(!!document.querySelector('dialog[open]')||plannerEditingNow()||savedMeanwhile);
+  const holdPlanner=keep&&quiet&&(!!document.querySelector('dialog[open]')||plannerEditingNow()||savedMeanwhile||heldBack&&popoverWouldClose());
   // The rota was refused and a window opened, or typing began, before this draw ended: it goes all the same (below).
-  if(serial===renderSerial&&holdPlanner&&sameRota&&!workspaceId&&lostRota)throw lostRota;
+  if(serial===renderSerial&&holdPlanner&&rotaGone)throw lostRota;
   if(serial===renderSerial&&(holdPlanner||(frameShown||homeNow)&&(readerBusy()||savedMeanwhile))){
     if(homeNow)homeStays(homeNow);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     if(savedMeanwhile)void refresh(true);
     restoreFrame();
     drawnGuard(serial,false);
-    main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();heldRenderSerial=serial;redrawOwed=refreshSkipped=true;return;}
-  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
+    main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();heldRenderSerial=serial;redrawOwed=refreshSkipped=true;
+    if(behind.size)payWhenFree();  // what a press opened puts it off: marked as out of date until the owed redraw (pressEnds)
+    return;}
+  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;for(const part of [...behind.keys()])if(!pressing(part))setBehind(part,false);drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
       if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
       liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
       if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);
-      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll(),panelScroll=autoPanelScroll(),fixScroll=fixPageScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();panelScroll();fixScroll();}
+      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll(),panelScroll=autoPanelScroll(),fixScroll=fixPageScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();panelScroll();fixScroll();}passArmed();
       const feedSlot=view==='insights'?content.querySelector('[data-calendar-subscription]'):null;
       if(view==='home'||feedSlot&&me.person_id){
         const visit=calendarVisit();
@@ -7433,8 +7478,8 @@ async function drawFixPanel(force=false){
     // Painted from what is held now (an edit's delta lands between reads; the draft its reply patched), not this read.
     build:({body})=>{const paint=()=>{const now=fixCache.get(id)?.list||list,d=scheduleCache.drafts.get(id)||data,keep=focusIn(body);
         const gateCheck=rotaFixGateCheck(id,d,now.summary);
-        manualRequests.get(id)?.restore.set(body,paint);  // drawn busy: drawn again when the request settles
-        watchGateCheck(id,d,now.summary,gateCheck,()=>{if(alive(body))paint();},body);
+        manualRequests.get(id)?.restore.set(body,()=>redrawAfterPress(body,()=>{if(alive(body))paint();}));  // drawn busy: drawn again when the request settles
+        watchGateCheck(id,d,now.summary,gateCheck,()=>redrawAfterPress(body,()=>{if(alive(body))paint();}),body);
         const h:FixHooks={...fixHooks(id,d),...fixFocusHooks(id,d,now,paint,true),check:gateCheck};
         // An issue list's Open all: exactly its causes, said with how many of the rota's, and Show all.
         const only=fixFocus?.rota===id&&fixFocus.only?new Set(fixFocus.only):null,shown=only?{...now,causes:now.causes.filter(c=>only.has(c.id))}:now;
@@ -7650,8 +7695,8 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   const fixEditable=!!data&&data.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR);
   const pageGateCheck=(s:FixSummary)=>{const d=scheduleCache.drafts.get(id)||data;
     const state=rotaFixGateCheck(id,d,s);
-    manualRequests.get(id)?.restore.set(column,()=>pageHooks.redraw?.());  // drawn busy: drawn again when it settles
-    watchGateCheck(id,d,s,state,()=>{if(alive(column))pageHooks.redraw?.();},column);
+    manualRequests.get(id)?.restore.set(column,()=>redrawAfterPress(column,()=>pageHooks.redraw?.()));  // drawn busy: drawn again when it settles
+    watchGateCheck(id,d,s,state,()=>redrawAfterPress(column,()=>{if(alive(column))pageHooks.redraw?.();}),column);
     return state;};
   const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{focused:()=>inPlace().focused?.(),chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null}:{act:undefined})};
   // One hooks object: the page sets its redraw on it (fix_list.ts), which the chips call.
@@ -7660,7 +7705,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     const running=autoChecking&&autoCheckKey.startsWith(`${id}:${data?.workspace.revision}:`)&&!checkStalled();
     if(running){startTick();return {...summary,checking:true,stale:false,check_status:checkJob?.status??(checkSync?'running':'queued'),checking_words:checkSaid(),checking_since:checkStarted} as FixSummary;}
     return summary;};
-  const list=await fixListPage(column,id,Object.assign(pageHooks,{read:()=>fixListFor(id,data),checkSummary,step:closureReadError?null:readyStep(data?.workspace,data),shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),planning:(p=>{if(!p)return null;const g=scopedGroup(id,p);return {...p,group_id:g?.group_id??null,group_version_id:g?.group_version_id??(g?p.group_version_id:null)};})(planningOf(data)),
+  const list=await fixListPage(column,id,Object.assign(pageHooks,{read:(force?:boolean)=>fixListFor(id,data,force),checkSummary,step:closureReadError?null:readyStep(data?.workspace,data),shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),planning:(p=>{if(!p)return null;const g=scopedGroup(id,p);return {...p,group_id:g?.group_id??null,group_version_id:g?.group_version_id??(g?p.group_version_id:null)};})(planningOf(data)),
     checks:()=>navigate(routeHash('schedule',['issues'],{draft:id,view:'checks'}).slice(1)),
     personFacts:(p:string)=>({category_ids:ranks.get(p)||[],programme_ids:programmes.get(p)||[],tags:tags.get(p)||[]}),
     // Only what someone on the rota holds that day (F-09: no retired or test programmes, no rank nobody has).
@@ -11433,7 +11478,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     return button(`Apply, then add ${who}`,async()=>{await applyJob(job);const w=(await rotaMeta(job.workspace_id)).workspace,now=(await rotaWhole(w.id)).shifts.find(x=>x.id===shift.id)!;
       const options=await fillOptions({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision});
       const c=options.candidates.find((x:Row)=>x.person_id===free.person_id);
-      if(!c||c.status==='blocked'){await refresh();throw new Error(`The suggestions are applied, but ${who} can no longer take this session. Pick someone else.`);}
+      if(!c||c.status==='blocked'){await orHeld(refresh());throw new Error(`The suggestions are applied, but ${who} can no longer take this session. Pick someone else.`);}
       // The edit's own toast carries Undo (it takes X off; the applied proposal stays).
       await assignCandidate(w,now,c,options);await refresh();},'secondary small',{'data-tip':`Applies the ${plural(changes,'change')} first, then adds ${who} to this session`});};
   // A mandatory rule stopped someone: ask for a separately approved exception for them (only rules that allow one).
@@ -11895,33 +11940,35 @@ const shownRun=()=>shownPanel()?.run;
 /** Right before a button of a run sends anything: its run is still the one shown. A panel that has read no run yet, or
  *  whose rota has none, names no run: with `rota` it must at least be that rota's. */
 const stillShown=(id:string,rota?:string)=>{const now=shownPanel();if(now?.run&&now.run!==id||rota&&now&&now.rota!==rota)throw new Error('The panel now shows another run · nothing was done.');};
-/** A press in the Auto-schedule panel is for the run it began on. The panel draws its buttons again when a job changes,
- *  and the browser then gives the click to whatever is drawn in that place. It acts only on the button pressed, or on the
- *  same button of the same run drawn again (`key`). A click without a press (a screen reader, element.click()) acts. */
-type PanelPress={node:HTMLElement|null;key:string;rota:string;run:string;byKey:boolean;clicked:boolean};
+/** The last safety under the hold of dom.ts (redrawAfterPress), which keeps the button in place while it is held down: a
+ *  press in the Auto-schedule panel is for the run it began on. Should the browser give the click to something else, it
+ *  acts only on the button pressed, or on the same button of the same run drawn again (`key`). A click without a press (a
+ *  screen reader, element.click()) acts. */
+type PanelPress={node:HTMLElement|null;key:string;rota:string;run:string;byKey:boolean};
 let panelPress:PanelPress|null=null;
 const pressIn=(e:Event,byKey:boolean):PanelPress=>{const node=e.target instanceof Element?e.target.closest<HTMLElement>('#auto-panel button'):null,
   {rota='',run=''}=node?.closest<HTMLElement>('.automatic-scheduling')?.dataset??{};
-  return {node,rota,run,byKey,clicked:false,key:node?JSON.stringify([rota,run,node.getAttribute('aria-label')||node.textContent]):''};};
-const pressUndone=(p:PanelPress)=>notify(/apply/i.test(p.key)&&shownRun()!==p.run&&jobsOf(confirmedJobs(p.rota)).some(j=>j.id===shownRun()&&j.kind==='generation')?'A newer run replaced this one. Look at it before you apply.':'The panel changed while you pressed · nothing was done.','info');
+  return {node,rota,run,byKey,key:node?JSON.stringify([rota,run,node.getAttribute('aria-label')||node.textContent]):''};};
+const undoneWords=(p:PanelPress)=>/apply/i.test(p.key)&&shownRun()!==p.run&&jobsOf(confirmedJobs(p.rota)).some(j=>j.id===shownRun()&&j.kind==='generation')?'A newer run replaced this one. Look at it before you apply.':'The panel changed while you pressed · nothing was done.';
 function watchPanelPresses(){
   const forget=()=>{panelPress=null;},gone=(p:PanelPress)=>!!p.node&&!p.node.isConnected,key=(e:KeyboardEvent)=>e.key==='Enter'||e.key===' ';
   document.addEventListener('pointerdown',e=>{if(e.isPrimary)panelPress=pressIn(e,false);},true);
   document.addEventListener('keydown',e=>{if(key(e)&&!e.repeat)panelPress=pressIn(e,true);},true);
   document.addEventListener('pointercancel',forget,true);
   window.addEventListener('blur',forget);
-  // The click of a mouse, a pen or a key comes with its release, before this runs; none comes when the button is gone. A
-  // finger's comes later, by itself.
-  const release=(byKey:boolean)=>{const p=panelPress;if(p?.byKey===byKey)window.setTimeout(()=>{if(panelPress!==p)return;forget();if(!p.clicked&&gone(p))pressUndone(p);});};
+  // A press let go when its button is gone gets no click: dom.ts says so, in these words when it was made here.
+  pressLostWords(node=>{const p=panelPress;if(!p||p.node!==node)return;forget();return undoneWords(p);});
+  // The click of a mouse, a pen or a key comes with its release, before this runs; a finger's comes later, by itself.
+  const release=(byKey:boolean)=>{const p=panelPress;if(p?.byKey===byKey)window.setTimeout(()=>{if(panelPress===p)forget();});};
   document.addEventListener('pointerup',e=>{if(e.pointerType!=='touch')release(false);},true);
   document.addEventListener('keyup',e=>{if(key(e))release(true);},true);
   // A pointer's click has a detail, a key's or a screen reader's has none: each is judged by its own press only.
   document.addEventListener('click',e=>{const p=panelPress;if(!p||!e.isTrusted||p.byKey!==(e.detail===0))return;
-    p.clicked=true;if(!p.byKey)forget();
+    if(!p.byKey)forget();
     const now=pressIn(e,p.byKey);
     if(now.node?now.node===p.node||now.key===p.key:!gone(p))return;
     if(now.node){e.preventDefault();e.stopImmediatePropagation();}
-    pressUndone(p);},true);
+    notify(undoneWords(p),'info');},true);
 }
 watchPanelPresses();
 // The rota's revision is the one this page last read or changed (a reply carries it); it reads it only when it holds none.
@@ -11930,16 +11977,17 @@ const reviewedIdentity=(job:Row)=>job.proposal_identity?{reviewed_identity:Strin
 /** Candidate evidence opened from this proposal shows only this result; a replaced one leads to the latest proposal. */
 const reviewBinding=(job:Row)=>({proposal:job.proposal_identity?String(job.proposal_identity):undefined,
   reviewLatest:()=>reviewLatestRun(String(job.workspace_id))});
-async function sendGenerationApply(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]},here?:()=>void){
+const applyStep=(job:Row)=>`apply:${job.id}` as const;
+const sendGenerationApply=(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]},here?:()=>void)=>sendOnce(applyStep(job),async()=>{
   const revision=knownRevision(job.workspace_id)??(await rotaMeta(job.workspace_id)).workspace.revision;
   if(!here)stillShown(job.id);  // the results dialog (`here`) may hold another group's run: the server refuses a replaced one
   return command('generation.apply',{workspace_id:job.workspace_id,job_id:job.id,reason:'Applied auto-schedule suggestions',...pick,...reviewedIdentity(job)},undefined,revision).catch(e=>appliedAnyway(e)).catch(e=>supersededRun(e,job.workspace_id,here));
-}
+});
 const applyJob=async(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]})=>{
   const reply=await sendGenerationApply(job,pick);proposal=null;
-  if(allocationQualityHeld(reply?.reconciliation)){await refresh();throw allocationQualityError(reply?.reconciliation?.allocation_quality,id=>name('locations',id));}
-  if(nothingApplied(reply)){await refresh();throw new Error(nothingAppliedWords(reply).join('. '));}
-  if(applyNeedsReview(reply)){await refresh();throw new Error(APPLY_NOT_CONFIRMED.join('. '));}};
+  if(allocationQualityHeld(reply?.reconciliation)){await orHeld(refresh());throw allocationQualityError(reply?.reconciliation?.allocation_quality,id=>name('locations',id));}
+  if(nothingApplied(reply)){await orHeld(refresh());throw new Error(nothingAppliedWords(reply).join('. '));}
+  if(applyNeedsReview(reply)){await orHeld(refresh());throw new Error(APPLY_NOT_CONFIRMED.join('. '));}};
 /** SW3-A-04: an apply whose answer was lost (a gateway timeout under load, a dropped connection) may have been made all
  *  the same: the run says so. Applied: the page is told it was saved (APPLY_CONFIRMED) and nothing offers Apply again; a
  *  refusal (4xx) or a run not applied throws the error as it was. */
@@ -12413,13 +12461,16 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       if(e instanceof ApiError&&e.code==='INVALID_SCOPE'){st().scopeError=e.message;st().step=1;drawStep();void load().catch(failed);return;}
       // SW3-A-03: a run that did not start says so, with Try again; Run is offered again. The read after it may fail
       // too under load: that is not news here (it said "Showing the last result" when there was none).
-      drawStep();if(sessionChanged(e))return;feedback.replaceChildren();await load().catch(()=>undefined);
+      drawStep();if(sessionChanged(e))return;feedback.replaceChildren();
+      // The news waits for no press: said now, and again above what the read draws once the button is let go.
+      const read=load().catch(()=>undefined);await orHeld(read);
       if(!feedback.isConnected||active)throw e;
-      feedback.querySelector('.auto-start-failed')?.remove();
-      if(e instanceof ApiError&&e.code==='SOLVER_RULE_INCOMPATIBLE'){const n=runErrorNode(e.code,e.details,'');n.classList.add('auto-start-failed');feedback.prepend(n);return;}
-      const n=note(`The run didn't start. ${(e as Error).message}`,'error',e);n.classList.add('auto-start-failed');
+      const say=(n:HTMLElement)=>{n.classList.add('auto-start-failed');const show=()=>{feedback.querySelector('.auto-start-failed')?.remove();feedback.prepend(n);};show();
+        void read.then(()=>{if(!n.isConnected&&feedback.isConnected&&!active&&!st().starting)show();});};
+      if(e instanceof ApiError&&e.code==='SOLVER_RULE_INCOMPATIBLE'){say(runErrorNode(e.code,e.details,''));return;}
+      const n=note(`The run didn't start. ${(e as Error).message}`,'error',e);
       n.append(' ',button('Try again',()=>{n.remove();void queue(kind,diagnostic,extra).catch(reportError);},'link-button'));
-      feedback.prepend(n);return;}
+      say(n);return;}
     st().starting='';starting?.remove();active=true;
     // The new run is on the grid and in the footer now, not after the next read of the job list.
     const job=created?.job as Row|undefined;
@@ -12508,6 +12559,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const apply=holdOnRefusal(button(kept?`Apply ${plural(kept.kept,'change')}`:rechecked(job)?'Check again and apply':`Apply ${plural(n,'change')}`,async()=>{
         await applyJob(job,kept?{addition_indexes:kept.additions,removal_indexes:kept.removals}:undefined);await refresh();},worse?'secondary':'primary'));
       if(worse)discard.className='button primary';
+      holdPress(apply,sending.get(applyStep(job)),busyLabel(apply.textContent||''));
       foot.replaceChildren(discard,el('span',{class:'grow'}),...(kept?[button('Run again with the changes',()=>{stillShown(job.id,w.id);return queue('generation');},'link-button')]:[]),apply);
     }else if(step===3&&continuation)foot.replaceChildren(validate,el('span',{class:'grow'}),continuation);
     else if(step===3&&shortfall&&editable&&cpSat){const conflicted=shortfall;  // the run this button is drawn for, not a later one
@@ -12579,7 +12631,11 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(prev)jobWorkers.set(liveId,prev);
   };
   // A refresh that failed keeps the result on screen under one line, Retry inside; Apply waits for a fresh read (G-46).
-  const failed=(e:unknown)=>{if(sessionChanged(e)||!panel.isConnected)return;
+  const failed=(e:unknown):void=>{if(sessionChanged(e)||!panel.isConnected)return;
+    // Refused, as a refused page (drawPage): everything read before goes at once, whatever is held down.
+    if(notReadable(e)){lastJobs=null;proposal=null;jobsKey='';known=drawn=false;st().step=0;watchPanelJob('');markProposal(data);
+      feedback.replaceChildren();history.replaceChildren();foot.replaceChildren();foot.hidden=true;body.replaceChildren(readFailed('auto-schedule',e));return;}
+    if(pressing(panel)){void pressEnds(panel).then(()=>{setBehind(panel,false);failed(e);});return;}
     // Nothing shown yet: the panel's wait ends in the failure, with Retry, never in a skeleton left loading (DL-045).
     if(!known&&!st().step){body.replaceChildren(readFailed('auto-schedule',e,()=>{drawStep();void load().catch(failed);}));return;}
     feedback.inert=history.inert=false;feedback.removeAttribute('aria-busy');
@@ -12722,6 +12778,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const cached=!liveRunning&&shown&&proposal?.job_id===shown.id&&proposal.session===sessionKey()&&proposal.workspace_revision===w.revision&&proposal.job.revision===shown.revision&&!notCompared(proposal.job)&&proposal.job.input_fingerprint===data.current_fingerprint?proposal.job:null;
     const applied=shown?.status==='applied'&&shown.result?.applied?shown:null;
     const latestRead:Row|null=!liveRunning&&shown?(applied||cached||(shown.kind==='validation'?heldCheck(String(shown.id)):null)||(await get('/api/jobs/'+shown.id)).job):null;
+    // A button held down here is let go first; then the newest state is read and drawn.
+    if(pressing(panel)){await pressEnds(panel);try{if(!gone()&&mine===loads)await load();}finally{setBehind(panel,false);}return;}
     if(gone()||mine!==loads||applyEpoch!==generationApplyEpoch||st().starting)return;
     // Focus inside the run's progress or result stays on the same control across this redraw (WCAG 2.4.3).
     const had=feedback.contains(document.activeElement)?document.activeElement:null,keep=had?focusSpot(feedback,had):null;
@@ -12790,7 +12848,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
               confirmAction('Add search time',`Give this search more time (up to ${duration(room*60)}). Preparation before the search and the final checks afterwards do not use this time; work between search steps does.`,async reason=>{stillShown(running.id);await command('job.add_time',{minutes:more.value(),reason},running.id);queuedPolls=0;await load();},'Add time',more.wrap);},'ghost'):'';
           if(!cancelRun){
             const state={job:running,row:el('div',{class:'actions auto-run-actions'}),spacer:el('span',{class:'grow'}),cancel:null as unknown as HTMLButtonElement};
-            const cancel=armed(button('Cancel',async()=>{stillShown(state.job.id);await command('job.cancel',{reason:'Cancelled from the Auto-schedule panel'},state.job.id,state.job.revision);await load();},'ghost run-cancel',{disabled:!editable,why:TERMS.cannotChangeRota,'data-run-stop':'','aria-label':'Cancel auto-schedule'}),'Discard this run?');
+            const cancel=armed(button('Cancel',async()=>{stillShown(state.job.id);await command('job.cancel',{reason:'Cancelled from the Auto-schedule panel'},state.job.id,state.job.revision);await load();},'ghost run-cancel',{disabled:!editable,why:TERMS.cannotChangeRota,'data-run-stop':'','aria-label':'Cancel auto-schedule'}),'Discard this run?',undefined,`cancel-run:${running.id}`);
             state.cancel=cancel;
             state.row.append(state.spacer,cancel,helpButton('About Cancel','Stops the run and discards it. The draft stays as it is.'));
             cancelRun=state;
@@ -12967,7 +13025,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         badge(state,tone),
         // The latest applied run whose Undo has gone says why (SR-27): a later edit is the draft's latest now.
         full.status==='applied'&&editable&&full.id===lastApplied&&!undoable(full)&&!ahead(full)?el('small',{class:'muted run-no-undo','data-tip':'The draft changed after this run was applied'},'Undo not available'):'',
-        undoable(full)?button('Undo',async()=>{await command('workspace.undo',{reason:'Undo applied auto-schedule suggestions'},w.id,w.revision);await refresh();notify('Undone. The applied suggestions are off the draft.');},'secondary small',{'aria-label':`Undo ${what} of ${stamp(j.created_at)}`}):'',
+        undoable(full)?holdPress(button('Undo',async()=>{await sendOnce(`undo:${j.id}`,()=>command('workspace.undo',{reason:'Undo applied auto-schedule suggestions'},w.id,w.revision));await refresh();notify('Undone. The applied suggestions are off the draft.');},'secondary small',{'aria-label':`Undo ${what} of ${stamp(j.created_at)}`}),sending.get(`undo:${j.id}`),'Undoing…'):'',
         // A run still going shows where it is, not Review: Review is for a result reviewed.
         ['queued','running'].includes(j.status)?el('small',{class:'muted run-progress'},liveText)
           :button(linked?'View run details':'Review',()=>inspectSchedulingJob(j),'ghost small',{'aria-label':`${linked?'View details for':'Review'} ${what} of ${stamp(j.created_at)}`}));})));
@@ -14244,14 +14302,15 @@ const VERSION_LAYOUTS=['week','month','day','people','list'];
 function markOutdated(host:HTMLElement|null){
   // Beside a panel's body, not in it: a panel redraws its own body.
   const panel=host?.classList.contains('dock-body'),box=panel?host!.parentElement:host;
-  if(!host||!box||box.querySelector(':scope>[data-outdated]'))return;
+  if(!host||!box)return;
+  whenPressEnds(box,()=>{if(!host.isConnected||box.querySelector(':scope>[data-outdated]'))return;  // it never moves a button held down
   const said=note(NEWER_VERSION,'warning');said.dataset.outdated='';
   said.append(' ',button(SHOW_CURRENT,()=>{
     endRotaVisit();for(const key of PUBLISHED_PANELS)closeDockKey(key);
     (document.activeElement as HTMLElement|null)?.blur();said.remove();
     if(deferredPulse)void onPulse(deferredPulse);else void refresh();
   },'link-button'));
-  if(panel)host.before(said);else host.prepend(said);
+  if(panel)host.before(said);else host.prepend(said);});
 }
 /** A live update the page cannot draw yet (a window, menu or field is open) or a panel beside it: says when the version
  *  shown was replaced, and closes an export of a draft that was withdrawn. Read only then, never on an idle page. */
@@ -14431,6 +14490,14 @@ const plannerEditingNow=()=>!!document.activeElement?.matches(EDITABLE_INPUT)&&!
 // A command on its way too: a redraw would replace the panel or dialog that waits for its reply (an approval closing
 // itself before the activation commits); the pulse waits and is replayed after it, once the page has refreshed itself.
 const readerBusy=()=>editingNow()||savingNow()||!!document.querySelector('dialog[open],.popover,.tl-ghost');
+/** A redraw that waited for a press, and then for what the press opened (a dialog, a menu, a field): drawn as soon as that
+ *  is closed, not at the next live check. The page counts as out of date, with Submit closed, until then (dom.ts behind). */
+let payTimer=0;
+function payWhenFree(){if(payTimer)return;
+  const stop=()=>{window.clearInterval(payTimer);payTimer=0;};
+  payTimer=window.setInterval(()=>{if(!me||!redrawOwed||!behind.size){stop();return;}
+    if(readerBusy()||plannerEditingNow()||polling||booting)return;
+    stop();void (deferredPulse?onPulse(deferredPulse):refresh(true)).catch(reportError);},150);}
 /** Whether the page on screen shows what a live change touched (paths[view].live, .liveIds). */
 function liveNeeds(c:LiveChange){
   const route=paths[view]||paths.home,ids=route.liveIds?.()[c.scope];

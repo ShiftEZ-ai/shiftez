@@ -206,6 +206,8 @@ function nextSession(){
   notifySession(sessionChanges,null);
 }
 function requireSession(generation:number,said=SESSION_CHANGED_MESSAGE){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',said,0);}
+/** An answer nobody will read: the browser is told so, or its request never ends. Not a failure if it has none left to give. */
+const unread=(response:Response)=>{void response.body?.cancel().catch(()=>{});};
 /** How a save ended whose reply came after the session it was sent in: the reply is dropped, its outcome can be said. */
 export const SAVE_OUTCOME={saved:'The change you were saving was saved.',refused:'The change you were saving was not saved.',
   unknown:'It is not known whether the change you were saving was saved. Check the page.',
@@ -351,7 +353,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
   // Only a save's outcome is kept past its session, never its reply.
-  requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
+  catch(e){unread(response);throw e;}
+  recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
@@ -1711,6 +1715,7 @@ async function refreshSession(expected:string|null,signal:AbortSignal){
   const headers=clientHeaders({'X-CSRF-Token':token,Accept:'application/json'});
   if(expected)headers.set(SESSION_HEADER,expected);
   const response=await fetch('/auth/refresh',{method:'POST',signal,headers,credentials:'same-origin',cache:'no-store'});
+  unread(response);  // its headers say everything
   const id=response.headers.get(SESSION_HEADER),current=csrf();
   if(response.ok&&id&&(!expected||id===expected)&&current&&current!==token)rotatedNow();
 }
@@ -1831,7 +1836,8 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
     recordError(`${method} ${path.split('?')[0]} · no response`,'network');
     throw new ApiError('READ_UNAVAILABLE','Connection lost. The server could not be reached.',0);
   }
-  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  try{requireSession(generation);left();}catch(e){unread(response);throw e;}
+  recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   if(!response.ok){
     const text=await response.text().catch(()=>'');
     requireSession(generation);left();

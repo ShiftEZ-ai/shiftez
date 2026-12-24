@@ -2094,7 +2094,7 @@ export type DutyRelativeDateNotice = {
   "catalogue_id"?: string | null;
   "line"?: number | null;
   "line_id"?: string | null;
-  "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number" | "runs_out" | "ran_out" | "damaged" | "unreadable";
+  "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number" | "runs_out" | "ran_out" | "damaged" | "unreadable" | "advice_only";
   "opens"?: boolean | null;
   "mandatory": boolean;
   "starts_on"?: string | null;
@@ -8488,7 +8488,7 @@ export type WorkspaceUndoInput = {
   "undo_of"?: string | null;
 };
 
-export const APP_VERSION = "0.1.2";
+export const APP_VERSION = "0.1.3";
 export type WorkspaceDetailView = "full" | "compact" | "schedule";
 export const SCHEDULE_DETAIL_FIELDS = {"session": ["series_snapshot", "series_revision", "series_modified", "series_id", "occurrence_on", "lineage_id", "template_skipped", "closure_reason", "created_at", "workspace_id"], "participant": ["created_at", "source", "source_actor_id", "source_run_id", "source_at", "shift_id", "revision"], "coverage": ["availability_basis"], "check": ["_person_parts", "_session_parts", "fix_list_context", "fix_list_state", "fix_list_delta", "input_manifest", "score_dependencies", "diagnostic_version", "goals", "weekly_rounds", "ranked_turns"]} as const;
 export const ROLE_NAMES = ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"] as const;
@@ -8529,6 +8529,7 @@ export const DEFAULT_CONTACT_TYPES = [{"id": "f0136000-0000-4000-8000-0000000000
 export const FIX_ACTION_LABELS = {"assign": "Assign someone", "assign_supervisor": "Assign a supervisor", "autoschedule_scoped": "Auto-schedule these", "clash": "See the clash", "open_line": "Change the rule\u2026", "review_targets": "Review targets", "rebalance": "Rebalance", "choose_cover": "Choose cover", "adjust_rota": "Allow for this rota\u2026", "add_sessions": "Add sessions", "open_eligibility": "Who can work it", "open_leave": "See the leave", "open_rotation": "See the rotation", "refresh_sessions": "Refresh sessions"} as const;
 export const FIX_ACTION_GROUPS = {"assign": "plan_duties", "assign_supervisor": "plan_duties", "autoschedule_scoped": "plan_duties", "add_sessions": "plan_duties", "rebalance": "share_work", "choose_cover": "who_can_work", "open_eligibility": "who_can_work", "clash": "review_rule", "open_line": "review_rule", "adjust_rota": "review_rule", "review_targets": "review_rule", "refresh_sessions": "review_rule"} as const;
 export const FIX_GROUP_LABELS = {"plan_duties": "Plan more duties", "share_work": "Share work more evenly", "who_can_work": "Check who can work", "review_rule": "Review a rule"} as const;
+export const DIAGNOSTICS_EXPORT_FORMATS = ["csv", "xlsx", "html"] as const;
 export const DUTY_RUN_MAX_DAYS = 31 as const;
 export const DUTY_RUN_MAX_REST_HOURS = 168 as const;
 export const STAFFING_COMBINATION_KIND = "staffing_combinations" as const;

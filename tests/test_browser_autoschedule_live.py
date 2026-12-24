@@ -119,6 +119,8 @@ def start_run(browser, origin, h, sessions, view='People', **options):
     # A run going opens the panel; closed, the grid and the footer carry the run.
     auto = page.get_by_role('button', name='Auto-schedule', exact=True)
     expect(auto).to_have_attribute('aria-expanded', 'true')
+    if options.get('has_touch'):  # a tap within a second of the panel opening by itself was meant to open it (app.ts pressAuto)
+        page.clock.run_for(1000)
     auto.click()
     expect(page.locator('#auto-panel')).to_be_hidden()
     return context, page, stream, w, ids

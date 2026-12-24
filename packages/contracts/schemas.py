@@ -1858,6 +1858,12 @@ RULE_DAMAGED_FIX = 'Retire it, then add it again.'
 RULE_UNREADABLE = 'This version cannot read this rule.'
 RULE_UNREADABLE_CHECK = {'kind': 'It is not applied.', 'catalogue': 'A rota beside it cannot be checked.', 'field': 'It may not apply as written.'}
 RULE_UNREADABLE_FIX = 'Do not retire it. Reload in a moment; if it stays, contact an administrator.'
+# Mandatory "No limit" beside numbers that are all advice: said, never refused, as somebody chose the advice.
+ADVICE_ONLY = 'This rule has no mandatory number, so it only recommends.'
+ADVICE_ONLY_FIX = 'Make a number mandatory if it must hold.'
+# The same two of a rule whose last number still holds, before it is proposed and approved.
+NO_NUMBER_FROM = 'From {day} this rule has no number, so it limits nothing.'
+ADVICE_ONLY_FROM = 'From {day} this rule has no mandatory number, so it only recommends.'
 NO_NUMBER_RETURN = 'The earlier version has no number, so it would limit nothing. It does not come back.'
 
 
@@ -5566,6 +5572,10 @@ FIX_ACTION_GROUPS = {
     'open_eligibility': 'who_can_work', 'clash': 'review_rule', 'open_line': 'review_rule',
     'adjust_rota': 'review_rule', 'review_targets': 'review_rule', 'refresh_sessions': 'review_rule',
 }
+FixListLevel = Literal['must', 'could']
+FixListSort = Literal['priority', 'new']  # `priority`: the server's one cause order; `new`: safety first, then new causes first.
+DIAGNOSTICS_EXPORT_FORMATS = ('csv', 'xlsx', 'html')
+DiagnosticsExportFormat = Literal['csv', 'xlsx', 'html']
 
 
 class FixListAction(Schema):
@@ -5732,7 +5742,7 @@ class RotaReviewItem(Schema):
 
 class DutyRelativeDateNotice(Schema):
     """What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory
-    limit without a number, or one that the app ends. It never blocks a rota by itself."""
+    limit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself."""
     rule_id: str
     name: str | None = None
     status: str | None = None
@@ -5742,7 +5752,7 @@ class DutyRelativeDateNotice(Schema):
     catalogue_id: str | None = None
     line: int | None = Field(default=None, ge=0)
     line_id: str | None = None
-    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number', 'runs_out', 'ran_out', 'damaged', 'unreadable')]
+    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number', 'runs_out', 'ran_out', 'damaged', 'unreadable', 'advice_only')]
     opens: bool | None = Field(default=None, exclude_if=lambda value: value is None)  # of a damaged or unreadable rule: whether its page can be opened from here
     mandatory: bool
     starts_on: date | None = None

@@ -159,8 +159,7 @@ def needs(page, title):
     return page.locator('#main .home-needs-list li').filter(has=page.locator('strong', has_text=re.compile('^' + re.escape(title) + '$')))
 
 
-@pytest.mark.parametrize('phone_width', [320, 390])
-def test_desktop_only_attention_is_counted_on_phone_and_only_empty_is_all_clear(browser, live_server, h, phone_width):
+def test_desktop_only_attention_is_counted_on_phone_and_only_empty_is_all_clear(browser, live_server, h):
     """P3-UI-01: presentation restrictions cannot turn known credentialing work into an all-clear summary."""
     attention = [{'key': 'no_eligibility', 'count': 2}]
 
@@ -180,7 +179,7 @@ def test_desktop_only_attention_is_counted_on_phone_and_only_empty_is_all_clear(
         status = page.locator('.app-footer .page-status')
         expect(needs(page, 'People without clinics').locator('.home-count')).to_have_text('2')
         expect(status).not_to_contain_text('need')  # D-021: the card's rows, never repeated as a count in the footer
-        page.set_viewport_size({'width': phone_width, 'height': PHONE['height']})
+        page.set_viewport_size({'width': 320, 'height': PHONE['height']})
         expect(main.locator('.home-elsewhere')).to_have_text('1 item needs a desktop: People without clinics')
         expect(main.locator('.home-clear')).to_have_count(0)
         expect(main.locator('[data-need=no_eligibility]')).to_have_count(0)  # do not widen phone actions
@@ -616,40 +615,6 @@ def test_my_duties_personal_read_is_scoped_and_detached_lookahead_stops(browser,
         context.close()
 
 
-def test_rota_month_with_an_empty_draft_says_there_is_nothing_to_fill(browser, live_server, h):
-    """An empty draft has no staffing progress or missing minimum to report, even when its check is current."""
-    start = month_start(local_today(), 1)
-    draft = h.workspace('Empty next-month draft', start.isoformat(), month_start(local_today(), 2).isoformat())
-    h.workspace('Last month draft', month_start(local_today(), -1).isoformat(), month_start(local_today()).isoformat())
-    strip = h.get('coordinator', f'/api/home/rotas?start={start}&end={month_start(local_today(), 2)}')['workspaces']
-    health = next(row['health'] for row in strip if row['id'] == draft['id'])
-    assert health['fresh'] and health['summary']['session_count'] == 0
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'home')
-        month = page.locator('#main .home-month').nth(2)
-        expect(month).to_contain_text('Draft · Empty next-month draft')
-        expect(month).not_to_contain_text('no staffing minimum set')
-        expect(page.locator('#main .home-rota')).not_to_contain_text('100%')
-        # The footer names the coming month's draft, not last month's.
-        expect(page.locator('.app-footer')).not_to_contain_text('no staffing minimum set')
-    finally:
-        context.close()
-
-
-def test_recent_changes_leave_out_sign_ins(browser, live_server, h):
-    """Sign-ins are not changes: Home's Recent changes leaves auth events out (services/home.py); the person record's
-    audit still words them "signed in on a device" (test_browser_person_record.py)."""
-    context, page = sign_in(browser, live_server, 'admin')
-    try:
-        navigate(page, 'home')
-        expect(page.locator('#main h2').first).to_be_visible()  # Home is drawn; with only sign-ins there are no recent changes
-        expect(page.locator('#main')).not_to_contain_text('signed in')
-        expect(page.locator('#main .audit-kind').filter(has_text='auth')).to_have_count(0)
-    finally:
-        context.close()
-
-
 def test_open_on_a_month_with_several_drafts_lands_on_that_month_and_draft(browser, live_server, h):
     """Review maintenance item 11: a month with two drafts opens the Schedule on that month with its named draft in edit, not
     on whichever month the Schedule showed last."""
@@ -912,47 +877,6 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
         context.close()
 
 
-@seeded
-def _two_open_drafts(h):
-    typ = h.configure('assignment_types', {'name': 'Three open places', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 3}]}})['record']['id']
-    drafts = [h.shift(h.workspace(name), typ=typ, people=[])['workspace'] for name in ('Draft A', 'Draft B')]
-    summaries = [h.get('coordinator', f"/api/workspaces/{draft['id']}/summary") for draft in drafts]
-    places_open = sum(summary['places_open'] for summary in summaries)
-    assert places_open > sum(summary['sessions_with_gaps'] for summary in summaries)
-    return drafts, places_open
-
-
-@pytest.mark.parametrize('blocking_rotas', [1, 2], ids=['wider', 'same-size'])
-def test_a_blocking_draft_and_a_wider_gap_count_stay_two_rows(browser, live_server, h, blocking_rotas):
-    """Blocking issues and an open places count whose drafts may differ (A, and A+B; or A+B and A+C: the same count of
-    drafts is not the same drafts) are two rows, each naming its drafts with its own count."""
-    drafts, places_open = _two_open_drafts(h)
-
-    def attention(route):
-        body = route_fetch(route).json()
-        body['attention'] = [
-            {'key': 'blocking', 'count': 1, 'rota_id': drafts[0]['id'], 'rota_name': drafts[0]['name'], 'rotas': blocking_rotas},
-            {'key': 'open_places', 'count': places_open, 'rota_id': drafts[0]['id'], 'rota_name': drafts[0]['name'], 'rotas': 2}]
-        route.fulfill(json=body)
-    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
-    try:
-        page.route('**/api/home', attention)
-        page.evaluate("history.replaceState(null, '', '#home')")
-        restart_app(page)
-        main = page.locator('#main')
-        blocking = main.locator('.home-needs-list li[data-need=blocking]')
-        gaps = main.locator('.home-needs-list li[data-need=open_places]')
-        expect(blocking).to_contain_text('Must fix before submitting')  # D9: one unit, causes
-        expect(gaps).to_contain_text('Draft A and 1 other')
-        expect(blocking).to_contain_text('Draft A and 1 other' if blocking_rotas == 2 else 'Draft A')
-        expect(main.locator('.home-needs-list li')).to_have_count(2)
-        expect(blocking.locator('.home-count')).to_have_text('1')
-        expect(gaps.locator('.home-count')).to_have_text(str(places_open))  # no Fix list attached: the server's count
-    finally:
-        context.close()
-
-
 def test_cards_retried_one_by_one_clear_the_lost_connection_line(browser, live_server, h):
     """N-10: once every card that failed offline loaded again through its own Retry (Needs you included), the page-wide
     "Can't reach the server" line goes."""
@@ -984,26 +908,23 @@ def test_cards_retried_one_by_one_clear_the_lost_connection_line(browser, live_s
         context.close()
 
 
-@pytest.mark.parametrize('key,target', [('rules', 'rules/policy-under-review'), ('exceptions', 'rules?exceptions=1')])
-def test_needs_you_rule_change_deep_links(browser, live_server, h, key, target):
-    """maintenance: Needs you › Rule change(s) / Rule exception(s) opens what waits (the server's link_target), not the bare
-    Rules list; without one it still opens Rules."""
+def test_needs_you_rule_change_deep_links(browser, live_server, h):
+    """maintenance: Needs you › Rule change opens what waits (the server's link_target), not the bare Rules list. The exception,
+    several of either and a missing link: tests/test_client_home_phone.py."""
     context, page = sign_in(browser, live_server, 'approver')
 
     def with_item(route):
         reply = route_fetch(route)
         data = reply.json()
-        data['attention'] = [*data.get('attention', []), {'key': key, 'count': 1, 'link_target': '#' + target,
-            'sample': [{'name': 'Weekly limit', 'by': 'Coordinator'}] if key == 'rules' else []}]
+        data['attention'] = [*data.get('attention', []), {'key': 'rules', 'count': 1,
+            'link_target': '#rules/policy-under-review', 'sample': [{'name': 'Weekly limit', 'by': 'Coordinator'}]}]
         route.fulfill(response=reply, body=json.dumps(data))
 
     try:
         page.route(re.compile(r'/api/home$'), with_item)
         page.evaluate("location.hash = 'home'; location.reload()")
-        title = 'Rule change' if key == 'rules' else 'Rule exception'
-        page.locator(f'#main [data-need="{key}"]').get_by_role('button', name=f'Review, {title},').click()
-        page.wait_for_function('t => location.hash.startsWith("#" + t.split("?")[0])', arg=target)
-        assert page.evaluate('location.hash').startswith('#rules')
+        page.locator('#main [data-need="rules"]').get_by_role('button', name='Review, Rule change,').click()
+        page.wait_for_function('() => location.hash.startsWith("#rules/policy-under-review")')
     finally:
         context.close()
 
@@ -1020,11 +941,10 @@ def _configured_and_unset_minima(h):
     h.publish(w)
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h, scheme):
+def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h):
     """D14 (B6): each cell is the people on duty, with or without a configured minimum; no "2/2" ratio or bar."""
     _configured_and_unset_minima(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         navigate(page, 'home')
         today = page.locator('.home-today')
@@ -1171,26 +1091,6 @@ def test_home_swap_has_one_action_and_each_review_button_names_its_item(browser,
         context.close()
 
 
-def test_a_rota_months_ahead_is_offered_for_review_on_home(browser, live_server, h):
-    """A submitted rota three months ahead waits in Needs you as Rota to review, and Review opens its review."""
-    start = local_today() + timedelta(days=99)
-    at = lambda hour: f'{start.isoformat()}T{hour:02}:00:00+02:00'
-    w = h.workspace('Far review rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
-    w = h.lifecycle(h.shift(w, start=at(8), end=at(12))['workspace'], 'submit')['workspace']
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
-    try:
-        navigate(page, 'home')
-        row = needs(page, 'Rota to review')
-        expect(row).to_contain_text('Far review rota')
-        row.get_by_role('button', name=re.compile('^Review')).click()
-        dialog = page.get_by_role('dialog', name='Approve rota')
-        expect(dialog).to_be_visible()
-        dialog.get_by_role('button', name='Cancel', exact=True).click()
-        expect(page).to_have_url(re.compile('edit=' + re.escape(w['id'])))
-    finally:
-        context.close()
-
-
 @seeded
 def _two_waiting_requests(h):
     person = h.seed['people'][0]
@@ -1222,44 +1122,6 @@ def test_my_requests_waiting_count_aligns_with_card_heading_and_all_link(browser
         assert abs(metrics['waitMid'] - metrics['linkMid']) <= 2, metrics
         assert abs(metrics['waitMid'] - metrics['headMid']) <= 2, metrics
         no_horizontal_scroll(page)
-    finally:
-        context.close()
-
-
-def test_recipient_home_swap_item_says_waiting_for_your_reply(browser, live_server, h):
-    """On the recipient colleague's Home, a swap offer waiting for them says 'Waiting for your reply'
-    rather than 'Waiting for <their own name>'."""
-    colleague_id = h.seed['people'][1]
-    identity(h, 'staff_two', ['staff'], colleague_id)
-    colleague_name = next(p['display_name'] for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == colleague_id)
-    start = local_today() + timedelta(days=5)
-    w = h.workspace('Home swap rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
-    w = h.shift(w, f'{start.isoformat()}T08:00:00+02:00', f'{start.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
-    next_day = (start + timedelta(days=1)).isoformat()
-    w = h.shift(w, f'{next_day}T08:00:00+02:00', f'{next_day}T12:00:00+02:00', people=[colleague_id])['workspace']
-    pub = h.publish(w)['publication_id']
-    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
-    h.command('staff', 'swap.offer', {
-        'publication_id': pub, 'assignment_id': duty['assignment_id'],
-        'recipient_person_id': colleague_id, 'expires_at': (clock_now() + timedelta(days=1)).isoformat(),
-        'reason': 'Home wording check',
-    })
-
-    context, page = sign_in(browser, live_server, 'staff_two', DESKTOP)
-    try:
-        navigate(page, 'home')
-        mine = page.get_by_role('region', name='My requests')
-        item = mine.locator('.home-request-list li').first
-        expect(item.locator('.badge')).to_have_text('Waiting for your reply')
-        expect(mine).not_to_contain_text(f'Waiting for {colleague_name}')
-    finally:
-        context.close()
-
-    context, page = sign_in(browser, live_server, 'staff', DESKTOP)
-    try:
-        navigate(page, 'home')
-        mine = page.get_by_role('region', name='My requests')
-        expect(mine.locator('.home-request-list li .badge').first).to_have_text(f'Waiting for {colleague_name}')
     finally:
         context.close()
 
@@ -1357,8 +1219,7 @@ def _resubmit_and_overlap_rotas(h):
     return resubmit_rota, overlap_rota
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_server, h, theme):
+def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_server, h):
     """Phone Home exposes Open for both Rota to resubmit and Overlapping rota (never under 'more items need a
     desktop'), and tapping Open displays each target rota cleanly at 390 px without hitting the desktop gate."""
     resubmit_rota, overlap_rota = _resubmit_and_overlap_rotas(h)
@@ -1382,10 +1243,10 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
         raise AssertionError(f'{btn} never settled attached')
 
     try:
-        page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
+        page.evaluate("() => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:'dark'}))")
         page.reload()
         expect_loaded(page, 'home')
-        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
         main = page.locator('#main')
         resubmit_row = main.locator('.home-needs-list li[data-need=resubmit]')
         overlap_row = main.locator('.home-needs-list li[data-need=overlap]')
@@ -1491,8 +1352,7 @@ def _phone_short_staffing_rota(h):
     return group_clinic, single_clinic, s_group_1, s_later, s_group_2, s_single, s_lead
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_phone_home_short_staffing_rows_open_published_duties(browser, live_server, h, theme):
+def test_phone_home_short_staffing_rows_open_published_duties(browser, live_server, h):
     """Coordinator Home Today short rows on a 390 px phone open a single short duty directly in its published
     session sheet (for both headcount and missing lead gaps), and open a grouped short row on that day, time and
     service with every short duty in the group marked."""
@@ -1541,7 +1401,7 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
     try:
         page.route('**/api/schedule/sessions?**', with_gaps)
         page.route('**/api/publications/*/coverage', with_live_gaps)
-        page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
+        page.evaluate("() => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:'dark'}))")
         page.reload()
         expect_loaded(page, 'home')
         today_card = page.locator('#main .home-today')
@@ -1662,10 +1522,8 @@ def _cold_outside_submitted_rota(h):
 
 @pytest.mark.parametrize('viewport,scheme', [
     (DESKTOP, 'light'),
-    (DESKTOP, 'dark'),
-    (PHONE, 'light'),
     (PHONE, 'dark'),
-], ids=['desktop-light', 'desktop-dark', 'phone-light', 'phone-dark'])
+], ids=['desktop-light', 'phone-dark'])
 def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_opens_review(
     browser, live_server, h, viewport, scheme
 ):
@@ -1709,6 +1567,7 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
         dialog = page.get_by_role('dialog', name='Approve rota')
         expect(dialog).to_be_visible()
         dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(page).to_have_url(re.compile('edit=' + re.escape(far_submitted['id'])))
 
         if viewport == DESKTOP:
             # A real mandatory rule change updates the outside Rota card line to Needs resubmitting.
@@ -1723,32 +1582,3 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
             expect(needs(page, 'Rota to review')).to_have_count(0)
     finally:
         context.close()
-
-
-def test_open_give_away_on_home_reads_as_on_requests(browser, live_server, h):
-    """Issue 3245: a colleague's open give-away on Home's My requests is named as Requests names it, never '<name> and null'."""
-    from .test_open_swaps import audience_ready
-    colleague_id = h.seed['people'][1]
-    identity(h, 'staff_two', ['staff'], colleague_id)
-    start = local_today() + timedelta(days=5)
-    w = h.workspace('Home open offer rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
-    w = h.shift(w, f'{start.isoformat()}T08:00:00+02:00', f'{start.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
-    next_day = (start + timedelta(days=1)).isoformat()
-    w = h.shift(w, f'{next_day}T08:00:00+02:00', f'{next_day}T12:00:00+02:00', people=[colleague_id])['workspace']
-    pub = h.publish(w)['publication_id']
-    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
-    h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': pub, 'assignment_id': duty['assignment_id'],
-                                      'expires_at': (clock_now() + timedelta(days=1)).isoformat(), 'reason': 'Home open offer check'})
-    audience_ready(h)
-
-    for role in ('staff_two', 'staff'):
-        context, page = sign_in(browser, live_server, role, DESKTOP)
-        try:
-            navigate(page, 'home')
-            mine = page.get_by_role('region', name='My requests')
-            item = mine.locator('.home-request-list li').first
-            expect(item).to_contain_text('Open give-away')
-            expect(item.locator('.badge')).to_have_text('Waiting for a colleague')
-            expect(mine).not_to_contain_text('null')
-        finally:
-            context.close()

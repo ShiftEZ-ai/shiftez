@@ -687,9 +687,9 @@ def read_person_facts(db, actor, person_id, on=None):
         from packages.domain import rule_damage
         from packages.domain.duty_relative_dates import notices
         # One that has ended too: an older rota names it, and Open rule leads here.
-        return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed')
-                                          for notice in [*notices(row), *rule_damage.notices(row)]]
-                + _numberless(db, actor, rows, day)}
+        return {**result, 'rule_notices': rule_numbers.one_each([notice for row in rows if row['status'] in ('active', 'proposed')
+                                                                 for notice in [*notices(row), *rule_damage.notices(row)]]
+                                                                + _numberless(db, actor, rows, day))}
     return {**result, **{key: [own_fact(row, person_id) for row in result[key]] for key in ("active", "proposed", "history")},
             "effective": [own_rule(row, person_id) for row in effective if _concerns(row, person_id)]}
 

@@ -300,6 +300,7 @@ class Clocked:
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
         _track_requests(context)
+        _await_first_route(context)
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
@@ -332,6 +333,27 @@ def _track_requests(context):
         page.on("framenavigated",navigated)
         page.on("close",lambda _:open_requests.difference_update(set(sent)))
     context.on("page",follow)
+
+
+def _await_first_route(context):
+    """The first route of a page or context returns before an open page knows of it: a request sent in those
+    milliseconds passes the route unseen (no "request" event either). One answer from the page closes that gap. A later
+    route, or a page opened after a context's route, has none."""
+    def asking(owner,pages):
+        route=owner.route
+        def ask_first(*args,**options):
+            first=not any(x._impl_obj._routes for x in {owner,context})
+            result=route(*args,**options)
+            if first:
+                for page in pages():
+                    try:
+                        page.evaluate("1")
+                    except PlaywrightError:
+                        pass  # The page has gone, or is on its way to a new document, which starts with the route.
+            return result
+        owner.route=ask_first
+    asking(context,lambda:context.pages)
+    context.on("page",lambda page:asking(page,lambda:[page]))
 
 
 def bundle_file(name):
@@ -963,6 +985,24 @@ def pause_clock(page, ahead_ms=1000):
     page.clock.pause_at(now)
     page.clock.set_system_time(now)  # moves with the paused clock again
     page.clock.fast_forward(ahead_ms)
+
+
+def step_clock(page):
+    """Moves a paused page clock on by 10 ms, but never while an answer is on its way: however slow the server is, the
+    page's own time stands still until the page has what it asked for."""
+    if not _OPEN_REQUESTS[page.context]:
+        page.clock.run_for(10)
+
+
+def reads_settled_in_press(page):
+    """reads_settled() while a button is held down and the page's clock is paused (pause_clock): the clock moves by two
+    frames at a time, and only while no answer is on its way, so a slow server never makes the press outlast its limit."""
+    waiting=_OPEN_REQUESTS[page.context]
+    while True:
+        wait_until(page,lambda:not waiting,lambda:f"requests still open: {sorted(r.url for r in waiting)}")
+        page.clock.run_for(40)
+        if not waiting:
+            return
 
 
 def reads_settled(page, held=(), seconds=30):

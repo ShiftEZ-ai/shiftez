@@ -514,3 +514,142 @@ def test_opened_cause_evidence_row_count_survives_live_redraws_and_clears_on_ses
         'c1': {'rows': 50, 'tail': ['50 of 120', 'Show 50 more', 'Show all 120']},
     }
     assert got['afterReset'] == got['otherRota']
+
+
+def test_export_menu_announces_full_scope_only_when_filtered(client_modules):
+    rows = [
+        {**causes(1)[0], 'id': f'must-{n}', 'sentence': f'Clinic {"Alpha" if n < 2 else "Beta"} gap {n}',
+         'person_ids': [f'p-{n % 2}']}
+        for n in range(5)
+    ]
+    held = {'workspace_id': 'w-exp-scope', 'revision': 4, 'fingerprint': 'fp-scope', 'causes': rows,
+            'summary': {'must': 5, 'could': 0, 'places_total': 0, 'places_filled': 0}}
+    got = fix_page(client_modules, """
+      globalThis.HTMLElement=N;globalThis.Element=N;
+      globalThis.addEventListener=window.addEventListener.bind(window);
+      globalThis.removeEventListener=window.removeEventListener.bind(window);
+      globalThis.cancelAnimationFrame=clearTimeout;
+      globalThis.innerWidth=1280;globalThis.innerHeight=900;
+      globalThis.getComputedStyle=()=>({getPropertyValue:()=>'',position:'',overflow:'',overflowX:'visible',overflowY:'visible',direction:'ltr'});
+      globalThis.fetch=async()=>new Response(JSON.stringify({views:[]}),{headers:{'Content-Type':'application/json'}});
+      t.setTableAccount('person','department');
+      const main=document.createElement('div');main.id='main';body.replaceChildren(main);
+      const wrap=document.createElement('div');main.append(wrap);
+      const list=structuredClone(i);
+      await f.fixListPage(wrap,'w-exp-scope',{
+        checks(){},step:'submit',read:async()=>list,
+        personFacts:p=>({category_ids:[p==='p-0'?'rank-a':'rank-b']}),
+        fields:[{key:'category_ids',label:'Rank',choices:[{value:'rank-a',label:'Consultant'},{value:'rank-b',label:'Registrar'}]}],
+      });
+      await settle();
+      const exportBtn=()=>wrap.querySelectorAll('button').find(n=>'data-export-diagnostics' in n.attrs);
+      const readMenu=()=>{
+        exportBtn().click();
+        const menuEl=body.querySelectorAll('div').find(n=>n.attrs.role==='menu');
+        const note=menuEl?.querySelectorAll('p').find(n=>'data-export-scope-note' in n.attrs)?.textContent||null;
+        const formats=(menuEl?.querySelectorAll('button')||[]).filter(n=>n.attrs['data-export-format']).map(n=>n.attrs['data-export-format']);
+        d.closePopover();
+        return {hasMenu:!!menuEl,note,formats};
+      };
+
+      // 1. Unfiltered: no scope note in the Export menu.
+      const unfiltered=readMenu();
+
+      // 2. Search narrows to 2 of 5: menu states "All 5 problems, not only the 2 shown".
+      const search=wrap.querySelectorAll('input').find(n=>n.attrs.type==='search');
+      search.value='Alpha';search.dispatchEvent(new Event('input'));
+      const searched=readMenu();
+
+      // 3. Clearing search hides the scope note again.
+      search.value='';search.dispatchEvent(new Event('input'));
+      const cleared=readMenu();
+
+      // 4. Filter narrows via keptPageState (rank-a -> 3 of 5): menu states "All 5 problems, not only the 3 shown".
+      t.keepPageState('fix-list',{workspace:'w-exp-scope',active:'',view:{filters:{category_ids:['rank-a']},conditions:null,group:'',sort:null}});
+      const wrap2=document.createElement('div');main.replaceChildren(wrap2);
+      await f.fixListPage(wrap2,'w-exp-scope',{
+        checks(){},step:'submit',read:async()=>structuredClone(i),
+        personFacts:p=>({category_ids:[p==='p-0'?'rank-a':'rank-b']}),
+        fields:[{key:'category_ids',label:'Rank',choices:[{value:'rank-a',label:'Consultant'},{value:'rank-b',label:'Registrar'}]}],
+      });
+      await settle();
+      wrap2.querySelectorAll('button').find(n=>'data-export-diagnostics' in n.attrs).click();
+      const filteredMenu=body.querySelectorAll('div').find(n=>n.attrs.role==='menu');
+      const filteredNote=filteredMenu?.querySelectorAll('p').find(n=>'data-export-scope-note' in n.attrs)?.textContent||null;
+      d.closePopover();
+
+      console.log(JSON.stringify({unfiltered,searched,cleared,filteredNote}));""", held)
+    assert got['unfiltered'] == {'hasMenu': True, 'note': None, 'formats': ['csv', 'xlsx', 'html']}
+    assert got['searched'] == {'hasMenu': True, 'note': 'All 5 problems, not only the 2 shown', 'formats': ['csv', 'xlsx', 'html']}
+    assert got['cleared'] == {'hasMenu': True, 'note': None, 'formats': ['csv', 'xlsx', 'html']}
+    assert got['filteredNote'] == 'All 5 problems, not only the 3 shown'
+
+
+def test_export_sends_shown_revision_and_refreshes_on_409_stale_refusal(client_modules):
+    rows_v1 = causes(2)
+    rows_v2 = causes(3)
+    data = {
+        'v1': {'workspace_id': 'w-stale', 'revision': 7, 'fingerprint': 'fp-v7', 'causes': rows_v1,
+               'summary': {'must': 2, 'could': 0, 'places_total': 0, 'places_filled': 0}},
+        'v2': {'workspace_id': 'w-stale', 'revision': 8, 'fingerprint': 'fp-v8', 'causes': rows_v2,
+               'summary': {'must': 3, 'could': 0, 'places_total': 0, 'places_filled': 0}},
+    }
+    got = fix_page(client_modules, """
+      globalThis.HTMLElement=N;globalThis.Element=N;
+      globalThis.addEventListener=window.addEventListener.bind(window);
+      globalThis.removeEventListener=window.removeEventListener.bind(window);
+      globalThis.cancelAnimationFrame=clearTimeout;
+      globalThis.innerWidth=1280;globalThis.innerHeight=900;
+      globalThis.getComputedStyle=()=>({getPropertyValue:()=>'',position:'',overflow:'',overflowX:'visible',overflowY:'visible',direction:'ltr'});
+      globalThis.fetch=async()=>new Response(JSON.stringify({views:[]}),{headers:{'Content-Type':'application/json'}});
+      globalThis.URL.createObjectURL=()=>'blob:synthetic';
+      globalThis.URL.revokeObjectURL=()=>{};
+      t.setTableAccount('person','department');
+      const main=document.createElement('div');main.id='main';body.replaceChildren(main);
+      const wrap=document.createElement('div');main.append(wrap);
+      const events=[],paths=[];
+      let reads=0,staleOnce=true;
+      const read=async(force=false)=>{
+        reads++;
+        events.push('read:'+(force?'force':'initial')+':'+reads);
+        return structuredClone(reads===1?i.v1:i.v2);
+      };
+      const downloadExport=async(path)=>{
+        paths.push(path);
+        events.push('export:'+path);
+        if(staleOnce){
+          staleOnce=false;
+          throw new api.ApiError('STALE_REVISION','The Fix list changed; refresh it before exporting',409);
+        }
+        return {blob:new Blob(['ok']),filename:'rota-diagnostics.csv',contentType:'text/csv'};
+      };
+      await f.fixListPage(wrap,'w-stale',{checks(){},step:'submit',read,downloadExport});
+      await settle();
+
+      // 1. First export sends revision=7&fingerprint=fp-v7, hits 409, refreshes to v2 (3 causes), then notifies.
+      const btn=()=>wrap.querySelectorAll('button').find(n=>'data-export-diagnostics' in n.attrs);
+      btn().click();
+      body.querySelectorAll('button').find(n=>n.attrs['data-export-format']==='csv').click();
+      await settle();await new Promise(r=>setTimeout(r,20));
+      const toasts=[...(body.querySelector('#toast-tray')?.children||[])].map(n=>n.textContent);
+      const rowsAfterStale=ids(wrap).length;
+      const btnBusyAfterStale=btn().getAttribute('aria-busy');
+
+      // 2. Trying again sends the refreshed revision=8&fingerprint=fp-v8 and succeeds.
+      btn().click();
+      body.querySelectorAll('button').find(n=>n.attrs['data-export-format']==='csv').click();
+      await settle();await new Promise(r=>setTimeout(r,20));
+      console.log(JSON.stringify({events,paths,toasts,rowsAfterStale,btnBusyAfterStale,reads}));""", data)
+    assert got['paths'] == [
+        '/api/workspaces/w-stale/fix-list/export?format=csv&revision=7&fingerprint=fp-v7',
+        '/api/workspaces/w-stale/fix-list/export?format=csv&revision=8&fingerprint=fp-v8',
+    ]
+    assert got['reads'] == 2
+    assert got['events'][:3] == [
+        'read:initial:1',
+        'export:/api/workspaces/w-stale/fix-list/export?format=csv&revision=7&fingerprint=fp-v7',
+        'read:force:2',
+    ]
+    assert got['rowsAfterStale'] == 3
+    assert got['btnBusyAfterStale'] is None
+    assert any('The list changed. Try again.' in msg for msg in got['toasts']), got['toasts']

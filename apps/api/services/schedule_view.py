@@ -865,7 +865,7 @@ _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
     'ROTATION_LEAVE_NEEDS_APPROVAL',
     'ROTATION_LEAVE_NOT_ALLOWED',
 })
-_STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
+from packages.domain.schedule_export import UNAVAILABLE_SAFE_MESSAGE
 _STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
 _STAFF_LEAD_MESSAGE = 'Lead qualification requirement is not met for this duty'
 STAFF_SHARED_LINE = 'Shared rota check'
@@ -913,7 +913,7 @@ def staff_finding_message(finding, person_id, own_shift_ids=None):
         return None
     if code in _STAFF_WORDS:
         return _staff_words(code, finding.get('detail'), finding.get('message'))
-    return (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
+    return (UNAVAILABLE_SAFE_MESSAGE if code == 'UNAVAILABLE'
             else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
             else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
             else finding.get('message') or '')

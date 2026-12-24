@@ -129,7 +129,6 @@ const LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
 
 let me = {{ identity_id: 'u-tenant-a', department_id: 'dept-a', roles: ['coordinator'] }};
 let refreshFailed = false, autoChecking = false, redrawOwed = false, seenActivity = 10, catalogueDirty = 0;
-const againBack = () => true;
 let connectionInterrupted = false, deferredPulse = null, lastPoll = 0, view = 'schedule', routeParts = [], opsBusy = false;
 let renewResult = true, panelUnwatch = null;
 const pulses = [], queued = [], polls = [], driftNotes = [], liveChangeNotes = [], panelJobs = [];
@@ -304,7 +303,7 @@ dispatched.length = 0;
 sRecovered.emit('pulse', new MessageEvent('pulse', {
   data: JSON.stringify({ activity: 13, input_revision: 2, changes: null }),
 }));
-const resumedRedrawOwed = redrawOwed;
+const resumedBack = streamBack;
 const resumedDispatches = dispatched.map(d => [d.type, d.detail]);
 
 // 3. Deferred pulse replay is preserved across job unwatch and runs on the 10 s tick.
@@ -324,7 +323,7 @@ const afterExpiredJobs = jobParams(opened.at(-1));
 
 console.log(JSON.stringify({
   lostEventDispatches, lostEventPulses,
-  closedAfterError, recoveredJobs, resumedRedrawOwed, resumedDispatches,
+  closedAfterError, recoveredJobs, resumedBack, resumedDispatches,
   openedBeforeTick, replayedActivity: replayedEntry?.pulse?.activity ?? null,
   afterExpiredOpened, afterExpiredJobs, maxActive,
 }));
@@ -333,7 +332,7 @@ console.log(JSON.stringify({
     assert got['lostEventPulses'] == 1
     assert got['closedAfterError'] is True
     assert got['recoveredJobs'] == []
-    assert got['resumedRedrawOwed'] is True
+    assert got['resumedBack'] is True  # onPulse then says whether a redraw is owed (test_client_app_fragments.py)
     assert got['resumedDispatches'] == [['jobs-changed', None], ['catalogue-changed', None]]
     assert got['replayedActivity'] == 14
     assert got['afterExpiredOpened'] == got['openedBeforeTick'] + 1

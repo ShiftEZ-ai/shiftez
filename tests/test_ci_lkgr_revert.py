@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -1414,8 +1415,16 @@ def test_only_the_stalled_try_is_stopped_never_another_apt_get(tmp_path: Path):
                            CHROMIUM_ATTEMPT_SECONDS="1", CHROMIUM_MAX_ATTEMPTS="1",
                            PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
         assert result.returncode == 1 and "Try 1 of 1 failed" in result.stdout, result.stderr
-        stopped = subprocess.run(["ps", "-o", "stat=", "-p", survivor.read_text().strip()], capture_output=True, text=True)
-        assert stopped.stdout.strip()[:1] in ("", "Z")
+        # pkill only sends the signal. The descriptor becomes readable when the process has ended, waited for or not.
+        try:
+            stopped = os.pidfd_open(int(survivor.read_text()))
+        except ProcessLookupError:
+            pass  # It has ended already.
+        else:
+            try:
+                assert select.select([stopped], [], [], 20)[0], "The stalled apt-get still runs"  # It would run for 60 s.
+            finally:
+                os.close(stopped)
         assert unrelated.poll() is None
     finally:
         unrelated.kill()

@@ -2755,6 +2755,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         return False
                     time.sleep(min(delay, remaining))
                     delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
+        def show_alive():
+            """Write the worker's own sign once the monitor has ended and a large result still takes time to store.
+
+            It needs no lock saves may hold and never prolongs the lease. The first 10 s need none (heartbeat has the same
+            interval), so a short finish does nothing here, and a jammed database takes little of the finish's own time."""
+            now = time.monotonic()
+            if claim['kind'] == 'generation' and now - computed >= 10:
+                heartbeat(engine, deadline=min(lease_deadline, now + 10))
         def store_evidence(result, *, finishing=False):
             """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
             reference instead. Nobody reads the rows before that reference is stored in the job's row.
@@ -2791,7 +2799,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     stored += 1
                     if not finishing:
                         continue
-                    heartbeat(engine, deadline=lease_deadline)  # the worker's own sign: it needs no lock saves may hold
+                    show_alive()
                     if stored <= evidence_reached:
                         continue
                     evidence_reached = stored
@@ -3284,8 +3292,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                           job_result_projection('feasibility', result))
             delay = .1
             while time.monotonic() < lease_deadline:
-                if claim['kind'] == 'generation':
-                    heartbeat(engine, deadline=lease_deadline)  # the monitor has ended; this never prolongs the lease
+                show_alive()
                 try:
                     if feasibility_projection is not None and not staged_result:
                         attempt_write(retry_write, engine, lambda db: stage_feasibility_result(db, claim, result),
@@ -3303,7 +3310,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             return True  # The lease was lost before preparation.
                         claim['_generation_finish'] = prepared
                         prepared = None
-                        heartbeat(engine, deadline=lease_deadline)  # preparing a large result takes a while
+                        show_alive()  # preparing a large result takes a while
                     if not attempt_write(retry_write, engine, finish, deadline=lease_deadline,
                                          context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "finish",
                                                   "lane": lane}):

@@ -96,8 +96,9 @@ def test_a_save_that_lands_during_the_forms_own_check_is_not_missed(desk, rota):
             route.continue_()
         else:
             held.append((route, route_fetch(route)))
-    page.route('**/api/planner/preview', hold)
     form = edit_first(desk, rota)
+    # Only now: edit_first waits until no request is open, and on a slow machine the form asks its first check meanwhile.
+    page.route('**/api/planner/preview', hold)
     role = form.get_by_label('Participation role', exact=True).first
     role.select_option('supervisor')
     wait_held(page, held)

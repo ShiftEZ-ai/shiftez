@@ -358,9 +358,27 @@ from packages.domain import cp_sat
 from packages.domain.solver_control import Cancelled
 def held(*args, progress, cancelled, **kwargs):
     progress({'stage': 'finding', 'elapsed_seconds': 1})
-    while mode == 'deaf' or not cancelled():
+    if mode == 'deaf':
+        endless()
+    while not cancelled():
         time.sleep(.05)
     raise Cancelled()
+def endless():
+    '''Inside the native solver, where Python runs no signal handler: 14 people, 13 places, and no short cut allowed.'''
+    from ortools.sat.python import cp_model
+    model = cp_model.CpModel()
+    sits = [[model.new_bool_var('') for _ in range(13)] for _ in range(14)]
+    for person in sits:
+        model.add_bool_or(person)
+    for place in zip(*sits):
+        for one in range(14):
+            for other in range(one):
+                model.add_bool_or(place[one].negated(), place[other].negated())
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers, solver.parameters.linearization_level = 1, 0
+    solver.parameters.cp_model_presolve, solver.parameters.symmetry_level = False, 0
+    solver.parameters.max_time_in_seconds = 60
+    solver.solve(model)
 if mode != 'free':
     cp_sat.generate = held
 from apps.worker import main, orderly_stop
@@ -370,7 +388,7 @@ main.main()
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='SIGTERM ends a process at once there')
-@pytest.mark.parametrize('mode', ['kind', 'deaf'], ids=['its search ends', 'its search never ends'])
+@pytest.mark.parametrize('mode', ['kind', 'deaf'], ids=['its search ends', 'the solver does not come back'])
 def test_a_real_worker_hands_over_on_sigterm_and_ends(h, tmp_path, monkeypatch, mode):
     from packages.domain.time import now as clock_now
     job_id = generation_job(h)

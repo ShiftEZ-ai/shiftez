@@ -1770,6 +1770,23 @@ function withInactive(f:ConditionField):ConditionField{
   const live=new Set((activeNow![k[0]]||[]).map(r=>r.id));
   return {...f,inactive:{ids:new Set(f.choices.filter(c=>c.group!=='Tags'&&!live.has(c.value)).map(c=>c.value)),count,noun:k[1]}};
 }
+/** What keeps a line from standing in for a broader one besides its numbers: place, days or hours, about the broader line
+ *  ("its days are Mon–Sun, this one Mon–Fri"). '' when they are the same. */
+export function whereWhenDiffers(line:RuleLine,broader:RuleLine):string{
+  const out:string[]=[],where=(l:RuleLine)=>canonicalConditionTree(l.where);
+  if(where(line)!==where(broader)){
+    const byField=(l:RuleLine)=>{const found=new Map<string,string>();
+      const walk=(t:Conditions|null|undefined):void=>{for(const c of t?.conditions||[])if('conditions' in c)walk(c);else found.set(c.field,(found.get(c.field)||'')+canonicalConditionTree({match:'all',conditions:[c]}));};
+      walk(l.where);return found;};
+    const mine=byField(line),theirs=byField(broader),fields=[...new Set([...theirs.keys(),...mine.keys()])].filter(f=>mine.get(f)!==theirs.get(f));
+    const nouns=[...new Set(fields.map(f=>fieldNoun(f)?.[1]||''))];
+    out.push(!theirs.size?'it holds at all clinics':nouns.length&&nouns.every(Boolean)?`it names other ${nouns.join(' and ')}`:'it names another where');
+  }
+  const days=(l:RuleLine)=>daysText({weekdays:l.weekdays} as RuleLine),hours=(l:RuleLine)=>{const from=l.start_time||'00:00',to=l.end_time||'24:00';return from==='00:00'&&to==='24:00'?'all day':`${from}–${to}`;};
+  if(days(line)!==days(broader))out.push(`its days are ${days(broader)}, this one ${days(line)}`);
+  if(hours(line)!==hours(broader))out.push(`its hours are ${hours(broader)}, this one ${hours(line)}`);
+  return out.join('; ');
+}
 /** The relation row's parts (B3–B5): ✓ "Overrides line 4 for Jules Foster · Internship ≥ 1 at the same clinics", or ⚠
  *  "Does not override line 4: its minimum is Mandatory, this one Advisory. Both apply, so …" with its one fix. */
 function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,other:RuleLine,open:()=>void,fix?:()=>void):Child[]{
@@ -1783,7 +1800,7 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
   const still=stricter('min')?`${subject} still needs ${v('min')} ${unit(v('min')!)}`
     :stricter('max')?(v('max')===0?(unit(0)?`${subject} still has no ${unit(0)}`:`${subject} is still not allowed`):`${subject} still has at most ${v('max')} ${unit(v('max')!)}`):'';
   const t=relationText(r,{subject,broader:`${treeText(other.who,names,'Everyone')} ${numbersText(other,undefined,appliesWord(e))}`.trim(),still,
-    strength:k?{label:(LONG_LABELS[k]||numberLabel(e,k)).toLowerCase(),theirs:lv(other,k),mine:lv(w,k)}:null});
+    strength:k?{label:(LONG_LABELS[k]||numberLabel(e,k)).toLowerCase(),theirs:lv(other,k),mine:lv(w,k)}:null,differs:whereWhenDiffers(w,other)});
   const link=el('button',{type:'button',class:'rc-reach-link'},t.link);link.addEventListener('click',open);
   return [icon(t.warn?'alert':'check'),el('span',{},t.lead,link,t.tail),t.fix&&fix?button(t.fix,fix,'secondary small'):''];
 }

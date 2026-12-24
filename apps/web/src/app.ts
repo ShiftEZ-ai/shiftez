@@ -16,7 +16,7 @@ import {draftImpact} from './draft_impact.js';
 import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,passArmed,pressLostWords,popoverWouldClose,FOCUS_CONTROLS,returnFocus,focusRedrawnMain,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {keptListFailed,pageListFailed,holdOnRefusal,passArmed,pressLostWords,popoverWouldClose,FOCUS_CONTROLS,returnFocus,focusRedrawnMain,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -133,7 +133,8 @@ import {WEB_COMMIT} from './build.js';
 import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,OFFLINE_DUTIES_TTL_HOURS_LIMITS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
-import {openSaveNow,unsentSaves} from './api.js';  // own saves a reload or a new start would drop
+import {readAgainAfter} from './read_again.js';
+import {openSaveNow,unsentSaves,dropEarlierReads,SAVE_UNDER_WAY} from './api.js';  // own saves a reload or a new start would drop
 import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
@@ -399,7 +400,7 @@ let draftReadIn='';
 /** What the last Schedule draw could not read (its published sessions or calendar), else null: an export fails that set
  *  with the read's words instead of saving the read-failure note, or a draft without its published layer, as the schedule. */
 let drawFailure:{what:string;cause:unknown}|null=null;
-/** The server's last answer that a rota, or the published days on screen, are not this person's to read, or gone (403, 404). */
+/** The server's last answer that a rota, the published days or the list on screen are not this person's to read, or gone (403, 404). */
 let lostRota:unknown=null;
 /** The rota read that failed under a draw which went on with the copy held (fixPage), by its serial. */
 let unreadRota:{serial:number;error:unknown}|null=null;
@@ -1079,7 +1080,7 @@ function wrongOrigin(err:unknown,card:HTMLElement){
 /** Everything this page holds for the signed-in account, forgotten (a sign-out, or a session ended for another account):
  *  the page's state, every cache (api.ts clearSessionState), the live stream and the periodic check (both need `me`),
  *  and what was drawn beside the app (dialogs, messages, a result card): nothing of the account stays on the page. */
-function forgetSession(){endRotaVisit();  // while the page can still close what belongs to it
+function forgetSession(){againAnew();pulseDown=false;endRotaVisit();  // while the page can still close what belongs to it
   endPresses();stopSigninRecovery();setTableAccount();watchPanelJob('');stopPanelPoll?.();stopPanelPoll=null;
   if(panelVisibility){document.removeEventListener('visibilitychange',panelVisibility);panelVisibility=null;}
   window.clearTimeout(burstTimer);burstTimer=0;window.clearTimeout(streamTimer);streamTimer=0;
@@ -1766,7 +1767,7 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=false;if(showConnection(true)&&(refreshFailed||pageFailed))void refresh(true);return;}
+  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background('/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
@@ -1810,7 +1811,7 @@ function paintStale(main:HTMLElement){
 function sayFreshness(serial:number,changedPage:boolean,refreshed:boolean){
   const error=unreadRota?.serial===serial?unreadRota.error:null;unreadRota=null;
   if(error){drawFailure={what:failedPageName(),cause:error};refreshFailed=true;pageReadsFrom=-1;showStale(true,error);return;}
-  if(refreshed)refreshFailed=false;
+  if(refreshed){refreshFailed=false;againRead();}
   if(!changedPage||refreshed)showStale(stale&&!refreshed);
 }
 /** A rota or its Fix list kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve,
@@ -2209,12 +2210,13 @@ function setLeaveCheck(mySerial:number,check:(()=>boolean|string)|null){
 function drawnGuard(serial:number,shown:boolean){if(shown)leaveCheck=pendingLeave?.serial===serial?pendingLeave.check:null;pendingLeave=null;}
 /** What drawPage's catch branch does with the page already on screen when a draw fails:
  *  - 'ignore': sessionChanged (account switch / left page) or outdated auto-reload — touch nothing.
- *  - 'stale': unreachable (0 / 5xx) with a page already on screen — keep the page under the stale banner.
+ *  - 'stale': no usable answer (api.ts notAnswered) with a page already on screen — keep the page under the stale banner.
  *  - 'keep-expired': 401 during a background redraw with unsaved edits — keep the page and guard intact underneath
  *    the resume sign-in shade (ACCESS_REVOKED already bumped renderSerial via forgetSession; another account reloads).
  *  - 'keep-notice': background redraw with unsaved edits or outdated-tab 'ask' — keep the page and its guard intact
- *    and show the refusal or reload notice above it instead of wiping the form.
- *  - 'replace': initial load, user navigation, or a clean page — show the failure/refusal page as usual. */
+ *    and show the reload notice, or the refusal of a list beside the page, above it instead of wiping the form.
+ *  - 'replace': initial load, user navigation, a clean page, or a page refused (`hasShown` is false: drawPage `lost`; what
+ *    was typed is given back) — show the failure/refusal page as usual. */
 function drawFailureAction(o:{waited:boolean;hasShown:boolean;unsaved:boolean;update:'reload'|'ask'|'none';
   sessionEnded:boolean;unreachable:boolean;expired:boolean}):'ignore'|'stale'|'keep-expired'|'keep-notice'|'replace'{
   if(o.sessionEnded)return 'ignore';
@@ -2346,8 +2348,35 @@ function navigate(target:string,step=false){
   if((step||pageStep()!==from)&&location.hash!==to)writeAddress(to,{push:true,state:{step:++shownStep}});else writeAddress(to);
   return openPage();
 }
-/** A rota or schedule left on screen as possibly old because the server was only unavailable: the next pulse reads it again (onPulse). */
-const readAgain=(e:unknown)=>{if(view==='schedule'&&transientRead(e))redrawOwed=true;};
+/** A page left on screen as possibly old because the server was only unavailable is read again by itself, after a growing
+ *  pause (read_again.ts); a pulse meanwhile reads nothing of it (onPulse). `againAll`: more than the page's own read is
+ *  owed: the account or the lists failed, or something changed during the pause. Else only the page is asked again.
+ *  `againMore`: something changed while a try was on its way, so that try may not know it: read once more. */
+let againAll=false,againMore=false,pulseDown=false;
+const again=readAgainAfter(()=>{const all=againAll;againAll=againMore=false;
+  if(!me||booting||resuming()||pulseDown)return;  // no pulse either: the first that answers reads the page
+  if(all){redrawOwed=true;lastPoll=Date.now();void onPulse();}else void readingAgain(refresh(true,new Set(),[]));});
+/** A read that tries again (never a healthy page's: what changes during that one is heard as ever, onPulse). However it
+ *  ends (read, no answer, a fault, refused, put off because the reader is busy), a change heard meanwhile is read next. */
+const readingAgain=(read:Promise<void>)=>{const ended=()=>{if(againMore&&!again.paused()){againMore=false;again.later();}};
+  again.during(read).then(ended,ended);return read;};
+const readAgain=(e:unknown,all=false)=>{if(!transientRead(e))return;againAll||=all;again.failed();};
+/** The page was read. */
+const againRead=()=>{again.read();againAll=againMore;if(againMore)again.later();againMore=false;};
+/** The page is asked for by the person: no pause is left over. `againStep`: the page the pause is for. */
+let againStep='';
+const againAnew=()=>{againAll=againMore=false;again.anew();};
+/** The server or the connection is back: true when the page is read at once, false when that would be too soon. */
+const againBack=()=>{const now=again.back();againAll=!now;againMore||=again.trying();return now;};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)again.shown();});
+/** The page's own list, read again in place, failed (dom.ts pageListFailed). A refusal is the page's: it is drawn as one
+ *  refused in its draw, and nothing of it stays. A live read without an answer keeps it as possibly old, from when, and
+ *  asks again. Anything else (a search that failed) the list says itself. */
+window.addEventListener('page-list-failed',ev=>{const {error,list,live}=(ev as CustomEvent<{error:unknown;list:HTMLElement;live:boolean}>).detail;
+  if(!me||!document.querySelector('#main')?.contains(list))return;
+  if(notReadable(error)){ev.preventDefault();againAnew();lostRota=error;if(view==='requests')setRequestsBadge(0);void renderPage(true,undefined,error);return;}
+  if(!live||!notAnswered(error))return;
+  ev.preventDefault();drawFailure={what:failedPageName(),cause:error};refreshFailed=true;showStale(true,error);readAgain(error);});
 /** A page opened by navigation (a link, the sidebar, Back) shows what this tab last read for it at once and checks it
  *  in the background (api.ts keptReads): a changed answer redraws it quietly, as a live update does (never under an
  *  open menu, dialog or field: the redraw is then owed); a failed check marks the page out of date. */
@@ -2483,9 +2512,15 @@ function refresh(quiet=false,scopes?:Set<LiveScope>,changes?:LiveChange[],retry=
   hydrating=null;return refreshes.retry();
 }
 /** What every Retry or Try again that reloads the app state calls, never plain refresh() (tests/test_web_loading.py). */
-const retryRefresh=()=>refresh(false,undefined,undefined,true);
+const retryRefresh=()=>{againAnew();return refresh(false,undefined,undefined,true);};
 /** The lists the app keeps in memory (/api/catalogues). After the first load only the lists that changed since are
  *  sent (`known`: the versions held), so a save reloads what it changed, whatever its side effects. */
+/** The refusals (403, 404) of the shared lists. What was refused goes from memory (loadLists); the page drawn around them
+ *  goes with them unless it certainly has its own read (listsBeside). */
+const listsRefused=new WeakSet<object>();
+/** Pages that only use the shared lists beside what they read or hold themselves: refused lists leave these. People,
+ *  Programmes, Rules, the catalogue sections, Names & codes and Scheduling groups are the lists, and for any other page it is not certain: refused as a whole. */
+const listsBeside=()=>!routeParts.includes('related')&&(['requests','inbox','feedback','insights'].includes(view)||view==='configuration'&&!!routeParts[0]&&isSettings(sectionOf(routeParts[0]))&&!['names','scheduling_groups'].includes(sectionOf(routeParts[0])));
 let catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,hydrating:Promise<void>|null=null;
 /** Shift catalogue references confirmed absent or inaccessible after a conditional reload, so deleted/restricted IDs
  *  never trigger repeated /api/catalogues reads. Cleared on session reset, role change, or when lists update. */
@@ -2519,16 +2554,19 @@ async function loadLists(full=false){
   const mine=++catalogueReads,session=sessionKey(),dirtyAtStart=catalogueDirty;
   if(!permits(...LIST_ROLES)){catalogueApplied=mine;catalogueClean=Math.max(catalogueClean,dirtyAtStart);catalogues={people:[]};return true;}
   const held=catalogues._versions as unknown as Record<string,string>|undefined;
+  const refusedLists=(e:unknown):never=>{if(notReadable(e)){listsRefused.add(e as object);
+    // It counts as applied: a read asked for before it and answered after it is dropped below, never drawn again.
+    if(mine>=catalogueApplied&&session===sessionKey()){catalogueApplied=mine;catalogues={people:[]};catalogueDirty++;}}throw e;};
   // Until the deferred lists are held, a refresh stays lean too (only what changed in the lean set).
   const lean=!full&&!hydrated()?'boot=true':'';
   const peopleScope=may('membership.create')?'people_scope=department':'';
-  const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean,peopleScope].filter(Boolean).join('&'));
+  const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean,peopleScope].filter(Boolean).join('&')).catch(refusedLists);
   // A role whose people catalogue withholds contacts reads them from the authorised directory, joined by id: the one
   // place every People consumer (list, panel, redraw, Ctrl K) reads. Never staff numbers, e-mail or the editable title.
   if(reply.people?.some(p=>!('work_phone' in p))){
     // Unread contacts fail the whole reply (never an empty directory): its versions are not kept, so the next refresh
     // reads the people and their contacts again.
-    const contacts=new Map((await background<DirectoryResponse>('/api/directory')).people.map(d=>[d.id,d]));
+    const contacts=new Map((await background<DirectoryResponse>('/api/directory').catch(refusedLists)).people.map(d=>[d.id,d]));
     reply.people=reply.people.map(p=>{const d=contacts.get(p.id);return d?{...p,work_phone:d.work_phone,work_extension:d.work_extension,pager:d.pager,directory_section:d.directory_section,contacts:d.contacts}:p;});
   }
   // Replies apply in the order the reads started: one that started earlier and lands later (a refresh overtaken by a
@@ -2580,7 +2618,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     // error and keeps the stale banner.
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
     if(session!==sessionKey()||over())return;
-    if(inPlace!==undefined){if(heldBack)setBehind(shown,false);if(inPlace){refreshFailed=false;showStale(false);}return;}
+    if(inPlace!==undefined){if(heldBack)setBehind(shown,false);if(inPlace){refreshFailed=false;againRead();showStale(false);}return;}
     foregroundRender=!quiet;await renderPage(quiet,readsBefore);if(heldBack&&!redrawOwed)setBehind(shown,false);}
   catch(e){if(sessionChanged(e)||over())return;refreshHeard||=heard;
     if(waited)setBehind(waited,false);  // nothing is on its way any more: what follows says that it failed
@@ -2589,8 +2627,8 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     // Either way nothing was read: "Check the rota" must not take it for a reading (checkRotaAfterUnconfirmed).
     if(refused(e))refreshFailed=true;
     if(refused(e)&&pageStep()!==asked)return;
-    if(refused(e)){foregroundRender=!quiet;await renderPage(quiet,readsBefore,e);return;}
-    drawFailure={what:failedPageName(),cause:e};refreshFailed=true;showConnection(false,e);
+    if(refused(e)){againAnew();foregroundRender=!quiet;await renderPage(quiet,readsBefore,e);return;}
+    drawFailure={what:failedPageName(),cause:e};refreshFailed=true;showConnection(false,e);readAgain(e,true);
     // A page showing data carries the stale banner, a page that did not load its own Retry; with nothing on screen, a
     // message says the refresh failed.
     if(!pageFailed&&!document.querySelector('#main>.stale-banner'))notify('The latest server state could not be retrieved. Previously confirmed saves remain saved. '+(e as Error).message,'error',undefined,e);}
@@ -2803,6 +2841,7 @@ let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore,denied);}
 async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
+  if(againStep!==pageStep()){againStep=pageStep();againAnew();}
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage)configNavScroll=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
@@ -2838,7 +2877,10 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const orient=()=>{if(!idle())return;if(changedPage){scrollTo(0,0);
     // Focus after the first paint: focusing now would force a layout of the whole new page before it is shown.
     // Only when focus has not moved since: a control focused after the page was drawn keeps it (issue 2113).
-    const left=document.activeElement;requestAnimationFrame(()=>setTimeout(()=>{const a=document.activeElement;if(!a||a===left||a===document.body)main.focus({preventScroll:true});}));} // focus() alone scrolled main's top under the sticky top bar
+    const left=document.activeElement,opened=pageStep();requestAnimationFrame(()=>setTimeout(()=>{const a=document.activeElement;if(a&&a!==left&&a!==document.body)return;
+      if(main.isConnected){main.focus({preventScroll:true});return;}
+      // A live update drew the same page again before this frame: the focus it opens with goes to the #main that stands now.
+      const now=pageStep()===opened&&document.querySelector<HTMLElement>('#main');if(now)focusRedrawnMain(now);}));} // focus() alone scrolled main's top under the sticky top bar
     else if(typingIn){const box=[...main.querySelectorAll<HTMLInputElement>('input[type=search]')].find(n=>n.getAttribute('aria-label')===typingIn.label);if(box){box.focus();box.setSelectionRange(typingIn.at,typingIn.at);}}
     else if(navKey!==null)[...main.querySelectorAll<HTMLElement>('.config-nav button')].find(b=>b.textContent===navKey)?.focus({preventScroll:true});
     else if(focus){const group=root.querySelectorAll(`[role=${focus.group}]`)[focus.index];[...group?.querySelectorAll<HTMLElement>(`[role=${focus.role}]`)||[]].find(n=>(n.getAttribute('aria-label')||n.textContent)===focus.label)?.focus();}
@@ -2934,7 +2976,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     if(keptView&&!keptView.hasAttribute('data-whole-loading'))keptView.removeAttribute('aria-busy');
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
   };
-  if(keep)main.removeAttribute('data-loaded-view');else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
+  if(keep){main.removeAttribute('data-loaded-view');if(waited)stillLoading(main,()=>serial===renderSerial&&!main.hasAttribute('data-loaded-view'));}
+  else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
     // (#main only now: focusing it while empty lays the page out short, and the reader's place is lost.)
     if(document.activeElement===document.body){if(active?.isConnected)active.focus({preventScroll:true});else if(pageHeld)focusRedrawnMain(main);}staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);
     if(waited)stillLoading(body,()=>serial===renderSerial&&body.isConnected&&previous.some(n=>n.parentNode===body));}else body.append(sk!);}
@@ -3098,14 +3141,19 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
     if(sameRota&&e instanceof Error&&e.cause instanceof ApiError&&e.cause.code!=='ROTA_CHANGED')e=e.cause;
     drawFailure={what:failedPageName(),cause:e};
-    const lost=!!e&&e===lostRota&&(sameRota||shownBefore.length>0||!workspaceId);  // the rota or the published days themselves, not a list beside them
+    // What was refused goes, and what belongs to it: the rota, the published days or the list itself; every other page as a
+    // whole, unless only the shared lists beside its own read were refused (`beside`: the page, and what is typed on it,
+    // stays with the note). Home's cards say their own.
+    const beside=!!e&&listsRefused.has(e as object)&&listsBeside();
+    const lost=!!e&&(e===lostRota&&(sameRota||shownBefore.length>0||!workspaceId)||view!=='schedule'&&!homeNow&&!beside&&shownBefore.length>0&&notReadable(e));
     const hasShown=!lost&&(keep&&!!main.querySelector('.planner-main:not([inert])')||shownBefore.length>0);
     const sessionEnded=sessionChanged(e);
-    const unreachable=!sessionEnded&&(e instanceof ApiError&&(e.status===0||e.status>=500)||view==='schedule'&&notAnswered(e));
+    const unreachable=!sessionEnded&&notAnswered(e);
     const expired=!sessionEnded&&e instanceof ApiError&&e.status===401;
     const unsaved=unsavedNow()||!!document.querySelector('dialog[open]:not(.login-resume)');
     const early=drawFailureAction({waited,hasShown,unsaved,update:'none',sessionEnded,unreachable,expired});
     if(early==='ignore')return;
+    if(notReadable(e))againAnew();  // refused is an answer: nothing is asked for again by itself, whoever planned it
     if(early==='stale'){restoreShown();refreshFailed=true;showStale(true,e);readAgain(e);orient();return;}
     if(early==='keep-expired'){restoreShown();redrawOwed=true;return;}
     // maintenance: this tab runs an older bundle than the server's: reload onto it once, or with something unsaved open
@@ -3117,25 +3165,29 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       if(update==='ask'&&!refused(e))failed.firstChild!.after(' ',button('Reload to update',()=>reloadToUpdate(()=>{if(!reloadFor(serverBuild))location.reload();}),'primary small'));
       return failed;
     };
-    if(drawFailureAction({waited,hasShown,unsaved,update,sessionEnded,unreachable,expired})==='keep-notice'){
+    if(beside&&hasShown||drawFailureAction({waited,hasShown,unsaved,update,sessionEnded,unreachable,expired})==='keep-notice'){
+      if(beside)closePopover();  // an open picker or filter shows those lists
       restoreShown();
       main.querySelector(':scope>.redraw-failed')?.remove();
       const failed=failedNotice(()=>{if(leaving(()=>void retryRefresh(),failedPageName()))void retryRefresh();});
       failed.classList.add('redraw-failed');
       if(refused(e))failed.setAttribute('role','status');
       main.prepend(failed);
-      redrawOwed=true;
+      redrawOwed=!beside||unsaved;  // the shared lists were refused, not the page: only a form given up draws it again
       return;
     }
     // Its name, steps, counts, panels and windows go with the grid; the words someone typed are given back alone.
-    const typed=lost?typedWords([document]):[];
-    if(lost){const rota=checkViewDraft();dropHoverCard();closePopover();closeDialogs();closeDock();forgetRota(rota);if(!rota&&!may('schedule.read_team')&&!staffAllDuties)clearOfflineDuties();if(frame)bareFrame(frame);}
+    const typed=lost?typedWords([document]):[],saving=ownSavingNow();
+    if(lost){const rota=checkViewDraft();dropEarlierReads();directoryRows=null;dropHoverCard();closePopover();closeDialogs(true);closeDock();forgetRota(rota);if(view==='schedule'&&!rota&&!may('schedule.read_team')&&!staffAllDuties)clearOfflineDuties();if(frame)bareFrame(frame);}
     keptBanner?.remove();keptFailed?.remove();
     pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,
     // A rota that fails to load must not trap the planner: every rota is one step away.
     view==='schedule'&&workspaceId?el('div',{class:'actions'},button('Show the schedule without this rota',()=>{workspaceId='';draftNone=true;void renderPage();},'secondary')):'');orient();
-    if(typed.length)showTyped('That rota is no longer available to you.',typed);}}
+    const given=typed.length?showTyped(view==='schedule'?'That rota is no longer available to you.':'That page is no longer available to you.',typed):null;
+    const givenBefore=!given&&!!document.querySelector('dialog[data-typed]');  // refused again: that window stays, and says how the save ended
+    if(lost&&saving&&!givenBefore)tellSaves(true,given||undefined);  // how it ended is said when it is known, never guessed
+    else if(!given&&!givenBefore&&lost&&unsaved)notify('That page is no longer available to you. Your unsaved changes were not saved.','warning');}}
 }
 
 /** DL-045: a page that didn't load is named by what the person chose, short: the open tab's label, else the nav label;
@@ -13238,7 +13290,7 @@ async function inboxPage(target:HTMLElement){
     try{const r=await get<NotificationList>(path);if(path!==inboxPath(messages.length)||!target.isConnected)return;
       const have=new Set(messages.map(n=>n.id));messages.push(...r.notifications.filter(n=>!have.has(n.id)));totals=r;
       rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true);}
-    catch(e){if(!sessionChanged(e)&&target.isConnected)reportError(e,couldntLoad('more notifications')+' ');}
+    catch(e){if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
     finally{loadingMore=false;}};
   // Changing Unread/All or search reads from the server and refills this list in place; an older answer is dropped.
   const reload=()=>{const path=inboxPath();
@@ -13249,7 +13301,7 @@ async function inboxPage(target:HTMLElement){
       loadedPath=path;messages.splice(0,messages.length,...r.notifications);totals=r;
       rememberTotals(unreadOnly,r,q);inboxSnapshot=inboxSig(r.notifications);sayMore();table.refresh(true);},
       e=>{if(reading===mine)reading=0;if(requestedPath===path)requestedPath=loadedPath;sayMore();
-        if(!sessionChanged(e)&&target.isConnected)reportError(e,couldntLoad('notifications')+' ');return false;})
+        if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('notifications')+' ');return false;})
       .finally(()=>{if(inflight===run)inflight=null;});
     inflight=run;return run;};
   const viewCount=(unreadOnly:boolean):number|undefined=>{const q=inboxSearchQuery();
@@ -13674,8 +13726,7 @@ async function operationsPage(target:HTMLElement){
   const load=async()=>{const path=outboxQuery();readStatus.replaceChildren();
     try{const r=await read(path);if(!r||path!==outboxQuery()||!target.isConnected)return;
       rows.splice(0,rows.length,...r.outbox);kinds.splice(0,kinds.length,...r.kinds);paint(r);outbox.refresh(true);}
-    catch(e){if(path===outboxQuery()&&target.isConnected&&!sessionChanged(e))readStatus.replaceChildren(
-      readFailed('events',e,()=>void load(),'events','The list has not been updated.'));return false;}};
+    catch(e){if(path===outboxQuery()&&target.isConnected&&!sessionChanged(e))keptListFailed(readStatus,'events',e,()=>void load(),{part:readStatus.parentElement||undefined,again:retryRefresh});return false;}};
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{operationsOffset=0;return load();};
   const head=sectionHead('Notification outbox',''),pager=el('div',{class:'dt-pager'});
@@ -14254,7 +14305,7 @@ function drawForRoles(roles:string[],keeps?:(panel:string)=>boolean){
 /** The app starts again on the page shown, for the roles the account has now. */
 async function startForRoles(){
   // This start reads everything: nothing kept for later, owed or failed before it is left to any refresh.
-  deferredPulse=burst=null;heldUntold=refreshHeard=refreshFailed=redrawOwed=false;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();
+  againAnew();deferredPulse=burst=null;heldUntold=refreshHeard=refreshFailed=redrawOwed=false;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();
   const was=me;await boot(null,document.querySelector<HTMLElement>('#main'));if(me&&me!==was)notify('Your access changed.','info');
 }
 const toastsNow=()=>[...document.querySelectorAll<HTMLElement>('#toast-tray .toast')];
@@ -14272,14 +14323,18 @@ for(const type of SAVE_ENDS)window.addEventListener(type,e=>{if(!ownSave(e))retu
   window.setTimeout(()=>{answer.own=toastsNow().filter(t=>!before.includes(t));});});
 /** A save under way as a role goes is still answered in one sentence, whatever closed meanwhile: each answer nobody else
  *  said (`plain`: without an action). */
-function tellSaves(plain:boolean){
+function tellSaves(plain:boolean,given?:HTMLDialogElement){
   if(!ownSavingNow())return;
+  // The words just given back (dom.ts showTyped) may be the ones being saved: their window says how that ended too.
+  const line=given&&el('p',{class:'muted',role:'status'},SAVE_UNDER_WAY);if(line)given!.querySelector('.dialog-body')?.prepend(line);
+  let told='';
   const who=me?.identity_id,end=new AbortController(),{signal}=end;
   const ends=()=>{if(!ownSavingNow())end.abort();};
   const answered=(e:Event)=>{if(!ownSave(e))return;ends();
     const ended=saveEnded(e),said=(ended===SAVE_OUTCOME.refused||ended===SAVE_OUTCOME.unsent)&&String((e as CustomEvent).detail?.message||'')||ended,before=toastsNow();
+    if(line)line.textContent=told=[told,said].filter(Boolean).join(' ');
     window.setTimeout(()=>{const own=toastsNow().filter(t=>!before.includes(t));if(plain)wordsOnly(own);
-      if(!own.length&&me?.identity_id===who&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))notify(said,ended===SAVE_OUTCOME.saved?'info':'warning');});};
+      if(!own.length&&!line?.isConnected&&me?.identity_id===who&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))notify(said,ended===SAVE_OUTCOME.saved?'info':'warning');});};
   for(const type of SAVE_ENDS)window.addEventListener(type,answered,{signal});
   window.addEventListener('rota-save-settled',()=>window.setTimeout(ends),{signal});  // one never sent is settled only after its end is told
 }
@@ -14515,7 +14570,7 @@ let payTimer=0;
 function payWhenFree(){if(payTimer)return;
   const stop=()=>{window.clearInterval(payTimer);payTimer=0;};
   payTimer=window.setInterval(()=>{if(!me||!redrawOwed||!behind.size){stop();return;}
-    if(readerBusy()||plannerEditingNow()||polling||booting)return;
+    if(readerBusy()||plannerEditingNow()||polling||booting||again.paused())return;  // its last read failed: after the pause (read_again.ts)
     stop();void (deferredPulse?onPulse(deferredPulse):refresh(true)).catch(reportError);},150);}
 /** Whether the page on screen shows what a live change touched (paths[view].live, .liveIds). */
 function liveNeeds(c:LiveChange){
@@ -14536,7 +14591,12 @@ async function onPulse(given?:Row){
   const asked=seenActivity;
   const replayed=!!given&&given===deferredPulse;
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
+  let answered=!!given;
   try{let pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
+    answered=true;
+    // The server, the network or the live stream is back. (The stream beside a try on its way: that try's end says what is owed.)
+    const streamNow=streamBack&&!again.trying();streamBack=false;
+    if((onlineWake||streamNow&&!document.hidden||!given&&pulseDown)&&(reconnecting||!connected||staleAfterOutage()))againBack();if(!given)pulseDown=false;
     if(session!==sessionKey()||drop!==drops)return;
     if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);if(sayLiveChanges(pulse))return;}  // started again for other access: that reads everything, a kept update's too
     // A kept update goes along with the next one this page reads for, which would otherwise replace it (one naming nothing:
@@ -14546,8 +14606,7 @@ async function onPulse(given?:Row){
     // or a check left behind (issue 3287), but periodic checks must not keep redrawing the page.
     if(reconnecting&&navigator.onLine){connectionInterrupted=false;redrawOwed=true;}
     // The stream's first message can come while a refresh is on its way: once that has drawn the page, nothing is owed.
-    else if((onlineWake||streamBack)&&staleAfterOutage())redrawOwed=true;
-    streamBack=false;
+    else if((onlineWake||streamNow)&&staleAfterOutage())redrawOwed=true;
     noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
     // A poll that left before an own save and lands after its reply is older than the page: it moved nothing, unless it
@@ -14642,6 +14701,8 @@ async function onPulse(given?:Row){
     if(rolesChanged)clearOfflineDuties();
     if(rolesChanged&&(readerBusy()||document.querySelector('dialog')))hold(pulse);
     else if(rolesChanged)await startForRoles();
+    // The page's last read got no answer: its own pause says when it is read again, and then for this change too.
+    else if(again.paused()&&(stale||view==='inbox')){if(stale){againAll=true;againMore||=again.trying();refreshHeard||=heard;}}
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.
@@ -14651,13 +14712,13 @@ async function onPulse(given?:Row){
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
       if(readerBusy()){hold(pulse);if(savingNow())heldUntold=true;else if(!replayed||heldUntold){heldUntold=false;tell();}}
-      else{deferredPulse=null;heldUntold=false;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);
+      else{deferredPulse=null;heldUntold=false;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;const read=refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);await (again.failing()?readingAgain(read):read);
         if(refreshSkipped&&sessionKey()===account){refreshHeard||=heard;deferPulse(pulse);tell();}
         // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
         // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or
         // save moved the activity on meanwhile.
         else if(sessionKey()===account&&refreshFailed&&transientRead(drawFailure?.cause)&&(seenActivity===pulse.activity||seenActivity===before)){
-          seenActivity=before;redrawOwed=true;}
+          seenActivity=before;readAgain(drawFailure?.cause);}
         // Only a draw that went through has shown a rota this page never listed.
         else if(sessionKey()===account&&!refreshFailed&&!redrawOwed)for(const c of needed||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
@@ -14681,7 +14742,7 @@ async function onPulse(given?:Row){
     if(remote.length&&!drawn&&view==='schedule')void redraw();
     // A refresh may have waited across another drop or sign-in.
     if(drop===drops&&session===sessionKey())showConnection(true);
-  }catch(e){if(sessionChanged(e)||session!==sessionKey()||drop!==drops)return;showConnection(false,e);}
+  }catch(e){if(sessionChanged(e)||session!==sessionKey()||drop!==drops)return;if(!answered)pulseDown=true;showConnection(false,e);}
   finally{polling=false;if(!deferredPulse)heldUntold=false;if(pulseOwed||reconnectQueued){pulseOwed=false;void onPulse();}else if(burst&&!burstTimer)flushPulse();}
 }
 // Installable app: the worker keeps only the app's own files for starting offline and shows push alerts. An alert's tap

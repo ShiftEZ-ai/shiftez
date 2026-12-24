@@ -28,7 +28,7 @@ export function readAgainAfter(run:()=>void):ReadAgain{
   const stop=()=>{window.clearTimeout(timer);timer=0;putOff=false;};
   const after=(pause:number)=>{stop();waiting=true;
     timer=window.setTimeout(()=>{timer=0;if(document.hidden){putOff=true;return;}waiting=false;last=Date.now();run();},pause);};
-  const early=()=>last+AGAIN_FLOOR-Date.now();
+  const early=()=>Math.min(AGAIN_FLOOR,last+AGAIN_FLOOR-Date.now());  // never longer, also when the computer's clock was set back
   return {
     failed(){if(waiting)return;last=Date.now();
       after(Math.max(AGAIN_FLOOR,AGAIN_PAUSES[Math.min(tries++,AGAIN_PAUSES.length-1)]*1000*(1-AGAIN_CHANCE+2*AGAIN_CHANCE*Math.random())));},

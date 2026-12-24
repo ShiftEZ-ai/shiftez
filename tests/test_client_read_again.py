@@ -66,6 +66,14 @@ const flapping=[atOnce,at.slice()];go(60_000);at.length=0;console.log(JSON.strin
     assert got == [[[0], [5, 10]], True, 0, False]  # twelve seconds of flapping; later one that comes back is read at once
 
 
+def test_a_computer_clock_set_back_puts_no_read_off_for_longer(client_modules):
+    got = run(client_modules, """let back=0;Date.now=()=>now-back;
+again.failed();document.hidden=true;go(60_000);back=3_600_000;document.hidden=false;again.shown();go(5_000);const looked=at.length;
+answers=true;again.anew();again.back();back+=3_600_000;const atOnce=again.back();const before=at.length;go(5_000);
+console.log(JSON.stringify([looked,atOnce,at.length-before,again.paused()]));""")
+    assert got == [1, False, 1, False]  # five seconds at most, never the hour
+
+
 @pytest.mark.parametrize('ends', ['retryRefresh()', "sayFreshness(1,false,true)"], ids=['Retry', 'the page was read'])
 def test_what_ends_the_pause_in_the_app(client_modules, ends):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')

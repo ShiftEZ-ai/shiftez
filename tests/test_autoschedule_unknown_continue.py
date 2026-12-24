@@ -652,8 +652,7 @@ def test_engine_change_alone_stops_terminal_recovery_and_lease_expiry(continuati
         if path in {'direct', 'prepared'}:
             finish_attempt(engine, claim, path)
         else:
-            with transaction(engine, write=True) as db:
-                worker.claim_job(db, kinds={'generation'})
+            worker.claim_pending(engine, kinds={'generation'})
         with transaction(engine) as db:
             row = db.get(m.Job, job_id)
             if component:
@@ -723,7 +722,7 @@ def test_saved_stop_candidate_requires_matching_engine(continuation_h, monkeypat
         monkeypatch.setattr(worker, 'validated_saved_proposal', forbidden)
         monkeypatch.setattr(worker, 'recover_saved_checkpoint', forbidden)
     if path == 'expiry':
-        assert retry_write(engine, worker.claim_job) is None
+        assert worker.claim_pending(engine) is None
     else:
         finish_attempt(engine, claim, path, 'STALE_SCHEDULER' if change == 'manifest_null' else None)
     with transaction(engine) as db:
@@ -826,7 +825,7 @@ def test_expiry_requires_the_staged_attempt_identity(expiry_pair, field):
         result[field] = 'earlier'
     store(engine, ident, 'persisted', snapshot, result)
     assert stored(engine, ident)['result'] == result
-    claimed = retry_write(engine, lambda db: worker.claim_job(db, kinds={'generation'}))
+    claimed = worker.claim_pending(engine, kinds={'generation'})
     assert_failed_alone(engine, ident, other['id'], claimed, snapshot)
 
 
@@ -1101,9 +1100,7 @@ def test_nested_damage_cannot_interrupt_refusal_or_the_next_claim(
         change_engine(changed, 'fairness')
         if path != 'expiry':
             finish_attempt(engine, claim, path)
-        with transaction(engine, write=True) as db:
-            healthy = worker.claim_job(db, kinds={'generation'})
-            db.flush()
+        healthy = worker.claim_pending(engine, kinds={'generation'})
     assert healthy and healthy['id'] == other['id']
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -1127,10 +1124,9 @@ def test_expiry_never_recovers_a_staged_result_with_damaged_provenance(expiry_pa
     job_id = continued['id']
     snapshot = {**stored(engine, job_id)['input_snapshot'], field: invalid}
     before = expire_then_damage(engine, job_id, 'persisted', snapshot, staged=True)
-    with transaction(engine, write=True) as db:
-        claimed = worker.claim_job(db, kinds={'generation'})
-        db.flush()
-        assert claimed['id'] == other['id']
+    claimed = worker.claim_pending(engine, kinds={'generation'})
+    assert claimed['id'] == other['id']
+    with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert_refusal(row, snapshot)
         assert row.read_metadata['attempt_history'][:-1] == before['read_metadata']['attempt_history']
@@ -1185,7 +1181,7 @@ def test_clash_phase_survives_or_refuses_without_reusing_the_first_outcome(conti
             db.get(m.Identity, claim['requested_by']).disabled = True
     if path != 'expiry':
         finish_attempt(engine, claim, path)
-    healthy = retry_write(engine, lambda db: worker.claim_job(db, kinds={'generation'}))
+    healthy = worker.claim_pending(engine, kinds={'generation'})
     assert healthy and healthy['id'] == other['id']
     with transaction(engine, write=True) as db:
         assert not worker.finish_job(db, claim, staged_terminal(claim['input']), None)
@@ -1293,7 +1289,7 @@ def test_nested_evidence_bound_to_the_saved_attempt(request, backend, path, sour
         assert db.get(m.Job, other['id']).status == 'queued'
     if path != 'expiry':
         finish_attempt(engine, claim, path)
-    healthy = retry_write(engine, lambda db: worker.claim_job(db, kinds={'generation'}))
+    healthy = worker.claim_pending(engine, kinds={'generation'})
     assert healthy and healthy['id'] == other['id']
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -1366,7 +1362,7 @@ def test_malformed_private_checkpoint_refuses_only_its_attempt(continuation_h, d
         else:
             assert stored(engine, job_id)['result'] is None
         finish_attempt(engine, claim, path)
-    healthy = retry_write(engine, lambda db: worker.claim_job(db, kinds={'generation'}))
+    healthy = worker.claim_pending(engine, kinds={'generation'})
     assert healthy and healthy['id'] == other['id']
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -1461,8 +1457,7 @@ def test_a_malformed_expired_run_fails_alone_and_the_claim_serves_other_jobs(exp
             retained.pop('input_fingerprint')
         damaged = {**damaged, 'generation_manifest': retained}
     expire_then_damage(engine, continued['id'], storage, damaged, staged=staged)
-    with transaction(engine, write=True) as db:
-        claimed = worker.claim_job(db, kinds={'generation'})
+    claimed = worker.claim_pending(engine, kinds={'generation'})
     row = assert_failed_alone(engine, continued['id'], other['id'], claimed, damaged)
     if provenance:
         assert row.input_snapshot == damaged  # Unusable provenance is read, never repaired or replaced.
@@ -1494,8 +1489,7 @@ def test_a_non_mapping_expired_input_fails_alone_and_the_claim_serves_other_jobs
     """Clearing staged evidence must also invalidate an unchanged but obsolete input projection."""
     engine, _, continued, other = expiry_pair
     before = expire_then_damage(engine, continued['id'], storage, damaged, staged=staged)
-    with transaction(engine, write=True) as db:
-        claimed = worker.claim_job(db, kinds={'generation'})
+    claimed = worker.claim_pending(engine, kinds={'generation'})
     row = assert_failed_alone(engine, continued['id'], other['id'], claimed, damaged)
     assert row.input_snapshot == damaged
     assert_damaged_projection(before['read_metadata'], row.read_metadata, storage)
@@ -1516,8 +1510,7 @@ def test_a_queued_non_mapping_input_fails_alone_before_any_field_is_read(continu
     assert before['status'] == 'queued' and before['input_snapshot'] == damaged and before['state'] and before['checkpoint']
     assert before['result'] == result
     rota = rota_state(engine, workspace['id'])
-    with transaction(engine, write=True) as db:
-        assert worker.claim_job(db, kinds={'generation'}) is None
+    assert worker.claim_pending(engine, kinds={'generation'}) is None
     with transaction(engine) as db:
         row = db.get(m.Job, continued['id'])
         assert (row.status, row.error_code) == ('failed', 'STALE_SCHEDULER') and row.result is None
@@ -1525,8 +1518,7 @@ def test_a_queued_non_mapping_input_fails_alone_before_any_field_is_read(continu
         assert_damaged_projection(before['read_metadata'], row.read_metadata, storage)
         assert db.get(m.Job, other['id']).status == 'queued'
     assert rota_state(engine, workspace['id']) == rota
-    with transaction(engine, write=True) as db:
-        claimed = worker.claim_job(db, kinds={'generation'})
+    claimed = worker.claim_pending(engine, kinds={'generation'})
     assert claimed is not None and claimed['id'] == other['id']
     # Continue on the failed latest run is a controlled refusal before any field of its input is read.
     with transaction(engine) as db:

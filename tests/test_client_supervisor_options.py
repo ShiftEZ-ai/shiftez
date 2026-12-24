@@ -466,8 +466,7 @@ globalThis.fetch=async(path,opts)=>{
   if(path.endsWith('preview')){
     previews.push(JSON.parse(opts.body));
     if(phase==='preview'){sent.send();return refusal.promise;}
-    return json({...preview,impact:{counts,changes:[{kind:'changed',fields:['participants'],after:shift,
-      before:{...shift,participants:shift.participants.map(p=>({...p,supervisor_person_id:null}))}}]}});
+    return json({...preview,impact:{counts,changes:[{kind:'changed',fields:['participants'],before:shift,after:shift}]}});
   }
   if(path==='/api/commands'){writes.push(JSON.parse(opts.body));sent.send();return refusal.promise;}
   return serve(path,opts);

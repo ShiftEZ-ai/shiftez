@@ -459,20 +459,17 @@ globalThis.fetch=async(path,opts)=>{
 };
 bulkImpactDialog(ctx,{workspace,shifts},['from'],'release_unavailable',()=>assert.fail('saved'));
 const form=document.querySelector('form'),reason=form.querySelector('textarea');
-const save='Prepare automatic cover';
-// The change is checked as the window opens.
-if(phase==='command')change(reason,'Keep my reason');
-await tick(50);
-if(phase==='command'){await until(()=>/Not saved yet/.test(form.textContent));buttonText(form,save).focus();submit(form);}
+change(reason,'Keep my reason');
+buttonText(form,'Calculate impact').focus();buttonText(form,'Calculate impact').click();await settle();
+if(phase==='command'){buttonText(form,'Prepare automatic cover').focus();submit(form);}
 await issued.promise;await settle();
-if(phase==='preview')change(reason,'Keep my reason');
-assert.equal(reason.value,'Keep my reason');if(phase==='command')focusedError(form);
+assert.equal(reason.value,'Keep my reason');focusedError(form);
 if(code==='NOT_FOUND')assert.ok(form.textContent.includes(words('the rota',phase==='preview')),form.textContent);
 else assert.match(form.textContent,/supervisor.*latest rota on Schedule.*authorized coordinator/i);
 assert.doesNotMatch(form.textContent,/Private|seat-|choose another|Retry/i);
 assert.equal(footer.length,phase==='preview'?0:1);
 assert.ok(buttonText(form,'Calculate impact').disabled);
-assert.ok(buttonText(form,save).disabled);
+assert.ok(buttonText(form,'Prepare automatic cover').disabled);
 const sent=previews.length+writes.length;
 submit(form);buttonText(form,'Calculate impact').click();await settle();assert.equal(previews.length+writes.length,sent);
 """)

@@ -128,7 +128,9 @@ export function changeLines(ctx:Context,changes:Row[],links:boolean):HTMLElement
       const others=((c.fields||[]) as string[]).filter(f=>!QUIET.has(f)&&f!=='participants'&&!(f==='cancellation_reason'&&!!before.cancelled!==!!after.cancelled)
         &&!(f==='type_snapshot'&&before.assignment_type_id!==after.assignment_type_id)).map(f=>OTHER_FIELDS[f]||'other details');
       if(others.length)what.push(mark('is',`${[...new Set(others)].join(', ')} changed`));
-      if(!what.length){if([...was.keys(),...now.keys()].some(id=>moved.has(id)))continue;what.push(mark('is','Changed'));}
+      if(!what.length){if([...was.keys(),...now.keys()].some(id=>moved.has(id)))continue;what.push(mark('is','Changed'));
+        // The server names the people as changed and nothing here tells how: who is on it, with their links, is said.
+        if(((c.fields||[]) as string[]).includes('participants'))for(const p of now.values())what.push(mark('is',...seat(p)));}
     }
     rows.push(el('li',{class:'fx-session'},spot(row),el('span',{class:'fx-what'},...what)));
   }

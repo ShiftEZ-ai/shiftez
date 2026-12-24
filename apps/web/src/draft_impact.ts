@@ -150,8 +150,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   supervisorProblem?:(seats:MatchesSeat)=>string|undefined,endedSupervisor?:()=>(()=>string)|undefined){
   refreshAfterDraftSave(form,ctx);settlesItself.add(form);
   const first=live==='first',auto=live===true||live==='quiet';
-  // The reason is no part of what a check-first form checks: it is typed while the check is already on screen.
-  const reasonOnly=(e:Event)=>first&&!!(e.target as HTMLElement|null)?.matches?.('textarea');
+  // The reason is no part of what a check-first form checks: it is typed while the check is already on screen. Typed while
+  // a save is on its way it is an edit like any other: that save never goes on by itself with the reason from before.
+  const reasonOnly=(e:Event)=>first&&!saving&&!!(e.target as HTMLElement|null)?.matches?.('textarea');
   const checked=(v:Command):Command=>first?{...v,payload:{...v.payload,reason:NO_REASON_YET}}:v;
   const same=(v:Command)=>JSON.stringify(checked(v));
   const previewSlot=`planner-preview:${++previewSlotSequence}`;
@@ -159,9 +160,12 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'}),stopped=el('div',{class:'span-2'});
   /** What the check says, in its place: it pushes what is below it, so it goes in once no button of the form is held down. */
-  const lay=(ask:boolean,said:(Node|string)[])=>whenPressEnds(form,()=>{output.replaceChildren(...said);offer(ask);}),paint=(...said:(Node|string)[])=>lay(true,said);
+  const lay=(ask:boolean,said:(Node|string)[])=>whenPressEnds(form,()=>{output.replaceChildren(...said);painted=fingerprint;offer(ask);}),paint=(...said:(Node|string)[])=>lay(true,said);
   /** A form that checks by itself needs its button only while there is no check to read. Never taken from under the focus. */
   const offer=(on:boolean)=>{if(live==='quiet'||first)calculate.hidden=!on&&document.activeElement!==calculate;};
+  // `painted`: the check on screen. `atPress`: the one that was there as Save was pressed down; a check that lands under a
+  // held button is drawn as it is let go, so that press has not seen it.
+  let painted='',atPress:string|undefined;
   let captured='',fingerprint='',capturedPreview:PreviewSnapshot|null=null,epoch=0,running:Promise<void>|null=null,saving=false;
   let activePreviewSignal:AbortSignal|null=null,cancelLive=()=>{};
   let peopleRef:Row[]|null=null,peopleMap=new Map<string,Row>();
@@ -340,7 +344,10 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     if(running){again=true;return running;}
     running=(async()=>{do{again=false;await run(prepared);prepared=undefined;}while(again&&!saving&&form.isConnected);})().finally(()=>{running=null;});
     return running;};
-  checks.set(form,{shown:()=>!!fingerprint,run:()=>running||calc()});
+  if(first)for(const type of ['pointerdown','keydown'])form.addEventListener(type,e=>{
+    if((e.target as HTMLElement|null)?.closest?.('button')?.getAttribute('type')==='submit')atPress=painted;},true);
+  checks.set(form,{shown:()=>{const seen=atPress??painted;atPress=undefined;return !!fingerprint&&painted===fingerprint&&seen===fingerprint;},
+    run:()=>running||(fingerprint?Promise.resolve():calc())});
   const calculate=button(first?'Calculate impact':'Calculate draft impact',calc,'secondary');
   const stopForReopen=(message:string)=>{
     reopen=true;again=false;captured='';fingerprint='';capturedPreview=null;

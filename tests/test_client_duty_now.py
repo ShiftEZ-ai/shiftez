@@ -467,20 +467,21 @@ console.log(JSON.stringify({same:await lock(),one:await lock(s=>{s[1].locked=tru
 
 CLOSE = MOVE + ACCOUNT + SERVED + r"""
 const {bulkImpactDialog}=await mod('planner_tools.js');
-preview.impact={counts:{added:0,removed:0,changed:1},changes:[{kind:'changed',fields:['cancelled','cancellation_reason'],before_id:'from',after_id:'from',before:shifts[0],
-  after:{...shifts[0],cancelled:true,cancellation_reason:'Room is flooded'}}]};
 let after=0;bulkImpactDialog(ctx,{workspace,shifts},['from','new'],'cancel',()=>{after++;});await settle();
 const form=document.querySelectorAll('form').at(-1),field=form.querySelector('textarea');change(field,'Room is flooded');await settle();
-const look=async()=>{await tick(50);await until(()=>/Not saved yet/.test(form.textContent));};  // checked as it opens
+const look=()=>form.querySelectorAll('button').find(b=>b.textContent==='Calculate impact').click();
 const sent=()=>writes.map(w=>w.expected_revision);
 """
 
 
 def test_closing_sessions_keeps_the_reason_and_saves_the_impact_that_was_shown(client_modules):
     run(client_modules, CLOSE + r"""
-await look();assert.deepEqual(writes,[]);
-// One line per session with what differs; the reason stands in its own field.
-assert.deepEqual(form.querySelectorAll('.fx-what').map(n=>n.textContent),['Closed']);
+submit(form);await settle();assert.deepEqual(writes,[]);assert.match(form.textContent,/Look at what this changes, then press again/);
+preview.impact={counts:{added:0,removed:0,changed:1},changes:[{kind:'changed',fields:['cancelled'],before_id:'from',after_id:'from',before:shifts[0],
+  after:{...shifts[0],cancelled:true,cancellation_reason:'Room is flooded'}}]};
+look();await settle();
+// Each session once, with only what differs; the reason stands in its own field.
+await until(()=>form.querySelectorAll('.fx-what').length);assert.deepEqual(form.querySelectorAll('.fx-what').map(n=>n.textContent),['Closed']);
 elsewhereSaved();submit(form);await until(()=>after===1);
 assert.deepEqual(sent(),[4,5]);assert.equal(writes[1].payload.reason,'Room is flooded');assert.equal(after,1);
 """)
@@ -488,7 +489,7 @@ assert.deepEqual(sent(),[4,5]);assert.equal(writes[1].payload.reason,'Room is fl
 
 def test_closing_sessions_whose_impact_changed_waits_for_a_press(client_modules):
     run(client_modules, CLOSE + r"""
-await look();elsewhereSaved();findings=()=>[{code:'GAP',severity:'error',message:'Nobody covers the ward now.',shift_id:'from'}];
+look();await settle();elsewhereSaved();findings=()=>[{code:'GAP',severity:'error',message:'Nobody covers the ward now.',shift_id:'from'}];
 submit(form);await until(()=>/Nobody covers the ward now/.test(form.textContent));
 assert.match(form.textContent,/Nobody covers the ward now/);assert.equal(field.value,'Room is flooded');assert.deepEqual(sent(),[4]);
 submit(form);await until(()=>after===1);assert.deepEqual(sent(),[4,5]);assert.equal(after,1);

@@ -146,6 +146,48 @@ const got={early,first,saved:saved.length,asks:asks.length};
     assert 'Look at what this changes, then press again.' in got['first']['text']
 
 
+MOVING = BULK + r"""
+// The rota can move on (`revision`), and a check can be held (`gate`): its answer comes with `go()`.
+let revision=3,gate=null,go=()=>{};const holdCheck=()=>{gate=new Promise(r=>go=()=>{gate=null;r();});};
+const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
+globalThis.fetch=async(path,options)=>{path=String(path);
+  if(path.startsWith('/api/workspaces/'))return reply({workspace:{id:'w1',revision,status:'draft'}});
+  const q=JSON.parse(options.body);
+  if(path.includes('/planner/preview')){asks.push(q);const at=revision;if(gate)await gate;
+    return reply({source_fingerprint:'at-'+at,impact:{counts:{},changes:[change('s1',row('2026-10-04','l1',['p1']),null)]},validation:{valid:true,error_count:0,warning_count:0,findings:[]}});}
+  saved.push(q);if(q.expected_revision!==revision)return reply({error:{code:'STALE_REVISION',message:'Reload',details:{current_revision:revision}}},409);
+  return reply({workspace:{id:'w1',revision:revision+1},shifts:[]});};
+const save=form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit');
+const press=()=>save.dispatchEvent(new Event('pointerdown',{bubbles:true}));
+"""
+
+
+def test_a_reason_typed_while_the_save_is_on_its_way_is_never_replaced_by_the_one_before(client_modules):
+    """The rota moved on, so the save checks again and would go on by itself. A reason typed meanwhile stops it, as any edit does."""
+    got = show(client_modules, MOVING + r"""
+await wait(150);type('First reason');revision=4;holdCheck();submit();await wait(80);
+const waiting={saved:saved.length,asks:asks.length};
+type('Second reason');go();await wait(150);
+const stopped={saved:saved.map(q=>q.payload.reason),open:form.isConnected,reason:reason.value};
+for(let i=0;i<3&&form.isConnected;i++){press();submit();await wait(150);}
+const got={waiting,stopped,last:saved.at(-1).payload.reason,revision:saved.at(-1).expected_revision};
+""")
+    assert got['waiting'] == {'saved': 1, 'asks': 2}, got  # refused as out of date, and checking again
+    assert got['stopped'] == {'saved': ['First reason'], 'open': True, 'reason': 'Second reason'}, got
+    assert got['last'] == 'Second reason' and got['revision'] == 4, got
+
+
+def test_a_check_that_lands_under_a_held_save_button_waits_for_the_next_press(client_modules):
+    """Drawn only as the button is let go, it was not there to be read when that press began."""
+    got = show(client_modules, MOVING + r"""
+holdCheck();type('Double entry');await wait(80);press();go();await wait(80);submit();await wait(80);
+const first={saved:saved.length,text:form.textContent};press();submit();await wait(80);
+const got={first,saved:saved.length,asks:asks.length};
+""")
+    assert got['first']['saved'] == 0 and 'Look at what this changes, then press again.' in got['first']['text'], got
+    assert got['saved'] == 1 and got['asks'] == 1, got
+
+
 def test_the_page_compares_only_with_a_whole_current_check():
     from tests.test_client_draft_move import SRC
     source = (SRC / 'app.ts').read_text(encoding='utf-8')

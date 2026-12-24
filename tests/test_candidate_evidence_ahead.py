@@ -35,7 +35,7 @@ def on_second_portion(monkeypatch, act):
     persist, portions = worker.persist_evidence_portion, []
 
     def portion(*args, **kwargs):
-        portions.append(kwargs['first'])
+        portions.append(kwargs['start'])
         return act() if len(portions) == 2 else persist(*args, **kwargs)
 
     monkeypatch.setattr(generation_evidence, 'PORTION', 1)
@@ -188,11 +188,11 @@ def test_a_run_cancelled_between_two_portions_keeps_no_rows(budget_h, monkeypatc
     def cancelled():
         assert len(stored_rows(engine, job_id)) == 1
         h.command('coordinator', 'job.cancel', {'reason': 'Synthetic cancel'}, job_id)
-        return persist(engine, {'id': job_id, 'attempt': 1, 'kind': 'generation'}, [], first=False, deadline=None)
+        return persist(engine, {'id': job_id, 'attempt': 1, 'kind': 'generation'}, [], [], start=1, deadline=None)
 
     portions = on_second_portion(monkeypatch, cancelled)
     assert worker.process_one(engine)
-    assert portions == [True, False]  # the lost ownership ends it
+    assert portions == [0, 1, 0]  # the lost ownership ends the advance, and then the finish
     with transaction(engine) as db:
         assert db.get(m.Job, job_id).status == 'cancelled'
     assert stored_rows(engine, job_id) == []
@@ -201,11 +201,11 @@ def test_a_run_cancelled_between_two_portions_keeps_no_rows(budget_h, monkeypatc
 @BOTH
 @pytest.mark.parametrize('portion', [1, 2])
 def test_a_row_busy_for_the_whole_advance_takes_no_time_from_the_result(budget_h, monkeypatch, caplog, portion):  # noqa: F811
-    """Another session keeps the run's row until one portion has hit its limit. No portion is tried again; the result is."""
+    """Another session keeps the run's row until one portion has hit its limit. The result is stored before any is tried again."""
     h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
     job_id, _, results = _finishing_run(h, monkeypatch)
     persist, store = worker.persist_evidence_portion, worker.persist_generation_candidate
-    portions, stored = [], []
+    portions, stored, ahead = [], [], []
 
     def busy(*args, deadline, **kwargs):
         portions.append(deadline - monotonic())
@@ -217,13 +217,16 @@ def test_a_row_busy_for_the_whole_advance_takes_no_time_from_the_result(budget_h
 
     def result_stored(*args, **kwargs):
         stored.append(kwargs['deadline'] - monotonic())
+        ahead.append(len(portions))
         return store(*args, **kwargs)
 
     monkeypatch.setattr(generation_evidence, 'PORTION', 1)
     monkeypatch.setattr(worker, 'persist_evidence_portion', busy)
     monkeypatch.setattr(worker, 'persist_generation_candidate', result_stored)
     assert worker.process_one(engine)
-    assert len(portions) == portion < len(results[0]['candidate_evidence'])
+    rows = len(results[0]['candidate_evidence'])
+    assert portion < rows and len(portions) == portion + rows  # the finish goes through all of them once
+    assert ahead == [portion]
     assert dropped_advances(caplog) == [(job_id, portion - 1, 'DatabaseWriteTimeout')]
     assert max(portions) <= worker.EVIDENCE_PORTION_SECONDS < stored[0] / 10
     assert_delivered(h, job_id, results[0]['candidate_evidence'])
@@ -252,7 +255,9 @@ def test_a_slow_advance_ends_at_its_own_limit(budget_h, monkeypatch, caplog):  #
     monkeypatch.setattr(database, 'time', clock)
     monkeypatch.setattr(worker, 'persist_evidence_portion', slow)
     assert worker.process_one(h.app.state.engine)
-    assert portions == [True] and dropped_advances(caplog) == [(job_id, 1, 'DatabaseWriteTimeout')]
+    assert dropped_advances(caplog) == [(job_id, 1, 'DatabaseWriteTimeout')]
+    # The finish keeps the stored one and writes the others.
+    assert portions == [True, False] + [True] * (len(results[0]['candidate_evidence']) - 1)
     assert_delivered(h, job_id, results[0]['candidate_evidence'])
 
 
@@ -309,14 +314,15 @@ def test_a_renewal_that_meets_a_slow_portion_lets_every_save_through(budget_h, m
             waits.set()  # in the database, with the shared lock
         return renew(*args, **kwargs)
 
-    def slow(*args, first, **kwargs):
-        store(*args, first=first, **kwargs)
-        if first:
+    def slow(*args, start, **kwargs):
+        written = store(*args, start=start, **kwargs)
+        if not start:
             writing.set()
             assert waits.wait(30)
             with ThreadPoolExecutor(1) as pool:
                 saved.append(pool.submit(retry_write, at_once, lambda db: db.scalar(select(m.Job.status).where(
                     m.Job.id == job_id))).result())
+        return written
 
     monkeypatch.setattr(worker, 'threading', SimpleNamespace(Lock=WaitingLock, Event=Event, Thread=threading.Thread))
     monkeypatch.setattr(worker, 'heartbeat_job', renewal)
@@ -387,8 +393,8 @@ def test_the_lease_is_renewed_between_two_portions(budget_h, monkeypatch):  # no
     persist, renewed = worker.persist_evidence_portion, []
     impatient = engine.execution_options(rota_write_settings=replace(h.settings, command_lock_timeout_ms=100))
 
-    def portion(engine, claim, batch, **kwargs):
-        stored = persist(engine, claim, batch, **kwargs)
+    def portion(engine, claim, *args, **kwargs):
+        stored = persist(engine, claim, *args, **kwargs)
         renewed.append(retry_write(impatient, lambda db: worker.heartbeat_job(db, claim, {'stage': 'summarizing'})))
         return stored
 

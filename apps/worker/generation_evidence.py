@@ -3,13 +3,13 @@ import csv
 import io
 import json
 
-from sqlalchemy import delete, insert
+from sqlalchemy import delete, insert, select
 from sqlalchemy.exc import DBAPIError
 
 from apps.api.db import _write_timeouts
 from apps.api.models import JobCandidateEvidence
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, job_result_projection
-from apps.api.services.generation_resume import clear_candidate_evidence
+from apps.api.services.generation_resume import clear_candidate_evidence, delete_candidate_evidence
 from apps.api.workspace_baselines import generation_manifest
 from packages.domain.input_manifest import digest_rows
 
@@ -43,18 +43,29 @@ def reference_evidence(result):
     return external, job_result_projection('generation', {**external, 'candidate_evidence': evidence})['evidence']
 
 
-def store_evidence_portion(db, job_id, batch, *, first):
-    """Write one portion ahead of its reference. Until the job's row holds that reference, nobody reads these rows.
+def store_evidence_portion(db, job_id, batch, evidence, *, start):
+    """Store one portion ahead of its reference; False if exactly its rows were stored already. Until the job's row holds
+    that reference, nobody reads these rows. What is stored decides, whoever wrote it: an earlier try or an attempt that
+    ended early may have left a gap, a part, or other rows.
 
     The caller holds the lock on that row which the insert takes anyway. A renewal of the lease waits for it, so each
     portion is its own short transaction. On PostgreSQL it does not take the writer lock that all saves share; SQLite has
     a single writer, which each portion holds for its short time."""
-    if first:  # whatever an attempt that ended early left behind
-        db.connection().execute(delete(JobCandidateEvidence.__table__).where(JobCandidateEvidence.job_id == job_id))
-    _insert_evidence(db.connection(), [batch])
+    connection, table, rows = db.connection(), JobCandidateEvidence.__table__, evidence[start:start + PORTION]
+    if not start:
+        delete_candidate_evidence(connection, job_id, len(evidence))  # beyond the last portion
+    place = table.c.job_id == job_id, table.c.ordinal >= start, table.c.ordinal < start + PORTION
+    stored = connection.execute(select(table.c.ordinal, table.c.payload).where(*place).order_by(table.c.ordinal)).all()
+    if stored:
+        if ([row.ordinal for row in stored] == list(range(start, start + len(rows)))
+                and digest_rows(row.payload for row in stored) == digest_rows(rows)):
+            return False
+        connection.execute(delete(table).where(*place))
+    _insert_evidence(connection, [batch])
+    return True
 
 
-def _copy_evidence(connection, batches):
+def _copy_evidence(connection, batch):
     statement = 'COPY job_candidate_evidence (job_id, ordinal, shift_id, payload) FROM STDIN (FORMAT CSV)'
     driver = connection.dialect.loaded_dbapi
     try:
@@ -62,8 +73,7 @@ def _copy_evidence(connection, batches):
             if state := connection.info.get('rota_write'):
                 _write_timeouts(connection, cursor, state)
             with cursor.copy(statement) as stream:
-                for batch in batches:
-                    stream.write(batch)
+                stream.write(batch)
     except driver.Error as error:
         raise DBAPIError.instance(statement, None, error, driver.Error, hide_parameters=True) from error
 
@@ -92,9 +102,8 @@ def persist_completed_candidate_evidence(db, job, batches):
 
 
 def _insert_evidence(connection, batches):
-    if connection.dialect.name == 'postgresql':
-        _copy_evidence(connection, batches)
-    else:
-        statement = insert(JobCandidateEvidence.__table__)
-        for batch in batches:
-            connection.execute(statement, batch)
+    for batch in batches:  # one statement each: a statement has a time limit, and a run any number of rows
+        if connection.dialect.name == 'postgresql':
+            _copy_evidence(connection, batch)
+        else:
+            connection.execute(insert(JobCandidateEvidence.__table__), batch)

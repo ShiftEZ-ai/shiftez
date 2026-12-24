@@ -651,7 +651,8 @@ export const byLabel = (a: {label: string}, b: {label: string}) => collator.comp
  *  the compiler cannot see. */
 export const labelOf = (row: ({name?: string; display_name?: string} & NotPerson) | undefined) => row?.name || row?.display_name || 'Unavailable record';
 /** A noun's English plural ("consultant" → "consultants", "match" → "matches", "entry" → "entries"): the default of
- *  `plural`, and a plain name's plural (a rank). Irregular words pass their own ("person", "people"). */
+ *  `plural`, and a role's plural; never for a name a department chose (a rank). Irregular words pass their own
+ *  ("person", "people"). */
 export const pluralWord=(w:string)=>/(s|x|z|ch|sh)$/.test(w)?w+'es':/[^aeiou]y$/.test(w)?w.slice(0,-1)+'ies':w+'s';
 /** "1 duty", "2 duties": the one place counts are worded. */
 export const plural=(n:number,one:string,many=pluralWord(one))=>`${n} ${n===1?one:many}`;

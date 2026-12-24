@@ -6,7 +6,7 @@ from .test_browser import browser, live_server, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
-NAMES = {'c-cons': 'Consultant', 'c-res': 'Resident', 'c-r1': 'Resident · R1', 'c-r2': 'R2', 's-phys': 'Physical ZZ', 's-virt': 'Virtual ZZ',
+NAMES = {'c-cons': 'Consultant', 'c-res': 'Resident', 'c-r1': 'Resident · R1', 'c-r2': 'R2', 'c-nurse': 'Nurse in charge', 's-phys': 'Physical ZZ', 's-virt': 'Virtual ZZ',
          's-fm': 'AA Clinic', 't-day': 'Day shift', 't-night': 'Night on-call', 'l-a': 'Main building', 'l-b': 'Annex', 'p-a': 'Dr. Woodward', 'p-b': 'Dr. Puxepine'}
 
 
@@ -20,15 +20,16 @@ def scope(**fields):
 
 
 SENTENCES = [
-    # Who (a rank as a noun, else "people") and where (duty types, clinics) in words; no "matching this scope".
+    # Who ("people with rank …", never a noun or plural made from a rank's name) and where (duty types, clinics) in words; no "matching this scope".
     ({'kind': 'minimum_cover', 'minimum': 1}, scope(category_ids=['c-cons'], service_ids=['s-phys', 's-virt']),
-     'At least 1 consultant at Physical ZZ & Virtual ZZ.'),
+     'At least 1 person with rank Consultant at Physical ZZ & Virtual ZZ.'),
     ({'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'}, scope(service_ids=['s-phys', 's-virt'], assignment_type_ids=['t-day']),
      'At least 2 people on Day shift at Physical ZZ & Virtual ZZ together.'),
     ({'kind': 'minimum_cover', 'minimum': 2}, {}, 'At least 2 people per session.'),
-    ({'kind': 'minimum_cover', 'minimum': '1–2'}, scope(category_ids=['c-r1']), 'At least 1–2 people per session.'),
+    ({'kind': 'minimum_cover', 'minimum': '1–2'}, scope(category_ids=['c-r1']), 'At least 1–2 people with rank Resident · R1 per session.'),
+    ({'kind': 'minimum_cover', 'minimum': 2}, scope(category_ids=['c-nurse']), 'At least 2 people with rank Nurse in charge per session.'),
     ({'kind': 'maximum_participants', 'maximum': 3, 'aggregation': 'assignment'}, scope(category_ids=['c-res'], service_ids=['s-phys']),
-     'At most 3 residents at Physical ZZ per session.'),
+     'At most 3 people with rank Resident at Physical ZZ per session.'),
     ({'kind': 'maximum_participants', 'maximum': '0–3', 'aggregation': 'assignment'}, scope(category_ids=['c-r1', 'c-r2'], service_ids=['s-phys']),
      'At most 0–3 people at Physical ZZ per session.'),
     ({'kind': 'maximum_participants', 'maximum': 2, 'aggregation': 'service', 'overflow_maximum': 1}, scope(service_ids=['s-fm']),

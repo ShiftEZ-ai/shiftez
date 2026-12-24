@@ -1,7 +1,7 @@
 /* How the Rules page reads one rule: its numbers (minimum, maximum, target) as a pill, a range bar and cards; who and
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
-import {probeValidity,formatDay,el,icon,plural,pluralWord,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
+import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
 import {quotaUnits} from './quotas.js';
@@ -225,18 +225,16 @@ export function whoShort(scope:Row,name:Name,shown=2):string{
 }
 /** Up to two names joined ("A & B"), more as "A, B +3". */
 const few=(xs:string[])=>xs.length>2?`${xs.slice(0,2).join(', ')} +${xs.length-2}`:xs.join(' & ');
-/** Who and where a rule's scope names, for its sentence: a single rank as a noun ("consultants", "1 consultant"), else
- *  "people"; and its duty types, clinics or locations ("on Day shift at Physical UCC & Virtual UCC"). */
+/** Who and where a rule's scope names, for its sentence: "people with rank Consultant" for a single rank, else "people";
+ *  and its duty types, clinics or locations ("on Day shift at Physical UCC & Virtual UCC"). */
 function scopeWords(scope:Row|undefined,name:Name):{who:(n:unknown)=>string;where:string}{
   const parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
   if(!parts)return {who:person,where:''};
   const of=(f:string)=>names(name,f,parts.get(f)||[]),who=[...parts].filter(([f])=>PERSON(f));
   const rank=who.length===1&&who[0][0]==='category_ids'&&who[0][1].length===1?of('category_ids')[0]:'';
-  // shortcut: English plural of a plain rank name ("Consultant" → "consultants"); other names read "people" (the row's
-  // Who column names them).
-  const noun=/^[A-Z][a-z]+( [a-z]+)*$/.test(rank)?rank[0].toLowerCase()+rank.slice(1):'';
+  // A rank's name is never made into a noun or a plural; several ranks read "people" (the row's Who column names them).
   const types=of('assignment_type_ids'),clinics=of('service_ids'),places=of('location_ids');
-  return {who:n=>noun?(Number(n)===1?noun:pluralWord(noun)):person(n),
+  return {who:n=>person(n)+(rank?` with rank ${rank}`:''),
     where:[types.length?`on ${few(types)}`:'',clinics.length?`at ${few(clinics)}`:places.length?`in ${few(places)}`:''].filter(Boolean).join(' ')};
 }
 /** Where and on which days a rule's scope counts, short ("at Pediatrics & Virtual · Thu, Fri"); '' for everywhere, every day. */

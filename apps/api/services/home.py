@@ -524,7 +524,8 @@ def _compact_labels(labels, *, limit=2):
 
 def _proposed_rules_reach(db, actor, proposals, *, sample_limit=3):
     """Concise reach summary across waiting rule proposals (tenant-scoped, batched, zero N+1)."""
-    from packages.domain.rule_explainer import WHO_FIELDS, WHERE_FIELDS, _rank_text, _tree_values
+    from packages.domain.rank_words import rank_text
+    from packages.domain.rule_explainer import WHO_FIELDS, WHERE_FIELDS, _tree_values
     who_fields = WHO_FIELDS | {"eligible_service_ids"}
     where_fields = WHERE_FIELDS
     scope_aliases = {
@@ -630,7 +631,7 @@ def _proposed_rules_reach(db, actor, proposals, *, sample_limit=3):
             return {}
         where = (department_person(actor.organisation_id, dept, person=model),) if person_scoped else (model.department_id == dept,)
         if model is m.Category:
-            return {rid: _rank_text({"name": name, "short_code": code}) for rid, name, code in db.execute(
+            return {rid: rank_text({"name": name, "short_code": code}) for rid, name, code in db.execute(
                 select(model.id, model.name, model.short_code).where(*where, model.id.in_(wanted))
             ).all()}
         name_col = col or model.name

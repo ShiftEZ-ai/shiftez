@@ -9,8 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 import packages.domain.rule_explainer as rule_explainer
-from packages.domain.rule_explainer import (_condition_text, _number_text, _person_noun, _rank_group,
-                                             _period_words, _short_number, _when_text, explain_rules)
+from packages.domain.rule_explainer import (_condition_text, _number_text, _period_words, _short_number, _when_text, explain_rules)
 from packages.contracts.rule_catalogue import (QUESTION_GROUPS, QUESTION_GROUP_ORDER, RULE_CATALOGUE_V2,
                                                 line_comparison, question_group_entry, question_group_for_effective_kind)
 from .test_rule_catalogue_api import approve, line, person, propose
@@ -312,12 +311,6 @@ def test_explainer_direct_restriction_keeps_rank_and_clinic(h):
     assert sentence['who'] == data['categories'][rank]['name']
 
 
-def test_explainer_plain_rank_group_and_cover_nouns():
-    assert _rank_group(['Resident R1', 'Resident R2', 'Resident R3']) == 'Residents (R1–R3)'
-    assert _person_noun('Resident R2', singular=True) == 'resident R2'
-    assert _person_noun('Residents (R1–R3)', singular=False) == 'residents from R1–R3'
-
-
 def test_explainer_renders_usual_assignee_condition_without_placeholder(h):
     data = h.snapshot(h.workspace('Explainer usual assignee'))
     person_id = h.seed['people'][0]
@@ -351,7 +344,7 @@ def test_explainer_names_tag_references_in_scope_lines():
         {'field': 'tags', 'values': ['teaching']},
     ]}}
 
-    assert rule_explainer._who_text(labels, scope, set()) == 'Teaching and Night'
+    assert rule_explainer._who_text(labels, scope, set()) == ('Teaching and Night', 'from Teaching and Night')
     assert rule_explainer._where_text(labels, scope) == 'Night'
     assert _condition_text(labels, scope['conditions'], complete=True) == (
         '(people include any of Night and clinics include any of Night and tags include any of Teaching)'

@@ -135,7 +135,7 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
     for key, text in got['zeroSentences'].items():
         assert not ZERO_CAP_RE.search(text), f'{key} rendered zero cap: {text!r}'
     assert got['zeroSentences']['max_participants_plain'] == 'No people per session.'
-    assert got['zeroSentences']['max_participants_scoped'] == 'No seniors on Day duty at Clinic A per session.'
+    assert got['zeroSentences']['max_participants_scoped'] == 'No people with rank Senior on Day duty at Clinic A per session.'
     assert got['zeroSentences']['max_participants_service'] == 'No people at Clinic A per clinic at a time.'
     assert got['zeroSentences']['max_participants_overflow'] == 'Normally no people in Main wing per session.'
     assert got['zeroSentences']['max_duties'] == 'No duties per week.'

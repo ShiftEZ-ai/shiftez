@@ -171,6 +171,49 @@ def test_a_line_that_is_there_twice_silences_no_other_line(h, case):
     assert refused['error']['code'] == 'DUPLICATE_LINES'
 
 
+def by_id(found):
+    """What the check says of the lines, by their ids: a copy in front moves every number in the words, and says nothing new."""
+    named = ('line_id', 'other_id', 'kind', 'people', 'numbers', 'winner_ids')
+    rows = lambda part: sorted((sorted((key, row[key]) for key in named if key in row) for row in found[part]), key=str)  # noqa: E731
+    ordered = lambda part: {ident: sorted(xs, key=str) for ident, xs in found[part].items()}  # noqa: E731
+    return {'overlaps': rows('overlaps'), 'warnings': rows('warnings'), 'line_overlaps': ordered('line_overlaps'), 'line_replaces': ordered('line_replaces')}
+
+
+@pytest.mark.parametrize('case', [case for case, row in CASES.items() if not row[0]])
+def test_the_line_in_force_keeps_its_hints_wherever_a_copy_stands(h, case):
+    """The hints stay with the line that is stored, by its id: a copy in front, between, at the end or on both sides, and one
+    that differs only in its note or the order of its conditions, carries none and takes none away. The copy is refused and stores nothing."""
+    entry, lines = lines_for(h, case)
+    record = approve(h, propose(h, entry, lines)['record'])
+
+    def in_force():
+        with transaction(h.app.state.engine) as db:
+            return [(p.id, p.status, p.revision, copy.deepcopy(p.definition)) for p in db.scalars(select(m.Policy).order_by(m.Policy.id))]
+    before = in_force()
+    [policy] = [definition['rule'] for _, status, _, definition in before if status == 'active' and definition['rule'].get('id') == entry]
+    lines = policy['lines']
+    alone, asked = check(h, entry, lines), 0
+    for n, original in enumerate(lines):
+        def copy_of(**more):
+            return {**copy.deepcopy(original), 'id': str(uuid.uuid4()), **more}
+        turned = {side: {**tree, 'conditions': [{**c, 'values': c['values'][::-1]} if 'values' in c else c for c in tree['conditions'][::-1]]}
+                  for side in ('who', 'where') if (tree := original.get(side)) and tree.get('conditions')}
+        for at, extra in ((0, [copy_of()]), (1, [copy_of()]), (len(lines), [copy_of()]), (0, [copy_of(), copy_of(note='Written again')]), (0, [copy_of(**turned)])):
+            found = check(h, entry, [*lines[:at], *extra, *lines[at:]])
+            assert found['duplicates'] and found['issues'] == [], (n, at)
+            assert by_id(found) == by_id(alone), (n, at)
+            assert found['relations'] == {ident: said for ident, said in alone['relations'].items() if ident != original['id']}, (n, at)
+            assert {ident: found['inherited'].get(ident) for ident in alone['inherited']} == alone['inherited'], (n, at)
+            asked += 1
+        both_sides = check(h, entry, [copy_of(), *lines, copy_of()])
+        assert by_id(both_sides) == by_id(alone)
+        refused = h.command('coordinator', 'rule.propose', {'catalogue_id': entry, 'expected_policy_id': record['id'], 'expected_revision': record['revision'],
+                                                            'lines': [copy_of(), *lines], 'acknowledged_overlaps': [], 'reason': 'A copy in front'}, status=422)
+        assert refused['error']['code'] == 'DUPLICATE_LINES'
+    assert in_force() == before  # nothing the rota check or the auto-schedule reads has moved
+    assert asked == 5 * len(lines)
+
+
 def test_a_larger_weekly_maximum_wins_in_a_mixed_safety_rule(h):
     p = h.seed['people'][0]
     anchor = line(numbers=most(5), settings={'max_duties': {'window': 'week'}})

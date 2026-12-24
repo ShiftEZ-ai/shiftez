@@ -842,7 +842,7 @@ def told_before(db, row):
             for pid in notice.payload["person_ids"]}
 
 
-def tell_owner(db, row, outcome, **facts):
+def tell_owner(db, row, outcome, *, reason=None):
     """One notice that nobody can take the offer now, not again while each publication ends the same way."""
     for earlier in continued_offers(db, row):
         notice = offer_notice(db, earlier)
@@ -854,7 +854,8 @@ def tell_owner(db, row, outcome, **facts):
         if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == f"swap:{earlier.id}:1:{outcome}")):
             return
     outbox(db, system_actor(db, row.department_id), f"swap:{row.id}:{row.revision}:{outcome}", "swap",
-           {"swap_id": row.id, "person_ids": [row.proposer_person_id], "notice": outcome, **facts})
+           {"swap_id": row.id, "person_ids": [row.proposer_person_id], "notice": outcome,
+            "no_eligible_recipients_reason": reason})
 
 
 def refused_automation(db, limit):
@@ -923,7 +924,7 @@ def store_audience(db, inputs, result, error=None):
                       "person_ids": sorted(notified), "audience_count": len(people),
                       **({"audience_computed_at": computed_at.isoformat()} if not error else {})}
     if live and not people and not error:
-        tell_owner(db, row, 'no_recipients', no_eligible_recipients_reason=result.get('no_eligible_recipients_reason'))
+        tell_owner(db, row, 'no_recipients', reason=result.get('no_eligible_recipients_reason'))
     if standing and error:
         tell_owner(db, row, 'audience_failed')
     if not live:

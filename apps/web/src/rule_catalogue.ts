@@ -835,8 +835,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const bare=count('no_number')>0&&!above('no_number');
     const advice=warnings.find(w=>w.kind==='advice_only'&&!above('advice_only')||w.kind==='number_ceases');
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
-    const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
-    const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
+    const why=refusedWhy(draft.lines.map(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>String(x.message))));
+    const parts=[refused?plural(refused,'line')+' refused'+(why&&`: ${why}`):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
       weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',advice?words.warn(advice):'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
@@ -2160,6 +2160,12 @@ export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.othe
 const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',
   split_order:'Placement order split across rules',already_ended:'Already ended',
   companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
+/** Why lines are refused, beside their count: one reason once, several each with its line, and past three how many more. */
+export function refusedWhy(byLine:string[][]):string{
+  if(new Set(byLine.flat()).size<2)return byLine.flat()[0]||'';
+  const all=byLine.flatMap((said,n)=>said.map(x=>/^Line \d+:/.test(x)?x:`Line ${n+1}: ${x}`));
+  return all.slice(0,3).map(x=>x.replace(/\.$/,'')).join('; ')+(all.length>3?`; and ${all.length-3} more`:'');
+}
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};
 /** What the server says about these lines before anything is saved (duplicates, overlaps, warnings, issues). */

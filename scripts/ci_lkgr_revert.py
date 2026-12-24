@@ -18,11 +18,18 @@ Subcommands:
          paths, and fails closed to ``open_rollforward_issue`` whenever any
          migration file is touched, the path set is empty, or git inspection
          fails.
-      3. Guarded Revert PR: non-migration confirmed failures open an idempotent
+      3. Current main: a newer green ``main`` run, or failed tests that pass on
+         current ``main``, open nothing.
+      4. One culprit: a revert needs exactly one commit since the last green
+         ``main`` run, and that commit must be able to cause the failure.
+         Otherwise an alert lists every candidate commit.
+      5. Guarded Revert PR: non-migration confirmed failures open an idempotent
          PR on ``revert/auto-<short_sha>`` targeting ``main`` — NEVER pushing
          directly to ``main``. On revert conflict, aborts cleanly, restores the
          original ref, deletes the partial revert branch, and falls back to
          ``action=open_rollforward_issue`` in both JSON and ``$GITHUB_OUTPUT``.
+  - ``green-main-cleanup``: After a green ``main`` run, list the older alerts that
+    name no failed test, for the workflow to close.
 """
 
 from __future__ import annotations
@@ -60,6 +67,13 @@ MIGRATION_VERSIONS_PREFIX = "migrations/versions/"
 MIGRATION_SAFETY_FILE = "migrations/safety_declarations.json"
 
 REVERT_BRANCH_PREFIX = "revert/auto-"
+ROLLFORWARD_TITLE_PREFIX = "[Roll-Forward Alert] Red main on "
+ROLLFORWARD_MARKER_RE = re.compile(r"<!-- shiftez-rollforward:([0-9a-f]{40}) -->")
+CONFIRMED_TESTS_HEADING = "### Failed test nodeids (confirmed on retry)"
+REPORTED_TESTS_HEADING = "### Reported failed test nodeids"
+NO_NAMED_TESTS_BULLET = "- _(no individual pytest nodeids reported)_"
+MAX_HISTORY_COMMITS = 200
+MAX_LISTED_CANDIDATES = 50  # GitHub limits the length of an issue
 PROTECTED_BRANCHES: frozenset[str] = frozenset({"main", "master"})
 
 # Strictly repository-verified labels only.
@@ -640,13 +654,215 @@ def find_duplicate_rollforward_issue(
     return None
 
 
+# ---------------------------------------------------------------------------
+# main's own history: the last green run, the candidate commits, newer green runs
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateCommit:
+    commit_sha: str
+    subject: str
+    run_state: str  # A run's conclusion, its status while it has none, or "missing"
+
+    @property
+    def verified(self) -> bool:
+        """Whether a ``main`` run finished on this commit. A cancelled run says nothing about it."""
+        return self.run_state in {"success", "failure", "timed_out"}
+
+
+@dataclass(frozen=True, slots=True)
+class MainHistory:
+    """What ``main``'s runs say about a failed commit. ``error`` means that nothing here can be relied on."""
+
+    last_green_sha: str | None = None
+    candidates: tuple[CandidateCommit, ...] = ()  # Newest first, starting with the failed commit
+    newer_green_sha: str | None = None
+    newer_green_url: str | None = None
+    error: str | None = None
+
+
+def _git_lines(args: Sequence[str], cwd: Path | str) -> list[str]:
+    try:
+        proc = subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", check=False,
+        )
+    except OSError as exc:
+        raise GitInspectionError(f"Failed to invoke git {args[0]}: {exc}") from exc
+    if proc.returncode != 0:
+        raise GitInspectionError(f"git {args[0]} failed: {_single_line(proc.stderr) or proc.returncode}")
+    # Not splitlines(): a commit subject may hold other characters that Python takes for line ends.
+    return [line for line in proc.stdout.split("\n") if line]
+
+
+def read_main_history(
+    commit_sha: str,
+    main_runs: Sequence[Mapping[str, Any]] | str | None,
+    *,
+    cwd: Path | str = ".",
+    main_ref: str = "refs/remotes/origin/main",
+) -> MainHistory:
+    """Combine ``main``'s push runs (``head_sha``, ``status``, ``conclusion``, ``html_url``) with its commits."""
+    if not validate_commit_sha(commit_sha):
+        raise ValueError(f"Expected 40-character lowercase hex commit SHA, got {commit_sha!r}")
+    try:
+        runs = parse_existing_github_items(main_runs, kind="main run")
+        # %x20 keeps an empty subject on its own line.
+        log = _git_lines(
+            ["log", "--first-parent", f"--max-count={MAX_HISTORY_COMMITS}", "--format=%H%x20%s", commit_sha], cwd,
+        )
+    except (IdempotencyCheckError, GitInspectionError) as exc:
+        return MainHistory(error=str(exc))
+
+    states: dict[str, str] = {}
+    urls: dict[str, str] = {}
+    for run in runs:  # Newest first, so the newest run of a commit counts, unless another one was green.
+        sha = str(run.get("head_sha") or "")
+        state = str(run.get("conclusion") or run.get("status") or "unknown")
+        if state == "success" or sha not in states:
+            states[sha] = state
+            urls[sha] = str(run.get("html_url") or "")
+
+    last_green: str | None = None
+    candidates: list[CandidateCommit] = []
+    for line in log:
+        sha, _, subject = line.partition(" ")
+        if sha == commit_sha:
+            candidates.append(CandidateCommit(sha, subject, "failure"))
+        elif states.get(sha) == "success":
+            last_green = sha
+            break
+        else:
+            candidates.append(CandidateCommit(sha, subject, states.get(sha, "missing")))
+
+    try:
+        newer = _git_lines(["rev-list", "--first-parent", f"{commit_sha}..{main_ref}"], cwd)
+        # A later commit counts only if it still contains the failed one.
+        newer = newer if _is_ancestor(commit_sha, main_ref, cwd=cwd) else []
+    except GitInspectionError:
+        newer = []  # No current main to compare with, so nothing speaks against the normal decision.
+    newer_green = next((sha for sha in newer if states.get(sha) == "success"), None)
+    return MainHistory(
+        last_green_sha=last_green,
+        candidates=tuple(candidates),
+        newer_green_sha=newer_green,
+        newer_green_url=urls.get(newer_green or "") or None,
+    )
+
+
+def _is_ancestor(ancestor: str, descendant: str, *, cwd: Path | str) -> bool:
+    proc = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd=cwd, capture_output=True, check=False,
+    )
+    return proc.returncode == 0
+
+
+def _is_test_module(path: str) -> bool:
+    return path.startswith("tests/") and path.rsplit("/", 1)[-1].startswith("test_") and path.endswith(".py")
+
+
+def why_no_single_culprit(
+    history: MainHistory | None,
+    *,
+    changed_files: Sequence[str],
+    failed_nodeids: Sequence[str],
+) -> tuple[str, str] | None:
+    """Return ``(reason, explanation)`` unless the failed commit is the only one that can have caused the failure."""
+    if history is None or history.error is not None:
+        detail = f" (`{_code_text(history.error)}`)" if history is not None and history.error else ""
+        return "main_history_unavailable", (
+            f"The earlier `main` runs could not be read{detail}, so other commits may have caused this failure."
+        )
+    if history.last_green_sha is None:
+        return "no_green_main_run_found", (
+            "No green `main` run was found before this commit, so any of the listed commits may have caused this failure."
+        )
+    if len(history.candidates) > 1:
+        unverified = sum(not candidate.verified for candidate in history.candidates)
+        return "several_candidate_commits", (
+            f"{len(history.candidates)} commits landed since the last green `main` run, and {unverified} of them have no "
+            "completed `main` run, so this commit is not proven to be the cause."
+        )
+    failed_files = {nodeid.partition("::")[0] for nodeid in failed_nodeids}
+    if changed_files and all(_is_test_module(path) for path in changed_files) and not failed_files & set(changed_files):
+        return "commit_changes_only_other_tests", (
+            "This commit changes only test files, and none of the failed tests is in them, so it is unlikely to be the "
+            "cause. The failure may be older, or it may come and go."
+        )
+    return None
+
+
+def _code_text(text: str) -> str:
+    """Text that is safe inside a Markdown code span: it can neither mention anyone nor hold a guard marker."""
+    return _single_line(text).replace("`", "'").replace("<!--", "<!- -")
+
+
+def _format_candidates(commit_sha: str, history: MainHistory | None) -> list[str]:
+    lines = ["### Candidate commits since the last green `main` run"]
+    if history is None or history.error is not None:
+        return [*lines, f"- {commit_sha} (the earlier `main` runs could not be read, so this list is incomplete)", ""]
+    for candidate in history.candidates[:MAX_LISTED_CANDIDATES]:
+        state = {
+            "failure": "`main` run failed",
+            "missing": "no `main` run",
+        }.get(candidate.run_state, f"`main` run {candidate.run_state.replace('_', ' ')}")
+        lines.append(f"- {candidate.commit_sha} `{_code_text(candidate.subject) or '(no subject)'}`: {state}")
+    hidden = len(history.candidates) - MAX_LISTED_CANDIDATES
+    if hidden > 0:
+        lines.append(f"- and {hidden} older commits")
+    last_green = history.last_green_sha or "none found in the recent runs"
+    return [*lines, "", f"Last green `main` run: {last_green}", ""]
+
+
+def named_failed_tests(body: str) -> tuple[str, ...] | None:
+    """Read back the failed tests that an alert names. None means that the list is not as the guard wrote it."""
+    lines = [line.rstrip() for line in body.splitlines()]
+    starts = [index for index, line in enumerate(lines) if line in (CONFIRMED_TESTS_HEADING, REPORTED_TESTS_HEADING)]
+    if len(starts) != 1:
+        return None
+    bullets: list[str] = []
+    for line in lines[starts[0] + 1:]:
+        if not line:
+            break
+        bullets.append(line)
+    if bullets == [NO_NAMED_TESTS_BULLET]:
+        return ()
+    if not bullets or any(not re.fullmatch(r"- `.+`", line) for line in bullets):
+        return None
+    return tuple(line[3:-1] for line in bullets)
+
+
+def alerts_cleared_by_green_main(
+    commit_sha: str,
+    open_issues: Sequence[Mapping[str, Any]],
+    *,
+    cwd: Path | str = ".",
+) -> tuple[int, ...]:
+    """Return the guard's own open alerts, for this or an earlier commit, that name no failed test."""
+    if not validate_commit_sha(commit_sha):
+        raise ValueError(f"Expected 40-character lowercase hex commit SHA, got {commit_sha!r}")
+    cleared: list[int] = []
+    for issue in open_issues:
+        body, number = str(issue.get("body") or ""), issue.get("number")
+        markers = ROLLFORWARD_MARKER_RE.findall(body)
+        if len(markers) != 1 or type(number) is not int:
+            continue
+        if not str(issue.get("title") or "").startswith(f"{ROLLFORWARD_TITLE_PREFIX}{markers[0][:12]}"):
+            continue
+        if named_failed_tests(body) == () and _is_ancestor(markers[0], commit_sha, cwd=cwd):
+            cleared.append(number)
+    return tuple(cleared)
+
+
 @dataclass(frozen=True, slots=True)
 class RedMainDecision:
     action: str
     # One of:
     # - "flake_recovered"
+    # - "noop_passes_on_main"
     # - "open_revert_pr"
     # - "open_rollforward_issue"
+    # - "update_rollforward_issue"
     # - "noop_duplicate_pr"
     # - "noop_duplicate_issue"
     # - "blocked_idempotency_check_failed"
@@ -701,7 +917,7 @@ class RedMainDecision:
 
 def _format_nodeid_bullets(nodeids: Sequence[str]) -> str:
     if not nodeids:
-        return "- _(no individual pytest nodeids reported)_"
+        return NO_NAMED_TESTS_BULLET
     return "\n".join(f"- `{nodeid}`" for nodeid in nodeids)
 
 
@@ -717,10 +933,11 @@ def _format_rollforward_issue(
     block_explanation: str,
     retry_confirmed: bool,
     headline_tag: str = "automated revert blocked by migration safety",
+    history: MainHistory | None = None,
 ) -> tuple[str, str]:
-    title = f"[Roll-Forward Alert] Red main on {short_sha} ({headline_tag})"
+    title = f"{ROLLFORWARD_TITLE_PREFIX}{short_sha} ({headline_tag})"
     intro = (
-        f"Commit `{commit_sha}` caused a confirmed failure on `main` after a targeted single retry."
+        f"Commit `{commit_sha}` has a confirmed failure on `main` after a targeted single retry."
         if retry_confirmed
         else (
             f"Commit `{commit_sha}` failed CI on `main`, and automated revert was skipped because "
@@ -744,15 +961,11 @@ def _format_rollforward_issue(
             "",
         ])
 
-    nodeid_heading = (
-        "### Failed test nodeids (confirmed on retry)"
-        if retry_confirmed
-        else "### Reported failed test nodeids"
-    )
     lines.extend([
-        nodeid_heading,
+        CONFIRMED_TESTS_HEADING if retry_confirmed else REPORTED_TESTS_HEADING,
         _format_nodeid_bullets(failed_nodeids),
         "",
+        *_format_candidates(commit_sha, history),
     ])
 
     if workflow_run_url or workflow_run_id:
@@ -766,7 +979,7 @@ def _format_rollforward_issue(
     lines.extend([
         "### Next steps",
         "1. Keep LKGR frozen on the last verified green `main` digest.",
-        "2. Open an additive roll-forward fix PR targeting `main`.",
+        "2. Find the cause among the candidate commits, then open an additive roll-forward fix PR targeting `main`.",
         "",
         rollforward_issue_marker(commit_sha),
     ])
@@ -789,6 +1002,7 @@ def _format_revert_pr(
         "",
         "### Safety checks passed",
         "- Confirmed red on targeted retry (pytest exit code `1` with explicit failed nodeids).",
+        "- It is the only commit since the last green `main` run.",
         "- Verified zero files under `migrations/versions/` or `migrations/safety_declarations.json` were modified.",
         "- Opened as a Pull Request targeting `main` (never pushed directly to `main`).",
         "",
@@ -824,9 +1038,16 @@ def _rollforward_or_duplicate(
     block_explanation: str,
     retry_confirmed: bool,
     headline_tag: str,
+    history: MainHistory | None,
 ) -> RedMainDecision:
     existing_issue = find_duplicate_rollforward_issue(commit_sha, open_issues)
-    if existing_issue is not None:
+    # A re-run may fail in other tests. The open alert must name them too: one without names is closed by the next green
+    # run. An alert whose list cannot be read was changed by a person and stays as it is.
+    named = named_failed_tests(str(existing_issue.get("body") or "")) if existing_issue is not None else None
+    update = named is not None and not set(failed_nodeids) <= set(named)
+    if named is not None:
+        failed_nodeids = _clean_nodeids([*named, *failed_nodeids])
+    if existing_issue is not None and not update:
         return RedMainDecision(
             action="noop_duplicate_issue",
             commit_sha=commit_sha,
@@ -851,9 +1072,10 @@ def _rollforward_or_duplicate(
         block_explanation=block_explanation,
         retry_confirmed=retry_confirmed,
         headline_tag=headline_tag,
+        history=history,
     )
     return RedMainDecision(
-        action="open_rollforward_issue",
+        action="update_rollforward_issue" if update else "open_rollforward_issue",
         commit_sha=commit_sha,
         short_sha=short_sha,
         failed_nodeids=failed_nodeids,
@@ -864,6 +1086,7 @@ def _rollforward_or_duplicate(
         title=title,
         body=body,
         labels=ROLLFORWARD_LABELS,
+        existing_url=(str(existing_issue.get("url") or "") or None) if existing_issue is not None else None,
     )
 
 
@@ -879,12 +1102,19 @@ def decide_red_main_action(
     existing_open_prs: Sequence[Mapping[str, Any]] | str | None = (),
     existing_open_issues: Sequence[Mapping[str, Any]] | str | None = (),
     allow_offline_changed_files: bool = False,
+    history: MainHistory | None = None,
+    main_check_sha: str | None = None,
+    main_check_exit_code: int | None = None,
 ) -> RedMainDecision:
     """Decide whether a red ``main`` run is a recovered flake, revert PR, or roll-forward alert.
 
     Always inspects git via ``git diff-tree -z`` and unions any caller-supplied
     ``changed_files`` unless ``allow_offline_changed_files=True`` is explicitly
     requested for offline unit tests (where empty paths still fail closed).
+
+    ``main_check_*`` is the result of running the same failed tests on current
+    ``main``. Without ``history`` nothing is reverted, because no other commit
+    can be ruled out.
     """
     if not validate_commit_sha(commit_sha):
         raise ValueError(f"Expected 40-character lowercase hex commit SHA, got {commit_sha!r}")
@@ -910,6 +1140,34 @@ def decide_red_main_action(
             migration_files=(),
             reason="targeted_retry_passed",
             warning_summary="\n".join(summary_lines),
+        )
+
+    # Current main: whatever failed here is already gone there.
+    fixed_reason: str | None = None
+    if history is not None and history.newer_green_sha is not None:
+        fixed_reason = "newer_main_run_is_green"
+        explanation = f"A newer `main` run is already green, on `{history.newer_green_sha}`"
+        explanation += f": {history.newer_green_url}" if history.newer_green_url else "."
+    elif cleaned_nodeids and main_check_exit_code == 0 and validate_commit_sha(main_check_sha):
+        fixed_reason = "failed_tests_pass_on_current_main"
+        explanation = f"The failed tests pass on current `main` (`{main_check_sha}`)."
+    if fixed_reason is not None:
+        return RedMainDecision(
+            action="noop_passes_on_main",
+            commit_sha=commit_sha,
+            short_sha=short_sha,
+            failed_nodeids=cleaned_nodeids,
+            retry_exit_code=retry_exit_code,
+            changed_files=(),
+            migration_files=(),
+            reason=fixed_reason,
+            warning_summary="\n".join([
+                f"Commit `{commit_sha}` failed, but no revert pull request or alert was opened.",
+                explanation,
+                "",
+                "Failed tests of this run:",
+                _format_nodeid_bullets(cleaned_nodeids),
+            ]),
         )
 
     # Fail closed if open PR/issue idempotency inputs are blank or malformed.
@@ -984,6 +1242,7 @@ def decide_red_main_action(
             block_explanation=explain,
             retry_confirmed=False,
             headline_tag="automated revert skipped: retry unconfirmed",
+            history=history,
         )
 
     if inspection_error is not None:
@@ -1006,6 +1265,7 @@ def decide_red_main_action(
             ),
             retry_confirmed=True,
             headline_tag="automated revert blocked by migration safety",
+            history=history,
         )
 
     if not normalized_files:
@@ -1028,6 +1288,7 @@ def decide_red_main_action(
             ),
             retry_confirmed=True,
             headline_tag="automated revert blocked: empty changed file set",
+            history=history,
         )
 
     if migration_files:
@@ -1051,6 +1312,7 @@ def decide_red_main_action(
             ),
             retry_confirmed=True,
             headline_tag="automated revert blocked by migration safety",
+            history=history,
         )
 
     # Zero migration files touched -> guarded Revert PR on revert/auto-<short_sha>.
@@ -1070,6 +1332,27 @@ def decide_red_main_action(
             base_branch="main",
             existing_url=str(existing_pr.get("url") or "") or None,
             duplicate=True,
+        )
+
+    not_isolated = why_no_single_culprit(history, changed_files=normalized_files, failed_nodeids=cleaned_nodeids)
+    if not_isolated is not None:
+        reason, explanation = not_isolated
+        return _rollforward_or_duplicate(
+            commit_sha=commit_sha,
+            short_sha=short_sha,
+            failed_nodeids=cleaned_nodeids,
+            retry_exit_code=retry_exit_code,
+            changed_files=normalized_files,
+            migration_files=(),
+            reason=f"culprit_not_isolated:{reason}",
+            open_issues=open_issues,
+            workflow_run_url=workflow_run_url,
+            workflow_run_id=workflow_run_id,
+            block_heading="Why automated revert was skipped",
+            block_explanation=explanation,
+            retry_confirmed=True,
+            headline_tag="automated revert skipped: cause not isolated",
+            history=history,
         )
 
     title, body = _format_revert_pr(
@@ -1297,6 +1580,7 @@ def apply_revert_execution_fallback(
     existing_open_issues: Sequence[Mapping[str, Any]] = (),
     workflow_run_url: str | None = None,
     workflow_run_id: str | None = None,
+    history: MainHistory | None = None,
 ) -> RedMainDecision:
     """Downgrade an ``open_revert_pr`` decision to ``open_rollforward_issue`` when git revert fails."""
     if revert_result.ok:
@@ -1325,6 +1609,7 @@ def apply_revert_execution_fallback(
         ),
         retry_confirmed=True,
         headline_tag="automated revert conflicted",
+        history=history,
     )
 
 
@@ -1379,7 +1664,7 @@ def publish_rollforward_issue_command(decision: RedMainDecision) -> list[str]:
         "issue",
         "create",
         "--title",
-        decision.title or f"[Roll-Forward Alert] Red main on {decision.short_sha}",
+        decision.title or f"{ROLLFORWARD_TITLE_PREFIX}{decision.short_sha}",
         "--body",
         decision.body or "",
     ]
@@ -1536,6 +1821,20 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional file containing JSON array of existing open issues (missing/blank/invalid fails closed).",
     )
     p_red.add_argument(
+        "--main-runs-json",
+        default=None,
+        help="JSON array of main's push runs, newest first (missing/blank/invalid never reverts).",
+    )
+    p_red.add_argument("--main-runs-file", default=None, help="File with the same JSON array as --main-runs-json.")
+    p_red.add_argument("--main-ref", default="refs/remotes/origin/main", help="Git ref of current main.")
+    p_red.add_argument("--main-check-sha", default=None, help="Commit of current main the failed tests ran on again.")
+    p_red.add_argument(
+        "--main-check-exit-code",
+        type=int,
+        default=None,
+        help="Exit code of the failed tests on current main (0 = they pass there, so nothing is opened).",
+    )
+    p_red.add_argument(
         "--execute-revert",
         action="store_true",
         help="When action is open_revert_pr, locally create the revert branch and run git revert --no-edit.",
@@ -1543,12 +1842,36 @@ def _build_parser() -> argparse.ArgumentParser:
     p_red.add_argument("--github-output", default=None, help="Path to append GitHub Actions outputs.")
     p_red.add_argument("--step-summary", default=None, help="Optional path to append markdown summary.")
 
+    # green-main-cleanup
+    p_green = sub.add_parser(
+        "green-main-cleanup",
+        help="Name the open roll-forward alerts that a green main run closes: older ones without a failed test.",
+    )
+    p_green.add_argument("--commit-sha", required=True, help="40-character commit SHA of the green main run.")
+    p_green.add_argument("--workflow-run-url", required=True, help="URL of the green main run.")
+    p_green.add_argument("--existing-issues-file", required=True, help="File with a JSON array of open issues.")
+    p_green.add_argument("--cwd", default=".", help="Git repository directory (default: current directory).")
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "green-main-cleanup":
+        issues = parse_existing_github_items(
+            Path(args.existing_issues_file).read_text(encoding="utf-8"), kind="open issue",
+        )
+        print(json.dumps({
+            "close": alerts_cleared_by_green_main(args.commit_sha, issues, cwd=args.cwd),
+            "comment": (
+                f"`main` is green at {args.commit_sha}: {args.workflow_run_url}\n\n"
+                "This alert names no failed test, so there is nothing left to follow up."
+            ),
+        }, indent=2, sort_keys=True))
+        return 0
+
     github_output = args.github_output if args.github_output is not None else os.environ.get("GITHUB_OUTPUT")
 
     if args.command == "lkgr-check":
@@ -1593,6 +1916,12 @@ def main(argv: list[str] | None = None) -> int:
         open_prs_source = _resolve_cli_idempotency_source(args.existing_prs_json, args.existing_prs_file)
         open_issues_source = _resolve_cli_idempotency_source(args.existing_issues_json, args.existing_issues_file)
 
+        history = read_main_history(
+            args.commit_sha,
+            _load_optional_json_source(args.main_runs_json, args.main_runs_file),
+            cwd=args.cwd,
+            main_ref=args.main_ref,
+        )
         decision = decide_red_main_action(
             commit_sha=args.commit_sha,
             failed_nodeids=nodeids,
@@ -1604,6 +1933,9 @@ def main(argv: list[str] | None = None) -> int:
             existing_open_prs=open_prs_source,
             existing_open_issues=open_issues_source,
             allow_offline_changed_files=False,
+            history=history,
+            main_check_sha=args.main_check_sha,
+            main_check_exit_code=args.main_check_exit_code,
         )
 
         revert_payload: dict[str, object] | None = None
@@ -1618,6 +1950,7 @@ def main(argv: list[str] | None = None) -> int:
                     existing_open_issues=open_issues_parsed,
                     workflow_run_url=args.workflow_run_url,
                     workflow_run_id=args.workflow_run_id,
+                    history=history,
                 )
 
         payload = decision.to_dict()

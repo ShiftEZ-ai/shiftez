@@ -30,6 +30,18 @@ TS_1 = "2026-12-20T10:00:00Z"
 TS_2 = "2026-12-21T12:30:00Z"
 
 
+def _only_candidate(sha: str) -> ci_lkgr_revert.MainHistory:
+    """The one history that allows a revert: the commit before the failed one was green."""
+    return ci_lkgr_revert.MainHistory(
+        last_green_sha=SHA_A, candidates=(ci_lkgr_revert.CandidateCommit(sha, "offending commit", "failure"),))
+
+
+def _runs(**conclusions: str | None) -> str:
+    return json.dumps([
+        {"head_sha": sha, "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,
+         "html_url": f"https://example.test/runs/{sha[:9]}"} for sha, conclusion in conclusions.items()])
+
+
 def _git(repo: Path, *args: str) -> str:
     env = {
         **os.environ,
@@ -608,6 +620,7 @@ def test_red_main_confirmed_without_migrations_opens_guarded_revert_pr_and_respe
         workflow_run_id="5555",
         workflow_run_url="https://github.com/ShiftEZ-ai/shiftez/actions/runs/5555",
         allow_offline_changed_files=True,
+        history=_only_candidate(SHA_B),
     )
     assert decision.action == "open_revert_pr"
     assert decision.branch == f"revert/auto-{SHA_B[:12]}"
@@ -848,6 +861,7 @@ def test_red_main_git_revert_on_synthetic_repo_and_migration_defense_in_depth(tm
         failed_nodeids=["tests/test_sample.py::test_value"],
         retry_exit_code=1,
         cwd=repo,
+        history=_only_candidate(bad_sha),
     )
     assert decision.action == "open_revert_pr"
     assert decision.changed_files == ("apps/sample.py",)
@@ -900,7 +914,7 @@ def test_red_main_git_revert_on_synthetic_repo_and_migration_defense_in_depth(tm
 
 def test_red_main_revert_conflict_restores_ref_deletes_branch_and_emits_rollforward(tmp_path: Path):
     """P1-1 regression: conflict aborts cleanly, restores original ref, deletes revert branch, emits open_rollforward_issue."""
-    repo, _ = _init_synthetic_repo(tmp_path)
+    repo, base_sha = _init_synthetic_repo(tmp_path)
 
     (repo / "apps" / "sample.py").write_text("VALUE = 2\n", encoding="utf-8")
     _git(repo, "add", "apps/sample.py")
@@ -920,6 +934,7 @@ def test_red_main_revert_conflict_restores_ref_deletes_branch_and_emits_rollforw
             "--commit-sha", earlier_sha,
             "--retry-exit-code", "1",
             "--failed-nodeid", "tests/test_sample.py::test_conflict",
+            "--main-runs-json", _runs(**{base_sha: "success"}),
             "--cwd", str(repo),
             "--execute-revert",
             "--github-output", str(gh_out),
@@ -962,7 +977,7 @@ def test_red_main_fails_closed_to_rollforward_when_git_inspection_fails(tmp_path
 
 
 def test_red_main_cli_flake_execute_revert_and_bad_idempotency_json(tmp_path: Path):
-    repo, _ = _init_synthetic_repo(tmp_path)
+    repo, base_sha = _init_synthetic_repo(tmp_path)
     (repo / "apps" / "sample.py").write_text("VALUE = 42\n", encoding="utf-8")
     _git(repo, "add", "apps/sample.py")
     _git(repo, "commit", "-m", "bad commit for cli")
@@ -1025,6 +1040,7 @@ def test_red_main_cli_flake_execute_revert_and_bad_idempotency_json(tmp_path: Pa
             "--failed-nodeid", "tests/test_sample.py::test_real_bug",
             "--existing-prs-json", "[]",
             "--existing-issues-json", "[]",
+            "--main-runs-json", _runs(**{base_sha: "success"}),
             "--cwd", str(repo),
             "--execute-revert",
         ],
@@ -1050,6 +1066,8 @@ case "$1 $2" in
   "issue list") echo "$OPEN_ISSUES" ;;
   "pr create") [[ -z "$PR_CREATE_FAILS" ]] && echo https://example.test/pull/1 ;;
   "issue create") echo https://example.test/issues/1 ;;
+  "issue close") [[ "$3" != "$CLOSE_FAILS" ]] ;;
+  "api "*) [[ -z "$API_FAILS" ]] && echo "$API_ANSWER" ;;
 esac
 """
 
@@ -1057,14 +1075,20 @@ esac
 class GuardRun:
     """One red main: a synthetic origin, its checkout at the failed commit, and the guard's own step scripts."""
 
-    def __init__(self, tmp_path: Path, changed: str):
-        self.repo, _ = _init_synthetic_repo(tmp_path)
+    def __init__(self, tmp_path: Path, changed: str, earlier: tuple[tuple[str, str | None], ...] = ()):
+        """``earlier`` holds the subject and the run's conclusion of the commits before the failed one, oldest first."""
+        self.repo, base = _init_synthetic_repo(tmp_path)
+        self.conclusions: dict[str, str | None] = {base: "success"}
+        for subject, conclusion in earlier:
+            _git(self.repo, "commit", "--allow-empty", "-m", subject)
+            self.conclusions[_git(self.repo, "rev-parse", "HEAD")] = conclusion
         target = self.repo / changed
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("VALUE = 2\n", encoding="utf-8")
         _git(self.repo, "add", ".")
         _git(self.repo, "commit", "-m", "offending commit")
         self.sha = _git(self.repo, "rev-parse", "HEAD")
+        self.conclusions[self.sha] = None  # Its own run has not ended yet
         self.origin = tmp_path / "origin.git"
         _git(tmp_path, "clone", "--quiet", "--bare", str(self.repo), str(self.origin))
         _git(self.repo, "remote", "add", "origin", str(self.origin))
@@ -1084,30 +1108,47 @@ class GuardRun:
             "GITHUB_SHA": self.sha, "GITHUB_SERVER_URL": "https://example.test", "GITHUB_REPOSITORY": "synthetic/repo",
             "GITHUB_RUN_ID": "7", "GITHUB_STEP_SUMMARY": str(self.temp / "summary.md"),
             "OPEN_PRS": "[]", "OPEN_ISSUES": "[]", "PR_CREATE_FAILS": "",
+            "API_FAILS": "", "CLOSE_FAILS": "",
             "DOWNLOAD_OUTCOME": "success", "PLAN_RESULT": "success", "STATIC_RESULT": "success",
             "TESTS_RESULT": "failure", "BROWSER_RESULT": "success",
         }
 
     def shard(self, name: str, *nodeids: str) -> None:
-        folder = self.lists / f"failed-nodeids-{name}"  # download-artifact names each folder after its artifact
-        folder.mkdir()
-        (folder / "failed-nodeids.txt").write_text("".join(f"{item}\n" for item in nodeids), encoding="utf-8")
+        # As merge-multiple leaves them: side by side, however many artifacts there are.
+        (self.lists / f"failed-nodeids-{name}.txt").write_text("".join(f"{item}\n" for item in nodeids), encoding="utf-8")
+
+    def main_moves_on(self, conclusion: str | None) -> str:
+        """A later merge reaches main while the guard's checkout stays on the failed commit."""
+        _git(self.repo, "checkout", "--quiet", "-b", "later")
+        _git(self.repo, "commit", "--allow-empty", "-m", "a later merge")
+        sha = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "push", "--quiet", "origin", "later:main")
+        _git(self.repo, "checkout", "--quiet", "main")
+        self.conclusions[sha] = conclusion
+        return sha
 
     def step(self, name: str, **env: str) -> tuple[int, dict[str, str]]:
         output = self.temp / "output"
         output.write_text("", encoding="utf-8")
         # GitHub runs a step's script with bash -e.
         result = subprocess.run(["bash", "-e", "-c", self.scripts[name]], cwd=self.repo, capture_output=True, text=True,
-                                env={**self.env, "GITHUB_OUTPUT": str(output), **env}, check=False)
+                                env={**self.env, "API_ANSWER": _runs(**dict(reversed(self.conclusions.items()))),
+                                     "GITHUB_OUTPUT": str(output), **env}, check=False)
         self.log = result.stdout + result.stderr
         return result.returncode, dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
 
-    def finish(self, retry_exit_code: str, **env: str) -> tuple[int, str]:
-        """Every step after the retry. Like the job, later steps run even when an earlier one failed."""
+    def finish(self, retry_exit_code: str, on_main: str = "", **env: str) -> tuple[int, str]:
+        """Every step after the retry. Like the job, later steps run even when an earlier one failed.
+
+        ``on_main`` is the exit code of the failed tests on current main, used only if the job would run them there.
+        """
         _, failed = self.step("Collect failed tests", **env)
+        _, current = self.step("Fetch current main", RETRY_EXIT_CODE=retry_exit_code, **env)
+        self.checked_on = current.get("sha", "")
         self.step("List open pull requests and issues", **env)
         _, decided = self.step("Decide between a recovered flake, a revert and an alert",
-                               RETRY_EXIT_CODE=retry_exit_code, **env)
+                               RETRY_EXIT_CODE=retry_exit_code, MAIN_CHECK_SHA=self.checked_on,
+                               MAIN_CHECK_EXIT_CODE=on_main if self.checked_on else "", **env)
         action = decided.get("action", "")
         code, _ = self.step("Open the revert pull request or the alert", ACTION=action, FAILED_COUNT=failed["count"],
                             REVERT_BRANCH=decided.get("branch", ""), EXISTING_URL=decided.get("existing_url", ""), **env)
@@ -1122,6 +1163,10 @@ class GuardRun:
     def branches(self) -> dict[str, str]:
         refs = _git(self.origin, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
         return dict(line.split() for line in refs.splitlines())
+
+    @property
+    def body(self) -> str:
+        return (self.temp / "body.md").read_text(encoding="utf-8")
 
     @property
     def summary(self) -> str:
@@ -1159,14 +1204,15 @@ def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: 
     assert sorted((guard.temp / "failed_nodeids.txt").read_text(encoding="utf-8").splitlines()) == unique
 
 
-def test_guard_retry_passes_failed_tests_only_as_arguments(tmp_path: Path):
+@pytest.mark.parametrize("step", ["Retry the failed tests once", "Run the failed tests on current main"])
+def test_guard_retry_passes_failed_tests_only_as_arguments(tmp_path: Path, step: str):
     guard = GuardRun(tmp_path, "apps/sample.py")
     python = tmp_path / "bin/python"
     python.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/arguments"\nexit 1\n', encoding="utf-8")
     python.chmod(0o755)
     nodeids = ["--synthetic-option", "tests/test_b.py::test_y[a b]"]
     (guard.temp / "failed_nodeids.txt").write_text("\n".join(nodeids) + "\n", encoding="utf-8")
-    assert guard.step("Retry the failed tests once") == (0, {"exit_code": "1"})
+    assert guard.step(step) == (0, {"exit_code": "1"})
     assert (guard.temp / "arguments").read_text(encoding="utf-8").splitlines()[-3:] == ["--", *nodeids]
 
 
@@ -1235,6 +1281,251 @@ def test_guard_fails_loudly_when_it_cannot_check_for_duplicates(tmp_path: Path):
     assert guard.created == [] and set(guard.branches) == {"main"}
 
 
+def _shards(name: str, total: int, failed: int = 0) -> dict[str, str]:
+    return {f"{name} ({shard}/{total})": "failure" if shard == failed else "success" for shard in range(1, total + 1)}
+
+
+def _real_jobs(full: int, browser: int, failed_browser: int) -> dict[str, str]:
+    """Every job of a failed main run and its conclusion, as GitHub returned them."""
+    return {
+        "Static checks": "success", "Plan": "success", **_shards("Full suite", full),
+        **_shards("Browser tests", browser, failed_browser), "Save test history": "success", "ci-gate": "failure",
+        "Red main guard": "success",
+        **dict.fromkeys([
+            "Core journeys (${{ matrix.engine }})", "Every screen", "Load test (${{ matrix.profile }})", "Random rotas",
+            "Release (verified push)", "Screen walk", "Speed and scale plan", "Speed and scale report",
+            "Speed and scale tests (${{ matrix.shard }}/${{ strategy.job-total }})"], "skipped"),
+    }
+
+
+# Three failed main runs of 24 December 2026. Each blamed the last merge, which had changed one unrelated test file.
+# "earlier" is main since the last green run, oldest first.
+REAL_RED_RUNS = {
+    "51624463477": {
+        "jobs": _real_jobs(87, 71, 8), "changed": "tests/test_browser_person_profile.py",
+        "failed": "tests/test_browser_held_press.py::test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_"
+                  "one_draws_once[the open panel-keyboard]",
+        "earlier": (("1141f28f7", "success"), ("d0835f06d", "cancelled"), ("06bd99869", "cancelled"),
+                    ("7986abf74", "cancelled"), ("9bd6ee779", "cancelled")),
+    },
+    "51630669389": {
+        "jobs": _real_jobs(33, 30, 3), "changed": "tests/test_browser_access_beside_updates.py",
+        "failed": "tests/test_browser_rule_scope_settings.py::test_workload_proration_basis_and_weekdays_edit_validate_"
+                  "save_clear_and_explain[1440-light]",
+        "earlier": (("b994fe1da", "success"),),
+    },
+    "51633847853": {
+        "jobs": _real_jobs(77, 67, 5), "changed": "tests/test_browser_planner.py",
+        "failed": "tests/test_browser_typed_session.py::test_a_colleagues_save_elsewhere_keeps_the_form_and_both_changes_"
+                  "are_saved",
+        "earlier": (("b994fe1da", "success"), ("a91c95ac1", "failure"), ("d79981d5a", "cancelled"),
+                    ("db782eae3", "cancelled"), ("da138c669", "cancelled")),
+    },
+}
+
+
+# The guard got no retry result in these runs. Now it retries, so a test that fails twice must not lead to a revert.
+@pytest.mark.parametrize("retry_exit_code", ["", "1"])
+@pytest.mark.parametrize("run_id", REAL_RED_RUNS)
+def test_real_red_runs_open_an_alert_with_every_candidate_and_never_a_revert(tmp_path: Path, run_id, retry_exit_code):
+    run = REAL_RED_RUNS[run_id]
+    guard = GuardRun(tmp_path, run["changed"], run["earlier"])
+    shard, = [int(re.search(r"\((\d+)/", name)[1]) for name, result in run["jobs"].items()
+              if name.startswith("Browser tests") and result == "failure"]
+    guard.shard(f"browser-{shard}", run["failed"])
+    results = {key: "failure" if any(name.startswith(prefix) and result != "success" for name, result in run["jobs"].items())
+               else "success" for key, prefix in (("PLAN_RESULT", "Plan"), ("STATIC_RESULT", "Static checks"),
+                                                  ("TESTS_RESULT", "Full suite"), ("BROWSER_RESULT", "Browser tests"))}
+    # One failed shard leaves one artifact, which used to look like a failure outside a test and skip the retry.
+    assert guard.step("Collect failed tests", **results)[1] == {"count": "1", "retry": "true", "browser": "true"}
+    assert guard.finish(retry_exit_code, **results) == (0, "open_rollforward_issue"), guard.log
+
+    assert [line.split(" --")[0] for line in guard.created] == ["issue create"] and set(guard.branches) == {"main"}
+    assert ci_lkgr_revert.named_failed_tests(guard.body) == (run["failed"],)
+    green, *candidates = run["earlier"]
+    listed = re.findall(r"^- [0-9a-f]{40} `(.+)`: (.+)$", guard.body, re.MULTILINE)
+    assert listed == [("offending commit", "`main` run failed"),
+                      *((subject, "`main` run failed" if result == "failure" else f"`main` run {result}")
+                        for subject, result in reversed(candidates))]
+    green_sha = next(sha for sha in guard.conclusions if _git(guard.repo, "show", "-s", "--format=%s", sha) == green[0])
+    assert f"Last green `main` run: {green_sha}" in guard.body
+
+
+@pytest.mark.parametrize(
+    "earlier,env,reason",
+    [
+        ((("one", None),), {}, "several_candidate_commits"),  # Its run is still going
+        ((("one", "cancelled"),), {}, "several_candidate_commits"),
+        ((("one", "failure"),), {}, "several_candidate_commits"),
+        ((), {"API_ANSWER": "[]"}, "no_green_main_run_found"),
+        ((), {"API_FAILS": "yes"}, "main_history_unavailable"),
+        ((), {"API_ANSWER": '{"message": "rate limit"}'}, "main_history_unavailable"),
+    ],
+)
+def test_guard_reverts_nothing_unless_one_commit_can_be_the_cause(tmp_path: Path, earlier, env, reason):
+    guard = GuardRun(tmp_path, "apps/sample.py", earlier)
+    guard.shard("tests-1", "tests/test_a.py::test_x")
+    assert guard.finish("1", **env) == (0, "open_rollforward_issue"), guard.log
+    decision = json.loads((guard.temp / "decision.json").read_text(encoding="utf-8"))
+    assert decision["reason"] == f"culprit_not_isolated:{reason}"
+    assert guard.sha in guard.body.partition("### Candidate commits")[2] and set(guard.branches) == {"main"}
+
+
+def test_a_commit_that_changes_the_failed_test_can_be_reverted(tmp_path: Path):
+    guard = GuardRun(tmp_path, "tests/test_a.py")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
+    assert guard.finish("1") == (0, "open_revert_pr"), guard.log
+
+
+def test_candidate_list_is_bounded_names_missing_runs_and_quotes_subjects_safely(tmp_path: Path):
+    repo, green = _init_synthetic_repo(tmp_path)
+    for number in range(60):
+        _git(repo, "commit", "--allow-empty", "-m", f"merge {number}")
+    _git(repo, "commit", "--allow-empty", "-m", f"`@synthetic` {ci_lkgr_revert.rollforward_issue_marker(SHA_B)}")
+    _git(repo, "commit", "--allow-empty", "-m", "the failed one")
+    sha = _git(repo, "rev-parse", "HEAD")
+    history = ci_lkgr_revert.read_main_history(sha, _runs(**{green: "success"}), cwd=repo)
+    assert (history.last_green_sha, len(history.candidates)) == (green, 62)
+    decision = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=sha, failed_nodeids=[], retry_exit_code=None, cwd=repo, history=history)
+    assert decision.body is not None and decision.action == "open_rollforward_issue"
+    assert decision.body.count("no `main` run") == 49 and "- and 12 older commits" in decision.body
+    assert "`'@synthetic' <!- - shiftez-rollforward" in decision.body
+    assert ci_lkgr_revert.ROLLFORWARD_MARKER_RE.findall(decision.body) == [sha]
+
+
+def test_guard_opens_nothing_when_the_failed_tests_pass_on_current_main(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
+    current = guard.main_moves_on(None)
+    assert guard.finish("1", on_main="0") == (0, "noop_passes_on_main"), guard.log
+    assert guard.checked_on == current and _git(guard.temp / "current-main", "rev-parse", "HEAD") == current
+    assert guard.created == [] and set(guard.branches) == {"main"}
+    assert "nothing opened" in guard.summary and "- `tests/test_a.py::test_x`" in guard.summary
+    assert f"The failed tests pass on current `main` (`{current}`)." in guard.summary
+
+
+@pytest.mark.parametrize("on_main", ["1", "124", "4", "5", ""])  # Failed, timed out, gone from main, or not run at all
+@pytest.mark.parametrize("earlier,action", [((), "open_revert_pr"), ((("one", "cancelled"),), "open_rollforward_issue")])
+def test_guard_decides_as_usual_unless_the_failed_tests_pass_on_current_main(tmp_path: Path, on_main, earlier, action):
+    guard = GuardRun(tmp_path, "apps/sample.py", earlier)
+    guard.shard("tests-1", "tests/test_a.py::test_x")
+    guard.main_moves_on("cancelled")
+    assert guard.finish("1", on_main=on_main) == (0, action), guard.log
+    assert guard.checked_on and len(guard.created) == 1
+
+
+@pytest.mark.parametrize("nodeids", [("tests/test_a.py::test_x",), ()])
+def test_guard_opens_nothing_when_a_newer_main_run_is_green(tmp_path: Path, nodeids):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("tests-1", *nodeids)
+    current = guard.main_moves_on("success")
+    assert guard.finish("") == (0, "noop_passes_on_main"), guard.log
+    assert guard.created == [] and f"green, on `{current}`: https://example.test/runs/{current[:9]}" in guard.summary
+
+
+def test_guard_checks_current_main_only_when_it_moved_and_the_retry_failed(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    assert guard.step("Fetch current main", RETRY_EXIT_CODE="1") == (0, {})  # The retry already ran on current main
+    current = guard.main_moves_on(None)
+    for code in ("", "0"):
+        assert guard.step("Fetch current main", RETRY_EXIT_CODE=code) == (0, {})
+    assert guard.step("Fetch current main", RETRY_EXIT_CODE="1") == (0, {"sha": current})
+    _git(guard.repo, "remote", "set-url", "origin", str(tmp_path / "missing"))
+    assert guard.step("Fetch current main", RETRY_EXIT_CODE="1") == (0, {}) and "::warning::" in guard.log
+
+
+def test_guard_checks_current_main_within_the_jobs_time_and_without_the_write_token():
+    job = _workflow("ci.yml")["jobs"]["red-main-guard"]
+    steps = {step["name"]: step for step in job["steps"] if "name" in step}
+    checks = [step for step in job["steps"] if step.get("if") == "steps.current.outputs.sha != ''"]
+    assert [step["name"] for step in checks] == [
+        "Install current main's Python dependencies", "Build current main's web assets", "Run the failed tests on current main"]
+    assert all(step["working-directory"] == "${{ runner.temp }}/current-main" for step in checks)
+    assert not [step for step in checks if "GH_TOKEN" in step.get("env", {})]
+    limits = [int(re.search(r"timeout (?:--kill-after=15 )?(\d+) python", steps[name]["run"])[1])
+              for name in ("Retry the failed tests once", "Run the failed tests on current main")]
+    installs = steps["Install Chromium"]["timeout-minutes"] + sum(step.get("timeout-minutes", 0) for step in checks)
+    assert sum(limits) / 60 + installs <= job["timeout-minutes"] - 5  # Leaves time for the setup and the alert
+
+
+def _alert(number: int, sha: str, *nodeids: str, **changes: object) -> dict[str, object]:
+    decision = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=sha, failed_nodeids=nodeids, retry_exit_code=None, changed_files=["apps/sample.py"],
+        allow_offline_changed_files=True)
+    return {"number": number, "title": decision.title, "body": decision.body,
+            "url": f"https://example.test/issues/{number}", **changes}
+
+
+def test_a_rerun_that_fails_in_other_tests_adds_them_to_the_open_alert(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
+    # The alert named no test, so the next green run would have closed it.
+    assert guard.finish("", OPEN_ISSUES=json.dumps([_alert(8, guard.sha)])) == (0, "update_rollforward_issue"), guard.log
+    assert ci_lkgr_revert.named_failed_tests(guard.body) == ("tests/test_a.py::test_x",)
+    log = (guard.temp / "gh.log").read_text(encoding="utf-8")
+    assert "issue edit https://example.test/issues/8 " in log and guard.created == []
+    for known in (("tests/test_a.py::test_x", "tests/test_b.py::test_y"), ("tests/test_a.py::test_x",)):
+        assert guard.finish("", OPEN_ISSUES=json.dumps([_alert(8, guard.sha, *known)])) == (0, "noop_duplicate_issue")
+    assert guard.finish("", OPEN_ISSUES=json.dumps([_alert(8, guard.sha, "tests/test_b.py::test_y")]))[1] == (
+        "update_rollforward_issue")
+    assert ci_lkgr_revert.named_failed_tests(guard.body) == ("tests/test_b.py::test_y", "tests/test_a.py::test_x")
+
+
+def _clean_up(guard: GuardRun, issues: list[dict[str, object]], **env: str) -> subprocess.CompletedProcess[str]:
+    """Run the cleanup job's script for a green run on the guard's commit."""
+    job = _workflow("ci.yml")["jobs"]["red-main-cleanup"]
+    return _run_step(job, "Close alerts that name no failed test", guard.repo, **{
+        **guard.env, "API_ANSWER": "\n".join(json.dumps(issue) for issue in issues), **env})
+
+
+def _closed(guard: GuardRun) -> list[str]:
+    log = (guard.temp / "gh.log").read_text(encoding="utf-8").splitlines()
+    return [line.split()[2] for line in log if line.startswith("issue close ")]
+
+
+def test_a_green_main_closes_only_its_older_alerts_without_a_failed_test(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py", (("lost runner", "failure"),))
+    older = _git(guard.repo, "rev-parse", "HEAD~1")
+    later = guard.main_moves_on("failure")
+    unnamed = _alert(1, older)
+    result = _clean_up(guard, [
+        unnamed,
+        _alert(2, guard.sha),  # A re-run of the same commit went green
+        _alert(3, older, "tests/test_a.py::test_x"),
+        _alert(4, later),
+        _alert(5, SHA_C),  # Not on this branch
+        {"number": 4298, "title": "Scheduled quality tests are failing", "body": "<!-- ci-quality-alert -->"},
+        {"number": 6, "title": "A question about an alert", "body": unnamed["body"]},
+        {"number": 7, "title": unnamed["title"], "body": "No marker"},
+        {"number": 8, "title": unnamed["title"], "body": None},
+        _alert(9, older, body=str(unnamed["body"]).replace("- _(no individual", "- Seen: test_x. _(no individual")),
+        _alert(10, older, body=str(unnamed["body"]).replace("\n", "\r\n")),  # As GitHub returns an edited text
+    ])
+    assert result.returncode == 0, result.stderr
+    assert _closed(guard) == ["1", "2", "10"]
+    log = (guard.temp / "gh.log").read_text(encoding="utf-8")
+    assert f"--comment `main` is green at {guard.sha}: https://example.test/synthetic/repo/actions/runs/7" in log
+    assert "creator=github-actions%5Bbot%5D" in log and "#10" in guard.summary
+
+
+def test_the_cleanup_never_fails_a_green_main(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    result = _clean_up(guard, [], API_FAILS="yes")
+    assert result.returncode == 0 and "::warning::" in result.stdout and _closed(guard) == []
+    assert _clean_up(guard, []).returncode == 0 and _closed(guard) == []
+    result = _clean_up(guard, [_alert(1, guard.sha), _alert(2, guard.sha)], CLOSE_FAILS="1")
+    assert result.returncode == 0 and "alert #1" in result.stdout and _closed(guard) == ["1", "2"]
+
+    jobs = _workflow("ci.yml")["jobs"]
+    job = jobs["red-main-cleanup"]
+    assert job["continue-on-error"] is True and job["needs"] == ["ci-gate"]
+    assert job["if"] == ("github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                         "&& needs.ci-gate.result == 'success'")
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    assert not [name for name, other in jobs.items() if "red-main-cleanup" in other.get("needs", [])]
+
+
 # ---------------------------------------------------------------------------
 # The release call, the browser cache and the speed budgets in ci.yml and release.yml
 # ---------------------------------------------------------------------------
@@ -1275,7 +1566,7 @@ def test_ci_calls_the_release_only_for_a_verified_push_to_main_or_a_hotfix_branc
     assert job["permissions"] == needed
     # Only jobs that never run for a pull request may write.
     writers = {name for name, other in ci["jobs"].items() if "write" in other.get("permissions", {}).values()}
-    assert writers == {"release", "red-main-guard", "quality-report"}
+    assert writers == {"release", "red-main-guard", "red-main-cleanup", "quality-report"}
     assert "github.event_name != 'pull_request'" in ci["jobs"]["quality-report"]["if"]
     assert ci["jobs"]["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
 

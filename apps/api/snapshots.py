@@ -2563,16 +2563,48 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
 
 
 def _domain_snapshot(db, workspace, *args, **kwargs):
-    """The snapshot a request decides on, assembled in its own transaction."""
+    """The snapshot a request decides on: the one prepared for exactly these saved sessions, or a new one."""
+    prepared = (kwargs.get('_edit_sources') or {}).get('prepared')
+    options = {key: value for key, value in kwargs.items() if key != '_edit_sources' and value is not None}
+    if prepared is not None and not args and options == ADMISSION_SNAPSHOT:
+        data = _prepared_with_saved(db, workspace, *prepared)
+        if data is not None:
+            return data
     return _gather_snapshot(db, workspace, *args, **kwargs)
+
+
+ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False}
 
 
 def prepared_edit_snapshot(db, workspace, own_shifts, sources):
     """The admission snapshot of a session edit before its save, from ``own_shifts`` as the save would leave them.
 
-    It fills ``sources``, the memo every snapshot of one edit shares; the save assembles its own snapshot from it."""
-    return _gather_snapshot(db, workspace, own_shifts=own_shifts, complete_own_shifts=True, _edit_sources=sources,
-                              include_fairness=False, include_objectives=False)
+    It fills ``sources``, the memo every snapshot of one edit shares, and is part of it: a save whose stamp shows that
+    no input moved takes it for its own."""
+    events = []
+    data = _gather_snapshot(db, workspace, own_shifts=own_shifts, complete_own_shifts=True, _edit_sources=sources,
+                            _event_currency=events, **ADMISSION_SNAPSHOT)
+    sources['prepared'] = data, own_shifts, events
+    return data
+
+
+def without_write_times(row):
+    """A session without the moments its bookings were written, which no rule reads."""
+    return {**row, 'participants': [{key: value for key, value in p.items() if key not in ('created_at', 'source_at')}
+                                    for p in row['participants']]}
+
+
+def _prepared_with_saved(db, workspace, data, own_shifts, events):
+    """The prepared snapshot with the saved bookings, or None if the rota, a session or the clock is not as prepared."""
+    saved = _own_snapshot_shifts(db, workspace)
+    written = {new['id']: new['participants'] for old, new in zip(own_shifts, saved) if new is not old}
+    if (len(saved) != len(own_shifts) or data['workspace'] != record(workspace, exclude=('validation',))
+            or any(new is not old and without_write_times(new) != without_write_times(old)
+                   for old, new in zip(own_shifts, saved))
+            or not prepared_event_currency_matches(db, events)):
+        return None
+    return DomainSnapshot({**data, 'shifts': [{**row, 'participants': written[row['id']]} if row['id'] in written else row
+                                              for row in data['shifts']]}, read_quality=getattr(data, 'read_quality', None))
 
 
 def preparation_stamp(db, workspace):

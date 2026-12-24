@@ -1,18 +1,20 @@
 """An assignment edit is read and evaluated before its save takes the writer; the save trusts it only while nothing moved."""
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from threading import local
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 
-from apps.api import commands, db as database, models as m, snapshots
+from apps.api import commands, db as database, errors, models as m, snapshots
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import planning
 from packages.domain import validation, validation_scope
 from tests.clock_support import freeze_clock
 from tests.test_be18_command_latency import edit, optional_type, worker_up
+from tests.test_events import event, event_type, repeat
 
 BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
@@ -85,6 +87,44 @@ def test_an_unchanged_rota_is_never_read_or_evaluated_under_the_writer(h, world,
     assert {p['person_id'] for p in stored['participants']} == {p['person_id'] for p in people}
     assert next(row for row in saved['shifts'] if row['id'] == shift['id'])['participants'] == stored['participants'] \
         if change != 'unchanged' else True
+
+
+@BOTH
+@pytest.mark.parametrize('change', ['remove', 'add', 'fix', 'supervised'])
+def test_the_save_takes_the_prepared_snapshot_only_as_if_it_had_assembled_it(h, world, monkeypatch, change):
+    """The snapshot, its manifest and its order equal one gathered under the writer from the saved rows."""
+    w, shift, _, first, second, _ = world
+    assembled, compared = [], []
+    decided, gather = snapshots._domain_snapshot, snapshots._gather_snapshot
+
+    def gathered(db, *args, **kwargs):
+        assembled.append((kwargs.get('own_shifts'), bool(db.connection().info.get('rota_write'))))
+        return gather(db, *args, **kwargs)
+
+    def compare(db, workspace, *args, **kwargs):
+        data = decided(db, workspace, *args, **kwargs)
+        if db.connection().info.get('rota_write') and kwargs.get('own_shifts') is None:
+            fresh = gather(db, workspace, **{**kwargs, '_edit_sources': {'draft_refs': kwargs['_edit_sources']['draft_refs']}})
+            assert data == fresh and list(data) == list(fresh) and type(data) is type(fresh)
+            assert data.read_quality == fresh.read_quality
+            compared.append(data['fingerprint'])
+        return data
+
+    if change == 'supervised':
+        from tests.test_attachments import people, setup
+        trainee, lead, mentor, typ = setup(h, 'preferred')
+        w = h.shift(h.workspace('Supervised'), typ=typ, people=people(trainee, lead, mentor, paired=mentor))['workspace']
+        shift, = h.detail(w)['shifts']
+        wanted = people(trainee, lead, mentor, paired=lead)
+    else:
+        wanted = {'remove': [], 'add': [booked(shift, first), booked(shift, second)],
+                  'fix': [booked(shift, first, fixed=True)]}[change]
+    monkeypatch.setattr(snapshots, '_gather_snapshot', gathered)
+    monkeypatch.setattr(snapshots, '_domain_snapshot', compare)
+    edit(h, w, shift, wanted)
+    assert len(compared) == 1
+    # Under the writer only the placement gate still assembles: the inputs without any session of the rota.
+    assert [own for own, writer in assembled if writer] == ([[]] if change in ('add', 'supervised') else [])
 
 
 @BOTH
@@ -162,6 +202,66 @@ def test_a_new_name_in_between_is_evaluated_again(h, world, monkeypatch):
     between(monkeypatch, rename)
     edit(h, w, peer, [booked(peer, first)], status=(200, 422))
     assert ('evaluate', True) in under_writer
+
+
+@BOTH
+def test_an_event_that_ends_in_between_no_longer_blocks(h, monkeypatch):
+    """A repeating event stops blocking when it ends, and no revision moves: the save looks at the clock itself."""
+    begins = datetime(2026, 10, 4, 6, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, begins - timedelta(days=30))
+    person = h.seed['people'][0]
+    w = h.shift(h.workspace(), people=[], typ=optional_type(h))['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).event_horizon_days = 7
+    typ = event_type(h, blocks_duties=True, default_audience={'person_ids': [person]})
+    event(h, typ, repeat=repeat())
+    h.clients.clear()
+    freeze_clock(monkeypatch, begins - timedelta(seconds=1))
+    worker_up(h)
+    shift, = h.detail(w)['shifts']
+    wanted = [booked(shift, person)]
+    assert edit(h, w, shift, wanted, status=422)['error']['code'] == 'EDIT_INVALID'
+
+    def two_hours_later():
+        freeze_clock(monkeypatch, begins + timedelta(hours=2, seconds=1))
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.WorkerHeartbeat, 'be18-test-worker').last_seen_at = m.now()
+    done = between(monkeypatch, two_hours_later)
+    saved = edit(h, w, shift, wanted)
+    assert done and saved['workspace']['revision'] == w['revision'] + 1
+
+
+@BOTH
+def test_sessions_inspected_before_the_writer_are_not_inspected_again(h, world, monkeypatch):
+    """Formats this version only reads are refused in every save. The saved sessions were inspected with the preparation."""
+    w, shift, _, _, _, _ = world
+    inspected, inspect_value = [], errors.incompatible_supervision
+
+    def inspecting(value):
+        inspected.append(value)
+        return inspect_value(value)
+
+    monkeypatch.setattr(errors, 'incompatible_supervision', inspecting)
+    edit(h, w, shift, [])
+    lists = [value for value in inspected if isinstance(value, list) and 'participants' in value[0]]
+    kept = [value for value in inspected if isinstance(value, dict) and 'shifts' in value]
+    assert [len(rows) for rows in lists] == [2] and [value['shifts'] for value in kept] == [None]
+    with transaction(h.app.state.engine) as db:
+        change = db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == w['id'])
+                            .order_by(m.ChangeSet.resulting_content_revision.desc())).first()
+        assert change.before_snapshot['shifts'] == lists[0]
+
+
+@BOTH
+def test_a_format_this_version_only_reads_is_refused_as_before(h, world):
+    w, shift, peer, _, _, _ = world
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Shift, peer['id'])
+        # Stored by a newer version: written past the guard, as an older process finds it.
+        db.execute(update(m.Shift).where(m.Shift.id == row.id).values(
+            type_snapshot={**row.type_snapshot, 'weekly_rounds': []}))
+    assert edit(h, w, shift, [], status=409)['error']['code'] == 'SUPERVISION_READ_ONLY'
+    assert h.detail(w)['workspace']['revision'] == w['revision']
 
 
 @BOTH

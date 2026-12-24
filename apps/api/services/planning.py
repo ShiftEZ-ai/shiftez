@@ -23,6 +23,7 @@ from packages.domain.validation_scope import ASSIGNMENT_FIELDS
 from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
 
 from apps.api import models as m, snapshots
+from apps.api.db import require_compatible_formats
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import json_value, record, job_progress_record
@@ -2912,6 +2913,10 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     return checked, data
 
 
+def _schedule_order(shift):
+    return aware(shift['start']), shift['id']
+
+
 def _retain_edited_shift(db, workspace, before, row):
     # Keep the unchanged own sessions; reload the edited one in canonical schedule order.
     own = [shift for shift in before['shifts'] if shift['id'] != row.id]
@@ -2919,7 +2924,7 @@ def _retain_edited_shift(db, workspace, before, row):
     require(len(captured) == 1 and captured[0].get('id') == row.id, 'STALE_INPUTS',
             'The saved session could not be captured; refresh before saving again', 409, {'recoverable': True})
     own.extend(captured)
-    own.sort(key=lambda shift: (aware(shift['start']), shift['id']))
+    own.sort(key=_schedule_order)
     db.info['_prepared_shift_edit'] = workspace.id, own
     return captured[0]
 
@@ -2936,9 +2941,7 @@ def _same_inputs(evaluated, current):
     """Whether two snapshots of one edit are equal, value for value: only the revision counters, and the moment a booking
     was written, may differ. A check reads nothing else, so its verdict on one is its verdict on the other."""
     def comparable(data):
-        rows = [row if row['id'] not in focus else {**row, 'participants': [
-            {key: value for key, value in p.items() if key not in ('created_at', 'source_at')} for p in row['participants']]}
-            for row in data['shifts']]
+        rows = [snapshots.without_write_times(row) if row['id'] in focus else row for row in data['shifts']]
         organisation = {key: value for key, value in data['organisation'].items()
                         if key not in ('revision', 'input_revision', 'availability_revision')}
         # The manifest is derived from the snapshot; its token, the fingerprint, is compared.
@@ -2973,7 +2976,7 @@ def prepare_assignment_edit(db, actor, command):
     """What the save of an assignment-only edit reads and evaluates, before it takes the writer lock.
 
     A plain read: nothing is written, and the save repeats every authority check and refusal. It uses the sources only
-    while ``stamp`` still holds, and the verdict only when its own snapshot equals ``data``; otherwise it reads and
+    while ``stamp`` still holds, and the verdict only when its snapshot equals ``data``; otherwise it reads and
     evaluates as ever."""
     value = s.ShiftEdit.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
@@ -2985,6 +2988,7 @@ def prepare_assignment_edit(db, actor, command):
     prior = next((row for row in shifts if row['id'] == value.shift_id), None)
     if prior is None or prior['locked'] or not snapshots.currency_match(stamp, stamp):
         return None
+    require_compatible_formats(shifts)  # the save keeps them for Undo
     previous = {p['person_id']: p for p in prior['participants']}
     cleared = {p.person_id for p in value.participants
                if 'supervisor_person_id' in p.model_fields_set and p.supervisor_person_id is None
@@ -2993,7 +2997,8 @@ def prepare_assignment_edit(db, actor, command):
     ids = {p.person_id: m.uid() for p in value.participants}
     edited = _edited_session(actor, prior, value, ids)
     sources = {'draft_refs': snapshots._draft_catalogue_refs(db, workspace, own_shifts=shifts), 'draft_inputs': draft_inputs}
-    data = snapshots.prepared_edit_snapshot(db, workspace, [edited if row is prior else row for row in shifts], sources)
+    own = sorted((edited if row is prior else row for row in shifts), key=_schedule_order)
+    data = snapshots.prepared_edit_snapshot(db, workspace, own, sources)
     # A pair the save still has to name, or a reason it has to weigh, decides the saved session: evaluate it there.
     if not (value.override_reason or '').strip() and not any(
             p['person_id'] not in cleared and not p['supervisor_person_id'] and trainee_intervals(data, edited, p)
@@ -3030,6 +3035,8 @@ def save_shift(db, actor, command, update=False):
         # Baselines are append-only, and replacing one raises the rota's revision: at this revision it is still the one read.
         snapshots.remember_verified_baseline(db, workspace, *prepared.sources['draft_inputs'])
     current = prepared is not None and snapshots.currency_match(snapshots.preparation_stamp(db, workspace), prepared.stamp)
+    if current:
+        db.info['_inspected_sessions'] = prepared.shifts
     if before is None or before['workspace']['revision'] != workspace.revision:
         before = (snapshots.workspace_content(db, workspace, shifts=prepared.shifts) if current
                   else workspace_content(db, workspace))

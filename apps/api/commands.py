@@ -946,7 +946,7 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, invite_guard=None, generation_step=None, deadline=None):
+             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1189,23 +1189,6 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # A stored background check also updates the workspace row; a conflict restarts with fresh evidence,
         # and the original command's revision and fingerprint still gate every pass.
         planning_plan = planning_preparation.prepare_then_replay(command.kind, prepare, deadline=deadline)
-
-    prepared_edit = None
-    if assignment_reply and command.kind == 'shift.update':
-        # Read and evaluate the edit without the writer lock. The save uses this only while its inputs are unchanged,
-        # so a refusal or a failure here leaves the save to decide, and to report, on its own.
-        reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
-                  if engine.dialect.name == 'postgresql' else engine)
-        try:
-            with transaction(reader, deadline=deadline) as db:
-                if engine.dialect.name == 'sqlite':
-                    db.execute(text('BEGIN'))
-                require_current_schema(db)
-                actor = authenticate(db, token, csrf, write=True, settings=settings)
-                require_role(actor, *command_roles(command))
-                prepared_edit = planning.prepare_assignment_edit(db, actor, command)
-        except (Problem, OperationalError):
-            pass
 
     changed_department = []
 
@@ -1585,9 +1568,17 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     actor = None
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
+    # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
+    editing, prepared_edit = command.kind == 'shift.update', None
+    reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
+              if editing and engine.dialect.name == 'postgresql' else engine)
     try:
         # Refuse obvious forbidden roles before queuing for the department writer.
-        with transaction(engine, deadline=deadline) as db:
+        with transaction(reader, deadline=deadline) as db:
+            if editing:
+                if engine.dialect.name == 'sqlite':
+                    db.execute(text('BEGIN'))
+                db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
@@ -1604,6 +1595,11 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             automatic_check = command.kind == 'workspace.validate' and command.payload.get('automatic') is True
             if automatic_check:
                 planning.validation_workspace(db, actor, command)
+            if assignment_reply and editing:
+                try:
+                    prepared_edit = planning.prepare_assignment_edit(db, actor, command)
+                except (Problem, OperationalError):
+                    db.rollback()  # the save decides, and reports, on its own
         if automatic_check and engine.dialect.name == 'postgresql':
             # The workerless fallback shares CPU work across API processes too. Hold only this rota's lock;
             # the next reader starts its fresh snapshot after the first result has committed.
@@ -1620,7 +1616,8 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
-                        assignment_reply=assignment_reply, invite_guard=invite_guard, deadline=deadline)
+                        assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
+                        deadline=deadline)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

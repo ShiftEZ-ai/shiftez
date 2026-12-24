@@ -520,6 +520,12 @@ def _role_input_organisations(session, organisation_ids):
     return affected
 
 
+def require_compatible_formats(value):
+    from .errors import require_compatible_overtime_lines, require_compatible_supervision
+    require_compatible_supervision(value)
+    require_compatible_overtime_lines(value)
+
+
 @event.listens_for(Session, 'before_flush')
 def guard_supervision_formats(session, _flush_context, _instances):
     # Inspect changed JSON only. A retained future record remains readable,
@@ -527,12 +533,15 @@ def guard_supervision_formats(session, _flush_context, _instances):
     if s.SUPERVISION_WRITES and s.CANDIDATE_TIER_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
         return
     from . import models as m
-    from .errors import require_compatible_overtime_lines, require_compatible_supervision
     from sqlalchemy import JSON
 
+    # A prepared session edit inspected these saved sessions before it took the writer; its change set keeps the list itself.
+    inspected = session.info.get('_inspected_sessions')
+
     def require_compatible(value):
-        require_compatible_supervision(value)
-        require_compatible_overtime_lines(value)
+        if inspected is not None and isinstance(value, dict) and value.get('shifts') is inspected:
+            value = {**value, 'shifts': None}
+        require_compatible_formats(value)
 
     for row in (*session.new, *session.dirty):
         if isinstance(row, m.Policy):

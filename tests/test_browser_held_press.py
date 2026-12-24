@@ -21,7 +21,7 @@ from .test_browser_panel_slot import open_session_panel
 from .test_browser_published_currency import NEWER, amending, duty, week  # noqa: F401
 from .test_browser_published_refresh import DAYS, FAILURES, my_duties, refusal as answers, settle
 from .test_browser_publish_press import EVENTS, PULSE, live_change
-from .test_browser_session_address import desk, rota  # noqa: F401
+from .test_browser_session_address import FRAMES, desk, rota  # noqa: F401
 from .test_browser_typed_session import edit_first, edit_second
 
 pytestmark = pytest.mark.browser
@@ -749,8 +749,11 @@ def test_a_published_week_the_server_refuses_goes_at_once_whatever_is_held_down(
 @pytest.mark.parametrize('where', ['the page', 'the open panel'])
 def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draws_once(browser, live_server, h, where, pointer):
     """What is said about data that may be old goes in above the page and above an open panel. A button held down stays where
-    it is, and its press counts; the footer says it meanwhile. The refresh that succeeds, also during a press, draws once."""
+    it is, and its press counts; the footer says it meanwhile. The connection returns once: the week is read once and, after
+    the press, drawn once, though the live stream reopens and says its first message while that read is on its way."""
     with published_days(browser, live_server, h, pointer) as (page, duty, ask):
+        page.evaluate(FRAMES)
+        page.evaluate('() => {frames_.deaf = true}')  # a reopened stream is heard when the test says so: it starts a read too
         banner, old = page.locator('#main > .stale-banner'), page.locator('.app-footer [data-may-be-old]')
         button = duty
         if where == 'the open panel':
@@ -776,22 +779,28 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
         page.evaluate("""() => {window.draws = 0; const seen = new Set([document.querySelector('#main #schedule-view')]);
             new MutationObserver(() => {const n = document.querySelector('#main #schedule-view'); if (n && !seen.has(n)) {seen.add(n); window.draws++;}})
                 .observe(document.querySelector('#main'), {childList: true, subtree: true});}""")
-        pause_clock(page)  # stands still from here, but for `ask`: no check of the page's own comes in between
+        pause_clock(page)
         reads_settled_in_press(page)
         page.unroute(DAYS)
-        asked = []
-        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else None)
-        press = Press(page, pointer, duty)
-        reads_settled_in_press(page)
-        if not asked:  # the page may have asked by itself; a connection back after that rightly reads once more
+        asked, streams = [], []
+        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else streams.append(r) if '/api/events' in r.url else None)
+        with holding(page) as held:
+            held.hold(DAYS)
             reconnect(page)
-            wait_until(page, lambda: asked or step_clock(page), 'the page never read the week again')
+            page.evaluate('() => {frames_.updates.length = 0}')  # what the closed stream had said
+            wait_held(page, held[DAYS])
+            wait_until(page, lambda: streams or page.clock.run_for(500), 'the page never opened its stream again')
+            wait_until(page, lambda: page.evaluate('() => frames_.updates.length'), 'the stream said nothing')
+            press = Press(page, pointer, duty)
+            page.evaluate('() => frames_.hear()')
+            held.release(DAYS)
             reads_settled_in_press(page)
-        press.release()
-        page.clock.resume()
-        expect(banner).to_have_count(0)
-        settle(page)
-        settle(page)
+            assert page.evaluate('window.draws') == 0
+            press.release()
+            page.clock.resume()
+            expect(banner).to_have_count(0)
+            settle(page)
+            settle(page)
         assert (len(asked), page.evaluate('window.draws')) == (1, 1)
 
 

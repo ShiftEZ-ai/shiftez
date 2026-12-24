@@ -339,15 +339,23 @@ def test_sessions_inspected_before_the_writer_are_not_inspected_again(h, world, 
 
     monkeypatch.setattr(errors, 'incompatible_supervision', inspecting)
     edit(h, w, shift, [])
-    lists = [value for value in inspected if isinstance(value, list) and 'participants' in value[0]]
+    lists = [value for value in inspected if isinstance(value, list)
+             and any(isinstance(row, dict) and 'participants' in row for row in value)]
     # Under the writer: the change set without them, then the receipt with the one session of the reply.
     written = [value['shifts'] for value in inspected if isinstance(value, dict) and 'shifts' in value]
-    assert [len(rows) for rows in lists] == [2]
+    # Before it: every session once, and once each what sessions share.
+    assert len(lists) == 1
+    rows = [value for value in lists[0] if isinstance(value, dict) and 'participants' in value]
+    shared = [value for value in lists[0] if not (isinstance(value, dict) and 'participants' in value)]
+    assert len(rows) == 2 and len({id(value) for value in shared}) == len(shared)
     assert written[0] is None and [[row['id'] for row in rows] for rows in written[1:]] == [[shift['id']]]
     with transaction(h.app.state.engine) as db:
         change = db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == w['id'])
                             .order_by(m.ChangeSet.resulting_content_revision.desc())).first()
-        assert change.before_snapshot['shifts'] == lists[0]
+        kept = change.before_snapshot['shifts']
+        apart = snapshots.SHARED_SESSION_JSON
+        assert [{key: value for key, value in row.items() if key not in apart} for row in kept] == rows
+        assert all(row[key] in shared for row in kept for key in apart)
 
 
 @BOTH

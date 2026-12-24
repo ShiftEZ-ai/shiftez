@@ -802,6 +802,8 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
    this rule; tests/test_browser_sticky.py finds any that leaves a gap or is covered. */
 :is(.sheet-tabs,.stepper-head,.step-rail-wrap,.person-panel .page-tabs){top:calc(-1 * var(--pad-top,0px))}
 .dialog::backdrop{background:var(--overlay)}
+/* The room kept for a scrollbar lies outside the backdrop: dimmed as the page is, so no bright strip stays at the edge. */
+html:has(dialog:modal:not(.login-resume)){background:linear-gradient(var(--overlay),var(--overlay)),var(--bg)}
 .dialog-head{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--space-4);padding:var(--space-5) var(--space-6) var(--space-4);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--surface);z-index:2}
 .dialog-head h2{font-size:var(--text-xl);margin:0}
 .dialog-head p{font-size:var(--text-sm);max-width:620px;margin:var(--space-1) 0 0}

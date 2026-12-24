@@ -96,7 +96,7 @@ import {timesOfDayPage,timesOfDay} from './times_of_day.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
 import {mayDecide} from './independence.js';
 import {routingPage,reviewPanel,approvalDialog,decidesStep,notDecider} from './governance.js';
-import {requestsPage,requestsWaiting,refreshRequests} from './requests.js';
+import {canCreateRequest,requestsPage,requestsWaiting,refreshRequests} from './requests.js';
 import {leaveAllowanceSettings} from './leave_balances.js';
 import {personProfilePanels,personSections,personTabs,profileSection,profileRow,type ProfileParts} from './person_profile.js';
 import {bulkImpactDialog,canDropMoveTarget,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
@@ -1611,6 +1611,9 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
   // On a phone (phone scope) search offers only what phone pages do: no planning, setup or People results.
   const desk=desktopNow();
   if(desk&&permits(CAPABILITY.COORDINATOR))items.push({group:'Actions',label:'New rota',icon:'plus',keywords:'create plan draft period new rota new draft',run:()=>workspaceForm(ctx())});
+  // Leave is recorded or asked for from Requests; the search finds it too, for whoever has that button there.
+  if(inPalette('requests')&&permits(CAPABILITY.COORDINATOR))items.push({group:'Actions',label:'Record leave',hint:navLabel('requests'),icon:'leave',keywords:'absence absent sick holiday vacation time day off away',run:()=>void ensureCatalogues().then(()=>availabilityForm(ctx()),()=>{})});
+  if(inPalette('requests')&&canCreateRequest(ctx()))items.push({group:'Actions',label:TERMS.newRequest,hint:navLabel('requests'),icon:'plus',keywords:'ask for leave holiday vacation time day off wish swap unavailable',run:()=>navigate('requests?new=1')});
   if(desk&&permits(CAPABILITY.COORDINATOR)&&scoreCheckOn())items.push({group:'Actions',label:scoreCheckTitle(),icon:'upload',keywords:'benchmark import department rota files compare score check',run:openScoreCheck});
   if(desk&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))items.push({group:'Actions',label:TERMS.newAnnouncement,icon:'bell',keywords:'notice message tell staff notify broadcast',run:()=>void ensureCatalogues().then(()=>catalogueForm(ctx(),'department_content'),()=>{})});
   if(desk&&permits(CAPABILITY.COORDINATOR))for(const w of rotas.filter(r=>r.status==='draft')){

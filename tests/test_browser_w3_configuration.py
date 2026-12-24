@@ -345,6 +345,24 @@ def test_command_menu_jumps_to_configuration_sections(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.parametrize('role,found', [('coordinator', ['Leave types', 'New request', 'Record leave']), ('staff', ['New request']), ('auditor', [])])
+def test_the_search_finds_leave_for_whoever_has_it(browser, live_server, h, role, found):
+    """A person who types "leave" finds the action and the page that has it, as far as their role goes."""
+    context, page = sign_in(browser, live_server, role)
+    try:
+        page.keyboard.press('Control+k')
+        page.keyboard.type('leave')
+        menu = page.get_by_role('listbox', name='Results')
+        for name in ('Leave types', 'New request', 'Record leave'):
+            expect(menu.get_by_role('option', name=re.compile(f'^{name}')).first).to_be_visible() if name in found else \
+                expect(menu.get_by_role('option', name=re.compile(f'^{name}'))).to_have_count(0)
+        if found:
+            menu.get_by_role('option', name=re.compile(f'^{found[-1]}')).first.click()
+            expect(page.get_by_role('dialog', name=found[-1], exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role', ['coordinator', 'approver', 'credentialer', 'programme_lead', 'auditor', 'staff'])
 def test_configuration_settings_are_admin_only(browser, live_server, h, role):
     """Only admins change settings; coordinators also see every permitted record section and their score review."""

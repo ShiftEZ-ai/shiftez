@@ -22,8 +22,10 @@ from .leave_disclosure import overlap_labels
 from .schedule import LIVE, current_publications, in_force_clause
 
 
-def cancel_actions(db, actor, conflicts):
-    """Offer one occurrence command only where this actor can execute it."""
+def cancel_actions(db, actor, conflicts, *, trial=None):
+    """Offer one occurrence command only where this actor can execute it.
+
+    ``trial`` is a draft's id and its sessions as a rolled-back preview left them; they stand for its stored ones."""
     if not conflicts:
         return []
     shift_ids = {row.get(prefix + 'shift_id') for row in conflicts for prefix in ('', 'other_')} - {None}
@@ -36,6 +38,13 @@ def cancel_actions(db, actor, conflicts):
         selection = or_(selection, and_(m.Shift.series_id.in_(series_ids), m.Shift.occurrence_on.in_(dates)))
     shifts = {row.id: row for row in db.execute(select(m.Shift.id, m.Shift.workspace_id, m.Shift.series_id,
         m.Shift.occurrence_on, m.Shift.start, m.Shift.locked, m.Shift.cancelled).where(selection))} if shift_ids else {}
+    if trial is not None:
+        draft_id, sessions = trial
+        days = {day.isoformat() for day in dates}
+        shifts = {ident: row for ident, row in shifts.items() if row.workspace_id != draft_id}
+        shifts.update((row['id'], SimpleNamespace(**{key: row[key] for key in (
+            'id', 'workspace_id', 'series_id', 'occurrence_on', 'start', 'locked', 'cancelled')})) for row in sessions
+            if row['id'] in shift_ids or virtual and row['series_id'] in series_ids and row['occurrence_on'] in days)
     workspace_ids = {row.workspace_id for row in shifts.values()}
     workspaces = {row.id: row for row in db.execute(select(m.Workspace.id, m.Workspace.department_id,
         m.Workspace.status, m.Workspace.archived_at, m.Workspace.base_publication_id).where(
@@ -92,7 +101,7 @@ def cancel_actions(db, actor, conflicts):
     return result
 
 
-def finding_actions(db, actor, validation):
+def finding_actions(db, actor, validation, *, trial=None):
     if not validation:
         return validation
     findings = validation.get('findings', [])
@@ -107,7 +116,7 @@ def finding_actions(db, actor, validation):
 
     for row in findings:
         collect(row)
-    decorated = iter(cancel_actions(db, actor, conflicts))
+    decorated = iter(cancel_actions(db, actor, conflicts, trial=trial))
 
     def project(row):
         detail = row.get('detail') or {}

@@ -1,6 +1,7 @@
 """Rolled-back planning preparation; only exact current evidence may replay under the writer lock."""
 import pickle
 from copy import deepcopy
+from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import event
@@ -15,8 +16,26 @@ KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'work
          'draft.move', 'draft.swap', 'series.expand', 'series.reconcile',
          'workspace.merge.preview', 'workspace.merge.apply',
          'publication.change', 'publication.change.undo', 'publication.changes.submit'}
+# A preview of these commands reads nothing from its trial after its last check, so it needs one trial (``PreviewTrial``).
+# A move or a swap compares that check with the rota inside the trial, so its preview still replays.
+SINGLE_TRIAL_KINDS = frozenset({'shift.create', 'shift.update', 'shift.action', 'shift.copy', 'series.expand',
+                                'series.reconcile', 'workspace.undo', 'workspace.redo'})
 # Prepared checks for these commands are restored outside the writer so replay avoids deep-copying under the lock.
-RESTORED_REPLAY_KINDS = frozenset({'shift.update', 'workspace.create'})
+RESTORED_REPLAY_KINDS = SINGLE_TRIAL_KINDS | {'workspace.create'}
+
+
+@dataclass
+class PreviewTrial:
+    """What one preview trial read and wrote, kept after it rolled back while its last checks compute with no lock held.
+
+    ``evidence`` and ``events`` prove later that nothing the trial decided on has moved. ``conclusions`` has, for each
+    deferred check in order, what the request still does with its result: ``conclude(db, workspace, computed)``."""
+    evidence: dict
+    events: list  # the clock-dependent occurrences of every snapshot this request's trials read
+    conclusions: list = field(default_factory=list)
+    before: dict | None = None
+    sessions: list = field(default_factory=list)  # every session of the rota as the trial left it
+    reply: dict | None = None
 
 
 def command_id(db):
@@ -39,6 +58,7 @@ def bind(db, plan, *, replay=False):
                                        'validation_baselines': plan.setdefault('validation_baselines', {}),
                                        'prepared_snapshots': plan.setdefault('prepared_snapshots', {}),
                                        'summary_cache': plan.setdefault('summary_cache', {}),
+                                       'expansion': plan.setdefault('expansion', {}),
                                        'next_snapshot': 0,
                                        'pending_checks': [], 'next_id': 0, 'next_check': 0, 'replay': replay}
     def assign_id(_db, row):
@@ -58,7 +78,9 @@ def restore_replay(plan, within_deadline=lambda: None):
             values[index] = pickle.loads(data)
         return values
 
-    plan['restored_snapshots'] = restored((index, entry[1]) for index, entry in plan.get('prepared_snapshots', {}).items())
+    # A finished preview trial needs only its checks; should it have to replay, that pass restores the snapshots it reads.
+    plan['restored_snapshots'] = {} if plan.get('trial') else restored(
+        (index, entry[1]) for index, entry in plan.get('prepared_snapshots', {}).items())
     plan['restored_checks'] = restored((index, result) for index, (_, result) in enumerate(plan['checks']))
 
 

@@ -1897,7 +1897,7 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
     # Unknown duty/dynamic fields count as met. False therefore proves that this static person selection
     # cannot match any duty, including the negative selections generated when another line replaces it.
     if requirements and not evaluate({'conditions': requirements},
-                                    lambda field, values=(): {person_id} if field == 'person_ids' else None):
+                                    lambda field, values=(): {person_id} if field == 'person_ids' and person_id is not None else None):
         return False
     view = {**data, '_bucket_keys_cache': None}  # virtual duties must not retain an unbounded identity cache
     setup = session_scope(scope)

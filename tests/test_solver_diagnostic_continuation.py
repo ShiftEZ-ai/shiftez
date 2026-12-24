@@ -380,7 +380,7 @@ def check_worker_generation_diagnostic_continuation(h, monkeypatch, ending):
         assert renewals and all(renewals)
     assert proof[0]['strict_status'] == 'INFEASIBLE' and proof[0]['proven']
     if ending in {'proof_exception', 'proof_lease'}:
-        error = 'RuntimeError' if ending == 'proof_exception' else 'WORKER_LEASE_EXPIRED'
+        error = 'RuntimeError' if ending == 'proof_exception' else 'WORKER_ATTEMPTS_USED'
         assert not incumbent
         with transaction(engine) as db:
             job = db.get(m.Job, job_id)

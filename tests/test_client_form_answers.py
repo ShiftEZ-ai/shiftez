@@ -211,3 +211,26 @@ const after=paths.slice(paths.findIndex(p=>p.includes('/api/policies/check')));
 console.log(JSON.stringify({pending,checks:checks.length,review:after.includes('/api/workspaces?limit=100&current_only=true'),failures}));
 process.exit(0);""")
     assert got == {'pending': True, 'checks': 1, 'review': True, 'failures': []}, got
+
+
+def test_new_rota_names_an_older_rota_to_copy_as_it_is_now(client_modules):
+    """The rota to copy can be older than the newest 100 read for the list. It is added to that dialog's own choices,
+    never to the kept reply: the next dialog reads it again, so a new name shows, and the list's count stays the server's."""
+    got = run(client_modules, r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+let oldName='Older rota';
+const rota=(id,name,starts_on,ends_on)=>({id,name,status:'published',starts_on,ends_on,revision:1});
+globalThis.fetch=async path=>{const at=String(path);
+  if(at==='/api/workspaces?limit=100')return json({workspaces:[rota('new','Newest rota','2026-09-01','2026-10-01')],coverage_gaps:[],has_more:true});
+  if(at.includes('copy_starts_on='))return json({previous_workspace_id:'old'});
+  if(at.startsWith('/api/workspaces/old'))return json({workspace:rota('old',oldName,'2026-01-01','2026-02-01')});
+  return json({workspaces:[],coverage_gaps:[],has_more:false,publications:[],drafts:[]});};
+const f=await import(FORMS);
+const open=async()=>{await f.workspaceForm(ctx);await settle();const dlg=[...document.querySelectorAll('dialog')].at(-1);
+  return {names:dlg.querySelectorAll('option').map(o=>o.textContent).filter(t=>/^(Newest|Older|Renamed) rota/.test(t)).map(t=>t.split(' ·')[0]),
+    count:dlg.textContent.match(/Showing the latest \d+ rotas/)?.[0]};};
+const first=await open();oldName='Renamed rota';const second=await open();
+console.log(JSON.stringify({first,second,failures}));process.exit(0);""")
+    assert got['first'] == {'names': ['Newest rota', 'Older rota'], 'count': 'Showing the latest 1 rotas'}, got
+    assert got['second'] == {'names': ['Newest rota', 'Renamed rota'], 'count': 'Showing the latest 1 rotas'}, got
+    assert got['failures'] == []

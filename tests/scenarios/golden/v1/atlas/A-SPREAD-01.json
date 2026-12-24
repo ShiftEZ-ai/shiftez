@@ -37,7 +37,11 @@
     "kind.allocation_preference.first_trainee_places": ["first_trainee_places"],
     "kind.allocation_preference.strict_weekly_group": ["strict_weekly_rounds", "strict_cover_gap", "strict_target"],
     "kind.allocation_preference.count": ["distinct_trainee_reach"],
-    "kind.allocation_preference.trainee_place": ["trainee_round_order", "trainee_place_repair"]
+    "kind.allocation_preference.trainee_place": ["trainee_round_order", "trainee_place_repair"],
+    "kind.balance_goal.tiers": ["ranked_fair_turns"],
+    "kind.balance_goal.turn_period": ["ranked_fair_turns"],
+    "kind.balance_goal.history_length": ["ranked_fair_turns"],
+    "kind.balance_goal.history_unit": ["ranked_fair_turns"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -151,6 +155,8 @@
                                         "places_filled": {"p0": 2, "p1": 3},
                                         "ranked_places": {"40": 0, "30": 1, "20": 1, "10": 0, "5": 0}}},
     "strict_weekly_rounds": {"decision": "proven", "skewed": "avoidable", "loads": [3, 3]},
+    "ranked_fair_turns": {"supervisor": "p0", "duties": ["one", "two"], "tiers": [["p2", "p3"], ["p4"]],
+                          "first_tier_turns": [1, 1], "decision": "proven", "lower_tier": "avoidable"},
     "strict_cover_gap": {"required": 5, "present": 4, "code": "COVERAGE_GAP"},
     "strict_target": {"repeat_minimum": 2, "repeat_target": 3, "first_turn": "one"},
     "weekly_loads": {"levelled": [3, 3], "skewed": [2, 4]},

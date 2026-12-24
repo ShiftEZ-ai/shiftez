@@ -44,7 +44,9 @@ export function loadChanges(pubs:string[],redraw:()=>void){
     // Redraw when any publication has live changes or an unavailable read (so an unread list never looks empty).
     .then(()=>{missing.forEach(p=>reading.delete(p));if(missing.some(p=>live(p).length||sets.get(p)?.status==='unavailable'))redraw();});
 }
-onSessionReset(()=>{sets.clear();reading.clear();});
+/** Whether changes waiting for approval are marked on the rota (planners read them; app.ts followAccess). */
+export const holdsChanges=()=>[...sets.values()].some(s=>!!outcomeData(s)?.changes.length);
+onSessionReset(()=>{sets.clear();reading.clear();replaceFirst=null;fillFirst='';});
 /** SW3-B-05: a decision on the amendment itself (resubmit, approve, return) changes its changes' state: read again. */
 export const forgetChanges=(pub:string|null|undefined)=>{if(pub)sets.delete(pub);};
 /** Stable signature of the pending-change state rendered inside one published session's dock. */

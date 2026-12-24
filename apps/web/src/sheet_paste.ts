@@ -16,9 +16,10 @@ function choose(choices:Choice[],s:string):Chosen{
   for(const fits of tiers){const hits=choices.filter(fits);if(!hits.length)continue;return new Set(hits.map(c=>c.value)).size===1?hits[0]:'ambiguous';}
   return undefined;
 }
+const dayWithTime=(raw:string)=>{const m=/^(.+?)[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.exec(raw.trim());return !!m&&!!parseDay(m[1]);};
 const found=(c:Chosen):c is Choice=>!!c&&c!=='ambiguous';
-/** Why a pasted value is not read (the dialog's line note): it names several records, or none. */
-export const unreadWhy=(f:SheetField,raw:string)=>(f.kind==='select'?[raw.trim()]:f.kind==='multi'?splitValues(raw):[]).some(p=>choose(f.choices||[],p)==='ambiguous')
+/** Why a pasted value is not read (the dialog's line note): it names several records, or none; a day with a time. */
+export const unreadWhy=(f:SheetField,raw:string)=>f.kind==='date'&&dayWithTime(raw)?'has a time: enter only the day':(f.kind==='select'?[raw.trim()]:f.kind==='multi'?splitValues(raw):[]).some(p=>choose(f.choices||[],p)==='ambiguous')
   ?'names more than one record (choose it in the cell)':'not recognised';
 
 /** A typed or pasted text as the field's value (null: not recognised). Dates are read day first (31/12/2026), as
@@ -273,10 +274,10 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
             const byLocal=new Map<string,string>();
             for(let i=0;i<locals.length;i+=TIME_RESOLVE_BATCH_MAX){
               const batch=locals.slice(i,i+TIME_RESOLVE_BATCH_MAX);
+              // A day of leave is a whole day: the server resolves every one, also where a clock change moves midnight.
               const {instants}=await request<TimeResolveBatchResult>('/api/time/resolve',{method:'POST',question:true,
-                body:JSON.stringify({locals:batch})});
+                body:JSON.stringify({locals:batch,whole_day:true})});
               if(!reads.current(mine))return;
-              // Without include_unresolved the server refuses a clock-change time instead of returning null.
               batch.forEach((day,index)=>{const at=instants[index];if(at)byLocal.set(day,at);});
             }
             candidates.forEach(({value})=>{value.start=byLocal.get(local(value.start));value.end=byLocal.get(local(value.end));});

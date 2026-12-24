@@ -79,9 +79,10 @@ def reusable_check(check, current_fingerprint, options, *, publication=False, no
         expected_settings = settings_of(options)
     except (ValidationError, TypeError, ValueError):
         return False
-    if (check.get('_rounds_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint
+    if (check.get('_rounds_pending') or check.get('_ranked_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint
             or check.get('engine_version') != ENGINE_VERSION
             or not isinstance(fix_context, dict) or 'sessions' not in fix_context
+
             or check.get('diagnostic_version') != DIAGNOSTIC_VERSION or check.get('scope')
             or check.get('score_dependencies') != expected_dependencies
             or not check.get('evaluated_at') or (not publication and '_session_parts' not in check)
@@ -127,7 +128,7 @@ def amendment_contract():
 
 def amendment_evidence(check):
     """Keep the scope proof and covered IDs, without copying findings or duty details into lists."""
-    if not check or check.get('_rounds_pending') or check.get('scope') != 'published_changes':
+    if not check or check.get('_rounds_pending') or check.get('_ranked_pending') or check.get('scope') != 'published_changes':
         return None
     manifest = check.get('input_manifest') or {}
     components = manifest.get('components') or {}
@@ -398,7 +399,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             focus = set(data['focus_ids'])
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
         # Invalidate amendment projections when their check scope changes.
-        stamp = [shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
+        from apps.api.publication_rules import SUPPORTED
+        stamp = [SUPPORTED, shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
                  workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
@@ -408,7 +410,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
         value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
-    return current_fingerprint, {**validation, **check_job}, shifts or [], checked_at
+    from .former_staff import published_check
+    return current_fingerprint, {**published_check(db, workspace, validation), **check_job}, shifts or [], checked_at
 
 
 def _score_fingerprint(data):
@@ -471,6 +474,8 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     from .duty_relative import rota_notices
     summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
     liveness = worker_state(db, m.now())
+    from .leave_disclosure import with_leave_wording
+    summary = with_leave_wording(db, actor, summary)
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,
             'worker_liveness': liveness['worker_liveness'],
@@ -484,7 +489,7 @@ def lean_fix_list(value):
     """Bounded reader projection over the canonical Fix-list causes."""
     from packages.contracts.schemas import FIX_ACTION_LABELS
     summary = value['summary']
-    summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', 'since', 'checked_at',
+    summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', *(('rules_note',) if summary.get('rules_note') else ()), 'since', 'checked_at',
                     'places_filled', 'places_total', 'places_open', 'checks_must', 'checks_could',
                     'fairness_checks', 'acknowledged', 'submit_blocked', 'submission_issue', 'score', 'uncapped_score')
 
@@ -572,6 +577,7 @@ def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
     callers. The cause panel needs only the bounded references below.
     """
     current_fingerprint, validation, _, _ = summary_check(db, workspace, include_shifts=False)
-    projected = cause_summary(validation, workspace.accepted_issues or [])
+    from .leave_disclosure import with_leave_wording
+    projected = with_leave_wording(db, actor, cause_summary(validation, workspace.accepted_issues or []))
     return {'workspace_id': workspace.id, 'revision': workspace.revision,
             'fingerprint': current_fingerprint, **projected}

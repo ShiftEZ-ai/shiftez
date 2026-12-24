@@ -660,10 +660,15 @@ def _assert_lock_refusals_until_the_budget_ran_out(trace, *, budget_ms, lock_lim
     answered), ``deadlines`` (the deadline of every transaction it started, None for one without), ``passes``
     ([transaction, began]), ``statements`` ([transaction, began, bounded], every statement the request sent but a
     rollback, through SQLAlchemy or straight to the driver; ``bounded`` is whether a deadline was in force for it),
-    ``refusals`` ([transaction, statement began, refused, lock limit ms]), ``cancellations`` ([transaction, at]) and the
-    reply's ``status`` and ``code``."""
+    ``refusals`` ([transaction, statement began, refused, lock limit ms]), ``cancellations`` ([transaction, at]),
+    ``standstills`` ([since, until] each time the process could not run) and the reply's ``status`` and ``code``."""
     deadline = _original_deadline(trace, budget_ms)
     started = trace['deadline_starts'][0][0]
+
+    def late(at):
+        """How long after the deadline, without the time in which the process stood still."""
+        return at - deadline - sum(max(0, min(until, at) - max(since, deadline)) for since, until in trace['standstills'])
+
     assert all(bounded for *_, bounded in trace['statements']), (
         'missing deadline state: a request statement ran with no write or read deadline')
     passes, refusals = trace['passes'], trace['refusals']
@@ -682,7 +687,9 @@ def _assert_lock_refusals_until_the_budget_ran_out(trace, *, budget_ms, lock_lim
         assert transaction in began, 'a refusal outside any preview pass'
         assert limit == lock_limit_ms, f'refused under a {limit} ms lock limit'
         assert at - waiting_since >= lock_limit_ms / 1000 - 0.005, 'refused before waiting its lock limit'
-        assert at < deadline, 'refused after the deadline'
+        # The lock limit is whole while more than that is left, so the last wait can end just after the deadline.
+        assert waiting_since < deadline, 'a lock wait began after the deadline'
+        assert late(at) <= database._REPLY_ALLOWANCE, ('refused after the reply allowance', late(at))
     for (_, _, refused, _), (following, *_) in zip(refusals, refusals[1:]):
         assert began[following] > refused, 'a pass began before the previous one was refused'
     # Every pass but the last was refused; the last ended when the time ran out.
@@ -692,12 +699,53 @@ def _assert_lock_refusals_until_the_budget_ran_out(trace, *, budget_ms, lock_lim
     assert (trace['status'], trace['code']) == (503, 'DATABASE_READ_TIMEOUT'), (trace['status'], trace['code'])
     assert trace['finished'] >= deadline - EXHAUSTION_TOLERANCE, 'aborted early: answered before the time ran out'
     # The rollback and cleanup that follow the deadline share one reply allowance; then the request answers.
-    assert trace['finished'] <= deadline + database._REPLY_ALLOWANCE + RESPONSE_SLACK, (
-        'late answer', trace['finished'] - deadline)
+    assert late(trace['finished']) <= database._REPLY_ALLOWANCE + RESPONSE_SLACK, (
+        'late answer', trace['finished'] - deadline, 'without standstills', late(trace['finished']))
 
 
 # Scheduling and response delivery on a shared runner after the request's last allowance; never widens a limit.
 RESPONSE_SLACK = 0.15
+# A thread that sleeps for WATCH seconds and wakes this much later could not run; nor could any other of the process.
+WATCH, STANDSTILL = 0.005, 0.05
+
+
+def _note_late_wakeups(now, wait, found):
+    """Until ``wait``, a sleep of WATCH, says that it is over: add [since, until] to ``found`` for each wake-up too late."""
+    last, ended = now(), False
+    while not ended:
+        ended = wait()
+        at = now()
+        if at - last > STANDSTILL:
+            found.append((last + WATCH, at))
+        last = at
+
+
+@contextmanager
+def _standstills(now):
+    """[since, until] by ``now`` of each time this process stood still: a full garbage collection, or a machine that ran
+    something else. A thread that only sleeps finds them. Whatever a request does or waits for (a statement, a sleep, more
+    work) lets that thread run on, so such time is never among them. Threads take turns ten times as often meanwhile:
+    at Python's usual 5 ms, several busy threads can keep it waiting for as long as a standstill."""
+    found, over, turns = [], Event(), sys.getswitchinterval()
+    with ThreadPoolExecutor(1) as pool:
+        sys.setswitchinterval(turns / 10)
+        watching = pool.submit(_note_late_wakeups, now, lambda: over.wait(WATCH), found)
+        try:
+            yield found
+        finally:
+            over.set()
+            watching.result()
+            sys.setswitchinterval(turns)
+
+
+def test_only_a_wakeup_far_too_late_is_a_standstill():
+    # Made-up seconds: on time, a little late, far too late, on time, and far too late again just as the watch ends.
+    seconds, waits, found = iter([10, 10.005, 10.05, 10.35, 10.355, 11]), iter([False, False, False, False, True]), []
+    _note_late_wakeups(lambda: next(seconds), lambda: next(waits), found)
+    assert found == [(10.05 + WATCH, 10.35), (10.355 + WATCH, 11)]
+
+
+TWO_REFUSALS = [(1, 0.02, 0.121, 100), (2, 0.13, 0.231, 100)]
 
 
 def _a_trace(**changes):
@@ -705,8 +753,8 @@ def _a_trace(**changes):
     trace = {'deadline_starts': [(0.001, 0.003)], 'finished': 0.705, 'deadlines': [0.702, 0.702],
              'passes': [(1, 0.01), (2, 0.125), (3, 0.24)],
              'statements': [(1, 0.02, True), (2, 0.13, True), (3, 0.25, True)],
-             'refusals': [(1, 0.02, 0.121, 100), (2, 0.13, 0.231, 100)], 'cancellations': [(3, 0.702)],
-             'status': 503, 'code': 'DATABASE_READ_TIMEOUT'}
+             'refusals': TWO_REFUSALS, 'cancellations': [(3, 0.702)],
+             'standstills': [], 'status': 503, 'code': 'DATABASE_READ_TIMEOUT'}
     return {**trace, **changes}
 
 
@@ -728,9 +776,18 @@ def _a_trace(**changes):
     (_a_trace(statements=[(1, 0.02, True), (2, 0.13, True), (3, 0.25, True), (3, 0.71, True)]), 'late statement'),
     (_a_trace(statements=[(1, 0.02, True), (2, 0.13, True), (3, 0.25, False)]), 'missing deadline state'),
     (_a_trace(finished=1.5), 'late answer'),
+    (_a_trace(refusals=[*TWO_REFUSALS, (3, 0.6, 0.704, 100)], cancellations=[], finished=0.706), None),
+    (_a_trace(refusals=[*TWO_REFUSALS, (3, 0.6, 0.97, 100)], cancellations=[], finished=0.98), 'after the reply allowance'),
+    (_a_trace(refusals=[*TWO_REFUSALS, (3, 0.704, 0.81, 100)], cancellations=[], finished=0.82), 'began after the deadline'),
+    (_a_trace(refusals=[*TWO_REFUSALS, (3, 0.6, 0.704, 100)], cancellations=[], finished=0.82,
+              passes=[(1, 0.01), (2, 0.125), (3, 0.24), (4, 0.705)]), 'late retry'),
+    (_a_trace(finished=1.5, standstills=[(0.6, 1.3)]), None),
+    (_a_trace(finished=1.5, standstills=[(0.1, 0.7), (0.8, 1.1)]), 'late answer'),
 ], ids=['holds', 'early_abort', 'early_answer', 'renewal', 'unused_renewal', 'only_the_renewal', 'later_budget',
         'slightly_later_budget', 'shorter_budget', 'late_retry', 'short_wait',
-        'missing_deadline', 'no_deadline', 'late_statement', 'unbounded_statement', 'late_answer'])
+        'missing_deadline', 'no_deadline', 'late_statement', 'unbounded_statement', 'late_answer',
+        'refused_just_after_the_deadline', 'refused_after_the_allowance', 'late_lock_wait', 'late_retry_after_a_late_refusal',
+        'stood_still_after_the_deadline', 'late_beside_a_standstill'])
 def test_the_lock_refusal_relation_rejects_each_regression(trace, failure):
     # Deterministic controls: the check the database test relies on fails for each regression it guards against.
     if failure is None:
@@ -948,7 +1005,8 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
     # The collector runs as it normally does; the budget holds a few passes of real work regardless.
     with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                     headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool, \
-            _budget_spent_behind_the_held_rota(monkeypatch, engine) as clock:
+            _budget_spent_behind_the_held_rota(monkeypatch, engine) as clock, \
+            _standstills(clock.monotonic) as standstills:
         # Tracked from here, after the client's start-up (process warm-up), which is not this request's work.
         trace, stop_tracking = _track_preview_passes(monkeypatch, engine, main)
         try:
@@ -960,7 +1018,7 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
 
     # Ordering, not a wall clock: the request gave up while the rota was still held.
     assert not held
-    trace.update(status=response.status_code, code=response.json().get('error', {}).get('code'))
+    trace.update(status=response.status_code, code=response.json().get('error', {}).get('code'), standstills=standstills)
     if postgres:
         # Two or more real refusals, each after its own 100 ms wait in its own transaction, one after the other, all
         # under the request's original deadline; then the request ended because that time ran out. Every

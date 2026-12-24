@@ -49,7 +49,7 @@ def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_
     # The same preparation belongs to a different model under the previous compiler.
     from packages.domain import solver_resume
     from tests.test_staffing_limit_currency import PRE_STAFFING_LIMIT
-    for previous_version in ('cp-sat-60', 'cp-sat-61', *PRE_STAFFING_LIMIT, 'cp-sat-64', 'cp-sat-65', 'cp-sat-69'):
+    for previous_version in ('cp-sat-60', 'cp-sat-61', *PRE_STAFFING_LIMIT, 'cp-sat-64', 'cp-sat-65', 'cp-sat-69', 'cp-sat-73', 'cp-sat-74'):
         old_snapshot = {**snapshot, 'compiler_version': previous_version}
         with monkeypatch.context() as old:
             old.setattr(solver_resume, 'COMPILER_VERSION', previous_version)
@@ -95,7 +95,7 @@ def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_
 
 EARLIER_ENGINES = [('score', 'score-v13'), ('score', 'score-v14'), ('fairness', 'fairness-v12'),
                    ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72'),
-                   ('validator', 'manual-core-73')]
+                   ('validator', 'manual-core-73'), ('validator', 'manual-core-74')]
 
 
 def engine_identity(patch, component, version):
@@ -961,8 +961,8 @@ def test_terminal_writer_rechecks_engine_without_reloading_missing_projections(c
     store(engine, job_id, 'persisted_no_metadata', claim['input'])
     original, loads, metadata, observers = worker.prepare_candidate_write, [], [], []
 
-    def prepare(*args):
-        encoded = original(*args)
+    def prepare(*args, **kwargs):
+        encoded = original(*args, **kwargs)
         if changed:
             change_engine(monkeypatch, 'fairness')
         observers.append(job_columns_read(engine, loads, metadata_reads=metadata))
@@ -1318,7 +1318,7 @@ def test_nested_evidence_bound_to_the_saved_attempt(request, backend, path, sour
             assert payloads == []
             outcome = 'failed'
         assert events == ([] if revoked else [
-            {'job_id': job_id, 'workspace_id': workspace_id, 'outcome': outcome,
+            {'job_id': job_id, 'workspace_id': workspace_id, 'outcome': outcome, **({} if valid else {'stop_code': 'STALE_SCHEDULER'}),
              'delivery_at_enqueue': {'smtp': False, 'microsoft': False, 'push': False}}])
     if not revoked:
         for view in generation_views(h, workspace_id, job_id):
@@ -1380,7 +1380,7 @@ def test_malformed_private_checkpoint_refuses_only_its_attempt(continuation_h, d
         events = db.scalars(select(m.Outbox.payload).where(m.Outbox.kind == 'generation_finished',
                             m.Outbox.payload['job_id'].as_string() == job_id)).all()
         assert events == ([] if revoked else [
-            {'job_id': job_id, 'workspace_id': workspace['id'], 'outcome': 'failed',
+            {'job_id': job_id, 'workspace_id': workspace['id'], 'outcome': 'failed', 'stop_code': 'STALE_SCHEDULER',
              'delivery_at_enqueue': {'smtp': False, 'microsoft': False, 'push': False}}])
         assert db.get(m.Job, other['id']).status == 'running'
     if not revoked:

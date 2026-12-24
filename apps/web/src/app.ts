@@ -97,7 +97,7 @@ import {personProfilePanels,personSections,personTabs,profileSection,profileRow,
 import {bulkImpactDialog,canDropMoveTarget,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
 import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
-import {noteRunAnswer,runSilent,runSilentWords} from './run_watch.js';
+import {nextTryDue,noteRunAnswer,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
 import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
@@ -130,7 +130,7 @@ import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
-import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,OFFLINE_DUTIES_TTL_HOURS_LIMITS} from './generated.js';
+import {BULK_COLLECTIONS,RECOVERY_CAUSES,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,OFFLINE_DUTIES_TTL_HOURS_LIMITS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
 import {openSaveNow,unsentSaves} from './api.js';  // own saves a reload or a new start would drop
@@ -12743,7 +12743,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     };
     rearmPoll();
     const compiler=response.generation_capability?.algorithm;
-    const nextKey=JSON.stringify([jobs,running,compiler,!!liveRunning&&runSilent(liveRunning)]);
+    const nextKey=JSON.stringify([jobs,running,compiler,!!liveRunning&&runSilent(liveRunning),!!liveRunning&&runWaits(liveRunning)&&nextTryDue(liveRunning.recovery_wait.next_try_at,serverNow())]);
     // A run that finishes while you work elsewhere (panel closed, another tab) says so once.
     // (The live view's finish card says it instead, when the run was shown on this schedule.)
     if(wasRunning&&!wasRunning.sequence_bound&&!liveRunning&&(document.hidden||target.hidden&&!st().live))notify(`Auto-schedule finished for ${w.name}. Open Auto-schedule to review it.`,'info');
@@ -12817,7 +12817,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const opsLink=()=>ops?el('a',{href:'#system/operations',class:'link-button'},'Scheduler status'):'';
       if(!checkingRules&&liveness?.nonresponding){
         const lead=running.status==='running'
-          ?`${runSilentWords(running)} Cancelling leaves the draft unchanged.`
+          ?`${runWaits(running)?runWaitsWords(running,serverNow(),iso=>formatTime(iso,zone())):runSilentWords(running)} Cancelling leaves the draft unchanged.`
           :`${liveness.workerLiveness==='never_seen'?'No scheduling worker is running yet.':liveness.workerLiveness==='not_responding'?'The scheduling worker is not responding, so this run cannot start yet.':'This run has been waiting without a worker picking it up.'} Cancelling leaves the draft unchanged.`;
         const warn=note(`${lead}${ops?' ':running.status==='running'?'':' Ask an operator to check the scheduler.'}`,'warning');
         if(ops)warn.append(opsLink());
@@ -13459,14 +13459,40 @@ let opsBusy=false;
 /** Who may open a run's details, as GET /api/jobs/{id} checks (main.py job_detail): a coordinator, and an approver
  *  for a feasibility or catalogue-proof run. Never offered to an operator, whom the server refuses. */
 const mayReadJob=(j:Row)=>permits(CAPABILITY.COORDINATOR)||['feasibility','catalogue_proof'].includes(String(j.kind))&&permits(CAPABILITY.APPROVER);
+/** The kind of a job in the words of the pages: a "generation" is an auto-schedule run. */
+const jobKindWords=(job:Row)=>job.kind==='generation'?'Auto-schedule':String(job.kind).replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+/** The attempts of a job as an operator reads them (a coordinator's answer has none): when, how each ended, on which version. */
+function attemptsOf(job:Row):HTMLElement|''{
+  const attempts=(job.attempt_history||[]) as Row[];
+  return attempts.length?el('details',{class:'ops-job'},el('summary',{},plural(attempts.length,'attempt')),el('ul',{},...attempts.map(a=>el('li',{},
+    [`Attempt ${a.attempt}`,String(a.status).replaceAll('_',' '),a.completed_at&&`${formatDate(a.completed_at,zone())} ${formatTime(a.completed_at,zone())}`,
+      a.error_code&&a.error_code!=='unknown'&&jobErrorWords(a.error_code,job.kind)].filter(Boolean).join(' · '))))):'';
+}
+/** Lost jobs that could not be recovered yet: one short line each, the rest once it is opened. */
+function jobsWaiting(count:number,waits:Row[]):HTMLElement{
+  const words=`${count} waiting for recovery`;
+  if(!waits.length)return el('span',{class:'ops-state err'},el('b',{},String(count)),'waiting for recovery');
+  const b:HTMLButtonElement=el('button',{type:'button',class:'ops-state err ops-open',...popup('dialog')},el('b',{},String(count)),'waiting for recovery') as HTMLButtonElement;
+  const at=(iso:string)=>`${formatDate(iso,zone())} ${formatTime(iso,zone())}`;
+  b.addEventListener('click',()=>popover(b,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},words)),el('div',{class:'popover-section'},
+    el('ul',{class:'ph-rows'},...waits.map(j=>el('li',{},el('details',{class:'ops-job'},
+      el('summary',{},[jobKindWords(j),plural(j.tries,'try'),
+        nextTryDue(j.next_try_at,serverNow())?'next soon':`next about ${formatTime(j.next_try_at,zone())}`].join(' · ')),
+      el('dl',{class:'request-facts'},el('dt',{},'What went wrong'),el('dd',{},RECOVERY_CAUSES[j.cause as keyof typeof RECOVERY_CAUSES]),
+        el('dt',{},'Since'),el('dd',{},at(j.since)),el('dt',{},'Attempt of the job'),el('dd',{},String(j.attempt)),
+        el('dt',{},'Job'),el('dd',{class:'mono'},j.id),el('dt',{},'Code'),el('dd',{class:'mono'},j.code)),
+      mayReadJob(j)?button('Run details',()=>void inspectSchedulingJob(j).catch(reportError),'link-button'):''))),
+      ...(count>waits.length?[el('li',{class:'muted'},`Oldest ${waits.length} shown`)]:[])))),{label:'Jobs waiting for recovery',placement:'below'}));
+  return b;
+}
 function jobsInState(state:string,count:number):HTMLElement{
   const b:HTMLButtonElement=el('button',{type:'button',class:'ops-state err ops-open',...popup('dialog')},el('b',{},String(count)),state.replaceAll('_',' ')) as HTMLButtonElement;
   b.addEventListener('click',()=>popover(b,panel=>{const list=el('ul',{class:'ph-rows'},el('li',{},skeleton('line',`Loading ${state.replaceAll('_',' ')} jobs…`)));
     panel.append(el('div',{class:'popover-head'},el('strong',{},`${count} ${state.replaceAll('_',' ')}`)),el('div',{class:'popover-section'},list));
     get<{jobs:Row[];has_more:boolean}>(`/api/jobs?status=${encodeURIComponent(state)}&limit=20`).then(r=>{list.replaceChildren(...r.jobs.map(j=>el('li',{},
-        el('span',{},[String(j.kind).replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()),jobErrorWords(j.error_code,j.kind),
+        el('span',{},[jobKindWords(j),jobErrorWords(j.error_code,j.kind),
           `${formatDate(String(j.created_at),zone())} ${formatTime(String(j.created_at),zone())}`].filter(Boolean).join(' · ')),' ',
-        mayReadJob(j)?button('Run details',()=>void inspectSchedulingJob(j).catch(reportError),'link-button'):'')),
+        mayReadJob(j)?button('Run details',()=>void inspectSchedulingJob(j).catch(reportError),'link-button'):'',attemptsOf(j))),
         ...(r.has_more?[el('li',{class:'muted'},`Newest ${r.jobs.length} shown`)]:[]));},
       e=>{if(!sessionChanged(e))list.replaceChildren(el('li',{},note((e as Error).message,'error',e)));});},{label:`${state} jobs`,placement:'below'}));
   return b;}
@@ -13499,7 +13525,8 @@ async function operationsPage(target:HTMLElement){
     el('div',{class:'ops-queues'},...queues.map(([key,label])=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0);
       return el('div',{class:'ops-queue'},el('h3',{},label),el('div',{class:'ops-states'},...(held.length?held.map(([state,count])=>
         key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
-          :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))):[el('span',{class:'muted'},'Nothing queued')])));}))));
+          :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))):[el('span',{class:'muted'},'Nothing queued')]),
+        ...(key==='job_states'&&m.jobs_waiting_for_recovery?[jobsWaiting(m.jobs_waiting_for_recovery,data.recovery_waits as Row[])]:[])));}))));
   const limits:WorkerSlotUsage|undefined=m.worker_slots;
   if(limits)target.append(el('section',{class:'panel'},sectionHead('Deployment-wide worker limits','These settings apply across all departments.'),
     el('dl',{class:'request-facts'},el('dt',{},'Interactive job slots'),el('dd',{},String(limits.interactive_limit)),

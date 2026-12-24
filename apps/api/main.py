@@ -4612,7 +4612,9 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.jobs import superseded_flag
             worker_seen = (select(m.WorkerHeartbeat.last_seen_at).where(m.WorkerHeartbeat.worker_id == m.Job.worker_id)
                            .scalar_subquery())
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db), worker_seen)
+            from .services.recovery_wait import KEY as RECOVERY_WAIT, for_the_run
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db), worker_seen,
+                                      m.Job.read_metadata[RECOVERY_WAIT])
                                .where(m.Job.id == job_id).options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
@@ -4658,7 +4660,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     # Beside heartbeat_at, the second sign that the worker of this run lives. The page watches whether
                     # either changes and never compares them with a clock (web run_watch.ts).
                     from .services.generation_resume import attempts_left
-                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job))
+                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job),
+                                 recovery_wait=for_the_run(found[4], status=job.status, attempts=job.attempts,
+                                                           result_status=(projection['result'] or {}).get('status')))
             value['delta'] = complete_validation_delta(db, job, workspace, actor=actor)
             value = disclose_leave(db, actor, json_value(value))
             # Asked often while a job runs, and until its first result it names nobody.

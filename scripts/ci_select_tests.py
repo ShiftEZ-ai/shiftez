@@ -81,7 +81,8 @@ FULL_CI_EXTRA_PATHS = (
 )
 FULL_CI_PATHS = CRITICAL_PATHS + FULL_CI_EXTRA_PATHS
 # Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size such a pull request.
-FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90
+FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
+MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
 MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
 MIN_ORG_WORKERS = 16  # The same for every browser test, whatever CI_ORG_CONCURRENCY says: more shards only queue.
 API_SECONDS = 15  # For all requests together: a page of 100 jobs can take 4. Planning goes on without the answer.
@@ -515,7 +516,7 @@ def setting(name, default, kind, low, high, above_low=False):
     text = (os.environ.get(name) or "").strip()
     try:
         value = kind(text) if text else default
-        if low <= value <= high and not (above_low and value == low):
+        if low <= value <= high and math.isfinite(value) and not (above_low and value == low):
             return value
     except ValueError:
         pass
@@ -562,8 +563,8 @@ def main():
         edited = changed_lines(base)
     escalated = full_ci_escalation(changed or ())
     if escalated:  # ci.yml sized this run as an ordinary pull request, before anyone knew what it changes.
-        fixed = worker_limit(full_pr=True, most=os.environ.get("CI_MAIN_MAX_WORKERS") or FULL_WORKERS)
-        target = float(os.environ.get("CI_MAIN_TARGET_SHARD_SECONDS") or FULL_TARGET_SECONDS)
+        fixed = worker_limit(full_pr=True, most=setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT))
+        target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, 0, MAX_TARGET_SECONDS, above_low=True)
     else:
         fixed = worker_limit(labelled)
         target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)

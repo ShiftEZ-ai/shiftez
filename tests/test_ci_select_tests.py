@@ -932,7 +932,7 @@ def test_an_escalated_pull_request_gets_the_plan_of_a_labelled_one(
     shards = len(plan["tests"]) + len(plan["browser"])
     assert 60 < shards <= 120
     # Far below the 30-minute job limit, which 16 workers would reach.
-    assert max(shard["full_seconds"] for shard in plan["tests"] + plan["browser"]) / 4 < 10 * 60
+    assert max(planned_work([shard]) for shard in plan["tests"] + plan["browser"]) < 4 * 10 * 60
     assert api_calls == [] and "::warning::" not in printed
 
     escalation = plan.pop("full_ci_escalation")
@@ -962,6 +962,23 @@ def test_an_escalated_pull_request_is_sized_by_the_full_run_variables(
     planned(tmp_path, ["apps/worker/main.py"], recorded, given=False, **{**UNLABELLED, **variables})
     assert (seen["max_workers"], seen["target"]) == (workers, target - ci_select_tests.STARTUP_SECONDS)
     assert api_calls == [] and "::warning::" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name,value", [
+    *(("CI_MAIN_MAX_WORKERS", value) for value in ("bogus", "0", "-1", "257", "32.5", "9" * 400)),
+    *(("CI_MAIN_TARGET_SHARD_SECONDS", value) for value in ("bogus", "nan", "inf", "-inf", "0", "-5", "99999")),
+])
+def test_an_unusable_full_run_variable_falls_back_to_its_default(
+        planned, recorded, tmp_path, monkeypatch, capsys, api_calls, name, value):
+    seen = {}
+    monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
+    planned(tmp_path, ["apps/worker/main.py"], recorded, given=False, **{**UNLABELLED, name: value})
+    assert (seen["max_workers"], seen["target"]) == (120, 90 - ci_select_tests.STARTUP_SECONDS)
+    printed = capsys.readouterr().out
+    assert printed.count("::warning::") == 1 and f"::warning::{name} must be a number" in printed and api_calls == []
+    # An ordinary pull request does not use them, so it does not warn either.
+    planned(tmp_path, ["README.md"], recorded, given=False, **{**UNLABELLED, name: value})
+    assert "::warning::" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("source", ["apps/api/services/home.py", *web("src/foo.ts"), "tests/test_about.py", "README.md"])

@@ -10,7 +10,7 @@ from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import aliased
 from packages.contracts import schemas as s
 from packages.domain.conditions import (TAG_FIELDS, absolute_values, tag_scope, with_tags, check_definition_count_budget,
-                                        scope_applies, scope_has_duty_witness)
+                                        scope_applies)
 from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
@@ -476,15 +476,15 @@ def rules_for_person(db, actor, person_id, day):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them."""
     from packages.domain.conditions import active_rules
+    from packages.domain.person_day import holds_on_day
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
-    from packages.domain.validation import index_person_rows, person_active_for_interval, within_dates
+    from packages.domain.validation import index_person_rows, person_active_for_interval
     require_catalogue_read(actor, 'policies')
     person = scoped(db, m.Person, person_id, actor)
     data, a, b = people_data(db, actor, day)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):
         return {"person_id": person.id, "day": day.isoformat(), "rules": []}
-    zone = data["organisation"]["timezone"]
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
@@ -492,14 +492,11 @@ def rules_for_person(db, actor, person_id, day):
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
-    context_budget = data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
     plain = active_rules(policies, overrides=False, context=data)
     names = {p["id"]: p["name"] for p in policies}
     def matched(copy):
-        if not within_dates(copy, a, b, zone):
-            return False
-        scope = copy['definition']['scope']
-        return scope_has_duty_witness(data, scope, person.id, a, b, copy['department_id'], budget=context_budget)
+        return holds_on_day(data, copy, person.id, a, b)
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         if policy["definition"]["rule"]["kind"] == "catalogue":

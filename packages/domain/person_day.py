@@ -1,0 +1,103 @@
+"""Which rule lines hold for one person on one day: the rota check's own answer for the sessions that day could have.
+
+Quotas ask a different question (conditions.scope_has_duty_witness): whether a person belongs to a line at all. That
+answer leaves a line's days and hours out on purpose, so it cannot say what holds on a Monday.
+"""
+from itertools import combinations, islice
+
+from .conditions import ScopeContextLimit, _requirements, absolute_values, scope_applies, selector_scopes
+from .time import LocalTimeUnresolved, zone_info
+from .validation import ancestor_ids, person_rows, scope_intervals, within_dates
+
+CLOCK_FIELDS = ('weekdays', 'start_time', 'end_time')
+SETUP_FIELDS = ('service_ids', 'location_ids', 'assignment_type_ids')
+MAX_CLINICS = 12  # ShiftInput.service_ids
+MAX_SESSIONS = 4096
+
+
+def _condition_lines(scopes):
+    nodes = [line for scope in scopes for line in _requirements(scope)]
+    while nodes:
+        node = nodes.pop()
+        if 'conditions' in node:
+            nodes.extend(node['conditions'] or ())
+        else:
+            yield node
+
+
+def _possible_sessions(data, scope, person_id, department_id, a, b):
+    """One session for every combination of duty type, place and clinics this scope can tell apart, fewest clinics first."""
+    named, reads_skills = {field: [] for field in SETUP_FIELDS}, False
+    for line in _condition_lines(selector_scopes(data.get('policies', []), [scope], data.get('_line_index_cache'))):
+        if line['field'] in named:
+            values = absolute_values(line) or ()
+            # "All of" needs each value; every other operator only asks whether one of them is there.
+            named[line['field']] += [{v} for v in values] if line.get('op') == 'all' else [set(values)]
+        reads_skills |= line['field'] == 'capability_ids'
+    skills = {}
+    for grant in person_rows(data, 'grants', person_id) if reads_skills else ():
+        if grant.get('service_id') and not grant.get('revoked'):
+            skills.setdefault(grant['service_id'], set()).add(
+                (grant['capability_id'], str(grant.get('starts_on')), str(grant.get('ends_on'))))
+
+    def distinct(rows, field, more, held=lambda rid: {rid}):
+        found = {}
+        for rid, row in sorted(data.get(rows, {}).items()):
+            if row.get('department_id') == department_id:
+                found.setdefault((tuple(bool(held(rid) & names) for names in named[field]), more(rid, row)), rid)
+        return list(found.values())
+
+    def setup(row):
+        definition = row.get('definition') or {}
+        return (definition.get('purpose', 'staffed'), bool(definition.get('allow_shared_services')),
+                tuple(sorted(definition.get('allowed_location_type_ids') or ())))
+    types = [(tid, *setup(data['types'][tid])) for tid in distinct('types', 'assignment_type_ids', lambda _, row: setup(row))]
+    places = distinct('locations', 'location_ids', lambda _, row: row.get('location_type_id'), lambda lid: set(ancestor_ids(data, lid)))
+    clinics = distinct('services', 'service_ids', lambda sid, _: frozenset(skills.get(sid, ())))
+    for size in range(min(MAX_CLINICS, len(clinics)) + 1):
+        for tid, purpose, shared, permitted in types:
+            if size == 0 and purpose == 'staffed' or size > 1 and not shared:
+                continue
+            for lid in places:
+                if permitted and data['locations'][lid].get('location_type_id') not in permitted:
+                    continue
+                for service_ids in combinations(clinics, size):
+                    # Nobody is known yet as the usual person of a session that does not exist.
+                    yield {'id': 'possible-session', '_quota_subject_context': True, 'assignment_type_id': tid,
+                           'location_id': lid, 'service_ids': service_ids, 'start': a, 'end': b}
+
+
+def holds_on_day(data, copy, person_id, a, b):
+    """Whether a rule copy (conditions.active_rules) applies to this person in some session of the local day [a, b).
+
+    A line that depends on the person's leave is included without reading their leave, which not every reader may see.
+    When too many kinds of session would have to be tried, the line is included rather than left out."""
+    zone, rule, scope = data['organisation']['timezone'], copy['definition']['rule'], copy['definition']['scope']
+    if not within_dates(copy, a, b, zone):
+        return False
+    if rule['kind'] in ('block_quota', 'balance_goal') and not within_dates(
+            {field: rule.get(field) for field in ('starts_on', 'ends_on')}, a, b, zone):
+        return False
+    # What depends on the session counts as met here, so "no" is final whatever the session is.
+    if not scope_applies({**data, '_project_clinic_skills': {person_id}}, scope, person_id, None, a, b):
+        return False
+    clocks = [{field: scope[field] for field in CLOCK_FIELDS if field in scope}]
+    if rule['kind'] == 'restriction':  # "no duties" can have days and hours of its own
+        clocks.append({field: rule[field] for field in CLOCK_FIELDS})
+    try:
+        windows = [(a, b)]
+        for clock in clocks:
+            windows = [found for lo, hi in windows for found in scope_intervals(data, clock, None, lo, hi)]
+        if not windows:
+            return False
+        tried = 0
+        for shift in islice(_possible_sessions(data, scope, person_id, copy['department_id'], a, b), MAX_SESSIONS):
+            tried += 1
+            if scope_applies(data, scope, person_id, shift, *windows[0]):
+                return True
+        return tried == MAX_SESSIONS
+    except ScopeContextLimit:
+        return True
+    except LocalTimeUnresolved:  # its hours begin or end at a time that the clocks skip or repeat
+        day = a.astimezone(zone_info(zone)).weekday()
+        return all(day in clock.get('weekdays', range(7)) for clock in clocks)

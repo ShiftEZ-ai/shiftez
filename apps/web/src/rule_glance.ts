@@ -174,8 +174,9 @@ export function glanceNodes(w:Words,g:Glance,total:number,asked?:Asked|null):HTM
   const steps=stepsOf(g),drawn=Math.min(STEPS_SHOWN[0],steps.length),unit=drawn>1&&steps.every(x=>x.unit===steps[0].unit)?steps[0].unit.trim():'',tip=(xs:GlanceLine[])=>[...xs.slice(0,SAID).map(x=>withHeld(x.says,[x])),...(xs.length>SAID?[`${withHeld(plural(xs.length-SAID,'more line'),xs.slice(SAID))}: open the row to read ${xs.length-SAID===1?'it':'them'}`]:[])].join('\n');
   const draw=(x:Step)=>{const who=[...(x.every?['everyone']:[]),...x.names],name=el('span',{class:'rg-name'},who.slice(0,NAMED).join(', ')+(who.length>NAMED?` +${who.length-NAMED}`:''));if(asked)markMatches(name,asked);
     return w.ruleMark(el('span',{class:'rg-step'+(x.pref?' is-pref':'')+((name.textContent||'').length<=12?' is-short':''),...(x.tint?{'data-tint':String(x.tint)}:{}),'data-tip':tip(x.lines)},x.pref?el('small',{},'prefer'):'',el('b',{},x.text),x.unit&&!unit?el('small',{},x.unit.trim()):'',name),x.pref?'preferred':'must_hold');};
-  const rest=STEPS_SHOWN.map((n,at)=>({at,left:untold(steps,Math.min(n,drawn),total)})).filter(x=>x.left>0).map(x=>el('span',{class:'rg-more','data-after':String(x.at)},!steps.length?asked?'':plural(x.left,'line'):`+${x.left}`));
-  return [el('span',{class:'rg-steps'},unit?el('small',{class:'rg-unit'},unit):'',...steps.slice(0,drawn).map(draw),...rest)];
+  const rest=STEPS_SHOWN.map((n,at)=>({at,left:untold(steps,Math.min(n,drawn),total)})).filter(x=>x.left>0).map(x=>el('span',{class:'rg-more','data-after':String(x.at)},`+${x.left}`));
+  return [el('span',{class:'rg-steps'},unit?el('small',{class:'rg-unit'},unit):'',...steps.slice(0,drawn).map(draw),
+    ...(steps.length?rest:[total&&!asked?el('span',{class:'rg-none'},plural(total,'line')):'']))];
 }
 /** The row in words, for its accessible name: the first sentences, each with its strength, how many more lines there are
  *  and with what strength, and that opening the row (`open`: it is) reads every one. */

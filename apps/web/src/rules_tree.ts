@@ -896,8 +896,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** Its days and hours, '' for every day. */
   const whenOf=(l:RuleLine)=>{const said=daysText(l),all=daysText({} as RuleLine);return said.startsWith(all)?said.slice(all.length).trim():said;};
-  /** A line of an issue, as its block says it: its numbers, and apart whom, where and when. */
-  const fixLine=(e:Entry,l:RuleLine):FixLine=>({asks:glances({e,lines:[{line:l,n:0}]} as unknown as Shown)[0].asks,who:scopeWords(l.who,'who',names,false,1).replace(/^everyone$/i,''),
+  /** A line of an issue as it is in force (a draft may have removed it), as its block says it: its numbers, and apart whom, where and when. */
+  const fixLine=(e:Entry,l:RuleLine):FixLine=>({asks:glanceLine(words(),e,l,sayOf(e,l),lineStatement(ctx,e,plainLine(l),names),names,ruleView(e).settings,data.day).asks,who:scopeWords(l.who,'who',names,false,1).replace(/^everyone$/i,''),
     where:l.where?.conditions?.length?scopeWords(l.where,'where',names,false,1):'',when:whenOf(l),lock:lockedLine(e,l)});
   function drawAttention(){
     const {shown,list}=issuesShown();issueActs.clear();

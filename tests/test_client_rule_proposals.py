@@ -15,6 +15,8 @@ import {writeFileSync} from 'node:fs';
 ctx.me.catalogue_version=2;ctx.me.supervision_writes=true;dom.setWeekStart(0,'Etc/GMT-2');
 const sent=[],toasts=()=>document.querySelectorAll('.toast');
 let refuse=null;
+// The words a change marks are not read here: this DOM has no text walker.
+globalThis.NodeFilter??={SHOW_TEXT:4};document.createTreeWalker??=()=>({nextNode:()=>null});
 globalThis.fetch=async(path,options={})=>{
   if(options.method==='POST'){const body=JSON.parse(options.body);sent.push({path,body});
     if(path.endsWith('/check'))return json(given.check||{duplicates:[],overlaps:[],warnings:[],issues:[],lines:[],line_replaces:{}});

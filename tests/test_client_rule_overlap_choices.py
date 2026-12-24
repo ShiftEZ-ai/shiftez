@@ -332,7 +332,7 @@ def test_needs_attention_renders_overlaps_side_by_side_with_three_choices_and_re
         const audit = renderTree('audit-1', 'auditor', 'acknowledged', [ackedIssue]);
         const aRow = audit.host.querySelector('li.rt-issue');
         const auditChoice = aRow.querySelector('.rt-choice')?.textContent || '';
-        const auditButtons = aRow.querySelector('.rt-rec').querySelectorAll('button').length;
+        const auditButtons = aRow.querySelector('.rt-acked').querySelectorAll('button').length;
         audit.host.remove();
 
         console.log(JSON.stringify({

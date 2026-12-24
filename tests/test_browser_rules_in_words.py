@@ -64,7 +64,8 @@ def test_the_list_answers_what_our_rules_are_without_opening_one(browser, live_s
         expect(rest.locator('.rg-step')).to_have_text(re.compile(r'^≥ 11\s*h\s*everyone$'))
         expect(rest.get_by_role('img', name=re.compile('^Safety · always mandatory'))).to_be_visible()
         expect(item(page, 'days_off_together').locator('.is-pref')).to_have_count(1)
-        expect(workload.locator('.rg-step')).to_have_text([re.compile(rf'^≤ {number}\s*/ week\s*{re.escape(who)}$') for number, who in ((2, person), (4, rank), (5, 'everyone'))])
+        expect(workload.locator('.rg-step')).to_have_text([re.compile(rf'^≤ {number}\s*{re.escape(who)}$') for number, who in ((2, person), (4, rank), (5, 'everyone'))])
+        expect(workload.locator('.rg-unit')).to_have_text('/ week')  # the unit they share, said once
         expect(workload.locator('.rs-text')).to_have_count(0)
         # The sentences are the row's name, and what it opens to: the exceptions under the line each one changes.
         expect(rest.locator('.rt-toggle')).to_have_accessible_name(re.compile('Everyone: at least 11 hours’ rest between duties'))
@@ -165,7 +166,7 @@ def test_an_exception_is_added_and_the_approver_decides_on_a_before_and_after(br
         assert panel.locator('footer .button.primary').all_inner_texts() == ['Approve and activate']
         panel.get_by_role('button', name='Approve and activate', exact=True).click()
         expect(page.locator('.toast')).to_contain_text('Workload limit: the change is active.')
-        expect(item(page, 'workload_limit').locator('.rg-step').filter(has_text='everyone')).to_have_text(re.compile(r'^≤ 6\s*/ week'))
+        expect(item(page, 'workload_limit').locator('.rg-step').filter(has_text='everyone')).to_have_text(re.compile(r'^≤ 6\s*everyone$'))
     finally:
         context.close()
 

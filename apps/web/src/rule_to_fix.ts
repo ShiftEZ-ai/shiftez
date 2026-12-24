@@ -36,7 +36,7 @@ export function fixGroups(issues:readonly Issue[],o:{kind:(x:Issue)=>string;leve
 /** People the issues reach: "16 people", "1–16 people"; '' when the server did not say. */
 export function peopleWords(issues:readonly Issue[]):string{
   const n=issues.map(x=>x.people).filter((x):x is number=>x!=null);if(!n.length||n.length<issues.length)return '';
-  const lo=Math.min(...n),hi=Math.max(...n);return lo===hi?plural(hi,'person','people'):`${lo}–${hi} people`;
+  const lo=Math.min(...n),hi=Math.max(...n);return lo===hi?plural(hi,'person','people'):`${lo}–${plural(hi,'person','people')}`;
 }
 /** A bar as wide as its share of the track (app.css reads `--of`). */
 const share=(cls:string,of:number,...inside:Child[]):HTMLElement=>{const b=el('span',{class:`tf-bar ${cls}`},...inside);b.style.setProperty('--of',String(Math.min(1,Math.max(0,of))));return b;};

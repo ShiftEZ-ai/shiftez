@@ -166,15 +166,14 @@ def test_fill_candidates_and_grip_values_do_not_depend_on_mount_timing():
 
 def test_gripped_headings_keep_their_own_names():
     """A width grip is a named separator inside a heading: the heading keeps its own name ("Rule / who", "N people"),
-    never "N people Resize Row headings". Rules headings are named like dataTable's; Schedule corners and detail tables
+    never "N people Resize Row headings". Schedule corners and detail tables
     take their visible text through one helper that leaves explicit, interactive and empty headings alone."""
     src = ROOT / 'apps' / 'web' / 'src'
     rules = (src / 'rules_tree.ts').read_text(encoding='utf-8')
     week = (src / 'planner_week.ts').read_text(encoding='utf-8')
     menu = (src / 'table_menu.ts').read_text(encoding='utf-8')
-    # The Rules list has no table headings (one row per rule); the issue table's headings are its only gripped ones.
-    assert rules.count(',grip(') == 1
-    assert "el('th',{scope:'col','aria-label':c.label,'data-col':c.key," in rules
+    # The Rules list and its issues are lists, one row per rule or question: no table headings, so none to grip.
+    assert ',grip(' not in rules and "el('th'" not in rules
     # Named first: the corner then takes tabindex=-1 so its grip keeps focus (maintenance, 0d503d2ec), and a heading that
     # already has a tabindex is an interactive one, which gripHeadingName leaves unnamed.
     assert "{gripHeadingName(at);if(!at.hasAttribute('tabindex'))at.tabIndex=-1;at.append(columnGrip({" in week

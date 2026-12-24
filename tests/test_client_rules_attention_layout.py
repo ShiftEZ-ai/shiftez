@@ -141,7 +141,7 @@ def test_needs_attention_is_named_sections_of_lists_and_proposed_table_uses_shar
             section: section.getAttribute('data-section'), heading: region.querySelector('#' + section.getAttribute('aria-labelledby')).textContent,
             lists: [section.querySelector('.tf-groups').tagName, section.querySelector('.tf-group').tagName, section.querySelector('.tf-items').tagName, section.querySelector('.rt-issue').tagName].map(t => t.toLowerCase()),
             opens: [more.getAttribute('aria-expanded'), !!region.querySelector('#' + more.getAttribute('aria-controls'))],
-            names: region.querySelectorAll('.tf-names li').map(n => n.textContent),
+            names: region.querySelector('.tf-names').querySelectorAll('li').map(n => n.textContent),
             sentences: region.querySelectorAll('.rt-iline .rt-iline-say .rs-text').length,
             actions: [...texts(region.querySelector('.tf-acts')), ...texts(region.querySelector('.rt-rec'))],
           };

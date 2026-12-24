@@ -4996,7 +4996,7 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-lock small{font-size:var(--text-2xs);font-weight:600;font-variant-numeric:tabular-nums}
 /* The numbers of a rule as steps, tight to loose. A must is a filled block, darker the tighter; a preference is round,
    outlined and says "prefer": the shape and the word tell them apart, never the colour alone. */
-.rg-steps{display:flex;align-items:center;gap:3px;min-width:0;overflow:hidden}
+.rg-steps{display:flex;align-items:center;gap:var(--space-0-5);min-width:0;overflow:hidden}
 .rg-ends{display:flex;justify-content:space-between;max-width:min(100%,680px)}
 .rg-unit{flex:none;padding-right:var(--space-1);font-size:var(--text-xs);color:var(--muted)}
 .rg-step{display:inline-flex;align-items:center;gap:var(--space-1-5);flex:0 1 auto;min-width:0;overflow:hidden;height:30px;padding:0 var(--space-2-5);border-radius:var(--radius-sm);background:var(--step-flat);color:var(--step-ink);font-size:var(--text-xs);white-space:nowrap}
@@ -5014,7 +5014,7 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-step[data-tint="6"]{background:var(--step-6)}
 .rg-step.is-pref{border:1.5px solid var(--accent);border-radius:var(--radius-full);background:var(--surface);color:var(--accent-text)}
 .rg-step.lg-mark{height:18px;padding:0 var(--space-1-5)}.rg-step.lg-mark b{font-size:var(--text-2xs)}
-.rg-more{flex:none;padding-left:var(--space-1);font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}
+:is(.rg-more,.rg-none){flex:none;padding-left:var(--space-1);font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 /* Six steps where there is room, then four, then two: the unit before them is a small, so only steps count here; `data-after` counts what each leaves out (rule_glance.ts STEPS_SHOWN). */
 .rg-more:not([data-after="0"]){display:none}
 @container work (max-width:1100px){
@@ -5276,8 +5276,9 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .pic-card>h3 small{font-size:var(--text-sm);font-weight:500}
 .pic-lanes ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-1-5)}
 .pic-lane,.pic-days{display:grid;grid-template-columns:minmax(90px,180px) minmax(0,1fr);align-items:center;gap:var(--space-3)}
-.pic-lanes.is-week .pic-days{grid-template-columns:repeat(7,minmax(0,1fr));gap:0;margin:0 0 var(--space-1) calc(180px + var(--space-3));font-size:var(--text-xs);color:var(--muted)}
-.pic-lanes.is-week .pic-lane{grid-template-columns:180px minmax(0,1fr)}
+.pic-lanes.is-week{--who:180px}
+.pic-lanes.is-week .pic-days{grid-template-columns:repeat(7,minmax(0,1fr));gap:0;margin:0 0 var(--space-1) calc(var(--who) + var(--space-3));font-size:var(--text-xs);color:var(--muted)}
+.pic-lanes.is-week .pic-lane{grid-template-columns:var(--who) minmax(0,1fr)}
 .pic-days>span{padding-left:var(--space-2-5)}
 .pic-who{min-width:0;font-size:var(--text-sm);font-weight:600;overflow-wrap:anywhere}
 .pic-track{display:flex;flex-wrap:wrap;gap:var(--space-1);min-width:0}
@@ -5339,8 +5340,8 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .tf-where{display:grid;gap:var(--space-1);margin-left:var(--space-3);font-size:var(--text-sm)}
 /* Said on the block that decides, for eyes that do not see its deeper green. */
 .tf-holds{padding:0 var(--space-1);border:1px solid currentColor;border-radius:var(--radius-sm)}
-.tf-dots{display:flex;flex-wrap:wrap;gap:3px}
-.tf-dots>i{width:9px;height:9px;border-radius:2px;background:var(--step-3)}
+.tf-dots{display:flex;flex-wrap:wrap;gap:var(--space-0-5)}
+.tf-dots>i{width:9px;height:9px;border-radius:var(--radius-2xs);background:var(--step-3)}
 .tf-names{display:flex;flex-wrap:wrap;gap:var(--space-1-5)}
 .tf-names>li{display:inline-flex;gap:var(--space-1-5);max-width:100%;padding:var(--space-1) var(--space-2-5);border-radius:var(--radius-full);background:var(--sub);font-size:var(--text-xs);overflow-wrap:anywhere}
 .tf-names b{font-variant-numeric:tabular-nums}

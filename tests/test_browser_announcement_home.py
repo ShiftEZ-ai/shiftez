@@ -1,4 +1,5 @@
 """Home records reading only after its actual notice cards have been attached."""
+import os
 import re
 
 import pytest
@@ -176,5 +177,59 @@ def test_home_keeps_notices_unread_until_the_server_records_them(browser, live_s
         expect(page.locator(".home-notice-list li")).to_have_count(5)
         expect(failure).to_have_count(0)
         assert all(counts(h, row["id"])["read"] == 1 for row in rows)
+    finally:
+        context.close()
+
+
+LONG_WORD = "Averyveryverylongannouncementtitlewithoutasinglespaceinthewholeofit"[:65]
+LONG_TEXT = "\n".join(["Please read this carefully.", "", "Bring with you:", "- your badge", "- your locker key", "- the new form",
+                       "", "The form is at https://example.invalid/forms/winter-arrangements?step=1&view=all.",
+                       "<b>Nothing here is markup</b>, nor is javascript:alert(1)", *(f"Synthetic paragraph {n}." for n in range(1, 13))])
+SHOTS = os.getenv("ANNOUNCEMENT_SHOTS")  # a folder: pictures for a hand-off
+
+
+def shot(page, name):
+    if SHOTS:
+        page.screenshot(path=os.path.join(SHOTS, name + ".png"), animations="disabled")
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_a_long_announcement_wraps_and_keeps_its_lines_its_list_and_its_link(browser, live_server, h, size):
+    """#4567: a title that is one 65-letter word, and a long message with a list and a link. The page keeps its width, the
+    first lines, "Read" and "I acknowledge" are in sight, and the opened text is as it was written."""
+    notice(h, {"roles": ["staff"]}, importance="must_acknowledge", name="Winter arrangements for all clinics", description=LONG_TEXT)
+    notice(h, {"roles": ["staff"]}, importance="important", name=LONG_WORD, description="Short.")
+    context, page = sign_in(browser, live_server, "staff", viewport={"width": size[0], "height": size[1]}, phone_notice=size[0] == 390)
+    wide = "() => [document.documentElement, document.querySelector('.workspace-shell'), document.querySelector('#main')].map(n => n.scrollWidth - n.clientWidth)"
+    try:
+        items = page.locator(".home-notice-list li")
+        first, second = items.filter(has_text="Winter arrangements"), items.filter(has_text=LONG_WORD)
+        text, read = first.locator(".home-notice-text"), first.get_by_role("button", name="Read: Winter arrangements for all clinics", exact=True)
+        expect(read).to_be_visible()
+        assert page.evaluate(wide) == [0, 0, 0]
+        box, title = second.bounding_box(), second.locator("strong").bounding_box()
+        assert title["x"] + title["width"] <= box["x"] + box["width"] + 1 and title["height"] > 30  # wrapped, inside its card
+        expect(second.get_by_role("button", name=re.compile("^Read"))).to_have_count(0)  # nothing more to read
+        assert text.bounding_box()["height"] < 100
+        first.scroll_into_view_if_needed()
+        shot(page, f"after-{size[0]}-folded")
+        ack = first.get_by_role("button", name=re.compile("^I acknowledge"))
+        assert ack.bounding_box()["y"] - text.bounding_box()["y"] < 200  # beside the text, not a page below it
+
+        read.click()
+        less = first.get_by_role("button", name="Show less: Winter arrangements for all clinics", exact=True)
+        expect(less).to_be_focused()
+        assert text.inner_text().split("\n") == LONG_TEXT.split("\n")
+        link = text.get_by_role("link")
+        expect(link).to_have_count(1)
+        expect(link).to_have_attribute("href", "https://example.invalid/forms/winter-arrangements?step=1&view=all")
+        assert page.evaluate(wide) == [0, 0, 0]
+        shot(page, f"after-{size[0]}-open")
+        less.click()
+        expect(read).to_be_visible()
+
+        # One card may never widen the page, whatever stands in it.
+        second.evaluate("n => {const wide = document.createElement('div'); wide.append('x'.repeat(900)); wide.dataset.wide = ''; n.append(wide); const s = new CSSStyleSheet(); s.replaceSync('[data-wide]{white-space:nowrap;overflow-wrap:normal;width:3000px}'); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];}")
+        assert page.evaluate(wide) == [0, 0, 0]
     finally:
         context.close()

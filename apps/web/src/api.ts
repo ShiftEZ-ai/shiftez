@@ -361,7 +361,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       requireSession(generation);left();answered(null,false);return sent<T>(path,options,answered,catalogueAttempt+1,replayed,onSession);}
     response=new Response(text,{status:202,headers:response.headers});}
   // A page read that came back (fresh or revalidated): the page then shows current data (app.ts clears its stale banner).
-  const read=(!options.method||options.method==='GET')&&response.ok||response.status===304;if(read&&path!=='/api/pulse')readsOk++;
+  const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
+  if(response.status===304)came();
   if(response.status===304&&cached){cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
@@ -370,7 +371,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const busyRead=response.status===503&&readBusy(payload?.error?.code);
   answered(busyRead?null:[502,503,504].includes(response.status));
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
-  const unreadable=!parsed&&response.ok&&path==='/api/commands';
+  // So with a read: a network's own sign-in page, or a reply cut off on its way, is never the page's data (#4397).
+  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||reading&&response.status!==204);
+  if(!unreadable&&response.status!==304)came();
   if(!response.ok||unreadable) {
     // A 4xx without a body is a form problem; a 5xx is the server's, not the person's.
     const error=payload.error || (response.status>=500?{code:'SERVER_ERROR',message:'The service had a problem. Try again in a moment.'}:{code:'SCHEMA_INVALID',message:'Review the form values.'});
@@ -1522,6 +1525,9 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
 /** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
 export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
   ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+/** A read the server gave no usable answer to: none at all, a fault, or one that arrived unreadable (cut off, or a
+ *  network's own sign-in page; as for a save, unknownOutcome). It says nothing about what is already on screen. */
+export const notAnswered=(e:unknown)=>!sessionChanged(e)&&e instanceof ApiError&&(e.status===0||e.status>=500||transientRead(e));
 /** #3846: a 503 the contract classes definite (UNAVAILABLE_OUTCOME: a migration pending, the database not ready, a busy
  *  catalogue): the server answered and refused before doing anything, never a lost connection. Its read timeout stays
  *  transient: asked again, the read can answer. */

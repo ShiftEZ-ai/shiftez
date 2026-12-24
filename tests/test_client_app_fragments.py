@@ -2198,6 +2198,30 @@ console.log(JSON.stringify(out));""")
     assert se['formKept'] and se['guardKept'] and se['refreshFailed'] and se['staleCalls'] == [[True, 500]]
 
 
+def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_modules):
+    """What drawPage leaves on screen (not to be used) while the new page is read. After a save made on any page, that page
+    stays. Another address, rota or role starts empty, and so does a page that never loaded."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    rule = cut(source, r'\n(    const draftIn = .*?\n    const previous = [^\n]*\n)')
+    got = node(r"""
+const kept=({view='people',shown=view,tab='',shownTab=tab,hash='#'+view,drawn=hash,waited=true,changedPage=shown!==view,earlier=false,keep=false,homeNow=null,sub=false,nodes=['list']}={})=>{
+  const routeParts=tab?[tab]:[],renderedHash=drawn,location={hash},schedSubPage=()=>sub;
+  const main={childNodes:nodes,getAttribute:k=>k==='data-loaded-view'?shown:shownTab},document={querySelector:()=>main};
+  """ + rule + r"""
+  return previous.length>0;
+};
+console.log(JSON.stringify({
+  peopleAfterSave:kept(),accessAfterSave:kept({view:'access',tab:'routes'}),rulePageAfterSave:kept({view:'rules',tab:'x',hash:'#rules/x'}),homeAfterSave:kept({view:'home'}),
+  liveUpdate:kept({waited:false}),configurationSection:kept({view:'configuration',tab:'tags',shownTab:'rooms',hash:'#configuration/tags',drawn:'#configuration/rooms'}),
+  anotherPage:kept({shown:'home',drawn:'#home'}),anotherTab:kept({view:'access',tab:'routes',shownTab:'people',hash:'#access/routes',drawn:'#access/people'}),
+  anotherRecord:kept({view:'rules',tab:'x',shownTab:'y',hash:'#rules/x',drawn:'#rules/y'}),anotherQuery:kept({view:'requests',hash:'#requests?type=swap',drawn:'#requests'}),
+  neverLoaded:kept({shown:null,changedPage:false}),otherRole:kept({earlier:true}),
+  rotaGrid:kept({view:'schedule',keep:true}),homeInBackground:kept({view:'home',waited:false,homeNow:{}}),
+}));""")
+    stays = {'peopleAfterSave', 'accessAfterSave', 'rulePageAfterSave', 'homeAfterSave', 'liveUpdate', 'configurationSection'}
+    assert {name for name, stayed in got.items() if stayed} == stays, got
+
+
 def test_draw_failure_action_decision_matrix(client_modules):
     """drawFailureAction classifies every drawPage catch outcome without conflating refusals, outdated tabs, session
     expiry and session changes."""

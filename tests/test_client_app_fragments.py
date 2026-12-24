@@ -2005,7 +2005,8 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
-    got = node(r"""
+    again = cut(source, r'\n(const readAgain = \(e\) => \{.*?\};)\n')
+    got = node(f"const {{ApiError,sessionChanged,notReadable,notAnswered,transientRead}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 class FakeEl {
   constructor(tag='div'){this.tag=tag.toUpperCase();this.children=[];this.parentNode=null;this.className='';this.inert=false;this._attrs={};this._connected=false;}
   focus(){document.activeElement=this;}
@@ -2043,8 +2044,6 @@ const bodyRoot=new FakeEl('body');bodyRoot._connected=true;
 const topTitle=new FakeEl('div'),topActions=new FakeEl('div'),footStatus=new FakeEl('div');
 globalThis.document={body:bodyRoot,activeElement:bodyRoot,
   querySelector:sel=>sel==='.topbar .page-title'?topTitle:sel==='.topbar .page-actions'?topActions:sel==='.app-footer .page-status'?footStatus:null};
-class ApiError extends Error{constructor(code,message,status){super(message);this.code=code;this.status=status;}}
-const sessionChanged=e=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
 const refused=e=>e instanceof ApiError&&e.status===403;
 const el=(tag,attrs,...kids)=>{const n=new FakeEl(tag);if(attrs?.class)n.className=attrs.class;n.append(...kids.filter(Boolean));return n;};
 const button=(label,onClick,cls)=>{const b=el('button',{class:cls||''},label);b.onClick=onClick;return b;};
@@ -2074,15 +2073,17 @@ const leaving=(then,where)=>{leavingCalls.push(where);return leavingAllowed;};
 const updateAfter=failed=>{updateCalls++;return failed?updateResult:'none';};
 const dockDirty=()=>false,sheetStagedCount=()=>0;
 const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
-""" + drawn + "\n" + action + r"""
-const gone=[],showTyped=(said,words)=>gone.push(...words),typedWords=()=>['My own words'],forgetRota=id=>gone.push(id),checkViewDraft=()=>'r1',frame=null;
-const dropHoverCard=()=>{},closePopover=()=>{},closeDialogs=()=>gone.push('windows'),closeDock=()=>gone.push('panel');
-function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, rota=false}){
+let view='configuration',lostRota=null,staffAllDuties=false,team=false,gone=[],frame={},rotaOpen='';
+const went=what=>()=>{gone.push(what);},dropHoverCard=went('card'),closePopover=went('popover'),closeDialogs=went('dialogs'),closeDock=went('panel'),
+  forgetRota=id=>gone.push('kept '+id),clearOfflineDuties=went('offline copy'),bareFrame=went('frame'),showTyped=(said,words)=>gone.push(...words),typedWords=()=>['My own words'],may=()=>team,checkViewDraft=()=>rotaOpen;
+""" + again + "\n" + drawn + "\n" + action + r"""
+function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota=''}){
+  view=on;lostRota=lost?error:null;team=reads;staffAllDuties=colleagues;gone=[];rotaOpen=rota;
   const form=el('div',{class:'config-layout'},'form-content');
   const main=new FakeEl('main');
   const body=new FakeEl('div');
   const shownBefore=hasShown?[form]:[];
-  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,view='configuration',routeParts=['department'],serial=1,sameRota=false,lostRota=rota?error:null;
+  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,routeParts=['department'],serial=1,sameRota=false;
   const savedTitle=el('div',{class:'page-title'},'Configuration');
   const savedAction=el('button',{},'Save');
   const savedStatus=el('span',{},'Department');
@@ -2131,6 +2132,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     retryCalls,
     updateCalls,
     staleCalls,
+    gone,
     waiting: [opening, listening],
     frameRestored: topActions.children.includes(savedAction) && footStatus.children.includes(savedStatus),
   };
@@ -2144,13 +2146,21 @@ const out={
   refusedNav: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:true, hasShown:false, dirty:false}),
   expiredUnsaved: runCase({error:new ApiError('SESSION_EXPIRED','Session expired.',401), waited:false, hasShown:true, dirty:true}),
   sessionChangedCase: runCase({error:new ApiError('SESSION_CHANGED','Account changed.',0), waited:false, hasShown:true, dirty:true}),
-  rotaRefused: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, rota:true}),
-  gone,
+  rotaRefused: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, lost:true, rota:'r1'}),
   serverError: runCase({error:new ApiError('SERVER_ERROR','Service had a problem.',500), waited:false, hasShown:true, dirty:true}),
+  scheduleUnavailable: runCase({error:new ApiError('DATABASE_UNAVAILABLE','Busy.',503), dirty:false, on:'schedule'}),
+  scheduleNoAnswer: runCase({error:new ApiError('READ_UNAVAILABLE','Connection lost.',0), dirty:false, on:'schedule'}),
+  scheduleUnreadable: runCase({error:new ApiError('UNEXPECTED_RESPONSE','Unreadable.',200), dirty:false, on:'schedule'}),
+  scheduleFault: runCase({error:new ApiError('INTERNAL_ERROR','Fault.',500), dirty:false, on:'schedule'}),
+  unreadableElsewhere: runCase({error:new ApiError('UNEXPECTED_RESPONSE','Unreadable.',200), dirty:false}),
+  ownRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, on:'schedule', lost:true}),
+  ownGone: runCase({error:new ApiError('NOT_FOUND','Gone.',404), dirty:true, on:'schedule', lost:true}),
+  colleaguesRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, on:'schedule', lost:true, colleagues:true}),
+  teamRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, on:'schedule', lost:true, reads:true}),
+  besideRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, on:'schedule'}),
 };
 console.log(JSON.stringify(out));""")
     # However a draw fails, the page stops counting as opening and stops listening for rules being rebuilt.
-    gone = got.pop('gone')
     assert {case: r['waiting'] for case, r in got.items()} == {case: [False, 0] for case in got}
 
     # 1. Background 403 refusal with unsaved form: keeps form, guard, frame, shows refusal notice (no duplicate on repeat).
@@ -2191,11 +2201,42 @@ console.log(JSON.stringify(out));""")
 
     # The rota itself was refused on its Fix list page: nothing of it stays; the typed words are given back alone (#4349).
     assert not got['rotaRefused']['formKept'] and got['rotaRefused']['noticeCount'] == 0
-    assert gone == ['windows', 'panel', 'r1', 'My own words']
 
     # 7. Server error (500): keeps form under stale banner as before.
     se = got['serverError']
     assert se['formKept'] and se['guardKept'] and se['refreshFailed'] and se['staleCalls'] == [[True, 500]]
+
+    # 8. A schedule keeps its days whenever the server gave no usable answer (#4397), and asks again when it was only unavailable.
+    for case in ('scheduleUnavailable', 'scheduleNoAnswer', 'scheduleUnreadable', 'scheduleFault'):
+        assert got[case]['formKept'] and got[case]['refreshFailed'] and not got[case]['gone'], case
+        assert got[case]['redrawOwed'] is (case != 'scheduleFault'), case
+    assert not got['serverError']['redrawOwed'] and got['unreadableElsewhere']['bodyWiped']
+
+    # 9. Refused or gone: everything of the days on screen, whatever is unsaved; a person's own also in the phone's saved copy.
+    every = ['card', 'popover', 'dialogs', 'panel', 'kept ']
+    for case, copy in (('ownRefused', True), ('ownGone', True), ('colleaguesRefused', False), ('teamRefused', False)):
+        assert got[case]['bodyWiped'] and not got[case]['staleCalls'], case
+        assert got[case]['gone'] == every + ['offline copy'] * copy + ['frame', 'My own words'], case
+    assert got['rotaRefused']['gone'] == [*every[:4], 'kept r1', 'frame', 'My own words']
+    assert got['besideRefused']['formKept'] and got['besideRefused']['gone'] == []
+
+
+def test_the_stale_notice_says_the_day_of_data_from_another_day(client_modules):
+    """A page left open overnight never reads as this morning's."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    show = cut(source, r'\n(function showStale\(on, error\) \{.*?\n\})\n')
+    got = node(DOM_GLOBALS + f"""
+const {{errorWords,formatTime,formatDay,toLocal}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const {{ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});
+""" + r"""
+let stale=false,staleError=null,freshAt=0,staleBanner=null,refreshFailed=true,view='schedule',held=0;
+const pageReadsFrom=-1,readsDone=()=>1,zone=()=>'UTC',departmentToday=()=>'2026-12-24',retryRefresh=()=>{},rotaMayBeOld=()=>{held++;};
+const icon=()=>null,button=()=>null,note=text=>({text,classList:{add(){}},setAttribute(){},prepend(){},append(){}});
+const main={dataset:{},hasAttribute:()=>true,querySelector:()=>null,prepend(n){this.banner=n;}};document.querySelector=s=>s==='#main'?main:null;
+""" + show + r"""
+const said=at=>{stale=false;freshAt=Date.parse(at);showStale(true);return main.banner.text;};
+console.log(JSON.stringify([said('2026-12-24T07:05:00Z'),said('2026-12-23T22:10:00Z'),held]));""")
+    assert got == ['Couldn’t refresh · showing data from 07:05', 'Couldn’t refresh · showing data from Wed 23 Dec 22:10', 2]
 
 
 def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_modules):

@@ -4699,9 +4699,11 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .connection .spinner{width:12px;height:12px}
 /* The one "showing saved data" banner (app.ts showStale): above the page's own header and toolbar, which stay. */
 .stale-banner{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);flex:none}
-@media(max-width:720px){.stale-banner>span{flex:1 1 calc(100% - 32px)}}  /* actions wrap under the line on a phone (N-11) */
+#main>.stale-banner{display:flex}  /* .page-planner lays its own boxes out as blocks on a phone */
 .stale-banner>span{flex:1;min-width:0}
+@media(max-width:720px){.stale-banner>span{flex:1 1 calc(100% - 32px)}}  /* actions wrap under the line on a phone (N-11) */
 .stale-banner>.icon{flex:none;width:16px;height:16px}
+.dock-panel [data-may-be-old]{margin:var(--space-2) var(--space-4);flex:none}
 .env-badge{background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-xs)}
 .env-badge.production{background:var(--sub);color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--line-2)}
 .footer-key{display:inline-flex;align-items:center;gap:var(--space-1);height:24px;padding:0 var(--space-1-5);border:0;border-radius:var(--r-sm);background:transparent;color:var(--muted);font:inherit;font-size:var(--text-xs);cursor:pointer;flex:none}

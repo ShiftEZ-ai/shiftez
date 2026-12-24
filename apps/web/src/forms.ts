@@ -1132,13 +1132,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string})=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
     const supervisorName=(id:string)=>rows.find(r=>r.person()===id)?.name();
     const ordinary=()=>unsupervised(ctx,typ.input.value,shift);
-    const known=new Set(data.shifts.map(s=>String(s.id)));
-    const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary,{
-      opened:()=>shift?[shift]:[],
-      adds:shift?undefined:()=>{
-        const from=dateValue(start.input),to=dateValue(end.input),type=typ.input.value,place=location.input.value;
-        return !from||!to||!type||!place?null:{from,to,same:s=>!known.has(String(s.id))&&s.assignment_type_id===type&&s.location_id===place&&toLocal(s.start,zone)===from&&toLocal(s.end,zone)===to};
-      }});
+    const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary);
     dispose=reads.dispose;
     let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
@@ -1353,7 +1347,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     form.addEventListener('supervision-unconfigured',()=>refreshSupervisors());
     refreshSupervisors();
     const save=draftImpact(form,ctx,async comparingRefusal=>{
-      await reads.settled();
+      reads.requireAccess();
       if(rows.length)people.requireReady(sessionDay());
       if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
       const started=proposal;

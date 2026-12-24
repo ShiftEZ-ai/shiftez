@@ -11,7 +11,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote,hasRunOut,learnRunOut,renewedLine} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine} from './rule_catalogue.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
@@ -41,6 +41,8 @@ type Mode=NonNullable<RulesViewSettings['mode']>;
  *  `rule-tree`), the others (Reach, the issue columns) stay on this device. */
 type State={search_options?:SearchOptions;
   /** Set once a kept state has moved to the Question default (Why panel v2); a grouping chosen after that stays. */question_default?:boolean;mode:Mode;q:string;filters:Record<string,string[]>;conditions:Conditions|null;group:string;sort:SortKey|null;then_sort:SortKey[];open:string[];wrap:string[];hidden:string[];order:string[];widths:Record<string,number>};
+/** What a rule's row says of the rule as a whole, by the effect of its notice. */
+const RULE_FAULT:Record<string,string>={unreadable:'Cannot be read',damaged:'Damaged',no_number:'Limits nothing, number missing',advice_only:'Only recommends'};
 const DEFAULT:State={mode:'rules',q:'',search_options:undefined,filters:{},conditions:null,group:'question',sort:null,then_sort:[],open:[],wrap:[],hidden:[],order:[],widths:{}};
 type Saved=Omit<State,'mode'|'open'|'conditions'|'then_sort'|'widths'>&{conditions?:Conditions;then_sort?:SortKey[];widths?:Record<string,number>|null;rules:RulesViewSettings};
 const savedWidths=(w:Record<string,number>)=>{const kept=Object.entries(w).filter(([k,n])=>n>0&&Object.hasOwn(TABLE_CONDITION_DEFINITIONS['rule-tree'],k));return kept.length?Object.fromEntries(kept):null;};
@@ -207,9 +209,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const names=namer(ctx),all=unlisted.length?data.entries.filter(e=>e.rule||e.proposed||!unlistedNames.has(e.name)):data.entries,byId=new Map(all.map(e=>[e.id,e])),families=new Map(data.families.map(f=>[f.id,f.name]));
   // Catalogue v2 defaults to current lines; retained empty/off/ended data is available in the collection filter.
   const validity=new Map(captured?all.flatMap(e=>Object.entries(e.line_validity||{})):[]);
-  if(!captured)learnRunOut(data.rule_notices);
+  if(!captured)learnRunOut(data.rule_notices,data.entries);
   const effective=(l:RuleLine)=>validity.get(l.id)?.effective??effectiveOf(l,data.day);
-  const v2=data.catalogue_version===2,ended=(l:RuleLine)=>v2&&effective(l)==='ended'&&!hasRunOut(l);
+  const v2=data.catalogue_version===2,ended=(l:RuleLine)=>v2&&effective(l)==='ended'&&!staysListed(l);
   // Read through draftView (no copy of every line per question): the list asks these several times per rule per draw.
   const availability=(e:Entry)=>!ruleView(e).lines.length?'Empty':!isOn(e)?'Off':ruleView(e).lines.every(ended)?'Ended only':'In use';
   const current=(e:Entry)=>!v2||!!e.proposed||ruleChanges(e)>0||isOn(e)&&ruleView(e).lines.some(l=>!ended(l));
@@ -581,7 +583,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(sw instanceof HTMLInputElement)sw.addEventListener('change',()=>{if(!turn(e,sw.checked))sw.checked=!sw.checked;});
     const picked=el('span',{class:'rt-picked'},mine&&ls.length?`${mine} of ${ls.length} selected`:'');picks.push([picked,e]);
     const changes=ruleChanges(e),att=attentionWords(issuesOf(e)),shownLines=x.lines.map(i=>i.line);
-    const bare=!!e.rule&&(data.rule_notices||[]).some(n=>n.effect==='no_number'&&n.rule_id===e.rule!.id);
+    const fault=(data.rule_notices||[]).find(n=>n.rule_id===e.rule?.id&&n.effect in RULE_FAULT);  // the server says one of these at most
     const title=el('div',{class:'rt-title'},
       // The safety lock in every grouping: drawn here, once per rule row, never per grouping path.
       safe(e)?ruleMark(el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyRuleProtection,'data-tip':TERMS.safetyRuleProtection},icon('lock')),'safety'):'',
@@ -594,7 +596,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       canEdit&&!on?badge('Off','neutral','rt-off'):'',
       // Waiting on someone else is information, not a call to act: info with a clock.
       e.proposed?badge(WAITING,'info','rt-waiting-chip',{icon:'clock','data-rule-mark':'waiting'}):'',changes?badge(plural(changes,'change'),'info'):'',
-      bare?badge('⚠ Limits nothing, number missing',statusTone('attention'),'rt-bare'):'',
+      fault?badge(`⚠ ${RULE_FAULT[fault.effect]}`,statusTone('attention'),'rt-bare'):'',
       att?badge(`⚠ ${att}`,statusTone('attention'),'rt-att',{as:'button',onclick:()=>{open('attention',{rule:[e.name]});},'data-rule-mark':'attention'}):'',picked);
     const meta=el('div',{class:'rt-meta'},ruleCounts(shownLines,names,data.day,on,effective));
     const item=el('li',{class:'rt-item'+(d.on?'':' is-off'),'data-rule':e.id},

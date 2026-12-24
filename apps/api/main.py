@@ -2689,7 +2689,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           include_evidence, cause_id, evidence_hash)
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
-            tag = revision_etag("workspace-fix-list-5", *tag_values)
+            tag = revision_etag("workspace-fix-list-6", *tag_values)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached

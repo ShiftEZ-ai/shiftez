@@ -9,9 +9,13 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_backend_scale import scale_department
-from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate, wait_held, wait_until  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate, reads_settled, wait_held, wait_until  # noqa: F401
 
 pytestmark = pytest.mark.browser
+
+# What the first week of a draft is drawn from. Every other answer is held back until the week is there, so its bytes count
+# only if the week waits for it, and then the test fails and names it: a new read is added here, and to the budget.
+WEEK_READS = ('/api/catalogues', '/api/schedule/sessions', '/api/table-views', '/api/workspaces/{id}', '/api/workspaces/{id}/parts')
 
 
 def test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whole(browser, live_server, h):
@@ -31,14 +35,28 @@ def test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whol
         held = []
         whole_read = lambda url: urlsplit(url).path == f"/api/workspaces/{w['id']}" and urlsplit(url).query == 'view=schedule'
         navigate(page, 'home')
+        reads_settled(page)
+        others = []
+        def week_only(route):
+            url = route.request.url
+            if whole_read(url) or urlsplit(url).path.replace(w['id'], '{id}') in WEEK_READS:
+                route.fallback()
+            else:
+                others.append(route)
         page.route(whole_read, lambda route: held.append(route))
-        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        page.route('**/api/**', week_only)
         reads.clear()
         started = time.monotonic()
-        navigate(page, f"schedule/week/2026-10-11?edit={w['id']}")
-        expect(page.locator('#schedule-view:not([data-reading]) [data-shift]').first).to_be_visible(timeout=PAGE_LOAD_MS)
+        page.evaluate('key => { location.hash = key; }', f"schedule/week/2026-10-11?edit={w['id']}")
+        week = page.locator('#schedule-view:not([data-reading]) [data-shift]').first
+        wait_until(page, week.is_visible, lambda: 'the first week is not drawn without '
+                   f'{sorted({urlsplit(r.request.url).path for r in others})}', PAGE_LOAD_MS / 1000)
         first = time.monotonic()
+        reads_settled(page, others + held)
         before = list(reads)
+        for route in others:
+            route.continue_()
+        page.unroute('**/api/**', week_only)
         assert not held, 'opening a draft must not ask for the whole rota'
         expect(page.get_by_role('button', name='Auto-schedule', exact=True)).to_be_enabled()
         page.locator('#schedule-view button.pchip[data-assignment]').first.click()

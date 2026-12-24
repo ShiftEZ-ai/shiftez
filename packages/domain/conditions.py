@@ -1373,7 +1373,9 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
     setting = (mine or {}).get('inherit', {}).get(number)
     if setting is None:
         return False  # an incomplete source pool never grants an arbitrary inherited level
-    block = window or setting.get('block')
+    # "No limit" frees no more than it stands for: it is read at each duty. A number is one strength in its window.
+    unlimited = number != 'apply' and mine['numbers'][number].get('value') is None
+    block = None if unlimited else window or setting.get('block')
     # Nonquota strengths follow this duty's clinic/department-specific skills. A quota still resolves one strongest
     # person/window level, rather than multiplying its budget for each clinic or duty type.
     context_shift = None if block else shift
@@ -1383,7 +1385,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
     duty_day = aware(context_shift.get('start') or a).astimezone(tz).date() if context_shift is not None else None
     # A limit per calendar week has one strength in each week, as a quota has in each window.
     week = None
-    if duty_day is not None and setting.get('window') == 'week':
+    if duty_day is not None and setting.get('window') == 'week' and not unlimited:
         first = duty_day - timedelta(days=(duty_day.weekday() - data['organisation']['week_start']) % 7)
         week = local_midnight(str(first), zone), local_midnight(str(first + timedelta(days=7)), zone)
     cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b))

@@ -552,7 +552,8 @@ def _display_copies(data, rows):
 
 def _strength_copies(row, copies=None):
     """The copies whose strengths a page shows. "No limit" writes none, though its strength decides whom it frees: one that
-    takes its strength from above stands in with a number, which nothing here reads."""
+    takes its strength from above stands in with a number, which nothing here reads. Where a rule takes no such number the
+    page shows that line as before."""
     from packages.domain.rule_lines import expand
     definition = row['definition']
     lines = definition['rule'].get('lines') or []
@@ -561,9 +562,12 @@ def _strength_copies(row, copies=None):
         unset = key != 'apply' and number.get('value') is None and number.get('level', 'mandatory') is None
         return {**number, 'value': 1} if unset else number
     filled = [{**line, 'numbers': {key: shown(key, number) for key, number in (line.get('numbers') or {}).items()}} for line in lines]
-    if filled == lines:
-        return expand(row, outrank=False) if copies is None else copies
-    return expand({**row, 'definition': {**definition, 'rule': {**definition['rule'], 'lines': filled}}}, outrank=False)
+    if filled != lines:
+        try:
+            return expand({**row, 'definition': {**definition, 'rule': {**definition['rule'], 'lines': filled}}}, outrank=False)
+        except ValueError:
+            pass
+    return expand(row, outrank=False) if copies is None else copies
 
 
 def _both(row, would, *, same=None, include_safety=False):

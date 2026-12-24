@@ -1,7 +1,8 @@
 """Lines with dates and limits counted over a period: what a line takes from the line above can change inside it.
 
 The judge below is written from the meaning alone. It uses no function of rule_lines or conditions:
-in one counting window a blank strength is one strength, the strongest it takes on any day of the window on which it applies."""
+in one counting window a blank strength is one strength, the strongest it takes on any day of the window on which it applies.
+"No limit" is no number to keep: it frees only the days on which it is a must itself."""
 import copy
 import random
 from datetime import date, timedelta
@@ -103,7 +104,7 @@ def judged(kind, lines, days, rank_from=None):
                 continue
 
             def theirs(d, n=n):  # a narrower must that applies that day takes the day over
-                return any(applies(w, d) and lines[w][0] > lines[n][0] for w in must)
+                return any(applies(w, d) and lines[w][0] > lines[n][0] and (lines[w][1] is not None or strength(w, d) == MUST) for w in must)
             mine = [d for d in days if first <= d < end and not theirs(d)]
             if name == 'max_duties':  # a limit counts its people's work of the whole week in which it applies to some
                 mine = [d for d in mine if names(n, d)] if any(applies(n, d) for d in mine) else []
@@ -202,18 +203,17 @@ def test_no_limit_for_one_person_clears_the_must_only_as_a_must(kind):
     """"No limit" takes the strength of the line above it like any number. Under the must alone it is the ordinary personal
     exception and clears it. Under advice it is advice, and takes nothing away, with dates or without."""
     everyone, person = (1, 2, MUST, None, None), (3, None, BLANK, None, None)
-    clears, kept = [[everyone, person], [everyone, (2, 3, ADVICE, None, None), (3, None, MUST, None, None)]], [[everyone, (2, 3, ADVICE, None, None), person]]
+    clears = [[everyone, person], [everyone, (2, 3, ADVICE, None, None), (3, None, MUST, None, None)]]
     later = [everyone, (2, 3, ADVICE, 7, None), person]  # the advice begins on the second Monday
-    one_window = kind in ('a quota of the whole block', 'a quota each calendar month')
-    days = [7, 8, 9, 10, 11]
-    (clears if one_window else kept).append(later)
-    for lines in (*clears, *kept):
-        free = lines in clears
+    for lines in (*clears, [everyone, (2, 3, ADVICE, None, None), person], later):
+        free, days = lines in clears, [7, 8, 9, 10, 11]
         assert errors(world(days), rule(kind, lines)) == (set() if free else {0}), lines
         for engine in (cp_sat, greedy):
             result = engine({**world(days, placed=False), 'policies': [rule(kind, lines)]}, 5, deterministic=True)
             assert len(result['additions']) == (5 if free else 2), (engine.__module__, lines, len(result['additions']))
-    assert errors(world([0, 1, 2, 3, 4]), rule(kind, later)) == set()  # before the date the exception stands under the must
+    # Before the date the exception stands under the must and frees those days, and only those, also within one window.
+    assert errors(world([0, 1, 2, 3, 4]), rule(kind, later)) == set()
+    assert errors(world([4, 5, 6, 7, 8]), rule(kind, later)) == set()
 
 
 @pytest.mark.parametrize('days,holds', [((7, 8, 9, 10, 11), 4), ((7, 10, 11, 12), 3), ((10, 11, 12), 2)])

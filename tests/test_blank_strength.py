@@ -321,3 +321,33 @@ def test_no_page_says_that_a_must_gives_way_where_it_holds():
     policy = rule('workload, duties', (MUST, ADVICE, BLANK), values=(4, 5, 6))
     [taken] = [x for x in _line_overlaps(policy, {ids[0]: {'a', 'b'}, ids[1]: {'a'}, ids[2]: {'a', 'b'}})[ids[0]] if x['winner'] == ids[2]]
     assert taken['people'] == 1
+
+
+def test_no_limit_never_keeps_a_page_from_opening():
+    """The page shows the strength of "No limit" by a number that stands in. Every number of both catalogues, alone and beside
+    another number of the same line: a rule that takes no such number shows its line as before, and never fails."""
+    from apps.api.services.rule_catalogue import _strength_copies
+    from packages.contracts.rule_catalogue import catalogue_entry
+    from packages.domain.rule_lines import expand
+    tried = shown = 0
+    for name, (version, entry_id, key, _, _) in ALL.items():
+        entry = catalogue_entry(entry_id, version)
+        for number in entry['numbers']:
+            if number == 'apply':
+                continue
+            for beside in (None, *(other for other in entry['numbers'] if other not in (number, 'apply'))):
+                for value in (0, 1, 24) if beside else (None,):
+                    policy = rule(name, (MUST, BLANK))
+                    line = policy['definition']['rule']['lines'][1]
+                    line['numbers'] = {number: {'value': None, 'level': None}, **({beside: {'value': value, 'level': ADVICE if beside == 'target' else MUST}} if beside else {})}
+                    try:
+                        before = expand(copy.deepcopy(policy), outrank=False)
+                    except ValueError:
+                        continue  # the stored rule itself cannot be read
+                    copies = _strength_copies(copy.deepcopy(policy))
+                    tried += 1
+                    assert {(c['template_line']['line'], c['template_line']['slot']) for c in before if c['template_line']['line'] == 0} <= {
+                        (c['template_line']['line'], c['template_line']['slot']) for c in copies}, (name, number, beside, value)
+                    shown += any(c['template_line']['line'] == 1 and number in c['template_line']['slot'].split('+') for c in copies)
+    print('numbers tried', tried, 'strength shown', shown)
+    assert tried > 60 and shown > tried / 2

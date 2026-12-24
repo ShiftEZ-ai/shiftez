@@ -2366,7 +2366,7 @@ def _expand(policy, outrank=True, stored_goal=True):
                                            key if bound else None), [key, []])
                 group[1].append((slot, bound['bound']['value'] if bound else number.get('value'), key))
         plans.append((settings, groups))
-    if blank:  # a limit per calendar week takes one strength in each week (conditions._inherited_level), "No limit" on a quota one in its block
+    if blank:  # a limit per calendar week takes one strength in each week (conditions._inherited_level)
         for n, line in enumerate(lines):
             for k, number in (line.get('numbers') or {}).items():
                 if strength_of(number) is None and (inherit := sources[source_keys[n]].get('inherit', {}).get(k)):
@@ -2374,12 +2374,6 @@ def _expand(policy, outrank=True, stored_goal=True):
                     if (kind in ('max_duties', 'max_hours')
                             and resolved_settings(kind, _settings(rule, line).get(kind, {}))['window'] == 'week'):
                         inherit['window'] = 'week'
-                    elif kind == 'block_quota' and not has_value(line, k):  # "No limit" writes no copy to carry its block
-                        block = _settings(rule, line).get(kind, {})
-                        a, b = (_later(block.get('starts_on') or line.get('starts_on') or policy.get('starts_on'), sources[source_keys[n]]['starts_on']),
-                                _earlier(block.get('ends_on') or line.get('ends_on') or policy.get('ends_on'), sources[source_keys[n]]['ends_on']))
-                        if a is not None and b is not None and str(a) < str(b):
-                            inherit['block'] = (a, b)
     out = []
     for key in NUMBER_ORDER:
         for n, (line, (settings, groups)) in enumerate(zip(lines, plans)):

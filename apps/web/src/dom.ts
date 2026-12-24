@@ -1870,6 +1870,9 @@ let pointer:{x:number;y:number}|null=null;
 /** After a click or opening a side panel shifts layout under a resting mouse, require real pointer movement before
  *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
 let suppressHoverAt:{x:number;y:number}|null=null;
+/** The mouse rests on this element, or it holds the focus: also when it was drawn anew under them a moment ago, before
+ *  the browser says :hover of it. */
+export const underHand=(n:Element|null)=>!!n&&(n.contains(document.activeElement)||!!pointer&&n.contains(document.elementFromPoint(pointer.x,pointer.y)));
 const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
 export const restingHover=(e:PointerEvent)=>!!suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY);
 export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}

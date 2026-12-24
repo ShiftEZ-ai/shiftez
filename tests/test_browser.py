@@ -1250,8 +1250,11 @@ def auto_result(panel):
 
 
 def open_scheduling(page):
-    """The auto-schedule panel opens from the planner header and stays open while the page re-renders."""
+    """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
+    itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
+    still opens it (app.ts pressAuto, issue 4451)."""
     button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
+    button.hover()
     if button.get_attribute("aria-expanded")!="true":
         button.click()
     expect(page.locator("#auto-panel")).to_be_visible()

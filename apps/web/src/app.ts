@@ -162,7 +162,7 @@ import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
 import {awayOf} from './rota_availability.js';
 import {menu,menuSource,opens,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
-import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {popup,underHand} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
@@ -5375,12 +5375,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(checkingDraft(w)&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
   let reloadScheduling:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined,pendingOpenReload=false;
   // The top bar is redrawn in place (a rota check landing): a press it replaces mid-way still acts (dom.ts footerAct).
-  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule:'+w?.id,()=>loadWhole(auto,()=>currentAuto()?.click(),true));
+  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule:'+w?.id,()=>{const open=!schedulingSettings.open;return loadWhole(auto,()=>repeatAutoPress(open),true);});
   else if(auto?.classList.contains('auto-button')&&!whole)auto.addEventListener('click',()=>{schedulingSettings.open=true;switchView('week');void redraw();});
   else if(auto?.classList.contains('auto-button'))footerAct(auto,'auto-schedule:'+w?.id,()=>leaveWeekPanel(()=>unpin(()=>{
     // A superseded bar hands the press to the current one; the current bar while its redraw is still being attached
     // (bar swapped in first, body after) toggles its own panel, which then attaches open or closed.
-    if(!side.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}schedulingSettings.open=side.hidden;side.hidden=!schedulingSettings.open;auto!.setAttribute('aria-expanded',String(schedulingSettings.open));if(schedulingSettings.open){closeWeekPanel();side.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
+    if(!side.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}if(pressAuto(auto!,side)){closeWeekPanel();side.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
     // Below 1180px the panel stacks under the schedule (CSS): bring it into view, or the button seems to do nothing.
     if(matchMedia('(max-width:1180px)').matches)side.scrollIntoView({block:'start'});
     if(reloadScheduling)void reloadScheduling().catch(e=>{reportError(e);});
@@ -12108,6 +12108,22 @@ let autoRunSync:(()=>void)|null=null;
 /** What continuing past a rules conflict costs: the contract's help for If rules conflict after its first sentence
  *  (the choice itself), said beside the choice in Stop when and on the clash. */
 const CONFLICT_COST=GENERATION_STOP_FIELDS.on_conflict.help.replace(/^[^.]*\.\s*/,'');
+/** When the panel opened by itself, for a run that is going, under someone about to press its button: the pointer or the
+ *  focus was already there (a touch screen cannot say, so there always). */
+let autoOpenedUnder=-Infinity;
+const autoOpensItself=()=>{autoOpenedUnder=underHand(document.querySelector('.auto-button'))||matchMedia('(hover:none)').matches?performance.now():-Infinity;};
+/** A press of Auto-schedule opens or closes its panel; says whether it is open now. A press on its way when the panel
+ *  opened by itself was meant for the closed one: it stays open. */
+function pressAuto(auto:HTMLElement,side:HTMLElement):boolean{
+  const open=side.hidden||performance.now()-autoOpenedUnder<1000;
+  autoOpenedUnder=-Infinity;schedulingSettings.open=open;side.hidden=!open;auto.setAttribute('aria-expanded',String(open));
+  return open;
+}
+/** A press that waited for the whole rota does what it meant when it was made, whatever the panel did by itself since. */
+function repeatAutoPress(open:boolean){
+  if(schedulingSettings.open!==open)document.querySelector<HTMLButtonElement>('.auto-button')?.click();
+  else if(open)document.querySelector<HTMLElement>('#auto-panel :is(summary,button)')?.focus({preventScroll:true});
+}
 async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:boolean,reuse:boolean,closePanel?:()=>void){
   const w=data.workspace;
   if(schedulingSettings.workspace!==w.id){const open=schedulingSettings.open;
@@ -12628,7 +12644,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(check)autoCheck(data,check);
     // A run going opens the panel once (a check never does: it is the footer's, D76).
     const liveRunning:Row|undefined=response.jobs.find((j:Row)=>j.kind==='generation'&&['queued','running'].includes(j.status));
-    if(liveRunning&&target.hidden&&closePanel&&st().seen!==liveRunning.id){st().open=true;target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');}
+    if(liveRunning&&target.hidden&&closePanel&&st().seen!==liveRunning.id){st().open=true;autoOpensItself();target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');}
     queuedPolls=running?.status==='queued'?queuedPolls+1:0;polling=!!running;
     // The grid and footer follow generation even after the panel closes. The timer owns their fallback reads.
     watchPanelJob(liveRunning?.id||'');

@@ -238,6 +238,7 @@ def render():
     content += ("export type JobStop = Readonly<{advice: " + " | ".join(json.dumps(k) for k in typing.get_args(s.StopAdviceKind))
                 + "; what: string; next: string; label: string}>;\n")
     content += "export const JOB_STOPS: Readonly<Record<'generation' | 'validation', Readonly<Record<string, JobStop>>>> = " + json.dumps(s.JOB_STOPS) + ";\n"
+    content += "export const RECOVERY_CAUSES = " + json.dumps(s.RECOVERY_CAUSES) + " as const;\n"
     content += "export const GENERATION_STAGE_LABELS = " + json.dumps(s.GENERATION_STAGE_LABELS) + " as const;\n"
     content += "export const WISH_KINDS = " + json.dumps(list(s.WISH_KINDS)) + " as const;\n"
     content += "export const SWAP_KINDS = " + json.dumps(list(s.SWAP_KINDS)) + " as const;\n"

@@ -150,7 +150,7 @@ TABLES = {
     "events": Table(DEPARTMENT, "organiser_ids presenter_ids audience repeat occurrence_data"),
     "fairness_ledger": Table(DEPARTMENT),
     "feedback_reports": Table(DEPARTMENT,
-        "recent_routes view_state role_names viewport recent_errors request_ids mark screenshot"),
+        "recent_routes view_state role_names viewport recent_errors request_ids mark screenshot breadcrumbs"),
     "identities": Table(platform("Sign-in identities")),
     "import_batches": Table(DEPARTMENT, "rows"),
     "import_sources": Table(DEPARTMENT, "made_by extraction result content"),

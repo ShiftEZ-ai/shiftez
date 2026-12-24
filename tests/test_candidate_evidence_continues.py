@@ -15,6 +15,7 @@ from apps.api.serialization import CANDIDATE_EVIDENCE_REF
 from apps.api.services import generation_resume
 from apps.worker import generation_evidence
 from apps.worker import main as worker
+from packages.domain import cp_sat
 from tests.test_autoschedule_budget_worker import (_budget_sqlite_pool, _finishing_run, _worker_pg_pool,  # noqa: F401
                                                    _worker_sqlite_pool, budget_h, expire, h, pg)
 from tests.test_candidate_evidence_ahead import BOTH, assert_delivered, dropped_advances, stored_rows
@@ -214,6 +215,42 @@ def test_going_through_the_same_portions_again_shows_a_living_worker_but_renews_
     assert [renewals for _, renewals in passes[1:]] == [2] * (len(passes) - 1) and run.renewals.count(get_ident()) == 2
     assert passes[-1][0] - passes[1][0] < worker.JOB_LEASE_SECONDS
     assert longest_silence(signs, passes[1][0], passes[-1][0]) < SILENT
+
+
+@BOTH
+def test_a_sign_that_cannot_be_written_takes_little_time_from_the_finish(run, monkeypatch):
+    """Each attempt uses up its whole time. The next one waits, so time bounds their number, not the many portions."""
+    generate, write, owner, attempts, portion = cp_sat.generate, worker.retry_write, get_ident(), [], 1  # second each
+
+    def many_rows(*args, **kwargs):
+        result = generate(*args, **kwargs)
+        result['candidate_evidence'] = result['candidate_evidence'] * 30
+        return result
+
+    def sign_fails(engine, operation, **kwargs):
+        if get_ident() == owner and kwargs.get('deadline') is not None and 'context' not in kwargs:  # only the sign has none
+            begun = run.clock.monotonic()
+            run.offset[0] += kwargs['deadline'] - begun
+            attempts.append((begun, run.clock.monotonic()))
+            raise DatabaseWriteTimeout()
+        return write(engine, operation, **kwargs)
+
+    def act(number, store):
+        if number == 1:
+            raise DatabaseWriteTimeout()
+        written = store()
+        run.offset[0] += portion
+        return written
+
+    monkeypatch.setattr(cp_sat, 'generate', many_rows)
+    monkeypatch.setattr(worker, 'retry_write', sign_fails)
+    portions_that(monkeypatch, act)
+    assert worker.process_one(run.engine)
+    assert len(run.rows()) >= 90 and len(run.finishes) == 1
+    pauses = [begun - ended for (_, ended), (begun, _) in zip(attempts, attempts[1:])]
+    assert 2 <= len(attempts) <= 1 + len(run.rows()) * portion / 30 + 1
+    assert all(30 <= pause < SILENT / 2 for pause in pauses)  # a sign that recovers is still seen in time
+    assert_delivered(run.h, run.job_id, run.rows())
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

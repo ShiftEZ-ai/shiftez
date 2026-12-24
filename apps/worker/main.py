@@ -2603,6 +2603,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         pending_checkpoint = None
         encoded_preparation = None
         evidence_reached = 0  # how many portions of the evidence rows the finish has found or stored
+        sign_again_at = 0  # after a sign of life that could not be written (show_alive)
 
         def attempt_write(write, *args, **kwargs):
             """Run one of this attempt's job writes, never after an unconfirmed one.
@@ -2759,10 +2760,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             """Write the worker's own sign once the monitor has ended and a large result still takes time to store.
 
             It needs no lock saves may hold and never prolongs the lease. The first 10 s need none (heartbeat has the same
-            interval), so a short finish does nothing here, and a jammed database takes little of the finish's own time."""
+            interval), so a short finish does nothing here. A sign that cannot be written takes 10 s at most, and the next
+            attempt waits 30 s from its end: so time bounds what it takes from the finish, not the number of portions."""
+            nonlocal sign_again_at
             now = time.monotonic()
-            if claim['kind'] == 'generation' and now - computed >= 10:
+            if claim['kind'] == 'generation' and now - computed >= 10 and now >= sign_again_at:
                 heartbeat(engine, deadline=min(lease_deadline, now + 10))
+                if _beat.get(engine, -60.0) < now - 10:  # it keeps the time of the last one written
+                    sign_again_at = time.monotonic() + 30
         def store_evidence(result, *, finishing=False):
             """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
             reference instead. Nobody reads the rows before that reference is stored in the job's row.

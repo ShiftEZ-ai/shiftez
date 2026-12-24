@@ -9869,7 +9869,8 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'duty_alternation': 'Duty and clinic alternation',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score',
-    'supervision_spread_tiebreak': 'Supervision spread tie-breaker'}
+    'supervision_spread_tiebreak': 'Supervision spread tie-breaker',
+    'supervision_first_trainee': 'First trainee per supervisor'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
 

@@ -63,6 +63,8 @@ def test_result_stale_classifies_obsolete_version_without_current_fingerprint():
     ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-64'}, {}, False),
     ({}, {'algorithm_version': 'bounded-greedy-52'}, False),
     ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-69'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-74'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-75'}, {}, False),
     ({}, {'algorithm_version': 'bounded-greedy-53'}, False),
 ])
 def test_history_recheckability_uses_retained_scheduler_evidence(snapshot, result, recheckable):

@@ -164,7 +164,7 @@ def assert_stale_compiler_receipt(approval_receipt, version):
 
 @pytest.mark.parametrize("previous", ["cp-sat-56", "cp-sat-57", "cp-sat-58", "cp-sat-59",
                                       "cp-sat-60", "cp-sat-61", "cp-sat-62", "cp-sat-63", "cp-sat-64",
-                                      "cp-sat-69"])
+                                      "cp-sat-69", "cp-sat-74", "cp-sat-75"])
 def test_superseded_overtime_compiler_receipts_are_rejected_on_unchanged_inputs(approval_receipt, previous):
     assert_stale_compiler_receipt(approval_receipt, previous)
 

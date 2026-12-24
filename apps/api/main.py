@@ -3369,6 +3369,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                   **undo,
                                   "name": visible_rota_name(db, actor, workspace.id, workspace.name),
                                   "publication_id": publication_id,
+                                  # The working copy behind the changes of its published rota, which a link opens instead.
+                                  "published_change_copy": etag_meta.get('change_lists', True),
                                   "allowed_actions": allowed_actions(db, actor, workspace, historical=historical,
                                                                       published=publication_id is not None)},
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,

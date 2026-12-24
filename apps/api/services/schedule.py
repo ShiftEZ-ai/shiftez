@@ -16,10 +16,16 @@ from packages.domain.time import aware, local_midnight
 LIVE = ("draft", "submitted", "approved")  # rotas still being planned or reviewed
 
 
+def own_rota():
+    """Not the working copy behind the changes of a published rota. The copy stays when every change is undone, for the
+    next change; it is reached through that rota only, never listed as a rota of its own."""
+    return ~m.Workspace.id.in_(select(m.PublicationChangeList.workspace_id))
+
+
 def planned_rotas(department_id, today):
     """What makes a rota one the department is planning: shared, not discarded, not published and not over yet."""
     from .workspace_access import shared_clause
-    return (shared_clause(), m.Workspace.department_id == department_id, m.Workspace.archived_at.is_(None),
+    return (shared_clause(), own_rota(), m.Workspace.department_id == department_id, m.Workspace.archived_at.is_(None),
             m.Workspace.status.in_(LIVE), m.Workspace.ends_on > today)
 DAY = timedelta(days=1)
 

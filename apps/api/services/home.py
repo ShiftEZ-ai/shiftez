@@ -95,7 +95,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     rows = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
         W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues,
         W.context_draft_id, W.submitted_fingerprint, W.archived_at)).where(
-        W.department_id == actor.department_id, W.archived_at.is_(None),
+        W.department_id == actor.department_id, W.archived_at.is_(None), schedule.own_rota(),
         W.status.in_((*schedule.LIVE, 'published')), W.starts_on < end, W.ends_on > start)
         .order_by(W.starts_on, W.id).offset(offset).limit(limit + 1)))
     workspaces = []
@@ -179,7 +179,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             W.revision, W.content_revision, W.base_publication_id, W.submitted_fingerprint, W.submitted_at, W.review_snapshot,
             W.return_note, W.context_draft_id,
             W.archived_at, W.department_id, W.accepted_issues)).where(W.department_id == dept, W.archived_at.is_(None),
-            W.status.in_(schedule.LIVE), ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
+            W.status.in_(schedule.LIVE), schedule.own_rota(),
             or_(W.status.in_(('submitted', 'approved')),
                                               and_(W.ends_on > near_since, W.starts_on < near_until)))
             .order_by(W.starts_on, W.id)))

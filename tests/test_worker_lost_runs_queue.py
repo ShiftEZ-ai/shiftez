@@ -1,0 +1,232 @@
+"""A lost job is recovered on its own: one that cannot be costs nobody else their turn (issue 4389)."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import timedelta
+from threading import Barrier
+from time import monotonic, sleep
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy.exc import OperationalError
+
+from apps.api import db as database, models as m
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, make_engine, transaction
+from apps.api.main import create_app
+from apps.worker import main as worker
+from packages.domain.time import aware
+from tests.test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
+
+ERRORS = ['out of time', 'statement cancelled', 'unexpected']
+
+
+@pytest.fixture
+def lost(tenants, monkeypatch):  # noqa: F811
+    """Two organisations, each with a run whose worker is lost and whose result is saved, and a third run that waits."""
+    h, owner, other, _ = tenants
+    h.settings = replace(h.settings, generation_engine='cp_sat', worker_long_solve_slots=2,
+                         worker_cpu_cap=max(h.settings.worker_cpu_cap, 4))
+    h.app = create_app(h.settings, engine=h.app.state.engine)
+    h.clients.clear()
+    engine = getattr(h, 'worker_engine', owner).execution_options(rota_write_settings=h.settings)
+    offset = [0]
+    clock = SimpleNamespace(monotonic=lambda: monotonic() + offset[0], sleep=sleep)
+    monkeypatch.setattr(worker, 'time', clock)
+    monkeypatch.setattr(database, 'time', clock)
+    monkeypatch.setattr(worker, '_RECOVERY_RETRIES', {})
+
+    def start(role, draft):
+        return h.command(role, 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'}, revision=draft['revision'])['job']['id']
+
+    first = h.shift(h.workspace('Synthetic rota, first'), people=[])['workspace']
+    second = h.command(OTHER + 'coordinator', 'workspace.create', {
+        'name': 'Synthetic rota, second', 'starts_on': first['starts_on'], 'ends_on': first['ends_on']})['workspace']
+    second = h.command(OTHER + 'coordinator', 'shift.create', {
+        'workspace_id': second['id'], 'assignment_type_id': other['type'], 'location_id': other['location'],
+        'service_ids': [other['service']], 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+        'participants': [], 'attributes': {}, 'override_reason': 'Synthetic duty'}, revision=second['revision'])['workspace']
+    jobs = [start('coordinator', first), start(OTHER + 'coordinator', second)]
+    for _ in jobs:
+        worker.prepare_deferred_generation(engine, worker.claim_pending(engine), h.settings)
+    waiting = start('coordinator', h.shift(h.workspace('Synthetic rota, waiting'), people=[])['workspace'])
+
+    def leave(*, fresh=False):
+        with transaction(owner, write=True) as db:
+            for job_id in jobs:
+                row = db.get(m.Job, job_id)
+                row.result = {**worker.needs_more_time(row), 'stop_reason': 'operator_stop'}
+                row.heartbeat_at = m.now() - timedelta(seconds=0 if fresh else worker.JOB_LEASE_SECONDS + 1)
+
+    leave()
+
+    def state(job_id):
+        with transaction(owner) as db:
+            row = db.get(m.Job, job_id)
+            return row.status, bool(row.result)
+
+    return SimpleNamespace(h=h, owner=owner, engine=engine, offset=offset, broken=jobs[0], other=jobs[1], waiting=waiting,
+                           draft=first, start=start, leave=leave, state=state)
+
+
+@pytest.fixture
+def breaks(lost, monkeypatch):
+    """`breaks(error)` makes the recovery of the oldest run fail; `tries` has when, and `error[0] = None` heals it."""
+    complete, tries, error = worker.retain_generation_completion, [], [None]
+
+    class Cancelled(Exception):
+        sqlstate = '57014'
+
+    def completion(db, job, result):
+        if job.id == lost.broken and error[0]:
+            tries.append(worker.time.monotonic())
+            if error[0] == 'out of time':
+                lost.offset[0] += lost.h.settings.command_write_budget_ms / 1000 + 1  # its next statement notices
+            elif error[0] == 'statement cancelled':
+                raise OperationalError('COPY', None, Cancelled('Synthetic cancel'))
+            else:
+                raise ValueError('Synthetic failure')
+        return complete(db, job, result)
+
+    monkeypatch.setattr(worker, 'retain_generation_completion', completion)
+
+    def breaks(kind):
+        error[0] = kind
+        return tries
+
+    return breaks
+
+
+@pytest.mark.parametrize('error', ERRORS)
+def test_a_run_that_cannot_be_recovered_holds_up_nobody(lost, breaks, caplog, error):
+    """The first pass recovers the other lost run and takes the waiting one. The broken run keeps its saved result."""
+    tries = breaks(error)
+    assert worker.claim_pending(lost.engine)['id'] == lost.waiting
+    assert lost.state(lost.other) == ('succeeded', True) and lost.state(lost.broken) == ('running', True)
+    [record] = [record for record in caplog.records if record.getMessage() == 'job_recovery_failed']
+    assert (record.job_id, record.failures, record.retry_seconds) == (lost.broken, 1, 60) and record.error_code
+    # Tried again after 1, 5 and 15 minutes, then every 15 minutes; between two tries nobody takes the writer for it.
+    for pause in (60, 300, 900, 900):
+        assert worker.claim_pending(lost.engine) is None
+        count = len(tries)
+        lost.offset[0] += pause
+        assert worker.claim_pending(lost.engine) is None and len(tries) == count + 1
+    metrics = lost.h.get('operator', '/api/operations')['metrics']
+    assert metrics['expired_running_job_leases'] == 1  # Operations shows it as stuck all the time
+    breaks(None)
+    lost.offset[0] += 900
+    assert worker.claim_pending(lost.engine) is None
+    assert lost.state(lost.broken) == ('succeeded', True) and worker._RECOVERY_RETRIES == {}
+
+
+def test_a_worker_starts_beside_a_run_it_cannot_recover(lost, breaks):
+    """Its own runs are recovered at once, however recent their last renewal. The broken one gives its slot back."""
+    lost.leave(fresh=True)
+    assert worker.claim_pending(lost.engine) is None  # to anybody else both still run
+    tries = breaks('unexpected')
+    assert worker.claim_pending(lost.engine, recovering_worker=worker.WORKER_ID)['id'] == lost.waiting
+    assert lost.state(lost.other) == ('succeeded', True) and lost.state(lost.broken) == ('running', True)
+    lost.offset[0] += 60
+    worker.claim_pending(lost.engine)
+    assert len(tries) == 2  # it does not have to wait for the end of its lease
+    worker._RECOVERY_RETRIES.clear()  # another restart, or another worker: one try at once
+    worker.claim_pending(lost.engine)
+    assert len(tries) == 3
+
+
+def test_each_transaction_names_its_organisation_before_it_reads_the_run(lost, monkeypatch):
+    """And the claim that follows belongs to none until it has its job."""
+    steps, bind, one, recover, claim = [], worker.bind_organisation, worker.lost_job, worker.recover_job, worker.claim_job
+
+    def bound(db, organisation_id):
+        steps.append('name')
+        return bind(db, organisation_id)
+
+    def read(*args):
+        steps.append('read')
+        return one(*args)
+
+    def recovered(db, job):
+        with transaction(lost.owner) as reader:
+            expected = reader.get(m.Department, job.department_id).organisation_id
+        assert db.info['rota_organisation_id'] == expected
+        steps.append(expected)
+        return recover(db, job)
+
+    def claimed(db, **kwargs):
+        assert 'rota_organisation_id' not in db.info
+        return claim(db, **kwargs)
+
+    for name, replacement in (('bind_organisation', bound), ('lost_job', read), ('recover_job', recovered), ('claim_job', claimed)):
+        monkeypatch.setattr(worker, name, replacement)
+    assert worker.claim_pending(lost.engine)['id'] == lost.waiting
+    first, second = steps[3], steps[6]
+    assert steps == ['read', 'name', 'read', first, 'name', 'read', second] and first != second
+
+
+def test_two_workers_recover_a_lost_run_once(lost, monkeypatch):
+    recover, together, recovered = worker.recover_job, Barrier(2), []
+    listed = worker.lost_jobs
+
+    def both(db, **kwargs):
+        found = listed(db, **kwargs)
+        together.wait(30)  # each has the same list before either begins
+        return found
+
+    def once(db, job):
+        recovered.append(job.id)
+        return recover(db, job)
+
+    monkeypatch.setattr(worker, 'lost_jobs', both)
+    monkeypatch.setattr(worker, 'recover_job', once)
+    with ThreadPoolExecutor(2) as pool:
+        claims = [run.result(60) for run in [pool.submit(worker.claim_pending, lost.engine) for _ in range(2)]]
+    assert sorted(recovered) == sorted([lost.broken, lost.other])
+    assert [claim['id'] for claim in claims if claim] == [lost.waiting]
+    assert lost.state(lost.broken) == lost.state(lost.other) == ('succeeded', True)
+
+
+def test_a_person_can_end_a_run_on_its_pause_and_start_again(lost, breaks):
+    breaks('unexpected')
+    worker.claim_pending(lost.engine)
+    lost.h.command('coordinator', 'job.create', {'workspace_id': lost.draft['id'], 'kind': 'generation'},
+                   revision=lost.draft['revision'], status=409)  # one run a rota, as for any run
+    lost.h.command('coordinator', 'job.cancel', {'reason': 'Synthetic cancel'}, lost.broken)
+    again = lost.start('coordinator', lost.draft)
+    lost.offset[0] += 60
+    assert worker.claim_pending(lost.engine)['id'] == again
+    assert lost.state(lost.broken)[0] == 'cancelled'
+
+
+def test_the_smallest_pool_is_enough(lost, breaks):
+    """One connection and no overflow: no transaction may wait for another of the same worker."""
+    settings = replace(lost.h.settings, db_pool_size=1, db_max_overflow=0, db_pool_timeout_seconds=1)
+    engine = make_engine(lost.engine.url.render_as_string(hide_password=False), settings=settings)
+    breaks('unexpected')
+    lost.leave(fresh=True)
+    try:
+        assert worker.claim_pending(engine, recovering_worker=worker.WORKER_ID)['id'] == lost.waiting
+    finally:
+        engine.dispose()
+    assert lost.state(lost.other) == ('succeeded', True) and lost.state(lost.broken) == ('running', True)
+    with transaction(lost.owner) as db:
+        renewed = db.get(m.Job, lost.broken).heartbeat_at
+    assert aware(renewed) < m.now() - timedelta(seconds=worker.JOB_LEASE_SECONDS)
+
+
+def test_running_out_of_time_never_discards_the_saved_schedule(lost, monkeypatch):
+    """A refusal ends a run without its result. This error is one by its type, and says nothing about the schedule."""
+    def late(db, job, result):
+        raise DatabaseWriteTimeout()
+
+    monkeypatch.setattr(worker, 'retain_generation_completion', late)
+    assert worker.claim_pending(lost.engine)['id'] == lost.waiting
+    assert lost.state(lost.broken) == lost.state(lost.other) == ('running', True)
+
+
+def test_a_busy_writer_is_no_failure_of_a_run(lost, monkeypatch):
+    def busy(*args, **kwargs):
+        raise DatabaseWriteDeferred()
+
+    monkeypatch.setattr(worker, 'retry_write', busy)
+    with pytest.raises(DatabaseWriteDeferred):
+        worker.claim_pending(lost.engine)
+    assert worker._RECOVERY_RETRIES == {}

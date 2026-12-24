@@ -1106,6 +1106,8 @@ def _format_revert_pr(
 ) -> tuple[str, str]:
     title = f"revert: auto-revert {short_sha} after confirmed red main"
     lines = [
+        "No issue: automated revert of a commit that turned `main` red.",  # ci.yml's static job asks for such a line.
+        "",
         "## Automated Guarded Revert PR",
         "",
         f"Commit `{commit_sha}` failed CI on `main` and failed again on a single targeted retry of the failed tests.",

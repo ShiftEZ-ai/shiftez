@@ -30,6 +30,8 @@ export interface Me {
   candidate_tier_writes?: boolean;
   /** Whether separate overtime limits for each line may be written in this release (reader-first stage sets false). */
   overtime_line_limit_writes?: boolean;
+  /** Per-installation opt-in for browser diagnostics and breadcrumbs. */
+  client_telemetry_enabled?: boolean;
   /** Actions this person may currently decide for themselves (a self-approval permission covers them). */
   self_approval?: string[];
   /** In a training programme of this department: Programmes shows them My training. */

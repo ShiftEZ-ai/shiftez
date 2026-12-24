@@ -1,7 +1,7 @@
 /** People › a person › Quotas & offers: the person's own workload quotas,
  *  personal targets and overtime offers are data on the person, not copies of a rule. Each change is a proposal another
  *  person approves (person.workload.* / person.overtime.*), audited, with Undo; the server resolves what applies. */
-import {el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,weekdayNames,type Child,CAPABILITY} from './dom.js';
+import {formButton,el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,weekdayNames,type Child,CAPABILITY} from './dom.js';
 import {previewBulk} from './bulk_change.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {get,command,WITHDRAWN} from './api.js';
@@ -77,13 +77,13 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
   // Converted records are decided with the department simplification; a change replaces them through a proposal.
   const activeRow=(f:Row)=>row(f,state(f),
     propose&&!pendingFor(f)?button('Change…',()=>change(ctx,p,f,after,f.kind,goalFor(f)),'ghost small',{'aria-label':`Change ${what(f)}`}):'',
-    approve&&!f.migration_proposal_id&&!pendingFor(f)?button('Undo',()=>decide(f,'undo','Undo this approval','The record stops applying. Its approved predecessor, if any, applies again.','Undo','Approval undone.'),'ghost small',{'aria-label':`Undo ${what(f)}`}):'',
-    approve&&!f.migration_proposal_id&&!f.data.line.source_default&&!pendingFor(f)?button('Retire',()=>decide(f,'retire','Retire this record','It stops applying; it stays in the history.','Retire','Retired.'),'ghost small',{'aria-label':`Retire ${what(f)}`}):'');
+    approve&&!f.migration_proposal_id&&!pendingFor(f)?formButton('Undo',()=>decide(f,'undo','Undo this approval','The record stops applying. Its approved predecessor, if any, applies again.','Undo','Approval undone.'),'ghost small',{'aria-label':`Undo ${what(f)}`}):'',
+    approve&&!f.migration_proposal_id&&!f.data.line.source_default&&!pendingFor(f)?formButton('Retire',()=>decide(f,'retire','Retire this record','It stops applying; it stays in the history.','Retire','Retired.'),'ghost small',{'aria-label':`Retire ${what(f)}`}):'');
   const waitingRow=(f:Row)=>row(f,statusBadge('proposed',f.replaces_id?'Change waiting':'Waiting'),
-    approve&&mayDecide(ctx.me,'rule.activate',mine(f))?button('Approve',()=>ruleReview({...f,name:what(f)},true,true,async()=>redraw(),(kind,id)=>labelOf(ctx.catalogues[kind]?.find(r=>r.id===id)),ctx.me.organisation.timezone,
+    approve&&mayDecide(ctx.me,'rule.activate',mine(f))?formButton('Approve',()=>ruleReview({...f,name:what(f)},true,true,async()=>redraw(),(kind,id)=>labelOf(ctx.catalogues[kind]?.find(r=>r.id===id)),ctx.me.organisation.timezone,
       false,[],what(f),detail(f),ctx,FAMILY[f.kind]),'secondary small',{'aria-label':`Approve ${what(f)}`}):'',
     mine(f)&&propose?button('Withdraw',async()=>{await command(`${FAMILY[f.kind]}.undo`,{reason:WITHDRAWN},f.id,f.revision);after('Proposal withdrawn.');},'ghost small',{'aria-label':`Withdraw ${what(f)}`})
-      :permits(ctx,CAPABILITY.APPROVER,CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&!mine(f)?button('Decline',()=>decide(f,'decline','Decline this change','Nothing changes; the proposal stays in the history.','Decline','Declined.'),'ghost small',{'aria-label':`Decline ${what(f)}`}):'');
+      :permits(ctx,CAPABILITY.APPROVER,CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&!mine(f)?formButton('Decline',()=>decide(f,'decline','Decline this change','Nothing changes; the proposal stays in the history.','Decline','Declined.'),'ghost small',{'aria-label':`Decline ${what(f)}`}):'');
   const historyRow=(f:Row)=>row(f,statusBadge(f.status),
     approve&&f.status==='retired'&&f.approved_by&&!f.migration_proposal_id&&!f.request_id&&!laterFor(f)&&(!f.replaces_id||facts.history.some(x=>x.id===f.replaces_id))
       ?button('Restore',()=>decide(f,'undo','Restore this record','It applies again, as approved before.','Restore','Restored.'),'ghost small',{'aria-label':`Restore ${what(f)}`}):'');

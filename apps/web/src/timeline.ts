@@ -253,7 +253,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       const dates=spec.barLabel==='dates'&&b.style!=='plan',meta=(!spec.barLabel||spec.barLabel==='name_length')&&b.meta;
       const text=dates?(p.mode==='short'?shortDay(b.start):spanWords(b.start,b.end)):p.mode==='short'&&(b.short||b.style==='block'||b.style==='outline')?b.short||shortName(b.label):b.label;
       const n=el(b.open?'button':'span',{class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.external?' ext':''}${tiny?' tiny':''}`,'data-bar':b.id,
-        ...(b.open?{type:'button','aria-label':b.aria}:{role:'img','aria-label':b.aria})},
+        ...(b.open?{type:'button','aria-label':b.aria,...(b.style==='plan'?{'aria-haspopup':'dialog'}:{})}:{role:'img','aria-label':b.aria})},
         p.px>=(away?0:34)?mark:null,!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?el('span',{class:'tl-lbl'},text):null,
         meta&&p.px>=110?el('span',{class:'tl-meta'},meta):null,...(b.marks||[]).map(icon));
       place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));

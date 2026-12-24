@@ -1,4 +1,4 @@
-import {probeValidity,el,icon,button,popover,menuItem,multiPick,field,plural,labelOf,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
+import {formButton,probeValidity,el,icon,button,popover,menuItem,multiPick,field,plural,labelOf,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
 import {command,request} from './api.js';
 import {clashDialog,clashText,timingProblems,unsaved} from './double_booking.js';
 import {WEEKDAY_SHORT_LABELS as DAY,type SeriesOverlapBatchPreview} from './generated.js';
@@ -215,7 +215,7 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
         if(list.length)return el('td',{class:WEEKEND_DAYS.includes(w)?'weekend':''},el('div',{class:'sw-cell'},...list.map(x=>entry(x.g,x.s,list))));
         // An empty slot: a gap in the weekly pattern, one click from a new recurring session for that day and time.
         const [start,end]=(g.times.split(', ')[0]||'').split('–'),model=g.series[0];
-        return el('td',{class:'sw-gap'+(WEEKEND_DAYS.includes(w)?' weekend':'')},deps.editable?button('',()=>catalogueForm(ctx,'recurring_series',undefined,{assignment_type_id:model.assignment_type_id,location_id:model.location_id,
+        return el('td',{class:'sw-gap'+(WEEKEND_DAYS.includes(w)?' weekend':'')},deps.editable?formButton('',()=>catalogueForm(ctx,'recurring_series',undefined,{assignment_type_id:model.assignment_type_id,location_id:model.location_id,
           definition:{service_ids:model.definition?.service_ids||[],days:[{weekday:w,start_time:start,end_time:end}],default_person_ids:[]}}),'',{class:'sw-add','aria-label':`Add ${g.clinic}, ${g.typeName} ${g.times} on ${WEEKDAYS[w]}`,'data-tip':`Add on ${WEEKDAYS[w]}`}):null);
       })));
     body.forEach(tr=>tr.querySelectorAll('.sw-add').forEach(b=>b.append(icon('plus'))));

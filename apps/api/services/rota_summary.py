@@ -482,6 +482,19 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
                               if workspace.id in (gap['before_workspace_id'], gap['after_workspace_id'])]}
 
 
+def workspace_worker_summary(db, workspace):
+    """Return the bounded worker evidence projection without building a rota snapshot."""
+    from .operations import worker_heartbeat_max_age_seconds, worker_state
+    now = m.now()
+    liveness = worker_state(db, now)
+    return {
+        'workspace_id': workspace.id,
+        'revision': workspace.revision,
+        'worker_liveness': liveness['worker_liveness'],
+        'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db),
+    }
+
+
 def lean_fix_list(value):
     """Bounded reader projection over the canonical Fix-list causes."""
     from packages.contracts.schemas import FIX_ACTION_LABELS

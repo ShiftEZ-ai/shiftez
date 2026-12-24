@@ -5766,6 +5766,14 @@ class RotaCauseSummary(Schema):
     cause_groups: PublicCauseGroups = Field(default_factory=list)
 
 
+class WorkerSummary(Schema):
+    """Small workspace summary projection used by check-worker liveness controls."""
+    workspace_id: ID
+    revision: int
+    worker_liveness: WorkerLiveness
+    worker_heartbeat_max_age_seconds: int = Field(ge=1, le=86400, strict=True)
+
+
 class RotaSummary(Schema):
     population_note: str | None = None
     scope: str | None = None

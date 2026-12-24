@@ -32296,6 +32296,44 @@
     "title": "RotaCauseSummary",
     "type": "object"
   },
+  "WorkerSummary": {
+    "additionalProperties": false,
+    "description": "Small workspace summary projection used by check-worker liveness controls.",
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "worker_liveness": {
+        "enum": [
+          "running",
+          "not_responding",
+          "never_seen"
+        ],
+        "title": "Worker Liveness",
+        "type": "string"
+      },
+      "worker_heartbeat_max_age_seconds": {
+        "maximum": 86400,
+        "minimum": 1,
+        "title": "Worker Heartbeat Max Age Seconds",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "revision",
+      "worker_liveness",
+      "worker_heartbeat_max_age_seconds"
+    ],
+    "title": "WorkerSummary",
+    "type": "object"
+  },
   "PublishedScheduleSummary": {
     "additionalProperties": false,
     "properties": {

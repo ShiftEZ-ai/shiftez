@@ -202,6 +202,16 @@ def summary_etag(db, actor, workspace, view, group_version_id):
                          *context_draft_hint(db, workspace).values())
 
 
+def worker_summary_etag(db, actor, workspace):
+    """Validator for the bounded worker evidence projection."""
+    from .operations import worker_heartbeat_max_age_seconds, worker_state
+    now = m.now()
+    return revision_etag("workspace-summary-worker-v1", workspace.id, workspace.revision,
+                         actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+                         sorted(actor.roles), worker_state(db, now)['worker_liveness'],
+                         worker_heartbeat_max_age_seconds(db))
+
+
 def rule_map_etag(db, actor, workspace):
     """Revision validator for rule-map rechecks; no domain snapshot is built."""
     from .rota_summary import display_contract

@@ -631,6 +631,7 @@ def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(t
 
     # Direct fetches of the other organisation's records find nothing, whoever asks.
     direct = ["/api/workspaces/" + theirs["workspace"], "/api/workspaces/" + theirs["workspace"] + "/summary",
+              "/api/workspaces/" + theirs["workspace"] + "/summary?view=worker",
               "/api/workspaces/" + theirs["workspace"] + "/review", "/api/jobs/" + theirs["job"],
               "/api/jobs/" + theirs["job"] + "/evidence", "/api/content/" + theirs["notice"] + "/receipts",
               "/api/people/" + other["people"][0] + "/rotations?start=2026-10-01&end=2026-10-31",

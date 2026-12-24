@@ -62,7 +62,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {notReadable,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -102,7 +102,7 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ruleProblemMark,ruleProblemPill,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
+import {ATTENTION_LINK,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
@@ -173,7 +173,7 @@ import {moreWords} from './dom.js';  // the one "+N" and its words (UX › contr
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget,typedWords,showTyped,closeDialog} from './dom.js';  // a failed read's words (DL-045)
-import {notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,stepHoldEntry,configureStepHolds} from './dom.js';  // composable step holds (D59)
+import {sessionBack,notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,stepHoldEntry,configureStepHolds} from './dom.js';  // composable step holds (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {ruleChangeLines} from './rule_changes.js';
 import {departmentDateTime} from './dom.js';  // a duty reminder's current start
@@ -390,8 +390,13 @@ let draftReadIn='';
 /** What the last Schedule draw could not read (its published sessions or calendar), else null: an export fails that set
  *  with the read's words instead of saving the read-failure note, or a draft without its published layer, as the schedule. */
 let drawFailure:{what:string;cause:unknown}|null=null;
-/** The server's last answer that a rota is not this person's to read, or gone (403, 404). */
+/** The server's last answer that a rota, or the published days on screen, are not this person's to read, or gone (403, 404). */
 let lostRota:unknown=null;
+/** The rota read that failed under a draw which went on with the copy held (fixPage), by its serial. */
+let unreadRota:{serial:number;error:unknown}|null=null;
+/** The published days on screen as last read (for whom, which view, days and version), written on the grid that shows them:
+ *  only a read of the very same ones may leave them there when it fails. */
+const publishedShown=()=>document.querySelector<HTMLElement>('#main .planner-main:not([inert]) #schedule-view')?.dataset.published;
 let replaceMisses=0,routePerson='',staffAllDuties=false;
 /** Draft saves that dropped the windows held: a window read across one is not kept (its reply may predate the save). */
 let windowCuts=0;
@@ -403,7 +408,7 @@ const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:P
 const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();checkRefresh.clear();publishedCache=null;
   for(const entry of wholeReads.values())entry.stale=true;wholeReads.clear();scheduleEpoch++;};
 /** A rota that is no longer the person's to read: no copy or kept reply shows it again (Back, a link). */
-const forgetRota=(id:string)=>{forgetReads(null);forgetSchedule();forgetDraftFixes(id);};
+const forgetRota=(id:string)=>{forgetReads(null);forgetSchedule();forgetDraftFixes(id);lastScheduleLayer=null;scheduleExport=null;exportSessions=[];exportVisibleSessions=[];};
 /** Invalidates any in-flight whole-rota read for `id` so a later reader never reuses a request begun before an edit
  *  or completed check landed, and its delayed reply never replaces the newer copy held. */
 function forgetWholeRead(id:string){
@@ -1337,7 +1342,7 @@ async function resumeAs(who:string,passive=false){
   // Nothing typed to keep: the page is drawn afresh (a read that failed on the way out is asked again).
   if(!document.querySelector('dialog[open]:not(.login-resume)')&&!unsavedNow()){await boot();close();return;}
   if(followAccess(account)){close();return;}
-  me=account;manualAccessRead();applyDisplay();close();listen();  // close() returns focus to the kept field
+  me=account;manualAccessRead();applyDisplay();close();sessionBack();listen();  // close() returns focus to the kept field
 }
 /** A directory section in words: an imported code ("family-medicine") reads "Family medicine". */
 const sectionLabel=(p:Row)=>{const s=String(p.directory_section||'');return /^[a-z0-9]+(-[a-z0-9]+)+$/.test(s)?s.replaceAll('-',' ').replace(/^./,c=>c.toUpperCase()):s;};
@@ -1754,12 +1759,14 @@ let pageReadsFrom=-1;
 function showStale(on:boolean,error?:unknown){
   if(!on){stale=false;staleError=null;freshAt=Date.now();}else{if(!stale)staleError=null;stale=true;if(error)staleError=error;}
   const main=document.querySelector<HTMLElement>('#main');main?.querySelector(':scope>.stale-banner')?.remove();
+  if(!stale)document.querySelector('.dock-panel [data-may-be-old]')?.remove();
   if(!stale||!main?.hasAttribute('data-loaded-view')||readsDone()<=pageReadsFrom||['restricted','unavailable','desktop-only'].includes(main.dataset.loadedView||''))return;
   // One line (N-11): what failed and how old the data is; a server's own words (errorWords) follow it as text (read on
   // touch and by keyboard too) with Report this problem (lost connection: nothing for the team to fix, so no report, N-10).
   // Worded again when offline becomes a server error.
   const server=staleError instanceof ApiError&&staleError.status>=500,said=server?errorWords(staleError):'';
-  const text=`Couldn’t refresh · showing data from ${formatTime(new Date(freshAt).toISOString(),zone())}`,key=text+(server?' · '+said:'');
+  const from=new Date(freshAt).toISOString(),day=toLocal(from,zone()).slice(0,10)===departmentToday()?'':formatDay(from,zone())+' ';  // a page left open overnight
+  const text=`Couldn’t refresh · showing data from ${day}${formatTime(from,zone())}`,key=text+(server?' · '+said:'');
   // The same banner is put back on each redraw: its error is recorded (feedback's recent errors) once, not per draw.
   if(staleBanner?.text!==key){const banner=note(text,server?'error':'warning',server?staleError:undefined);banner.classList.add('stale-banner');banner.setAttribute('role','status');
     if(said)banner.querySelector(':scope>span')?.append(' · '+said);
@@ -1767,12 +1774,29 @@ function showStale(on:boolean,error?:unknown){
   main.prepend(staleBanner.node);
   if(refreshFailed&&view==='schedule')rotaMayBeOld();
 }
+/** After a draw: whether what it shows was read. One that went on without its rota (unreadRota) is out of date, whatever
+ *  else answered: the notice with Retry, "May be out of date" and the held steps stay until a draw reads the rota. */
+function sayFreshness(serial:number,changedPage:boolean,refreshed:boolean){
+  const error=unreadRota?.serial===serial?unreadRota.error:null;unreadRota=null;
+  if(error){drawFailure={what:failedPageName(),cause:error};refreshFailed=true;pageReadsFrom=-1;showStale(true,error);return;}
+  if(refreshed)refreshFailed=false;
+  if(!changedPage||refreshed)showStale(stale&&!refreshed);
+}
 /** A rota or its Fix list kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve,
  *  Publish) acts on it as current. The next draw that reads builds new ones. */
 function rotaMayBeOld(){
   for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS))addStepHold(b,'stale',{why:'Couldn’t refresh this rota. Retry first.',shown:true});
-  const pills=document.querySelector<HTMLElement>('.app-footer .fix-pills:not(.fix-stale)');
-  if(pills)staleHealth(pills,el('span',{class:'health-pill neutral',role:'status'},icon('clock'),'May be out of date'));
+  // The footer of a rota has its pills; published days may have a count only.
+  const old=()=>el('span',{class:'health-pill neutral','data-may-be-old':'',role:'status'},icon('clock'),'May be out of date');
+  const footer=document.querySelector<HTMLElement>('.app-footer'),pills=footer?.querySelector<HTMLElement>('.health-pills');
+  if(footer&&!footer.querySelector('[data-may-be-old]')){if(pills)staleHealth(pills,old());else (footer.querySelector('.footer-status')||footer.querySelector('.page-status'))?.prepend(old());}
+  // "Ready" and "All clear" were said of what was read last, not of the rota as it is now (#4349).
+  for(const b of pills?.querySelectorAll<HTMLElement>('.health-pill.ok')||[]){const was=(s:string|null)=>(s||'').replace(/^Ready/,'Was ready').replace(/^All clear/,'Was clear');
+    b.classList.remove('ok');b.classList.add('neutral');for(const n of b.querySelectorAll('.label,.sr-only'))n.textContent=was(n.textContent);for(const k of ['aria-label','data-ctip'])if(b.hasAttribute(k))b.setAttribute(k,was(b.getAttribute(k)));}
+  document.querySelectorAll('.fix-gate .fix-ready').forEach(n=>n.remove());
+  // A session's panel can cover the notice (a phone's sheet), and it is where people act.
+  const dock=document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]');
+  if(dock&&!dock.parentElement!.querySelector(':scope>[data-may-be-old]')){const said=note('Couldn’t refresh. May be out of date.','warning');said.dataset.mayBeOld='';dock.before(said);}
 }
 // #1436: an edit whose complete check follows its reply (the server's deferred kinds) starts the save-to-check clock on
 // a draft's Submit/Merge (data-step). Every step button holds a composable set of named hold reasons (dom.ts addStepHold /
@@ -2192,7 +2216,7 @@ window.addEventListener('beforeunload',e=>{const agreed=reloadAgreed;reloadAgree
  *  exists only then, so it never keeps the page out of the browser's back/forward cache. */
 const askBeforeLeaving=(e:BeforeUnloadEvent)=>{if(me)e.preventDefault();};  // signed out, it is nobody's here
 const guardTab=()=>(openSaveNow()||ownUnconfirmedNow()?window.addEventListener:window.removeEventListener)('beforeunload',askBeforeLeaving);
-for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed','rota-save-outlived','rota-unconfirmed-read'])window.addEventListener(t,guardTab);
+for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed','rota-save-outlived','rota-unconfirmed-read','rota-receipt-answered'])window.addEventListener(t,guardTab);
 onSessionReset(guardTab);
 /** The address beyond the page: a tab or record (`#system/audit`) and a query (`#requests?type=swap`). Pages read them;
  * a tab switch writes them. Old addresses arrive through ROUTE_ALIASES (routes.ts). */
@@ -2290,6 +2314,8 @@ function navigate(target:string,step=false){
   if((step||pageStep()!==from)&&location.hash!==to)writeAddress(to,{push:true,state:{step:++shownStep}});else writeAddress(to);
   return openPage();
 }
+/** A rota or schedule left on screen as possibly old because the server was only unavailable: the next pulse reads it again (onPulse). */
+const readAgain=(e:unknown)=>{if(view==='schedule'&&transientRead(e))redrawOwed=true;};
 /** A page opened by navigation (a link, the sidebar, Back) shows what this tab last read for it at once and checks it
  *  in the background (api.ts keptReads): a changed answer redraws it quietly, as a live update does (never under an
  *  open menu, dialog or field: the redraw is then owed); a failed check marks the page out of date. */
@@ -2303,7 +2329,7 @@ function openPage():Promise<void>{
     // server, where a refusal decides what may stay (drawPage). Also when it was drawn again from memory meanwhile.
     if(notReadable(error)){forgetReads(null);forgetSchedule();if(renderSerial===serial||view==='schedule')void renderPage(true);return;}
     if(renderSerial!==serial)return;
-    if(error){pageReadsFrom=-1;refreshFailed=true;showStale(true,error);return;}  // the kept replies are the page's data
+    if(error){pageReadsFrom=-1;refreshFailed=true;showStale(true,error);readAgain(error);return;}  // the kept replies are the page's data
     if(shiftLink?.serial===serial&&!routeShift)routeShift=shiftLink.id;  // re-resolved against the fresh replies
     if(readerBusy()){redrawOwed=true;return;}
     // Its reads were just checked: the redraw is drawn from them (a further change waits for the live update).
@@ -2809,7 +2835,9 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
     status:[...document.querySelector('.app-footer .page-status')?.childNodes||[]]}:null;
   // The same page already on screen: if this read fails at the server or the connection, it stays (with the stale banner).
-  const shownBefore=!changedPage&&!keep&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
+  // Another rota's Fix list is another page.
+  const draftIn=(hash:string)=>new URLSearchParams(hash.split('?')[1]).get('draft');
+  const shownBefore=!changedPage&&!keep&&draftIn(renderedHash)===draftIn(location.hash)&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   const keptBanner=refreshFailed&&staleBanner&&shownBefore.includes(staleBanner.node)?staleBanner.node:null;
   const keptFailed=shownBefore.find((n):n is HTMLElement=>n instanceof HTMLElement&&n.matches('.redraw-failed'))||null;
   // The same for the rota on screen, read again at the same address (its failed read comes wrapped: rotaFailed).
@@ -2978,13 +3006,12 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       void liveModule?.then(m=>m.pageShown());  // the new footer replaced the run's strip: back in now, not at its next tick
       waitToolbar();waitDrafts();closeOrphanPopover();requestAnimationFrame(rehover);trackStatusFooter(document.querySelector<HTMLElement>('.app-footer')!);phoneBanner(main);if(!windowOnScreen)main.setAttribute('data-loaded-view',view);
       const refreshed=readsDone()>(readsBefore??readsAtStart);
-      if(refreshed)refreshFailed=false;
       // Perf instrumentation (as rk-decorate): a page's render, start to drawn; requests included when it made any.
       // `keep`: a redraw of the page on screen (a save, a live update), which the PC measures read (PC-STEPS).
       performance.measure?.(`render:${view}${keep?':redraw':''}`,{start:renderStarted});
       // The banner speaks for data this page showed before; a page just opened has none of its own to be stale (N-10).
       if(changedPage)pageReadsFrom=readsDone()===readsAtStart&&readsAsked()>askedAtStart?readsAtStart:-1;
-      if(!changedPage||refreshed)showStale(stale&&!refreshed);main.setAttribute('data-loaded-tab',routeParts[0]||'');
+      sayFreshness(serial,changedPage,refreshed);main.setAttribute('data-loaded-tab',routeParts[0]||'');
       if(lostFocus&&!changedPage&&document.activeElement===document.body){const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];found[sameControl(lostFocus,found.map(controlKey))]?.focus({preventScroll:true});}lostFocus=null;
       revealConfigNav(main,!changedPage);orient();restoreTableScroll(main);restoreRulesScroll(main);trackWidths(main);markOpen(main);openCatalogueSource(content);
       main.querySelectorAll<HTMLElement>('.page-tabs').forEach(revealSelectedTab);
@@ -3019,15 +3046,15 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
     if(sameRota&&e instanceof Error&&e.cause instanceof ApiError&&e.cause.code!=='ROTA_CHANGED')e=e.cause;
     drawFailure={what:failedPageName(),cause:e};
-    const lost=sameRota&&e===lostRota;  // the rota itself, not a list beside it
+    const lost=!!e&&e===lostRota&&(sameRota||shownBefore.length>0||!workspaceId);  // the rota or the published days themselves, not a list beside them
     const hasShown=!lost&&(keep&&!!main.querySelector('.planner-main:not([inert])')||shownBefore.length>0);
     const sessionEnded=sessionChanged(e);
-    const unreachable=!sessionEnded&&e instanceof ApiError&&(e.status===0||e.status>=500);
+    const unreachable=!sessionEnded&&(e instanceof ApiError&&(e.status===0||e.status>=500)||view==='schedule'&&notAnswered(e));
     const expired=!sessionEnded&&e instanceof ApiError&&e.status===401;
     const unsaved=unsavedNow()||!!document.querySelector('dialog[open]:not(.login-resume)');
     const early=drawFailureAction({waited,hasShown,unsaved,update:'none',sessionEnded,unreachable,expired});
     if(early==='ignore')return;
-    if(early==='stale'){restoreShown();refreshFailed=true;showStale(true,e);orient();return;}
+    if(early==='stale'){restoreShown();refreshFailed=true;showStale(true,e);readAgain(e);orient();return;}
     if(early==='keep-expired'){restoreShown();redrawOwed=true;return;}
     // maintenance: this tab runs an older bundle than the server's: reload onto it once, or with something unsaved open
     // offer Reload to update (the update bar stays too). A connection failure is not the bundle's fault.
@@ -3050,7 +3077,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     }
     // Its name, steps, counts, panels and windows go with the grid; the words someone typed are given back alone.
     const typed=lost?typedWords([document]):[];
-    if(lost){dropHoverCard();closePopover();closeDialogs();closeDock();forgetRota(workspaceId);if(frame)bareFrame(frame);}
+    if(lost){const rota=checkViewDraft();dropHoverCard();closePopover();closeDialogs();closeDock();forgetRota(rota);if(!rota&&!may('schedule.read_team')&&!staffAllDuties)clearOfflineDuties();if(frame)bareFrame(frame);}
     keptBanner?.remove();keptFailed?.remove();
     pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,
@@ -4689,7 +4716,17 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // never "Couldn't refresh" over the page still on screen, which is another rota or view (S-28).
   // A rota read still behind its newest known revision after a fresh read (wholeRota, ROTA_CHANGED) fails the same way.
   lostRota=null;
-  const rotaFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;};
+  const itsOwn=(e:unknown)=>e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;
+  const rotaFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return itsOwn(e);};
+  // Published days read again are the same case (#4397): those very days, on screen, stay as possibly old or go with a
+  // refusal (drawPage). Other days, another view or version are this page's own failure, never the old ones under a notice.
+  // Drawn for other roles, they are not these days either.
+  const publishedNow=(version=sourcePublication)=>{const days=periodNow(planDay||today,ws).days;return [me!.identity_id,me!.person_id,me!.department.id,[...me!.roles].sort(),schedView,staffAllDuties,days[0],days.at(-1),days.length,version].join('|');};
+  // One exact version, asked for over the current days, is what is on screen already when they are of that version alone.
+  // A refusal of it says nothing of those days, so only an answer that did not come leaves them there.
+  const versionShown=()=>!!sourcePublication&&publishedShown()===publishedNow('')&&publishedOnScreen.join()===sourcePublication;
+  const publishedAgain=(e:unknown)=>!weekView.forPrint&&(publishedShown()===publishedNow()?notReadable(e)||notAnswered(e):versionShown()&&notAnswered(e));
+  const publishedFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return e;};
   const readDraft=(id:string,seen=true)=>wholeRota(id,false,seen).catch(e=>{throw rotaFailed(e);});
   // Week, Day and Month on a rota not yet read whole this visit (no link to one session, no comparison, proposal or
   // selection, no panel requested, not on a phone): the window first. A linked review or rule panel needs the
@@ -4740,7 +4777,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   let source:PublicData|null=null;
   const readSource=(id:string)=>publicationDetail(id,'schedule',!!memo);
   if(sourcePublication){
-    source=await readSource(sourcePublication);
+    source=await readSource(sourcePublication).catch(e=>{throw weekView.forPrint?e:publishedAgain(e)?publishedFailed(e):itsOwn(e);});
     if(!planDay)planDay=String(source.publication.starts_on);
   }
   let selectedData:WorkspaceData|undefined;
@@ -4985,6 +5022,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const got=windowed?await currentDutyReads(sessionPieces(first,end,SCHEDULE_SESSIONS_MAX_DAYS)
     .map(([a,b])=>rangeKey(a,b)),readPublishedWindow).then(parts=>parts.length===1?parts[0]:joinWindows(parts)).catch(e=>{
       if(sessionChanged(e))throw e;
+      if(!draftData&&publishedAgain(e))throw publishedFailed(e);
       // An export draw says it on its set (drawFailure), never in a toast behind the dialog, nor does a redraw of the
       // export's days while the dialog is open (issue 2194).
       if(draftData&&!weekView.forPrint&&!document.querySelector('.export-dialog'))notify(couldntLoad('the published sessions',e),'error',undefined,e);
@@ -5494,7 +5532,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       if(own.length)body.append(el('footer',{class:'form-footer pc-foot'},own[0]!,el('span',{class:'grow'}),...own.slice(1)));
       if(acts)body.append(el('div',{class:'actions'},acts.edit?button('Edit session',acts.edit,'primary'):'',...acts.more.map(m=>button(m.label,()=>{close();m.run();},'secondary'))));
       if(acts&&sessionsHeld(draftData))body.append(el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')));}});
-  const readOnly=(s:Row)=>sessionDock(s);
+  const readOnly=(s:Row)=>{const opened=sessionDock(s);if(stale&&refreshFailed)rotaMayBeOld();return opened;};
   readOnlySession=readOnly;
   // F7 (maintenance replace_action): ?shift=<published session>&replace=<assignment> opens that session straight on Replace.
   const replaceAsk=routeQuery.get('replace');
@@ -5549,6 +5587,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // The live check lands after its read, in a later redraw (loadLiveCoverage): this says which page has it drawn.
   viewPanel.toggleAttribute('data-live-checked',!!liveCheck);
   viewPanel.toggleAttribute('data-live-unavailable',!!liveUnavailable);
+  if(!w&&!failed&&schedView!=='year')viewPanel.dataset.published=publishedNow();
   target.append(viewPanel);
   if(windowDraft){plannerTargets=null;onWholeUse(viewPanel,'#schedule-view',WHOLE_USE,loadWhole);
     // The page is built off screen and shown when its render ends (a skeleton that showed stays its 400 ms): a run found
@@ -5626,8 +5665,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       drafts:[w?.id,layerMode==='side'?compareId:''].filter(Boolean) as string[],editId:w?.id||'',checks:!scope.hidePlanningBadges&&team,
       read:base=>{const path=base+colleagueQuery;if(!(memo&&scheduleCache.windows.has(path))){const r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});scheduleCache.windows.set(path,r);}return scheduleCache.windows.get(path)!;},
       onSources:pubs=>{exportServerState=resolveServerExport(pubs);if(!exportRota&&exportServerState.rota)exportRota={starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on};},
-      pick:day=>{pickedDay=day;},open:(day,v,draftId)=>{planDay=day;switchView(v);plannerViewId='';plannerPreset='';if(draftId&&draftId!==workspaceId&&drafts.some(d=>d.id===draftId)){workspaceId=draftId;draftNone=false;}void redraw();}})).attention;}
-    catch(e){if(sessionChanged(e))throw e;drawFailure={what:'the calendar',cause:e};host.replaceChildren(readFailed('the calendar',e,()=>void redraw()));}
+      pick:day=>{pickedDay=day;},open:(day,v,draftId)=>{planDay=day;switchView(v);plannerViewId='';plannerPreset='';if(draftId&&draftId!==workspaceId&&drafts.some(d=>d.id===draftId)){workspaceId=draftId;draftNone=false;}void redraw();}})).attention;if(!w)viewPanel.dataset.published=publishedNow();}
+    catch(e){if(sessionChanged(e))throw e;if(!w&&publishedAgain(e))throw publishedFailed(e);drawFailure={what:'the calendar',cause:e};host.replaceChildren(readFailed('the calendar',e,()=>void redraw()));}
   }else if(failed&&!draftData){
     const shown=readFailed('the published sessions',cause??new Error(failed),()=>void redraw());  // Retry in the message, as on every page
     viewPanel.append(nav,el('div',{class:'sd-host'},shown));
@@ -7559,6 +7598,8 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   let closureReadError:unknown;
   const [,data]=await Promise.all([ensureCatalogues(),wholeRota(id,true,false).catch(e=>{closureReadError=e;return scheduleCache.drafts.get(id)||null;})]);
   if(mySerial!==renderSerial)return;
+  if(notReadable(closureReadError)){lostRota=closureReadError;throw closureReadError;}  // no copy held is shown of it either
+  if(closureReadError)unreadRota={serial:mySerial,error:closureReadError};
   if(data)followCheck(id,data);
   const day=String(data?.workspace.starts_on||departmentToday());
   // A saved view is a scheduling group (R2): people by rank, programme or tag, as the person is on the rota's first day.
@@ -7594,7 +7635,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     const running=autoChecking&&autoCheckKey.startsWith(`${id}:${data?.workspace.revision}:`)&&!checkStalled();
     if(running){startTick();return {...summary,checking:true,stale:false,check_status:checkJob?.status??(checkSync?'running':'queued'),checking_words:checkSaid(),checking_since:checkStarted} as FixSummary;}
     return summary;};
-  const list=await fixListPage(column,id,Object.assign(pageHooks,{read:()=>fixListFor(id,data),checkSummary,step:readyStep(data?.workspace,data),shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),planning:(p=>{if(!p)return null;const g=scopedGroup(id,p);return {...p,group_id:g?.group_id??null,group_version_id:g?.group_version_id??(g?p.group_version_id:null)};})(planningOf(data)),
+  const list=await fixListPage(column,id,Object.assign(pageHooks,{read:()=>fixListFor(id,data),checkSummary,step:closureReadError?null:readyStep(data?.workspace,data),shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),planning:(p=>{if(!p)return null;const g=scopedGroup(id,p);return {...p,group_id:g?.group_id??null,group_version_id:g?.group_version_id??(g?p.group_version_id:null)};})(planningOf(data)),
     checks:()=>navigate(routeHash('schedule',['issues'],{draft:id,view:'checks'}).slice(1)),
     personFacts:(p:string)=>({category_ids:ranks.get(p)||[],programme_ids:programmes.get(p)||[],tags:tags.get(p)||[]}),
     // Only what someone on the rota holds that day (F-09: no retired or test programmes, no rank nobody has).
@@ -7639,7 +7680,7 @@ function otherFixes(c:FixCause,data:WorkspaceData|null):HTMLElement[]{
   return [...leaveActions,...fixActions(data,hints,()=>{},[],{except:c.action?.kind,quiet:true}),...(people?[people]:[])];
 }
 // A cause with sessions is shown in focus (R3); one about people only (a quota) marks them in the People view.
-const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>void openRuleSource(n.rule_id,{personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind,notices}).catch(reportError);
+const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>runsOut(n)?void navigate(ATTENTION_LINK):void openRuleSource(n.rule_id,{personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind,notices}).catch(reportError);
 /** The rule of a Fix list cause, with what this rota already says about it. */
 const openCauseRule=(rota:string,l:FixRuleLine,person?:string)=>void openRuleSource(l.rule_id,{personId:l.person_id||person||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision,notices:rotaNotices(rota)?.filter(n=>n.rule_id===l.rule_id)}).catch(reportError);
 /** The rules that do not do what they say on these rotas' days, from the list held or the rota list. */
@@ -13351,7 +13392,8 @@ async function operationsPage(target:HTMLElement){
       el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
 
   // The panels below fill themselves. An answer may come before the page is on screen (a loading placeholder that showed
-  // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again.
+  // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again. One for a
+  // panel a refresh has replaced is dropped (alive()): its failure would be said over the fresh panel.
   // External monitor incidents (GET /api/system/monitor-events)
   const monitorPanel=el('section',{class:'panel'}),monitorBody=el('div'),monitorPager=el('div',{class:'dt-pager'});
   monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody);
@@ -13361,6 +13403,7 @@ async function operationsPage(target:HTMLElement){
     monitorPager.replaceChildren();
     monitorPager.remove();
     const outcome=await readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${monitorOffset}`),r=>r.incidents.length===0);
+    if(!alive(monitorPanel))return;
     if(outcome.status==='unavailable'){
       monitorBody.replaceChildren(unavailableNote('external monitor incidents',outcome.error,{retry:()=>void loadMonitors(),what:'external monitor incidents'}));
       return;
@@ -13401,6 +13444,7 @@ async function operationsPage(target:HTMLElement){
   const loadStatusFiles=async()=>{
     statusBody.replaceChildren(skeleton('line','Loading host status files…'));
     const outcome=await readOutcome(()=>get<SystemStatusFiles>('/api/system/status-files'),r=>!r.health&&r.alerts.length===0);
+    if(!alive(statusPanel))return;
     if(outcome.status==='unavailable'){
       statusBody.replaceChildren(unavailableNote('host status files',outcome.error,{retry:()=>void loadStatusFiles(),what:'host status files'}));
       return;
@@ -13436,6 +13480,7 @@ async function operationsPage(target:HTMLElement){
     const loadAuthSummary=async()=>{
       authBody.replaceChildren(skeleton('table','Loading sign-in security summary…'));
       const outcome=await readOutcome(()=>get<AuthLoginSummary>('/api/system/auth-summary'),r=>r.last_7d_total===0&&r.last_24h_total===0);
+      if(!alive(authPanel))return;
       if(outcome.status==='unavailable'){
         authBody.replaceChildren(unavailableNote('sign-in security summary',outcome.error,{retry:()=>void loadAuthSummary(),what:'sign-in security summary'}));
         return;

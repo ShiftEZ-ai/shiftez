@@ -139,6 +139,29 @@ def test_a_change_pressed_again_after_an_unknown_end_is_not_said_not_saved_eithe
                    'failed': ['SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED']}
 
 
+@pytest.mark.parametrize('reloaded', [False, True])
+@pytest.mark.parametrize('answer,code', [('busy', 'CATALOGUE_BUSY'), ('limited', 'RATE_LIMITED'), ('refuse', 'SCHEMA_INVALID')])
+def test_a_change_refused_for_certain_is_no_more_in_doubt_on_the_next_press(client_modules, answer, code, reloaded):
+    """The server said that nothing was saved, and no earlier sending of it is in doubt. So the same press again is a press
+    like the first: sent once, with the same plain words, never "Checking whether it saved…", also after a reload."""
+    got = run(client_modules, f"()=>'{answer}'",
+              f"const first=await assign(m),api={'await import(url+"?reloaded")' if reloaded else 'm'};const again=await assign(api);"
+              "await new Promise(done=>setTimeout(done,240_000));"
+              "console.log(JSON.stringify({said:[first,again],sent:keys.length,receipts,delays,events,kept:[...store.values()]}));")
+    assert got['said'][0]['code'] == code and got['said'][0] == got['said'][1]
+    assert (got['sent'], got['receipts'], got['delays'], got['kept']) == (2, [], [], [])
+    assert got['events'] == [{'t': 'rota-save-failed', 'code': code}] * 2
+
+
+def test_an_earlier_sending_in_doubt_stays_so_after_a_reload(client_modules):
+    """The change may be stored: its answer never came. "Busy" is no answer about that one, in a page loaded again either."""
+    got = run(client_modules, "()=>'drop'",
+              "const first=await assign(m);answer=()=>'busy';const api=await import(url+'?reloaded'),busy=await assign(api);answer=()=>'ok';"
+              "const saved=await assign(api);console.log(JSON.stringify({said:[first.code,busy.code],saved:!!saved.ok,"
+              "keys:new Set(keys).size,writes:committed.size,kept:[...store.values()]}));")
+    assert got == {'said': ['SAVE_UNCONFIRMED'] * 2, 'saved': True, 'keys': 1, 'writes': 1, 'kept': []}
+
+
 def test_unknown_past_the_bound_is_unconfirmed_and_never_mints_a_new_key(client_modules):
     got = run(client_modules, "(n)=>n<=20?'html503':'ok'",
               "const r=await assign(m);const retry=await assign(m);"

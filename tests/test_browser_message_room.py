@@ -67,11 +67,11 @@ def to_end(page, root):
     page.evaluate(FRAMES)
 
 
-def on_phone(browser, live_server, h, width, height, role='staff'):
+def on_phone(browser, live_server, h, width, height, role='staff', **options):
     published(h)
     notice(h, {'roles': ['staff']}, name='A required notice', importance='must_acknowledge')
     notify_all(h, h.seed['identities'][role])
-    return sign_in(browser, live_server, role, viewport={'width': width, 'height': height})
+    return sign_in(browser, live_server, role, viewport={'width': width, 'height': height}, **options)
 
 
 @pytest.mark.parametrize('role', PAGES)

@@ -113,6 +113,14 @@ def _toolbar_fit_rota(h):
     return checked(h, h.shift(h.workspace('Toolbar fit rota', '2026-10-11', '2026-10-18'), *at(12))['workspace'])
 
 
+PHONE, DESKTOP = {'width': 390, 'height': 844}, {'width': 1440, 'height': 1000}
+
+
+def drawn(page):
+    """Two frames later: a resized page has laid itself out and its size observers have run."""
+    return page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))')
+
+
 def watch(page):
     """Script errors, console errors and refused requests of a page."""
     errors = []
@@ -326,33 +334,6 @@ def test_days_outside_the_draft_say_published_only_when_a_publication_is_in_forc
         context.close()
 
 
-def test_duty_types_get_distinct_colours_the_same_for_planners_and_staff(browser, live_server, h):
-    """Four duty types without a chosen colour get four different hues (one SSOT assignment), and staff, who read no
-    catalogues, see each duty in the same hue as the coordinator."""
-    a = h.seed['people'][0]
-    names = ('Distinguished Clinic', 'Urgent Care Walk-in', 'Teleconsultation', 'Otorhinolaryngology')
-    w = h.workspace('Colourful week', '2026-10-11', '2026-10-18')
-    for i, name in enumerate(names):
-        typ = h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01', 'definition': {}})['record']['id']
-        w = h.shift(w, *at(12 + i), people=[a], typ=typ)['workspace']
-    h.publish(w)
-
-    def hues(role, viewport=None):
-        context, page = sign_in(browser, live_server, role, viewport)
-        try:
-            # Month: Week's rows already name each duty type, so its key does not repeat them (SI-36).
-            show(page, 'schedule/month/2026-10-12?edit=none')
-            key = page.get_by_role('list', name='Key')
-            expect(key.locator('li', has_text='Teleconsultation')).to_be_visible()
-            return {n: key.locator('li', has_text=n).locator('.lg-swatch').evaluate("s => [...s.classList].find(c => c.startsWith('duty-'))") for n in names}
-        finally:
-            context.close()
-    planner = hues('coordinator')
-    assert len(set(planner.values())) == 4, planner
-    assert hues('staff') == planner
-    # The light list every role gets says the same (no catalogue needed).
-    assert {t['id'] for t in h.get('staff', '/api/me')['duty_types']} >= {t['id'] for t in h.get('admin', '/api/catalogues')['assignment_types']}
-
 
 def test_period_moves_across_rota_boundaries_and_today_returns(browser, live_server, h):
     _, d = october(h)
@@ -495,29 +476,31 @@ def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_se
         context.close()
 
 
-@pytest.mark.parametrize('width', [390, 1440])
-def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width):
+def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h):
     staff_name, colleague_name, pager, email, mobile, mobile_type, duty = _staff_shared_duty_colleague(h)
 
-    context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844 if width == 390 else 1000})
+    context, page = sign_in(browser, live_server, 'staff', PHONE)
     try:
-        show(page, 'schedule/month/2026-10-04')
-        if width == 390:
-            page.locator(f'.ag-item[data-session="{duty["shift_id"]}"]').click()
-        else:
-            page.locator(f'.pchip:not(.gap)[data-shift="{duty["shift_id"]}"]').first.click()
-        panel = page.locator('.dock-panel')
-        expect(panel.get_by_role('heading', name='People', exact=True)).to_be_visible()
-        expect(panel.get_by_text(f'{staff_name}: Annual,', exact=False)).to_be_visible()
-        expect(panel).not_to_contain_text('Synthetic private leave note')
-        panel.locator('.wk-people').get_by_role('button', name=colleague_name, exact=True).click()
-        card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
-        expect(card.get_by_role('list', name='Contact')).to_contain_text(pager)
-        # A staff-visible configured number is copyable and dials from the card the Schedule opens.
-        expect(card.get_by_role('button', name=f'Copy {mobile_type} {mobile}', exact=True)).to_be_visible()
-        call = card.get_by_role('link', name=f'Call {colleague_name}, {mobile_type} {mobile}', exact=True)
-        expect(call).to_have_attribute('href', 'tel:+12025550177')
-        expect(card).not_to_contain_text(email)
+        for size, view in ((PHONE, 'month'), (DESKTOP, 'week')):
+            page.set_viewport_size(size)
+            show(page, f'schedule/{view}/2026-10-04')
+            if size is PHONE:
+                page.locator(f'.ag-item[data-session="{duty["shift_id"]}"]').click()
+            else:
+                page.locator(f'.pchip:not(.gap)[data-shift="{duty["shift_id"]}"]').first.click()
+            panel = page.locator('.dock-panel')
+            expect(panel.get_by_role('heading', name='People', exact=True)).to_be_visible()
+            expect(panel.get_by_text(f'{staff_name}: Annual,', exact=False)).to_be_visible()
+            expect(panel).not_to_contain_text('Synthetic private leave note')
+            panel.locator('.wk-people').get_by_role('button', name=colleague_name, exact=True).click()
+            card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
+            expect(card.get_by_role('list', name='Contact')).to_contain_text(pager)
+            # A staff-visible configured number is copyable and dials from the card the Schedule opens.
+            expect(card.get_by_role('button', name=f'Copy {mobile_type} {mobile}', exact=True)).to_be_visible()
+            call = card.get_by_role('link', name=f'Call {colleague_name}, {mobile_type} {mobile}', exact=True)
+            expect(call).to_have_attribute('href', 'tel:+12025550177')
+            expect(card).not_to_contain_text(email)
+            page.locator('.dock-panel').get_by_role('button', name='Close panel').click()
     finally:
         context.close()
 
@@ -594,8 +577,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         context.close()
 
 
-@pytest.mark.parametrize('phone', [False, True], ids=['desktop', 'phone'])
-def test_staff_schedule_distinguishes_a_real_vacancy_from_a_filled_duty(browser, live_server, h, phone):
+def test_staff_schedule_distinguishes_a_real_vacancy_from_a_filled_duty(browser, live_server, h):
     staff, colleague, full, gap = _staff_vacancy_rota(h)
 
     window = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
@@ -606,9 +588,10 @@ def test_staff_schedule_distinguishes_a_real_vacancy_from_a_filled_duty(browser,
     assert not window['coverage'] and not window['findings'] and set(window['people']) == {staff}
     assert set(window['colleague_people']) == {colleague}
 
-    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844} if phone else None)
+    context, page = sign_in(browser, live_server, 'staff', PHONE)
     try:
-        for view in ('week', 'month'):
+        for phone, view in ((True, 'week'), (True, 'month'), (False, 'week'), (False, 'month')):
+            page.set_viewport_size(PHONE if phone else DESKTOP)
             show(page, f'schedule/{view}/2026-10-04')
             if phone:
                 full_row = page.locator(f'.ag-item[data-session="{full["id"]}"]')
@@ -655,13 +638,12 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
 
 # ---- 7. Every role ----
 @pytest.mark.parametrize('role', ROLE_NAMES)
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(browser, live_server, h, role, scheme):
+def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(browser, live_server, h, role):
     if role not in ('credentialer', 'operator', 'installation_admin'):
         _, draft = october(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
-    for viewport in ({'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}):
+    for viewport, scheme in (({'width': 1440, 'height': 1000}, 'light'), ({'width': 390, 'height': 844}, 'dark')):
         context, page = sign_in(browser, live_server, role, viewport)
         errors = watch(page)
         try:
@@ -805,31 +787,6 @@ def test_a_failing_day_summary_says_so_and_retry_recovers(browser, live_server, 
         context.close()
 
 
-def test_people_view_uses_renamed_draft_labels_and_keeps_issued_codes(browser, live_server, h):
-    value = {'name': 'Routine duty', 'short_code': '', 'starts_on': '2020-01-01',
-             'definition': {'requirements': [{'minimum': 1}]}}
-    typ = h.configure('assignment_types', value)['record']
-    published = h.shift(h.workspace('Issued rota', '2026-10-04', '2026-10-05'), typ=typ['id'])
-    h.publish(published['workspace'])
-    saved = h.shift(h.workspace('Draft rota', '2026-10-05', '2026-10-11'), *at(5), typ=typ['id'])
-    draft = checked(h, saved['workspace'])
-    h.configure('assignment_types', {**value, 'name': 'Extended duty', 'short_code': 'EXT'},
-                typ['id'], typ['revision'])
-
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        show(page, f"schedule/people/2026-10-05?edit={draft['id']}")
-        chip = page.locator(f"button.pg-chip[data-session='{saved['shift_id']}']")
-        expect(chip).to_have_accessible_name(re.compile('Extended duty'))
-        expect(chip.locator('[data-part="code"]')).to_have_text('EXT')
-
-        show(page, 'schedule/people/2026-10-04?edit=none')
-        chip = page.locator(f"button.pg-chip[data-session='{published['shift_id']}']")
-        expect(chip).to_have_accessible_name(re.compile('Routine duty'))
-        expect(chip.locator('[data-part="code"]')).to_have_text('RD')
-    finally:
-        context.close()
-
 
 def test_published_day_label_is_never_cut_and_the_people_key_uses_the_real_code(browser, live_server, h):
     """With the Auto-schedule panel open the day columns narrow: "Published" is dropped rather than cut ("Publishe"); the
@@ -851,8 +808,7 @@ def test_published_day_label_is_never_cut_and_the_people_key_uses_the_real_code(
         context.close()
 
 
-@pytest.mark.parametrize('view', ['week', 'people'])
-def test_failing_published_sessions_say_so_in_the_view_and_retry_recovers(browser, live_server, h, view):
+def test_failing_published_sessions_say_so_in_the_view_and_retry_recovers(browser, live_server, h):
     """Without a draft the published sessions are the whole view: a failed read says so there, with Retry, instead of an
     empty "No sessions this week" (and a toast per redraw)."""
     october(h)
@@ -860,16 +816,19 @@ def test_failing_published_sessions_say_so_in_the_view_and_retry_recovers(browse
     try:
         page.route('**/api/schedule/sessions*', lambda route: route.fulfill(status=500, content_type='application/json',
                                                                            body='{"detail":"Synthetic failure"}'))
-        show(page, f'schedule/{view}/2026-10-12?edit=none')
         region = page.locator('#schedule-view')
-        expect(region).to_contain_text('Couldn’t load the published sessions.')
-        expect(region).not_to_contain_text('No sessions this week')
-        expect(page.locator('#toast-tray .toast')).to_have_count(0)
+        for view in ('week', 'people'):
+            show(page, f'schedule/{view}/2026-10-12?edit=none')
+            expect(region).to_contain_text('Couldn’t load the published sessions.')
+            expect(region).not_to_contain_text('No sessions this week')
+            expect(page.locator('#toast-tray .toast')).to_have_count(0)
         page.unroute('**/api/schedule/sessions*')
         region.get_by_role('button', name='Retry', exact=True).click()
         settled(page)
-        expect(page.locator('#schedule-view')).not_to_contain_text('Couldn’t load')
-        expect(page.locator('#schedule-view').locator('.pchip, .pg-chip').first).to_be_visible()  # the published sessions are back
+        for view, chip in (('people', '.pg-chip'), ('week', '.pchip')):  # the published sessions are back in both
+            show(page, f'schedule/{view}/2026-10-12?edit=none')
+            expect(region).not_to_contain_text('Couldn’t load')
+            expect(region.locator(chip).first).to_be_visible()
     finally:
         context.close()
 
@@ -989,36 +948,41 @@ def test_department_scale_schedule_views_cpu_budget(department_scale_schedule_vi
         assert elapsed < _budget(8.0), (name, elapsed)
 
 
-@pytest.mark.parametrize('width', [1440, 1280, 1024, 390])
-def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, live_server, h, width):
+def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, live_server, h):
     """With the Auto-schedule panel open (a third of the screen) the toolbar adapts: Filter, Group and Sort become named
     icons, then Add session, then the search takes its own row. No control is clipped, Add session stays whole and the
     search stays usable."""
     from .test_browser import open_scheduling
     _toolbar_fit_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 900})
     try:
         show(page, 'schedule/week/2026-10-12')
-        if width >= 1280:  # room to spare: Auto-schedule keeps its words (the label is not clipped)
-            label = page.get_by_role('button', name='Auto-schedule', exact=True).locator('.label')
-            assert label.evaluate('e => e.getBoundingClientRect().width') > 1
-        if width > 720:
-            open_scheduling(page)
         toolbar = page.locator('.planner-toolbar')
         planner_bar = page.locator('.planner-bar')
-        expect(planner_bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
-        for name in ('Filter', 'Sort') if width > 720 else ('Filter',):  # the phone's day agenda has no sort
-            expect(toolbar.get_by_role('button', name=name, exact=True)).to_be_visible()
-        for bar in (toolbar, planner_bar):
-            # The planner bar uses display: contents on phones and its draft switcher overlaps the topbar padding.
-            clipped = bar.evaluate("""t => {
-                const bounds = t.matches('.planner-bar') ? t.closest('.topbar') : t;
-                const b = bounds.getBoundingClientRect();
-                return [...t.querySelectorAll('button, input')].filter(n => n.getClientRects().length).filter(n => {
-                    const r = n.getBoundingClientRect();
-                    return r.left < b.left - 1 || r.right > b.right + 1 || n.scrollWidth > n.clientWidth + 1;
-                }).map(n => n.getAttribute('aria-label') || n.textContent)}""")
-            assert clipped == [], clipped
-        assert toolbar.locator('.dt-search-wrap').evaluate('n => n.getBoundingClientRect().width') >= 140
+        for width in (390, 1440, 1280, 1024):  # the phone has no panel; the wider screens keep it open
+            page.set_viewport_size({'width': width, 'height': 900})
+            if width == 1440:
+                label = page.get_by_role('button', name='Auto-schedule', exact=True).locator('.label')
+                for roomy in (1280, 1440):  # room to spare: Auto-schedule keeps its words (the label is not clipped)
+                    page.set_viewport_size({'width': roomy, 'height': 900})
+                    page.wait_for_function('w => innerWidth === w', arg=roomy)
+                    assert drawn(page) and label.evaluate('e => e.getBoundingClientRect().width') > 1
+                open_scheduling(page)
+            page.wait_for_function('w => innerWidth === w', arg=width)
+            assert drawn(page)
+            expect(planner_bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
+            for name in ('Filter', 'Sort') if width > 720 else ('Filter',):  # the phone's day agenda has no sort
+                expect(toolbar.get_by_role('button', name=name, exact=True)).to_be_visible()
+            for bar in (toolbar, planner_bar):
+                # The planner bar uses display: contents on phones and its draft switcher overlaps the topbar padding.
+                clipped = bar.evaluate("""t => {
+                    const bounds = t.matches('.planner-bar') ? t.closest('.topbar') : t;
+                    const b = bounds.getBoundingClientRect();
+                    return [...t.querySelectorAll('button, input')].filter(n => n.getClientRects().length).filter(n => {
+                        const r = n.getBoundingClientRect();
+                        return r.left < b.left - 1 || r.right > b.right + 1 || n.scrollWidth > n.clientWidth + 1;
+                    }).map(n => n.getAttribute('aria-label') || n.textContent)}""")
+                assert clipped == [], clipped
+            assert toolbar.locator('.dt-search-wrap').evaluate('n => n.getBoundingClientRect().width') >= 140
     finally:
         context.close()

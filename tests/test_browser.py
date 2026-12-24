@@ -987,6 +987,24 @@ def pause_clock(page, ahead_ms=1000):
     page.clock.fast_forward(ahead_ms)
 
 
+def step_clock(page):
+    """Moves a paused page clock on by 10 ms, but never while an answer is on its way: however slow the server is, the
+    page's own time stands still until the page has what it asked for."""
+    if not _OPEN_REQUESTS[page.context]:
+        page.clock.run_for(10)
+
+
+def reads_settled_in_press(page):
+    """reads_settled() while a button is held down and the page's clock is paused (pause_clock): the clock moves by two
+    frames at a time, and only while no answer is on its way, so a slow server never makes the press outlast its limit."""
+    waiting=_OPEN_REQUESTS[page.context]
+    while True:
+        wait_until(page,lambda:not waiting,lambda:f"requests still open: {sorted(r.url for r in waiting)}")
+        page.clock.run_for(40)
+        if not waiting:
+            return
+
+
 def reads_settled(page, held=(), seconds=30):
     """Until every request the page's context sent has its reply (all but the `held` routes' or requests), and two
     frames later none has started: the state `networkidle` stood for, without its fixed 500 ms of quiet (which in-page

@@ -40,6 +40,13 @@ SMOKE = "tests/test_browser_schedule_smoke.py"
 BUDGET = 16 * 60 * 4
 
 
+@pytest.fixture(autouse=True)
+def clear_github_event_environment(monkeypatch):
+    """Keep the real runner event from changing tests that simulate their own CI environment."""
+    monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+
+
 @pytest.fixture(scope="module")
 def repository():
     return Repository()

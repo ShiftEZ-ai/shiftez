@@ -143,9 +143,11 @@ def test_undo_after_a_dropped_redraw_shows_what_the_server_has(browser, legacy_s
         field.fill('5')
         save_settings(page, 'A clearer limit')
         expect(field).to_have_value('5')
-        with page.expect_request('**/api/me'):  # the redraw gave way, and reads again
+        with page.expect_response('**/api/access'):  # the older read comes after the save, and draws nothing
             route, before = held.pop()
             route.fulfill(response=before)
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        expect(field).to_have_value('5')
         page.locator('.toast').filter(has_text='Session settings saved').first.get_by_role('button', name='Undo', exact=True).click()
         expect(page.locator('.toast').filter(has_text='Undone. The previous values are back.')).to_be_visible(timeout=20000)
         expect(field).to_have_value('2')
@@ -345,7 +347,7 @@ def test_command_menu_jumps_to_configuration_sections(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('role,found', [('coordinator', ['Leave types', 'New request', 'Record leave']), ('staff', ['New request']), ('auditor', [])])
+@pytest.mark.parametrize('role,found', [('admin', ['Leave types']), ('coordinator', ['New request', 'Record leave']), ('staff', ['New request']), ('auditor', [])])
 def test_the_search_finds_leave_for_whoever_has_it(browser, live_server, h, role, found):
     """A person who types "leave" finds the action and the page that has it, as far as their role goes."""
     context, page = sign_in(browser, live_server, role)
@@ -358,7 +360,8 @@ def test_the_search_finds_leave_for_whoever_has_it(browser, live_server, h, role
                 expect(menu.get_by_role('option', name=re.compile(f'^{name}'))).to_have_count(0)
         if found:
             menu.get_by_role('option', name=re.compile(f'^{found[-1]}')).first.click()
-            expect(page.get_by_role('dialog', name=found[-1], exact=True)).to_be_visible()
+            opened = page.locator('.config-pane[data-kind=leave_types]') if role == 'admin' else page.get_by_role('dialog', name=found[-1], exact=True)
+            expect(opened).to_be_visible()
     finally:
         context.close()
 

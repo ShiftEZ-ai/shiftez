@@ -1057,7 +1057,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const cellOf=(place:string,duty:string)=>shown.find((l,i)=>lines[i].at?.place===place&&lines[i].at?.duty===duty);
     const addAt=(places:readonly string[],duty:string,day:number,from:HTMLElement)=>{
       const start=(place:string)=>{const like=cellOf(place,duty);if(!like)return;
-        const line:RuleLine={...newLine(e),numbers:{},where:structuredClone(like.where),weekdays:[day]};pendingLines.set(e.id,line);panel.open(line.id);};
+        const line:RuleLine={...newLine(e),numbers:blankNumbers(e),where:structuredClone(like.where),weekdays:[day]};pendingLines.set(e.id,line);panel.open(line.id);};
       if(places.length===1){start(places[0]);return;}
       popover(from,(pop,close)=>pop.append(whichPlace(places.map(place=>({place,run:()=>{close();start(place);}})),'Add a line for')),{label:'Add a line for'});};
     const picture=pictureOf(lines,weekOrder());wordOrder=shown.map(l=>l.id);
@@ -1670,9 +1670,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const fetchEffect=async(retry=false)=>{
           if(relSession!==sessionKey()||!d.body.isConnected)return;
           if(retry){window.clearTimeout(relTimer);relTimer=0;}
-          // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422).
+          // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422). One that
+          // only applies (No duties, Weekend shape) has one like any other.
           for(const x of numberRead)x();
-          const complete=s.relax?.rota?w.numbers[s.relax.rota.adjustment.number]?.value!=null:staffing&&!!w.numbers.apply||Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
+          const complete=s.relax?.rota?w.numbers[s.relax.rota.adjustment.number]?.value!=null:!!w.numbers?.apply||Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
           if(!complete){++effectAsked;effectSec.remove();sayDrafts('');return;}
           const seq=++effectAsked,key=JSON.stringify(w);
           if(retry){if(!effectSec.isConnected)saysBox.after(effectSec);effectBox.replaceChildren(skeleton('lines','Checking the effect…',{retry:()=>void fetchEffect(true)}));}
@@ -1692,7 +1693,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             sayDrafts('');
             // The server's check refuses an effect for a line it finds wrong: the check already says why beside the line,
             // so there is no effect to show and nothing to retry.
-            if(err instanceof ApiError&&err.code==='RULE_CHECK_FAILED'){effectSec.remove();return;}
+            if(err instanceof ApiError&&err.code==='RULE_CHECK_FAILED'){effectSec.remove();sayDrafts('Its effect shows here once the line is complete.');return;}
             effectBox.replaceChildren(failedNote(couldntLoad('the effect of this change'),err,()=>void fetchEffect(true)));
             if(!effectSec.isConnected)saysBox.after(effectSec);
           }
@@ -1785,7 +1786,14 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         if(!s.editable&&dates.length===2){dates[0].placeholder=dates[1].value?'From the start':'Always';dates[1].placeholder=dates[0].value?'Ongoing':'';
           const arrow=valid.node.querySelector<HTMLElement>('.date-arrow');if(arrow)arrow.hidden=!dates[0].value&&!dates[1].value;}
         read.push(()=>{w.weekdays=days.read();const v=valid.read();w.starts_on=v.starts_on;w.ends_on=v.ends_on;if(noteField.input.value!==initialNote)w.note=noteField.input.value;});
+        /** What the line cannot do without and nobody has chosen yet, by name and beside its numbers, never only behind Edit…. */
+        const needs=el('div',{class:'rc-lp-needs',hidden:true});
+        const paintNeeds=()=>{const gaps=s.editable?missingNeeds(e,draft.settings,[w]):[];needs.hidden=!gaps.length;if(!gaps.length){needs.replaceChildren();return;}
+          const choose:HTMLButtonElement=button('Choose…',()=>editSettings(choose),'primary small',{class:'button primary small'});
+          needs.replaceChildren(section('Still to choose',el('ul',{class:'rc-lp-settings'},...gaps.map(x=>el('li',{},el('span',{},x),el('b',{},'Not chosen yet')))),el('div',{class:'rc-lp-tools-row'},choose)));};
+        let editSettings:(at:HTMLButtonElement)=>void=()=>undefined;
         function lineSettings():HTMLElement{
+          paintNeeds();
           const own=w.settings||{},rows=Object.entries(own).flatMap(([kind,v])=>Object.entries(v||{}).filter(([f])=>settingFields(kind,e,true).includes(f)).map(([f,x])=>({kind,f,x})));
           if(!Object.keys(e.line_settings).some(k=>settingFields(k,e,true).length)||!rows.length&&!s.editable)return el('span',{hidden:true});
           // A condition tree (or an ordered list of them, "1. … 2. …") reads in words like a line's who.
@@ -1804,8 +1812,9 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             if(fields.length||!conflict)return fields;
             return quotaAdjustmentIssues(value,own,draft.settings,async without=>
               !(await check(without)).issues.some(x=>x.field===path),String(conflict.message));};
-          const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>settingsPopover(ctx,e,edit,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
-            0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure),'secondary small');
+          const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>editSettings(edit),'secondary small');
+          editSettings=at=>settingsPopover(ctx,e,at,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
+            0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure);
           const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{
             const ownCombination=w.settings?.[STAFFING_COMBINATION_KIND];
             w.settings=ownCombination?{[STAFFING_COMBINATION_KIND]:ownCombination}:{};
@@ -1868,7 +1877,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         paintStrict();paintLimit();
         d.body.append(fresh?el('div',{class:'rc-lp-kind muted'},el('span',{},e.description)):'',
           liveBox,overlapHost,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),
-          ...(mode?[section('What does it do?',mode.wrap)]:[]),whoSection,whereSection,section('How much, and how strict?',numbers,combinations?.root||'',strictness),countSection||'',
+          ...(mode?[section('What does it do?',mode.wrap)]:[]),whoSection,whereSection,section('How much, and how strict?',numbers,combinations?.root||'',strictness),needs,countSection||'',
           section('When?',el('div',{class:'field'},el('label',{},'Days'),days.node),valid.node),settingsSection,
           ...(bound?[section('Source obligations',el('ul',{class:'rc-lp-settings'},...Object.entries(w.source_bindings||{}).map(([k,b])=>el('li',{},
             el('span',{},numberLabel(e,k)),el('b',{},words(b.primitive_kind)),el('span',{class:'muted'},`Revision ${b.revision}`))))),
@@ -2090,7 +2099,7 @@ const uncap=(t:string)=>/^[A-Z][a-z ]/.test(t)?t[0].toLowerCase()+t.slice(1):t;
 export type Statement={side:'who'|'where';/** Named people the line is about, when they are not its who (together or apart). */subject?:string;what:string;from:boolean;tail:string;facts:[string,string][];levels:{key:string;level:string|null}[]};
 export function lineStatement(ctx:Context,e:RuleCatalogueEntry,l:RuleLine,names:Namer,rule:Settings={},inh?:Inherited,applied?:AppliedLine):Statement{
   const name=(kind:string,id:string)=>names.record(kind,id),types=(ids:unknown)=>((ids||[]) as string[]).map(id=>name('assignment_types',id));
-  const either=(ids:unknown)=>orList(types(ids))||'any duty';
+  const either=(ids:unknown)=>orList(types(ids))||'any duty',chosen=(ids:unknown)=>orList(types(ids))||'duty types not chosen yet';
   const keys=Object.keys(l.numbers||{}),own=['min','max','target'].filter(k=>l.numbers?.[k]?.value!=null);
   // A number it leaves blank reads with the broader line's, only beside a number of its own ("between 1 and 4").
   // With none of its own it still takes them: they are said after what the line asks for itself.
@@ -2103,13 +2112,14 @@ export function lineStatement(ctx:Context,e:RuleCatalogueEntry,l:RuleLine,names:
   const out:string[]=[],amount=amountWords(e,l,inh,rule,applied);
   const numberKind=numeric.length?slotOf(e,numeric[0],l,rule)?.kind||'':'';
   if(numeric.length){
-    const b=body(numeric[0]);
-    out.push(numberKind==='min_rest'?`at least ${plural(b.hours,'hour')}${b.hours===1?'’s':'’'} rest between duties`
+    const b=body(numeric[0]),gaps=['handover_overlap','travel_buffer'].includes(numberKind)?missingNeeds(e as Entry,rule,[l]):[];
+    out.push(gaps.length?`at least ${plural(l.numbers.min?.value??0,'minute')} ${numberKind==='travel_buffer'?'to travel':'together for handover'} (${gaps.map(uncap).join(', ')} not chosen yet)`
+      :numberKind==='min_rest'?`at least ${plural(b.hours,'hour')}${b.hours===1?'’s':'’'} rest between duties`
       :['handover_overlap','supervision_limit','supervision_continuity','travel_buffer'].includes(numberKind)?plain(numeric[0])
       :numberKind==='spread_evenly'?`spread evenly across ${b.holder} in ${uncap(choiceWords('within',String(b.within)))}, ${b.maximum_gap===0?'with no gap':`at most ${b.maximum_gap} apart`}`
       // Each day counts once, on any of the duty types (a run mixes them).
-      :numberKind==='max_consecutive_duty_days'?(b.maximum===0?`no ${either(b.assignment_type_ids)}`:`at most ${plural(b.maximum,'day')} in a row on ${either(b.assignment_type_ids)}`)
-      :numberKind==='rest_after_duty_run'?`at least ${plural(b.hours,'hour')} off after ${b.run_days??'…'} or more days in a row of ${either(b.assignment_type_ids)}`
+      :numberKind==='max_consecutive_duty_days'?(b.maximum===0?`no ${chosen(b.assignment_type_ids)}`:`at most ${plural(b.maximum,'day')} in a row on ${chosen(b.assignment_type_ids)}`)
+      :numberKind==='rest_after_duty_run'?`at least ${plural(b.hours,'hour')} off after ${b.run_days==null?'a run of days (length not chosen yet)':`${b.run_days} or more days in a row`} of ${chosen(b.assignment_type_ids)}`
       :amount.text.replace(/^about /,'aim for ').replace(/^(?=\d)/,'exactly '));
     // Companion cover: only while these people are on duty.
     if(numberKind==='minimum_cover'&&(b.when_person_ids?.length||b.when_conditions))
@@ -2122,10 +2132,10 @@ export function lineStatement(ctx:Context,e:RuleCatalogueEntry,l:RuleLine,names:
   for(const k of ranked)out.push(`${order[k]} ${(l.numbers?.[k]??inh![k]).value} (higher comes first)`);
   if(l.numbers?.apply){const b=body('apply');
     out.push(b.kind==='restriction'?'no duties':b.kind==='absence_closure'?(b.allow_closure===false?'sessions stay open when every usual assignee is away':'sessions may close when every usual assignee is away')
-      :b.kind==='forbidden_transition'?`no ${either(b.to_type_ids)} the day after ${either(b.from_type_ids)}`
+      :b.kind==='forbidden_transition'?`no ${chosen(b.to_type_ids)} the day after ${chosen(b.from_type_ids)}`
       :b.kind==='shift_succession'&&b.mode==='forward'?`the next day’s duty is not earlier in this order: ${((b.type_order||[]) as string[]).map(id=>name('assignment_types',id)).join(' → ')||'not set yet'}`
       :b.kind==='shift_succession'&&b.mode==='avoid'?`avoid ${either(b.to_type_ids)} within ${plural(b.within_days??1,'day')} after ${either(b.from_type_ids)}`
-      :b.kind==='shift_succession'?`prefer ${plural(b.rest_days??2,'day')} off after ${b.series_length??1} or more days in a row of ${either(b.from_type_ids)}`
+      :b.kind==='shift_succession'?`prefer ${plural(b.rest_days??2,'day')} off after ${b.series_length??1} or more days in a row of ${chosen(b.from_type_ids)}`
       :b.kind==='together_apart'?`${b.mode==='apart'?'kept apart, not on duty':b.mode==='together'?'on duty together':'together or apart (not chosen yet)'} ${b.level==='session'?'in the same session':'on the same day'}`
       :b.kind==='duty_alternation'?`take turns ${b.alternation_unit==='session'?'by session':'by whole day'}`
       :b.kind==='balance_goal'?(goalOf(l,rule).metric?`share ${goalMeasure(goalOf(l,rule))}${goalOf(l,rule).aim?`, ${aimWords(String(goalOf(l,rule).aim))}`:''}`:'share work fairly')
@@ -2995,6 +3005,8 @@ export function lineChanges(before:RuleLine[],after:RuleLine[]):Change[]{
 const lineScopeWords=(l:RuleLine,names:Namer,max:number)=>`${treeText(l.who,names,'Everyone',max)} ${placeWord(l.where)} ${treeText(l.where,names,'all clinics',max)}`;
 /** "Everyone at #VIP_Clinics · Sun–Sat · 2 – 5! → 4 · 1 Sep → 30 Nov": one line in a sentence (`applied`: its live
  *  applied strengths, for a blank strength). */
+/** What a number counts, beside it. "No duties" says it all by itself. */
+const unitBeside=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>e.measures&&l.numbers?.apply?'':unitText(e,l,rule)||unitWords(e,l);
 export const lineWords=(e:RuleCatalogueEntry,l:RuleLine,names:Namer,max=4,rule:Settings={},applied?:AppliedLine)=>`${lineScopeWords(l,names,max)} · ${daysText(l)} · ${numbersText(l,undefined,appliesWord(e),e.measures&&l.numbers.apply?'':unitText(e,l,rule),applied)||noLimitWords(l).toLowerCase()||'no number'} · ${validText(l)}`;
 /** A long list's first items and "Show N more", which shows the rest in place (a move into the catalogue can list
  *  hundreds of lines or rules). */
@@ -3011,7 +3023,7 @@ type Gone=[string,string][];
 export function numbersGone(e:RuleCatalogueEntry,c:Change,lines:readonly RuleLine[],p:{line_replaces?:Record<string,RuleLineReplacement[]>;inherited?:Record<string,Inherited>}|null|undefined,rule:Settings={},beforeRule:Settings=rule):Gone{
   if(c.kind==='removed')return [];
   const now=c.line.numbers||{},value=(l:RuleLine|undefined,k:string)=>l?.numbers?.[k]?.value??null;
-  const said=(l:RuleLine,k:string,settings:Settings):[string,string]=>[numbersText({numbers:{[k]:{value:value(l,k)}}} as unknown as RuleLine,undefined,appliesWord(e),unitText(e,l,settings)||unitWords(e,l)),onThisLine(noNumberText(k))];
+  const said=(l:RuleLine,k:string,settings:Settings):[string,string]=>[numbersText({numbers:{[k]:{value:value(l,k)}}} as unknown as RuleLine,undefined,appliesWord(e),unitBeside(e,l,settings)),onThisLine(noNumberText(k))];
   const own=Object.keys(c.was?.numbers||{}).filter(k=>value(c.was,k)!=null&&value(c.line,k)==null&&(k in now||p?.inherited?.[c.line.id]?.[k]?.value==null));
   const fresh=Object.keys(now).filter(k=>k!=='apply'&&value(c.line,k)==null&&!own.includes(k)&&!(c.was?.numbers&&k in c.was.numbers));
   const taken=(p?.line_replaces?.[c.line.id]||[]).flatMap(r=>{const l=lines.find(x=>x.id===r.replaced_line_id);
@@ -3195,7 +3207,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       // What the change takes away, and for whom: each number that becomes none, and each line that goes.
       const settings=(p.definition.rule.settings||{}) as Settings,proposal=p as unknown as Parameters<typeof numbersGone>[3];
       const gone=[...focus,...lineChanges(before,now).filter(c=>c.kind==='removed')].flatMap(c=>{
-        const l=c.line,removed=c.kind==='removed',words:Gone=removed?[[numbersText(l,undefined,appliesWord(e),unitText(e,l,settingsOf(e))||unitWords(e,l)),'line removed'] as [string,string]].filter(x=>x[0]):numbersGone(e,c,now,proposal,settings,settingsOf(e));
+        const l=c.line,removed=c.kind==='removed',words:Gone=removed?[[numbersText(l,undefined,appliesWord(e),unitBeside(e,l,settingsOf(e))),'line removed'] as [string,string]].filter(x=>x[0]):numbersGone(e,c,now,proposal,settings,settingsOf(e));
         const whose=l.where?.conditions.length?lineScopeWords(l,names,4):treeText(l.who,names,'Everyone',4);
         return words.length?[el('li',{},el('b',{},whose+': '),goneNode(words))]:[];});
       const bare=(p.check as Check|undefined)?.warnings.find(w=>ABOUT_NUMBERS.has(String(w.kind)));
@@ -3727,23 +3739,25 @@ export function newLineChoices(ctx:Context):Choice[]{
     return {...c,label:`${c.label} · ${c.group}`};
   });
 }
+/** The numbers a further line starts with: none, to be said, or "applies" where that is all a line of the rule can say. */
+const blankNumbers=(e:RuleCatalogueEntry):RuleLine['numbers']=>Object.keys(e.numbers).join()==='apply'?newLine(e).numbers:{};
 export function newLinePicker(ctx:Context,e:RuleCatalogueEntry,anchor:HTMLElement,draft:{lines:RuleLine[]},changed:()=>void,open?:(id:string)=>void){
   const choices=newLineChoices(ctx);
   openPicker(anchor,anchor.parentElement!,{label:'New line',choices,multiple:false,selected:new Set(),onPick:value=>{
     if(!value){
-      const line:RuleLine={...newLine(e),numbers:{}};
+      const line:RuleLine={...newLine(e),numbers:blankNumbers(e)};
       if(open){pendingLines.set(e.id,line);open(line.id);return;}
       draft.lines.push(line);changed();return;
     }
     const [key,id]=value.split('|'),tree:Conditions={match:'all',conditions:[{field:key as Condition['field'],op:'any',values:[id]}]};
-    const line:RuleLine={...newLine(e),numbers:{},...(SESSION_FIELDS.includes(key)?{where:tree}:{who:tree})};
+    const line:RuleLine={...newLine(e),numbers:blankNumbers(e),...(SESSION_FIELDS.includes(key)?{where:tree}:{who:tree})};
     if(open){pendingLines.set(e.id,line);open(line.id);return;}
     draft.lines.push(line);changed();}});
 }
 /** Add rule's new line: written in the rule's own panel, kept only once someone keeps it. A rule with no line yet starts
  *  from its usual numbers; one that has lines starts blank, so nothing repeats what it already says. */
 export function startLine(e:Entry):string{
-  const line=newLine(e);if(draftView(e).lines.length)line.numbers={};
+  const line=newLine(e);if(draftView(e).lines.length)line.numbers=blankNumbers(e);
   pendingLines.set(e.id,line);return line.id;
 }
 function bulkActions(e:Entry,ids:string[],draft:Draft,changed:()=>void,redraw:()=>Promise<void>):BulkAction[]{

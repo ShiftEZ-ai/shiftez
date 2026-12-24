@@ -149,7 +149,8 @@ export function stepsOf(g:Glance):Step[]{
     for(const x of lines)if(!step.lines.includes(x))step.lines.push(x);
     steps.set(key,step);};
   if(g.main)add(g.main,'',true,g.mainLines);
-  else for(const x of g.lines)if(x.broad&&x.asks.length===1&&x.asks[0].pref!==null&&(x.asks[0].lo!==null||x.asks[0].hi!==null))add(x.asks[0],'',true,[x]);
+  // Beside the usual limit, what else everyone has: a month beside a week, a wish beside a must.
+  for(const x of g.lines)if(!g.mainLines.includes(x)&&x.broad&&x.asks.length===1&&x.asks[0].pref!==null&&(x.asks[0].lo!==null||x.asks[0].hi!==null))add(x.asks[0],'',true,[x]);
   for(const c of g.chips){const ask=c.lines[0].asks[0];add(ask,c.label,false,c.lines);}
   const all=[...steps.values()],units=[...new Set(all.map(x=>x.unit))],out:Step[]=[];
   for(const pref of [false,true])for(const unit of units){

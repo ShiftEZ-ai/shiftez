@@ -294,3 +294,25 @@ def test_always_mandatory_kinds_are_locked_and_nothing_else_is(client_modules):
         if hard:
             assert choices == 0 and level == 'mandatory' and bulk == ['mandatory'] * 4, (entry, key, kind, choices, level, bulk)
     assert any(r[0] for r in got) and not all(r[0] for r in got)
+
+
+def test_a_line_not_filled_in_yet_says_what_is_missing_and_nothing_else(client_modules):
+    """Never "any duty" where the duty types must be chosen, and never an unreadable record nobody has picked."""
+    minutes = {'numbers': {'min': n(20)}}
+    cases = {
+        'consecutive_duty_days': ({'numbers': {'max': n(1)}}, 'Everyone: at most 1 day in a row on duty types not chosen yet'),
+        'rest_after_duty_run': ({'numbers': {'min': n(48)}}, 'Everyone: at least 48 hours off after a run of days (length not chosen yet) of duty types not chosen yet'),
+        'rest_after_series': ({'numbers': {'apply': n(level='medium')}}, 'Everyone: prefer 2 days off after 1 or more days in a row of duty types not chosen yet'),
+        'travel_between_places': (minutes, 'Everyone: at least 20 minutes to travel (starting place, destination not chosen yet)'),
+    }
+    said = sentences(client_modules, {entry: line for entry, (line, _) in cases.items()})
+    assert said == {entry: words for entry, (_, words) in cases.items()}
+    handover = sentences(client_modules, {'handover_overlap': minutes})['handover_overlap']
+    assert handover.startswith('Every session: at least 20 minutes together for handover (') and handover.endswith(' not chosen yet)')
+    assert 'Unavailable' not in handover and 'undefined' not in handover
+
+
+def sentences(client_modules, lines):
+    return dict(_run_node(client_modules, SCRIPT + r"""
+      console.log(JSON.stringify(payload.lines.map(([id,l])=>[id,ruleCatalogue.statementText(ruleCatalogue.lineStatement(ctx,entry(id),full(l),names),full(l),names)])));""",
+                          {'names': NAMES, 'lines': list(lines.items())}))

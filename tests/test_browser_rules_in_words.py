@@ -314,3 +314,36 @@ def test_a_department_with_no_rules_starts_from_the_common_ones(browser, live_se
         expect(page.locator('.rc-line-panel .rc-says-text')).to_have_text('Everyone: at least 11 hours’ rest between duties (mandatory).')
     finally:
         context.close()
+
+
+def new_line(page, rule):
+    navigate(page, f'rules/{rule}')
+    page.get_by_role('button', name=re.compile('^New line: ')).click()
+    page.get_by_role('option', name=re.compile('^Everyone')).first.click()
+    return page.locator('.rc-line-panel')
+
+
+def test_a_new_line_shows_what_it_still_needs_and_starts_applied_where_there_is_no_number(browser, live_server, h):
+    """The second walk through the app: "Line 1: Field required" with the field behind Edit…, and "Give the line a number"
+    where the only thing to give was a tick."""
+    department(h)
+    context, page = in_words(browser, live_server)
+    try:
+        panel = new_line(page, 'consecutive_duty_days')
+        needs = panel.locator('.rc-lp-needs')
+        expect(needs).to_contain_text('Duty types')
+        expect(needs.get_by_role('button', name='Choose…', exact=True)).to_be_visible()
+        panel.get_by_label('Maximum', exact=True).fill('1')
+        expect(panel).to_contain_text('at most 1 day in a row on duty types not chosen yet')
+        expect(panel).to_contain_text('choose duty types')
+        expect(panel).not_to_contain_text('Field required')
+        needs.get_by_role('button', name='Choose…', exact=True).click()
+        expect(page.locator('.rc-settings')).to_contain_text('Duty types')
+        page.keyboard.press('Escape')
+        panel = new_line(page, 'weekend_shape')
+        expect(panel.get_by_label('Applies', exact=True)).to_be_checked()
+        expect(panel.get_by_role('button', name='Keep change', exact=True)).to_have_attribute('aria-disabled', 'false')
+        expect(panel).not_to_contain_text('Give the line a number')
+        expect(panel.locator('.rc-lp-needs')).to_be_hidden()
+    finally:
+        context.close()

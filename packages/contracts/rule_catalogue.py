@@ -359,7 +359,14 @@ for _e in RULE_CATALOGUE:
         _e['setting_option_labels'] = {'count_scope': {
             'duty': 'Per duty', 'concurrent_duties': 'Across these concurrent duties together'}}
     if _e['id'] == 'rest_after_duty_run':
-        _e['setting_labels'] = {'run_days': 'Minimum days in the run'}
+        _e['setting_labels'] = {'assignment_type_ids': 'Duty types', 'run_days': 'Minimum days in the run'}
+    # What a check asks for by name while it is missing ("Line 1: choose duty types").
+    if _e['id'] == 'consecutive_duty_days':
+        _e['setting_labels'] = {'assignment_type_ids': 'Duty types'}
+    if _e['id'] == 'travel_between_places':
+        _e['setting_labels'] = {'from_location_id': 'Starting place', 'to_location_id': 'Destination'}
+    if _e['id'] == 'together_apart':
+        _e['setting_labels'] = {'mode': 'Together or apart', 'person_ids': 'People'}
     if _e['id'] == 'fair_share':
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups',
                                 'share_bound': 'Share bound',

@@ -39,7 +39,7 @@ def test_the_author_reads_the_end_before_proposing_and_the_approver_too(browser,
     page.get_by_role('button', name='← Rules', exact=True).click()
     rule = page.locator('main li.rt-item').filter(has_text='Workload limit')
     rule.get_by_role('button', name=re.compile('^Workload limit lines')).click()
-    expect(rule.locator('.rule-valid')).to_have_text(end)
+    expect(rule.locator('.rs-text')).to_contain_text(end)  # its dates are part of the line's sentence
     page.locator('.topbar').get_by_role('button', name=re.compile('^Propose')).click()
     dialog = page.get_by_role('dialog')
     expect(dialog).to_contain_text(end)
@@ -143,8 +143,8 @@ def test_a_broken_rule_keeps_its_ended_limit_in_view(browser, live_server, h, br
     navigate(page, 'rules')
     rule = page.locator('#main li.rt-item').filter(has_text='Workload limit')
     rule.get_by_role('button', name=re.compile('^Workload limit lines')).click()
-    expect(rule.locator('.rule-valid')).to_have_text('2 Oct 2025 → 1 Oct 2026')
-    expect(rule.locator('.rt-title')).to_contain_text(badge)
+    expect(rule.locator('.rs-text')).to_contain_text('2 Oct 2025 → 1 Oct 2026')
+    expect(rule.locator('.rt-row')).to_contain_text(badge.removeprefix('⚠ '))  # the sign is drawn beside the word
     shot(page, 'broken-row-' + badge.split()[1].lower(), full_page=False)
     navigate(page, 'rules/workload_limit')
     expect(page.locator('#main .rule-problem-details')).to_have_text(re.compile('^' + said))

@@ -340,3 +340,15 @@ def test_a_blank_number_is_inherited_and_shown_and_none_removes_it(h):
     assert found['line_replaces'] == {alex['id']: [{'replaced_line_id': everyone['id'], 'numbers': ['max', 'min']}]}
     record = propose(h, 'duties_per_month', [everyone, none], policy_id=live['id'], revision=live['revision'], acknowledged=[everyone['id']])['record']
     assert record['definition']['rule']['lines'][1]['numbers']['min']['value'] is None
+
+
+@pytest.mark.parametrize('entry,number,said', [
+    ('consecutive_duty_days', {'max': {'value': 1, 'level': 'mandatory'}}, 'Line 1: choose duty types'),
+    ('travel_between_places', {'min': {'value': 20, 'level': 'mandatory'}}, 'Line 1: choose starting place'),
+    ('together_apart', {'apply': {'value': None, 'level': 'medium'}}, 'Line 1: choose together or apart')])
+def test_a_missing_setting_is_named_in_the_refusal(h, entry, number, said):
+    """It was "Line 1: Field required", with the field behind Edit…."""
+    response = h.client('coordinator').post(f'/api/rules/catalogue/{entry}/check', json={'catalogue_version': 2, 'lines': [line(numbers=number)]})
+    assert response.status_code == 200, response.text
+    [issue] = response.json()['issues']
+    assert issue['message'] == said and '.settings.' in issue['field']

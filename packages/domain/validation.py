@@ -15,7 +15,7 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import configured_duration_matches, aware, duration_hours, local_midnight, local_stamp, overlaps, parse_date, union_hours, zone_info
+from .time import configured_duration_matches, aware, duration_hours, local_clock, local_midnight, overlaps, parse_date, union_hours, zone_info
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
@@ -1560,9 +1560,9 @@ def restricted_intervals(data, policy, start, end, person_id=None):
             continue
         if buffer_days and not any(first_leave - timedelta(days=buffer_days) <= day <= last_leave + timedelta(days=buffer_days) for first_leave, last_leave in leave_dates):
             continue
-        a = local_stamp(day, rule["start_time"], zone)
+        a = local_clock(day, rule["start_time"], zone)
         end_day = day + timedelta(days=1) if rule["end_time"] != "24:00" and rule["end_time"] <= rule["start_time"] else day
-        b = local_stamp(end_day, rule["end_time"], zone)
+        b = local_clock(end_day, rule["end_time"], zone)
         if policy.get("starts_on"):
             a = max(a, _midnight(policy["starts_on"], zone))
         if policy.get("ends_on"):

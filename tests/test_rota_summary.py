@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 import copy
 import pytest
+from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -158,6 +159,49 @@ def test_summary_api_is_current_scoped_and_read_only(h):
     assert h.detail(w)['workspace']['revision'] == w['revision']
 
 
+def test_worker_summary_is_lean_and_matches_full_summary(h, monkeypatch):
+    w = h.shift(h.workspace('Worker summary'), people=[])['workspace']
+    full = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+
+    counts = {'lean': 0, 'full': 0}
+    current = None
+    def count_sql(_conn, _cursor, statement, _parameters, _context, _many):
+        if current is not None and statement.lstrip().upper().startswith(('SELECT', 'WITH')):
+            counts[current] += 1
+    event.listen(h.app.state.engine, 'before_cursor_execute', count_sql)
+    try:
+        current = 'full'
+        full_response = h.client('coordinator').get(f"/api/workspaces/{w['id']}/summary")
+        from apps.api.services import rota_summary as summary_service
+        original_summary = summary_service.workspace_summary
+        monkeypatch.setattr(summary_service, 'workspace_summary',
+                            lambda *args, **kwargs: pytest.fail('worker view built the full rota summary'))
+        current = 'lean'
+        lean_response = h.client('coordinator').get(f"/api/workspaces/{w['id']}/summary?view=worker")
+        monkeypatch.setattr(summary_service, 'workspace_summary', original_summary)
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', count_sql)
+
+    assert lean_response.status_code == 200
+    lean = lean_response.json()
+    assert set(lean) == {'workspace_id', 'revision', 'worker_liveness', 'worker_heartbeat_max_age_seconds'}
+    assert lean == {key: full[key] for key in lean}
+    assert counts['lean'] < counts['full']
+    assert full_response.status_code == 200
+
+    assert h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=other", status=422)
+    omitted = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+    explicit = h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=full")
+    stable = ('workspace_id', 'revision', 'fingerprint', 'fix_list', 'sessions')
+    assert {key: omitted[key] for key in stable} == {key: full[key] for key in stable}
+    assert {key: explicit[key] for key in stable} == {key: full[key] for key in stable}
+    causes = h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=causes")
+    assert set(causes) == {'workspace_id', 'revision', 'fingerprint', 'observations', 'repair_tasks', 'cause_groups'}
+    assert causes['workspace_id'] == full['workspace_id']
+
+    h.get('staff', f"/api/workspaces/{w['id']}/summary?view=worker", status=403)
+
+
 def test_gap_and_previous_source_metadata_are_independent_of_list_page(h):
     before = h.workspace('September', '2026-09-01', '2026-09-29')
     after = h.workspace('October', '2026-10-01', '2026-10-29')
@@ -183,6 +227,7 @@ def test_summary_cannot_read_a_foreign_department_workspace(h):
         db.flush()
         wid = workspace.id
     h.get('coordinator', '/api/workspaces/' + wid + '/summary', status=404)
+    h.get('coordinator', '/api/workspaces/' + wid + '/summary?view=worker', status=404)
 
 
 @pytest.mark.parametrize('minimum,people,expected', [(1, 1, 1), (2, 1, 2), (2, 2, 2)])

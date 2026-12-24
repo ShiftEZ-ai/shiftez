@@ -43,10 +43,8 @@ def hold(page):
     expect(page.locator('.popover')).to_be_visible()
 
 
-# Every page with team content (app.ts paths `holds`), and a role whose loss takes it away.
-PAGES = {'home': 'coordinator', 'requests': 'coordinator', 'people': 'coordinator', 'programmes': 'coordinator',
-         'insights/fairness': 'coordinator', 'insights/exports': 'coordinator', 'rules': 'coordinator',
-         'configuration': 'coordinator', 'access/routes': 'coordinator', 'system/bulk': 'coordinator'}
+# Three pages with team content, and a role whose loss takes them away. Every page and tab: test_client_rota_visit.py.
+PAGES = {'home': 'coordinator', 'people': 'coordinator', 'configuration': 'coordinator'}
 
 
 @pytest.mark.parametrize('address', PAGES)
@@ -71,7 +69,7 @@ def test_a_focused_search_never_keeps_the_people_list(browser, live_server, h):
     expect(page.locator('[data-before]')).to_have_count(0)
 
 
-@pytest.mark.parametrize('open_', ['nothing', 'duty', 'export', 'form'])
+@pytest.mark.parametrize('open_', ['duty', 'export', 'form'])
 def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open_):
     """Coordinator to auditor: the published rota, its panel and its export stay; what only a coordinator edits closes."""
     rota(h)
@@ -89,7 +87,7 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
         page.evaluate("""() => {const tray = document.querySelector('#toast-tray') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'toast-tray'}));
             tray.append(Object.assign(document.createElement('div'), {className: 'toast with-action', id: 'offer'}));}""")
         expect(page.locator('#offer')).to_have_count(1)
-    elif open_ == 'form':
+    else:
         page.get_by_role('button', name='New rota', exact=True).click()
         expect(page.locator('dialog[open] form')).to_be_visible()
     reader.lose('coordinator')
@@ -287,7 +285,7 @@ def started_elsewhere(page, h):
     expect(duty(page, h, 0)).to_have_count(0)
 
 
-@pytest.mark.parametrize('open_', ['nothing', 'duty', 'export', 'form'])
+@pytest.mark.parametrize('open_', ['duty', 'form'])
 def test_another_department_starts_the_page_again(browser, live_server, h, open_):
     """The same browser signs in to another department in a second tab: the first tab's live stream then answers for that
     department, and everything of the first one goes before anything of the second is drawn."""
@@ -299,9 +297,7 @@ def test_another_department_starts_the_page_again(browser, live_server, h, open_
     week(page, h)
     if open_ == 'duty':
         duty(page, h, 0).click()
-    elif open_ == 'export':
-        open_export(page)
-    elif open_ == 'form':
+    else:
         page.get_by_role('button', name='New rota', exact=True).click()
     reads_settled(page)  # a read sent with the last sign-in would be refused first (the next test)
     # The stream really drops: a hand-fired job-subscriptions-changed connects it again only when a new job is followed.

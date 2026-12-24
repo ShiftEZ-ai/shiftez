@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, reads_settled, route_fetch, wait_held  # noqa: F401
+from .test_browser import browser, holding, live_server, reads_settled, route_fetch, wait_held, wait_until  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_session_address import desk, rota  # noqa: F401
 
@@ -40,11 +40,17 @@ def edit_first(desk, rota):
 def test_a_colleagues_save_elsewhere_keeps_the_form_and_both_changes_are_saved(desk, rota):
     page, form = desk.page, edit_first(desk, rota)
     role = form.get_by_label('Participation role', exact=True).first
-    role.select_option('supervisor')
-    with page.expect_response(lambda r: r.url.endswith('/api/planner/preview') and r.ok
-                              and r.request.post_data_json['expected_revision'] >= now[0]) as checked:
-        now = [edit_second(desk, rota, participants=[])]
-    assert checked.value.json()['impact']['changes']
+    answers = []
+    page.on('response', lambda r: answers.append(r) if r.ok and r.url.endswith('/api/planner/preview') else None)
+    # The form's own check waits for the colleague's save: one answered before it is repeated only when Save is pressed.
+    with holding(page) as held:
+        held.hold('**/api/planner/preview')
+        role.select_option('supervisor')
+        now = edit_second(desk, rota, participants=[])
+        held.release('**/api/planner/preview')
+        checked = lambda: [r for r in answers if r.request.post_data_json['expected_revision'] >= now]
+        wait_until(page, checked, 'the form never checked again on the version after the save')
+    assert checked()[-1].json()['impact']['changes']
     expect(form).to_contain_text('Not saved yet')
     expect(form).not_to_contain_text(re.compile('reopen', re.I))
     expect(role).to_have_value('supervisor')

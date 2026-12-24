@@ -5,7 +5,7 @@ import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {choiceBox,compareSessions,typedText} from './duty_choice.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {whenPressEnds,alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
@@ -1144,6 +1144,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary,{
       opened:()=>shift?[shift]:[],
       ask:shift?(now,workspace)=>void (async()=>{
+        // The question goes in above the form, or the form opens again: never from under a button that is held down.
+        await new Promise<void>(done=>whenPressEnds(form,done));
         const mine=await asTyped();
         if(!form.isConnected)return;
         const go=(session?:Row)=>{d.clean();shiftForm(ctx,{...data,workspace:{...ws,...workspace} as WorkspaceData['workspace'],

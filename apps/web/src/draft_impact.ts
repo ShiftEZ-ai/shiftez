@@ -1,4 +1,4 @@
-import {settlesItself,holdAfterPress,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
+import {settlesItself,holdAfterPress,whenPressEnds,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {NOT_DRAFT,canonicalJson,draftEnded,dutyNow,isStaleDraftError,rotaClosed} from './duty_now.js';
 import {fullNameOf} from './person_label.js';
@@ -124,7 +124,7 @@ function holdDraftSubmit(form:HTMLFormElement,reason:string){
 export function stopDraftImpact(form:HTMLFormElement,calculate:HTMLButtonElement,output:HTMLElement,message:string){
   disabledWhy(holdAfterPress(calculate,()=>true),message,[],undefined,true);
   holdDraftSubmit(form,message);
-  output.replaceChildren(note(message,'error'));
+  whenPressEnds(form,()=>output.replaceChildren(note(message,'error')));
 }
 
 let previewSlotSequence=0;
@@ -156,6 +156,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   const reconcileSlot=`${previewSlot}:reconcile`;
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'}),stopped=el('div',{class:'span-2'});
+  /** What the check says, in its place: it pushes what is below it, so it goes in once no button of the form is held down. */
+  const paint=(...said:(Node|string)[])=>whenPressEnds(form,()=>output.replaceChildren(...said));
   let captured='',fingerprint='',capturedPreview:PreviewSnapshot|null=null,epoch=0,running:Promise<void>|null=null,saving=false;
   let activePreviewSignal:AbortSignal|null=null,cancelLive=()=>{};
   let peopleRef:Row[]|null=null,peopleMap=new Map<string,Row>();
@@ -206,12 +208,12 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     const held=recovery;
     if(!held||!session.canCheckReceipt()){
       // Save handles its own refusal. A revision event alone may be the receipt of this very save.
-      if(saving){holdSubmit(session.problem());output.replaceChildren();}
+      if(saving){holdSubmit(session.problem());paint();}
       else if(session.mode==='move'||session.asking())stopDraftImpact(form,calculate,output,session.problem());
       else{
         // The session form is long and its check stands at its end: why it stopped is said where it begins.
-        output.replaceChildren();stopDraftImpact(form,calculate,stopped,session.problem());
-        if(!form.contains(stopped)){form.prepend(stopped);form.dispatchEvent(new CustomEvent('session-stopped',{detail:stopped}));}
+        paint();stopDraftImpact(form,calculate,stopped,session.problem());
+        whenPressEnds(form,()=>{if(!form.contains(stopped)){form.prepend(stopped);form.dispatchEvent(new CustomEvent('session-stopped',{detail:stopped}));}});
       }
       return;
     }
@@ -219,7 +221,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     const check=button('Check save',()=>{
       if(check.isConnected&&held===recovery&&session.canCheckReceipt())form.requestSubmit();
     },'secondary small');
-    output.replaceChildren(note('The rota changed. Check the earlier save without sending it again.','warning'),check);
+    paint(note('The rota changed. Check the earlier save without sending it again.','warning'),check);
   };
   const abortPreview=()=>{cancelLive();if(activePreviewSignal){const s=activePreviewSignal;activePreviewSignal=null;abortSlot(previewSlot,s);}};
   const twinNote=()=>{const said=session?.twin();if(!said||said===saidTwin)return [];saidTwin=said;return [note(said,'warning')];};
@@ -228,17 +230,17 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     form.addEventListener('rota-moved',()=>{
       checkGone=checkGone||!!captured;rechecking=true;abortPreview();captured='';fingerprint='';capturedPreview=null;
       // Said only to somebody who loses the check they had on screen, or who waits for it.
-      if(checkGone||saving)output.replaceChildren(note('The rota changed. Checking again…'));
+      if(checkGone||saving)paint(note('The rota changed. Checking again…'));
     });
     form.addEventListener('rota-followed',()=>{
       follows++;
       if(session.problem()||!form.isConnected)return;
       if(session.waiting()){
         const check=button('Check again',()=>{session.asked();void session.follow(true).catch(()=>{});},'secondary small');
-        output.replaceChildren(note(session.waiting(),'warning'),check);return;
+        paint(note(session.waiting(),'warning'),check);return;
       }
       if(saving)return;
-      output.replaceChildren(...(checkGone?[note('The rota changed. This is checked again when you save.')]:[]),...twinNote());checkGone=false;
+      paint(...(checkGone?[note('The rota changed. This is checked again when you save.')]:[]),...twinNote());checkGone=false;
       if(running)again=true;else if(wanted)soon();
     });
   }
@@ -273,7 +275,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       }
       if(guidance)error.message+=' '+guidance;
       form.dispatchEvent(new CustomEvent('supervisors-stale',{detail:visible}));
-      supervisorRefusal={body,edited:false};again=false;output.replaceChildren();
+      supervisorRefusal={body,edited:false};again=false;paint();
       return true;
     }else if([401,403,404].includes(error.status)||error.code==='STALE_REVISION')
       form.dispatchEvent(new Event('supervisors-stale'));
@@ -363,11 +365,11 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   };
   async function run(prepared?:Prepared){
     if(saving||!form.isConnected)return;
-    if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
+    if(!form.reportValidity()){const summary=validationSummary(form);if(summary)paint(note(summary,'error'));return;}
     captured='';fingerprint='';capturedPreview=null;refused='';const started=checking=epoch;let body='',ended:(()=>string)|undefined;
     const stopSignal=latestSignal(previewSlot);activePreviewSignal=stopSignal;
     const obsolete=()=>stopSignal.aborted||saving||!form.isConnected||started!==epoch;
-    output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
+    paint(note('Calculating from current server inputs. Nothing has been saved.'));
     try{
       const value=prepared?.value??await readForCheck();body=prepared?.body??JSON.stringify(value);
       if(obsolete())return;
@@ -378,16 +380,16 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(obsolete())return;
       const current=JSON.stringify(await readForCheck());
       if(obsolete())return;
-      if(current!==body){output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));return;}
+      if(current!==body){paint(note('Values changed during calculation. Recalculate the draft impact.','warning'));return;}
       captured=body;fingerprint=result.source_fingerprint;capturedPreview=snapshotPreview(result,session?.sessions());
       reviewed={values:valuesOf(value),preview:capturedPreview};rechecking=false;wanted=false;session?.asked();
       if(supervisorRefusal?.body===body)supervisorRefusal=undefined;
       if(unchecked){unchecked=false;holdSubmit('');}
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
-      output.replaceChildren(...twinNote(),note(draftImpactSummary(result.impact.counts,result.validation.error_count,typeof live!=='object'),result.validation.valid?'info':'warning'),
+      paint(...twinNote(),note(draftImpactSummary(result.impact.counts,result.validation.error_count,typeof live!=='object'),result.validation.valid?'info':'warning'),
         impactTable(value.kind,result.impact.changes));
-      if(result.validation.findings.length)output.append(previewFindings(ctx,result.validation.findings,result.impact.changes.flatMap((r:Row)=>[r.before_id,r.after_id].filter(Boolean))));
+      if(result.validation.findings.length){const findings=previewFindings(ctx,result.validation.findings,result.impact.changes.flatMap((r:Row)=>[r.before_id,r.after_id].filter(Boolean)));whenPressEnds(form,()=>output.append(findings));}
     }catch(error){
       // Discard aborted, superseded, or post-save preview errors so a late preview never overwrites newer state.
       if(obsolete()||(error instanceof ApiError&&error.code==='PAGE_LEFT'))return;
@@ -406,7 +408,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
             checkedAt=revision;
             if(++movedRounds<MOST_ROUNDS){again=true;return;}
             // Nothing of the earlier rounds is on screen or held as checked, so a save starts from its own check.
-            output.replaceChildren(note('The rota keeps changing. Nothing has been saved. Calculate again.','warning'));return;
+            paint(note('The rota keeps changing. Nothing has been saved. Calculate again.','warning'));return;
           }
         }catch(e){if(reopen||obsolete())return;refusal=e;}
       }
@@ -419,7 +421,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         if(say){
           unchecked=true;holdSubmit('');
           if(obsolete()){soon();return;}
-          refused=body;output.replaceChildren(note(say(),'error'));return;
+          refused=body;paint(note(say(),'error'));return;
         }
         if(session)session.requireReopen(error.message);else stopForReopen(error.message);
         return;
@@ -429,7 +431,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(transientPreview(error)){
         const warn=note(previewUnavailableWords((error as Error).message),'warning');
         warn.classList.add('preview-unavailable');
-        output.replaceChildren(warn);
+        paint(warn);
         return;
       }
       // A refusal (4xx) of these values: said with the checks on the sessions changed first, the first one in the lead.
@@ -445,7 +447,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(said&&!checkAccess(error,body))refused=body;
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
       const missing=error instanceof ApiError&&error.code==='SERVICE_REQUIRED'&&!form.querySelector('.missing-setup')?missingSetup(ctx,'services'):null;
-      output.replaceChildren(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));
+      paint(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));
     }finally{if(activePreviewSignal===stopSignal)activePreviewSignal=null;}
   }
   // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
@@ -459,9 +461,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     if(session?.problem()){
       captured='';fingerprint='';capturedPreview=null;
       showProblem();
-    }else if(captured){captured='';fingerprint='';capturedPreview=null;output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}
-    else if(wasCalculating)output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));
-    else if(output.querySelector('.notice.error,.preview-unavailable'))output.replaceChildren();
+    }else if(captured){captured='';fingerprint='';capturedPreview=null;paint(note('Values changed. Recalculate draft impact.','warning'));}
+    else if(wasCalculating)paint(note('Values changed during calculation. Recalculate the draft impact.','warning'));
+    else if(output.querySelector('.notice.error,.preview-unavailable'))paint();
   };
   onEdit(invalidate);
   form.addEventListener('credentials-changed',invalidate);
@@ -522,7 +524,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     if(!session||!(error instanceof UnconfirmedSave))return;
     mayBeStored=error;if(submitted!==edits)return;
     // “Not saved yet” is no longer known. Keep the original fingerprint only for a same-key retry.
-    recovery=error;captured='';fingerprint='';capturedPreview=null;output.replaceChildren();showProblem();
+    recovery=error;captured='';fingerprint='';capturedPreview=null;paint();showProblem();
   };
   // The rota moved on: check these values at its version as it is now, and save once more by itself only when that check says
   // what the person saw before (`before`), or finds nothing. A session form has compared its own sessions already
@@ -553,7 +555,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         ?!samePreview(before,freshSnap)
         :(!freshSnap.valid||freshSnap.errorCount>0||freshSnap.warningCount>0||freshSnap.findings.length>0));
       if(changed){
-        output.replaceChildren(...(second.length?second:[
+        paint(...(second.length?second:[
           note(maybeSaved
             ?'The rota changed, and an earlier save of yours could not be confirmed: it may be in the rota already. Look at the rota first, then save again only if it is missing.'
             :unseen
@@ -586,7 +588,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
           throw new Error('The rota changed again while retrying, so nothing was saved. Look at the impact above, then save again.');
         }
         const findings:Row[]=((reconcileError.details as {findings?:Row[]}|undefined)?.findings||[]).filter(f=>f.severity==='error');
-        output.replaceChildren(note(reconcileError.message,'error',reconcileError),
+        paint(note(reconcileError.message,'error',reconcileError),
           ...(findings.length?[previewFindings(ctx,findings,findings.map(f=>f.shift_id),['draft.swap','draft.move'].includes(value.kind))]:[]));
         void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
         throw new Error('');
@@ -603,7 +605,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     // sends its fingerprint (what you saw is what you save); otherwise none. Live recalculation does not start meanwhile.
     if(inFlightSave)return inFlightSave;
     saving=true;
-    if(activePreviewSignal&&!captured)output.replaceChildren();
+    if(activePreviewSignal&&!captured)paint();
     abortPreview();
     let started=epoch;
     session?.asked();
@@ -666,7 +668,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         if(say){
           unchecked=true;holdSubmit('');
           if(started!==epoch){soon();throw new Error('The earlier changes were not saved.');}
-          output.replaceChildren(note(say(),'error'));refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');
+          paint(note(say(),'error'));refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');
         }
         const closed=session?'':error instanceof UnavailableChange?error.message:rotaClosed(error);
         if(closed){stopForReopen(closed);throw new Error('');}
@@ -682,7 +684,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         if(session?.problem())throw new Error(session.problem());
         // Said where a preview says it, with who to save without; an empty message: the form adds no second copy.
         const who=saveWithout(error);if(!who.length)throw error;
-        output.replaceChildren(note((error as Error).message,'error',error),...who);refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');});
+        paint(note((error as Error).message,'error',error),...who);refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');});
       retryAttempt=null;recovery=undefined;
       return reply;
     }).finally(()=>{saving=false;inFlightSave=null;})

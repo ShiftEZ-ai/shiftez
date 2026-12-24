@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from tests.test_client_app_fragments import cut, live_state
+from tests.test_client_app_fragments import NO_PRESS, cut, live_state
 
 
 SCENARIOS = ['ordered', 'roles', 'list-failure', 'account-failure', 'account-refused', 'signout-after-account',
@@ -50,7 +50,7 @@ function loadCatalogues(){
   if(scenario==='signout-during-lists'){generation++;me=null;}
   return lists.promise;
 }
-""" + scopes + live_state(source) + refresh + r"""
+""" + scopes + live_state(source) + NO_PRESS + refresh + r"""
 if(scenario==='no-account')me=null;
 const run=refreshOnce();
 if(['local','no-account'].includes(scenario)){

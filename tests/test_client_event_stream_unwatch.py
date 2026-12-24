@@ -410,15 +410,16 @@ hear('fifth');
 window.dispatchEvent(new CustomEvent('session-expired'));
 listen(); note();
 // After a drop the first pulse still redraws what a failed refresh left, whatever it names.
-refreshFailed = true; redrawOwed = false;
+refreshFailed = true; streamBack = false;
 opened.at(-1).emit('error');
 hear('sixth', []);
+const back = streamBack;
 // A followed check may have started unsaid: every wait reads its status at a stream's first pulse, later only the one named.
 listen(); dispatched.length = 0;
 hear('seventh', []); hear('eighth', []); hear('ninth', [{ scope: 'jobs', id: 'job-5' }]);
 const waits = dispatched.filter(d => d.type === 'jobs-changed').map(d => d.detail);
-console.log(JSON.stringify({ since, waits, owed: redrawOwed, resumed: pulses.at(-1).streamResumed, last: streamLost }));
+console.log(JSON.stringify({ since, waits, back, resumed: pulses.at(-1).streamResumed, last: streamLost }));
 """)
     assert got['since'] == [None, None, 'first', 'first', 'second', None, None, None, None]
-    assert got['owed'] is True and got['last'] is False
+    assert got['back'] is True and got['last'] is False
     assert got['waits'] == [None, ['job-5']]

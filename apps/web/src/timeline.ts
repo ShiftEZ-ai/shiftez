@@ -1,4 +1,4 @@
-import {el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
+import {el,icon,groupToggle,check,select,hoverCard,opens,opensForm,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
 import {spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
 import {segment} from './view_settings.js';
@@ -232,7 +232,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     // A short form ("Emer · GM") is said too, after the full words it stands for.
     const aria=words&&!b.aria.includes(words)?`${b.aria}, shown as ${words}`:b.aria;
     const n=el('button',{type:'button',class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.draft?' draft':''}${b.external?' ext':''}${p.joined?' joined':''}${p.mode==='thin'||p.mode==='bare'?' '+p.mode:''}`,'data-bar':b.id,
-      'aria-label':aria,tabindex:first?'0':'-1',...(b.card&&!b.open&&!canHover()?{'aria-haspopup':'dialog'}:{})},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);
+      'aria-label':aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);if(b.card&&!b.open&&!canHover())opens(n,'dialog');
     place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
     if(b.card){hoverCard(n,b.card);
       // A tap (no hover) opens the same card.
@@ -253,13 +253,14 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       const dates=spec.barLabel==='dates'&&b.style!=='plan',meta=(!spec.barLabel||spec.barLabel==='name_length')&&b.meta;
       const text=dates?(p.mode==='short'?shortDay(b.start):spanWords(b.start,b.end)):p.mode==='short'&&(b.short||b.style==='block'||b.style==='outline')?b.short||shortName(b.label):b.label;
       const n=el(b.open?'button':'span',{class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.external?' ext':''}${tiny?' tiny':''}`,'data-bar':b.id,
-        ...(b.open?{type:'button','aria-label':b.aria,...(b.style==='plan'?{'aria-haspopup':'dialog'}:{})}:{role:'img','aria-label':b.aria})},
+        ...(b.open?{type:'button','aria-label':b.aria}:{role:'img','aria-label':b.aria})},
         p.px>=(away?0:34)?mark:null,!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?el('span',{class:'tl-lbl'},text):null,
         meta&&p.px>=110?el('span',{class:'tl-meta'},meta):null,...(b.marks||[]).map(icon));
       place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
       if(spec.drag?.movable(b.id,r.id)){n.dataset.start=b.start;n.dataset.end=b.end;n.classList.add('movable');
         n.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft Alt+ArrowRight Control+D');}
       if(b.open)n.addEventListener('click',b.open);
+      if(b.open&&b.style==='plan')opensForm(n);
       if(b.card&&canHover())hoverCard(n,b.card);
       stamp(n,b.keys);lane.append(n);
       if(p.mode==='side'&&away){const o=el('span',{class:'tl-side','aria-hidden':'true'},`${b.label} · ${lengthWords(b.start,b.end)}`);

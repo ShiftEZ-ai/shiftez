@@ -235,48 +235,6 @@ def walk_tabs(scope, capture):
             group.locator(f'[id="{selected}"]').click()
 
 
-def walk_popups(browser, page, role):
-    # Unmarked toolbar buttons and row actions can open forms too. Keep these probes read-only.
-    address = page.url
-    current = page.locator('#main').get_attribute('data-loaded-view')
-
-    def capture():
-        snapshot(browser, page, role)
-        walk_tabs(page.locator('dialog[open],.popover'), lambda: snapshot(browser, page, role))
-
-    def restore():
-        for _ in range(page.evaluate('window.__uiCoverage.popups().length')):
-            page.keyboard.press('Escape')
-        if page.url != address:
-            page.goto(address, wait_until='domcontentloaded')
-        if page.evaluate('window.__uiCoverage.popups().length'):
-            page.reload(wait_until='domcontentloaded')
-        expect(page.locator('#main')).to_have_attribute('data-loaded-view', current)
-
-    for key in opener_keys(page, TOOLBAR):
-        if not open_popup(page, key, TOOLBAR):
-            if page.url != address:
-                restore()
-            continue
-        capture()
-        row_items = ROW_ITEMS if page.get_by_role('menu', name='Row actions', exact=True).count() else ''
-        children = opener_keys(page, row_items, popup=True)
-        restore()
-        for child in children:
-            if open_popup(page, key, TOOLBAR) and open_popup(page, child, row_items, popup=True):
-                capture()
-            restore()
-
-
-def walk_local_tabs(browser, page, role):
-    def capture():
-        snapshot(browser, page, role)
-        walk_popups(browser, page, role)
-
-    capture()
-    walk_tabs(page.locator('#main'), capture)
-
-
 def test_inventory_page_contract_lists_every_route():
     source = (ROOT / 'apps/web/src/app.ts').read_text(encoding='utf-8')
     declarations = source.split('const paths:', 1)[1].split('const permits=', 1)[0]
@@ -388,6 +346,22 @@ def test_inventory_discovers_new_controls_in_a_toolbar_popup(browser):
         assert not discovered['missed']
         assert {(c['control_role'], c['name']) for c in discovered['controls'] if c['region'] == 'Example form'} == {
             ('combobox', 'Choice'), ('link', 'Details')}
+    finally:
+        context.close()
+
+
+def test_the_daily_walk_names_a_control_that_does_not_open_what_it_says(browser):
+    from .ui_coverage_walk import walk_popups
+    context = new_context(browser, viewport(DESKTOP_WIDTH), coverage_inventory=True)
+    try:
+        page = context.new_page()
+        page.set_content('''<main id="main" data-loaded-view="example"><header class="page-actions">
+            <button aria-haspopup="menu" onclick="document.querySelector('dialog').showModal()">More</button>
+            <button aria-haspopup="dialog">Filter</button><button>Refresh</button></header></main>
+            <dialog aria-label="More"><button role="menuitem" aria-haspopup="dialog">Rename</button><button role="menuitem"
+            aria-haspopup="dialog" onclick="this.setAttribute('aria-expanded', 'true')">Date, in place</button></dialog>''')
+        with pytest.raises(AssertionError, match=re.escape("coordinator, 1440 px, : these did not open: ['More > Rename', 'Filter']")):
+            walk_popups(browser, page, 'coordinator')
     finally:
         context.close()
 

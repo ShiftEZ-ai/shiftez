@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import uuid
 
 from fastapi.testclient import TestClient
+import psycopg
 import pytest
 from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
@@ -213,6 +214,8 @@ def advisory_lock_timeout(bounded,pg,caplog,monkeypatch,request):
                 if not request.node.get_closest_marker("wall_benchmark"):
                     # Keep the write budget available for the diagnostic; PostgreSQL still times out the real lock.
                     patch.setattr(db,"time",SimpleNamespace(monotonic=lambda:started,sleep=time.sleep))
+                    # Waits for a reply are real time: a pause of this process would end one as lost before the lock.
+                    patch.setattr(db._deadline_connection(),"wait",psycopg.Connection.wait)
                 response=client.post("/api/commands",headers={"idempotency-key":key},json={"kind":"workspace.create",
                     "payload":{"name":"Private synthetic lock fixture","starts_on":"2026-10-04","ends_on":"2026-10-11"}})
             elapsed=time.monotonic()-started
@@ -669,10 +672,11 @@ def test_timeout_settings_are_positive_and_loaded_from_environment(name,monkeypa
         replace(Settings(environment="test"),**{name:ceiling+1}).check()
 
 
-def test_unavailable_database_message_uses_plain_words_without_promising_rollback(h):
+@pytest.mark.parametrize("words",["synthetic connection lost","connection timeout expired"])  # the second is psycopg's own
+def test_unavailable_database_message_uses_plain_words_without_promising_rollback(h,words):
     @h.app.get("/_test/unavailable")
     def unavailable():
-        raise OperationalError("SELECT 1",{},Exception("synthetic connection lost"))
+        raise OperationalError("SELECT 1",{},Exception(words))
     with TestClient(h.app,base_url=h.settings.public_origin) as client:
         response=client.get("/_test/unavailable")
     assert response.status_code==503

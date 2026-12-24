@@ -21,12 +21,12 @@ def policy_name(policy, *, data=None, row=None, person_ids=(), session_ids=(), s
     static = None
     static_cache = data.get('_policy_name_static') if data is not None else None
     if static_cache is not None:
-        static = static_cache.get(id(policy))
+        static = static_cache.get(id(policy), (None, None))[1]
     if static is None:
         definition_hash = hashlib.sha256(json.dumps(policy['definition'], sort_keys=True, default=str).encode()).hexdigest()
         static = (definition_hash, {})
         if static_cache is not None:
-            static_cache[id(policy)] = static
+            static_cache[id(policy)] = policy, static  # the rule stays alive with its address
     reference = {
         'kind': 'policy', 'rule_id': reported_rule_id(policy), 'revision': policy['revision'], 'name': policy['name'],
         'source_kind': 'fact' if policy.get('_fact_source') else 'policy',

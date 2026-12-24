@@ -2,7 +2,7 @@
 import logging
 from copy import deepcopy
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
-from sqlalchemy import case, select, text
+from sqlalchemy import case, delete, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
 from apps.api.db import request_database, sqlite_no_busy_wait
@@ -68,8 +68,8 @@ def _store(db, audience, kind, values, stamps, seen):
     `seen` is each existing row's stamp as the reader found it: a row a writer changed since then holds newer
     work, so the reader's older value never replaces it. Missing rows use insert-only backfill.
     """
-    from apps.api.errors import incompatible_supervision
-    if incompatible_supervision(values):
+    from apps.api.errors import incompatible_supervision, ranked_turn_format
+    if incompatible_supervision(values) or ranked_turn_format(values):
         return
     C = m.WorkspaceReadProjection
     bind = db.get_bind()
@@ -154,6 +154,17 @@ def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=Fa
         log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
 
 
+# Kinds whose value holds no person's name. `stored_check` repeats the saved check, which owns those words.
+NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check')
+
+
+def forget_names(db, organisation_id):
+    """Drop the organisation's derived rows that can show a person's name; the next read works them out again."""
+    C, W, D = m.WorkspaceReadProjection.__table__.c, m.Workspace.__table__.c, m.Department.__table__.c
+    db.execute(delete(m.WorkspaceReadProjection.__table__).where(C.kind.not_in(NAMELESS), C.workspace_id.in_(
+        select(W.id).where(W.department_id.in_(select(D.id).where(D.organisation_id == organisation_id))))))
+
+
 def department_anchor(db, department_id):
     """Return a stable FK anchor for department-level disposable projections."""
     return db.scalar(select(m.Workspace.id).where(
@@ -205,7 +216,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     # request-local and are deliberately not written from this read path.
     if db.info.get('_activation_read'):
         memo = db.info.setdefault('_activation_projection_cache', {})
-        canonical = kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check'}
+        canonical = kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check_v2'}
         activation_audience = CANONICAL_AUDIENCE if canonical else audience
         if activation_audience is None:
             actor = db.info.get('workspace_actor')
@@ -227,7 +238,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
         actor = db.info.get('workspace_actor')
         audience = digest([actor.identity_id, sorted(actor.roles), db.info.get('workspace_shared_only', False)]
                           if actor else None)
-        if kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check'}:
+        if kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check_v2'}:
             audience = CANONICAL_AUDIENCE
     C = m.WorkspaceReadProjection
     rows = {wid: (stamp, value) for wid, stamp, value in db.execute(select(C.workspace_id, C.stamp, C.value).where(

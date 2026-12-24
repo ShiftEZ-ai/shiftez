@@ -299,3 +299,27 @@ def test_a_review_changed_by_another_session_is_never_applied_and_is_shown_again
             assert len(sent) == 2 and sent[1]['expected_fingerprint'] == fresh, sent
     finally:
         context.close()
+
+
+def test_a_removed_leavers_row_reads_details_removed(browser, live_server, h):
+    from .test_leaver_contacts import anonymise, leave
+
+    batch = apply(h, "coordinator", preview(h, csv_of(row(display_name="Synthetic row leaver"), row(display_name="Synthetic row colleague")),
+                                            name="Leaver staff")["batch"])["batch"]
+    person, = [p for p in h.get("admin", "/api/catalogues?include=people&people_scope=department")["people"]
+               if p["display_name"] == "Synthetic row leaver"]
+    anonymise(h, leave(h, person["id"]))
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        navigate(page, "system/imports")
+        page.get_by_role("row").filter(has_text="Leaver staff").get_by_role("button", name=re.compile("^Review")).click()
+        review = page.locator(".dock-panel.staff-import")
+        removed = review.get_by_role("row").filter(has_text="Details removed")
+        expect(removed).to_have_count(1)
+        expect(removed).to_contain_text("Former staff member " + person["id"][:8])
+        expect(review.get_by_role("row").filter(has_text="Synthetic row colleague")).to_have_count(1)
+        expect(review).not_to_contain_text("Synthetic row leaver")
+        expect(review).not_to_contain_text("undefined")
+        assert batch["status"] == "applied"
+    finally:
+        context.close()

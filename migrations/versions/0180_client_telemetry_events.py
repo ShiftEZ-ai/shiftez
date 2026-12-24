@@ -7,8 +7,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = '0179_client_telemetry_events'
-down_revision = '0178_feedback_breadcrumbs'
+revision = '0180_client_telemetry_events'
+down_revision = '0179_feedback_breadcrumbs'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 

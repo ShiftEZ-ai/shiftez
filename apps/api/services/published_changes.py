@@ -25,9 +25,9 @@ from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
 from .common import bump_inputs, expected, history, outbox, scoped
 from .workspace_access import access_record
-from . import notification_audience, planning, pwa, reviews, schedule, swaps, wishes
+from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
-from .leave_disclosure import leave_wording
+from .leave_disclosure import leave_wording, with_leave_wording
 
 
 PUBLISHED_CHECK_VERSION = 9
@@ -400,20 +400,22 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
 def retain_issued_checks(db, workspace, data, result):
     """Carry the unchanged issued checks forward; never re-evaluate them under today's configuration."""
     publication = db.get(m.Publication, workspace.base_publication_id)
+    # The next publication records its people by their current labels, so words carried forward have to name them alike.
+    issued = former_staff.checked(db, publication.validation, publication.snapshot.get('people'))
     own = [r for r in data['shifts'] if r.get('workspace_id') == workspace.id]
     checks, people = data['_published_session_checks'], data['person_rule_subjects']
     mapping = {a['id']: b['id'] for a, b in pairs(publication.snapshot['shifts'], own)
                if a and b and b['id'] not in checks and swaps.semantic_content([a]) == swaps.semantic_content([b])
                and a.get('series_snapshot') == b.get('series_snapshot')}
-    retained = [{**f, 'shift_id': mapping.get(f.get('shift_id'))} for f in publication.validation.get('findings', [])
+    retained = [{**f, 'shift_id': mapping.get(f.get('shift_id'))} for f in issued.get('findings', [])
                 if (f.get('shift_id') is None or f['shift_id'] in mapping) and f.get('person_id') not in people
                 and f['code'] != 'TYPE_VERSION_CHANGED']
     findings = retained + result['findings']
     covered = {r['shift_id'] for r in result['coverage']}
-    coverage = [{**r, 'shift_id': mapping[r['shift_id']]} for r in publication.validation.get('coverage', [])
+    coverage = [{**r, 'shift_id': mapping[r['shift_id']]} for r in issued.get('coverage', [])
                 if r['shift_id'] in mapping and mapping[r['shift_id']] not in covered] + result['coverage']
     from packages.domain.quotas import quota_identity
-    old_report, new_report = publication.validation.get('quota_report'), result.get('quota_report')
+    old_report, new_report = issued.get('quota_report'), result.get('quota_report')
     report = copy.deepcopy(new_report or old_report)
     if report:
         fresh = {(quota_identity(r), r['person_id']) for r in (new_report or {}).get('rows', [])}
@@ -519,7 +521,8 @@ def pending(db, actor, publication_id, *, settings=None):
     from .rota_summary import live_amendment, workspace_validation
     validation, workspace_record = None, None
     if row:
-        validation = workspace_validation(db, workspace) if live_amendment(workspace) else workspace.validation
+        validation = (workspace_validation(db, workspace) if live_amendment(workspace)
+                      else former_staff.checked(db, workspace.validation))
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
     changes = public_changes(projected, validation, db=db, actor=actor)
@@ -530,8 +533,8 @@ def pending(db, actor, publication_id, *, settings=None):
             for change in changes:
                 if change['id'] in reach:
                     change['reach'] = reach[change['id']]
-    return {'workspace': workspace_record, 'changes': changes,
-            'urgent_route': urgent_route(db, workspace)}
+    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes,
+                                           'urgent_route': urgent_route(db, workspace)})
 
 
 def _reach_change_sets(pending):
@@ -779,6 +782,7 @@ def command(db, actor, command, settings):
             planning.lifecycle(db, actor, s.Command(kind='workspace.reopen', target_id=candidate.id,
                 expected_revision=candidate.revision, payload={'reason': value.reason}))
         candidate.archived_at = m.now()
+        candidate.revision += 1  # also when it was already returned, and so not reopened above
         row.changes = [{**c, 'status': 'draft', 'workspace_id': workspace.id, 'urgency': None, 'submitted_at': None,
                         'return_note': None}
                        if c['workspace_id'] == candidate.id else c for c in row.changes]

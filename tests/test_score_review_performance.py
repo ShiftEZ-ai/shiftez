@@ -4,11 +4,12 @@ from datetime import date
 from time import perf_counter, process_time
 
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import score_review
+from tests import once_a_minute
 from tests.test_backend_scale import scale_department
 from tests.test_performance_budget import python_budget
 
@@ -50,13 +51,13 @@ def _measure_department_score_review(h, database, monkeypatch):
             statements[statement.split()[0].upper()] += 1
 
         calls.clear()
-        event.listen(h.app.state.engine, 'before_cursor_execute', count_sql)
+        once_a_minute.listen(h.app.state.engine, count_sql)
         started, wall = process_time(), perf_counter()
         try:
             response = h.client(role).get(f"/api/workspaces/{workspace['id']}/score-review")
         finally:
             elapsed, wall = process_time() - started, perf_counter() - wall
-            event.remove(h.app.state.engine, 'before_cursor_execute', count_sql)
+            once_a_minute.remove(h.app.state.engine, count_sql)
         assert response.status_code == 200, response.text
         return response.json(), Counter(calls), statements, elapsed, wall
 

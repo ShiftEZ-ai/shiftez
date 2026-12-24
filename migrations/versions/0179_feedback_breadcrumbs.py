@@ -3,8 +3,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = '0178_feedback_breadcrumbs'
-down_revision = '0177_workspace_baseline_manifest'
+revision = '0179_feedback_breadcrumbs'
+down_revision = '0178_publication_rules'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 

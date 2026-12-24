@@ -210,6 +210,24 @@ def test_reconciliation_preview_rolls_back_and_stale_inputs_prevent_apply(h):
     assert after['current_input_revision']==before['current_input_revision']+1
 
 
+@pytest.mark.parametrize('path', ['/api/planner/preview', '/api/commands'])
+def test_an_update_and_a_copy_are_refused_for_an_older_rota_and_without_a_revision(h, path):
+    series = template(h)
+    w = materialise(h, series)
+    older = w['revision']
+    row = h.detail(w)['shifts'][0]
+    w = edit(h, w, row, attributes={})
+    before = h.detail(w)
+    for kind, value in (('series.reconcile', payload(w, series, replace_modified=True)),
+                        ('shift.copy', {'workspace_id': w['id'], 'shift_ids': [row['id']], 'offset_days': 1, 'reason': REASON})):
+        for revision, answer in (({'expected_revision': older}, (409, 'STALE_REVISION')),
+                                 ({'expected_revision': None}, (428, 'REVISION_REQUIRED')), ({}, (428, 'REVISION_REQUIRED'))):
+            reply = h.client('coordinator').post(path, json={'kind': kind, 'payload': value, **revision},
+                                                 headers={'idempotency-key': str(uuid.uuid4())})
+            assert (reply.status_code, reply.json()['error']['code']) == answer, (kind, revision)
+    assert h.detail(w) == before
+
+
 def test_undo_restores_exact_old_lineage_and_participation(h):
     series=template(h);w=materialise(h,series);before=h.detail(w)['shifts'];series=amend_template(h,series)
     result=reconcile(h,w,series)

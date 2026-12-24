@@ -1,4 +1,5 @@
 """A pull request runs the invariant guards, the tests it changes and the tests closest to its changed code."""
+from collections import defaultdict
 import io
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -379,6 +381,24 @@ def test_a_slow_direct_test_is_not_crowded_out_by_cheap_users_of_a_hub(small, tm
     assert sum(path.startswith("tests/test_hub_") for path in chosen) == 4
 
 
+def test_a_large_distant_test_never_crowds_out_direct_tests(small):
+    rare = [f"rare_word_{number}" for number in range(12)]
+    add(small, {f"tests/test_filler_{number}.py": "" for number in range(40)} | {
+        "tests/test_service.py": "import apps.api.service\n",
+        "tests/test_near.py": f"import apps.api.service\n{rare[0]}\n",
+        "tests/test_wide.py": "import apps.api.app\n" + "\n".join(rare)})
+    known = history({"apps/api/service.py": ["tests/test_client.py"]}, files=small.tests, seconds=10)
+    known["files"]["tests/test_wide.py"]["seconds"] = 20
+    assert small.distances(["apps/api/service.py"])["tests/test_wide.py"] == 2
+    # The test named after the file is first, and uses the room of the others. Then come the tests that import or use
+    # the file, those that share most with the change first. The distant test shares more than any, but comes last.
+    order = ["service", "near", "client", "direct", "wide"]
+    for budget, count in ((30, 1), (40, 2), (50, 3), (60, 4), (80, 5)):  # The two guards take 20 seconds.
+        chosen = select(["apps/api/service.py"], small, known, budget, edited=" ".join(rare))
+        assert chosen.keys() - {"tests/test_guard.py", "tests/test_heavy.py"} == {
+            f"tests/test_{name}.py" for name in order[:count]}, budget
+
+
 def test_a_change_whose_guards_use_the_whole_budget_still_runs_related_tests(pages):
     repository, known = pages
     known["files"]["tests/test_heavy.py"]["seconds"] = 1000
@@ -447,7 +467,8 @@ def test_a_plain_test_and_every_browser_test_get_the_right_web_flag(small):
 @pytest.fixture
 def full_run(monkeypatch):
     """A push to main on an idle organisation of 180 runners."""
-    for name, value in {"EVENT_NAME": "push", "CI_MAX_WORKERS": "120", "CI_ORG_CONCURRENCY": "180"}.items():
+    for name, value in {"EVENT_NAME": "push", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+                        "CI_MAX_WORKERS": "120", "CI_ORG_CONCURRENCY": "180"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("CI_PR_BUFFER", raising=False)
     monkeypatch.setattr(ci_select_tests, "busy_jobs", lambda: 0)
@@ -466,6 +487,17 @@ def test_a_full_run_takes_the_free_runners(full_run, total, busy, buffer, expect
     for event in ("push", "schedule", "workflow_dispatch"):
         full_run.setenv("EVENT_NAME", event)
         assert worker_limit() == expected
+
+
+@pytest.mark.parametrize("event,ref,expected", [
+    ("push", "refs/heads/release/v0.1", 120), ("push", "refs/heads/main", 70), ("push", "refs/heads/releases", 70),
+    ("push", "refs/tags/release/v0.1", 70), ("workflow_dispatch", "refs/heads/release/v0.1", 70)])
+def test_only_a_hotfix_push_takes_the_runners_kept_for_pull_requests(full_run, capsys, event, ref, expected):
+    for name, value in {"EVENT_NAME": event, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_PR_BUFFER": "50"}.items():
+        full_run.setenv(name, value)
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 60)
+    assert worker_limit() == expected
+    assert f"{0 if expected == 120 else 50} kept for pull requests" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name,value", [
@@ -531,11 +563,14 @@ def test_an_unreadable_or_slow_api_answer_is_an_error_not_a_count(monkeypatch):
 
 @pytest.fixture(scope="module")
 def planned(repository, seed):
-    """Run main() for a change to these paths. Gives the workers, the arguments of select() and the plan."""
-    def run(tmp_path, changed, checkout=repository, root=ROOT, **variables):
+    """Run main() for a change to these paths. Gives the workers, the arguments of select() and the plan.
+
+    With given=False, main() finds the paths itself, as it does in CI."""
+    def run(tmp_path, changed, checkout=repository, root=ROOT, given=True, **variables):
         seen, plan = {}, tmp_path / "plan.json"
         with pytest.MonkeyPatch.context() as patch:
-            for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_ORG_CONCURRENCY", "GITHUB_OUTPUT", "EVENT_NAME"):
+            for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS",
+                         "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME", "FULL_CI"):
                 patch.delenv(name, raising=False)
             for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
                 patch.setenv(name, value)
@@ -544,10 +579,22 @@ def planned(repository, seed):
             patch.setattr(ci_select_tests, "Repository", lambda removed=(): checkout)
             patch.setattr(ci_select_tests, "select", lambda *args, **options: seen.update(options) or select(*args, **options))
             patch.setattr(sys, "argv", ["ci_select_tests", "--history", str(tmp_path / "history.json"), "--plan", str(plan),
-                                        "--changed", *changed])
+                                        *(["--changed", *changed] if given else [])])
+            if not given:
+                patch.setenv("BASE_REF", "main")
+                patch.setattr(ci_select_tests, "prepare_base", lambda branch: "base")
+                patch.setattr(ci_select_tests, "git", lambda *arguments: "\0".join(changed))
+                patch.setattr(ci_select_tests, "changed_lines", lambda base: "")
             ci_select_tests.main()
-        return seen["budget"] / 240, seen, json.loads(plan.read_text(encoding="utf-8"))
+        return seen.get("budget", 0) / 240, seen, json.loads(plan.read_text(encoding="utf-8"))
     return run
+
+
+@pytest.fixture
+def recorded(small, tmp_path):
+    """The small checkout with a record of each test, so that planning need not read files only it has."""
+    (tmp_path / "history.json").write_text(json.dumps(history(files=small.tests)), encoding="utf-8")
+    return small
 
 
 def planned_work(shards):
@@ -569,8 +616,8 @@ def busy(small, tmp_path):
     return small
 
 
-@pytest.mark.parametrize("source", ["apps/web/src/planner_week.ts", "apps/web/src/app.ts", "apps/web/public/assets/app.css"])
-def test_a_shared_web_file_gets_the_web_workers_and_the_browser_smoke(planned, tmp_path, source):
+@pytest.mark.parametrize("source", ["apps/web/src/planner_week.ts", "apps/web/src/side_panel.ts", "apps/web/src/schedule_export.ts"])
+def test_a_web_module_gets_the_web_workers_and_the_browser_smoke(planned, tmp_path, source):
     workers, options, plan = planned(tmp_path, [source])
     assert workers == ci_select_tests.WEB_WORKERS == 32 and options["python_budget"] == BUDGET
     assert len(plan["tests"]) + len(plan["browser"]) <= 32
@@ -615,8 +662,8 @@ def test_a_docs_or_ci_change_starts_no_browser(planned, tmp_path, source):
     ("CI_PR_BROWSER_FLOOR", "0.125", 0.125), ("CI_PR_BROWSER_FLOOR", "0", 0), ("CI_PR_BROWSER_FLOOR", "0.5", 0.5),
     ("CI_PR_WEB_MAX_WORKERS", "", 32), ("CI_PR_BROWSER_FLOOR", " ", 1 / 16),
 ])
-def test_repository_variables_size_a_web_change(planned, small, tmp_path, capsys, name, value, expected):
-    workers, options, plan = planned(tmp_path, ["apps/web/src/app.ts"], small, **{name: value})
+def test_repository_variables_size_a_web_change(planned, recorded, tmp_path, capsys, name, value, expected):
+    workers, options, plan = planned(tmp_path, ["apps/web/src/app.ts"], recorded, **{name: value})
     assert (workers if name == "CI_PR_WEB_MAX_WORKERS" else options["browser_floor"]) == expected
     assert "::warning::" not in capsys.readouterr().out
 
@@ -625,10 +672,241 @@ def test_repository_variables_size_a_web_change(planned, small, tmp_path, capsys
     *(("CI_PR_WEB_MAX_WORKERS", value) for value in ("many", "0", "-4", "257", "32.5", "nan")),
     *(("CI_PR_BROWSER_FLOOR", value) for value in ("some", "-0.1", "0.51", "nan", "inf", "1/16")),
 ])
-def test_an_unusable_repository_variable_falls_back_to_its_default(planned, small, tmp_path, capsys, name, value):
-    workers, options, _ = planned(tmp_path, ["apps/web/src/app.ts"], small, **{name: value})
+def test_an_unusable_repository_variable_falls_back_to_its_default(planned, recorded, tmp_path, capsys, name, value):
+    workers, options, _ = planned(tmp_path, ["apps/web/src/app.ts"], recorded, **{name: value})
     assert (workers, options["browser_floor"]) == (32, 1 / 16)
     assert f"::warning::{name} must be a number" in capsys.readouterr().out
+
+
+def web(*names):
+    return [f"apps/web/{name}" for name in names]
+
+
+def files_of(shards):
+    return {(argument.partition("::")[0], depth) for shard in shards for depth in ("full", "unit") for argument in shard[depth]}
+
+
+SHARED = web("public/index.html", "public/assets/app.css", "public/assets/schedule_teams.css", "src/app.ts", "src/startup.ts",
+             "src/loading_clock.ts", "src/dom.ts", "src/generated.ts", "src/api.ts", "src/types.ts")
+LEAVES = web("src/autoschedule_live.ts", "src/rules_pack.ts", "src/published_changes.ts", "src/schedule_export.ts",
+             "src/fix_list.ts")
+
+
+def test_the_reach_of_a_web_file_comes_from_the_pages_and_imports_of_this_checkout(repository, seed):
+    reach = ci_select_tests.web_reach([*SHARED, *LEAVES], repository, seed, ROOT)
+    assert reach.keys() == {*SHARED, *LEAVES}
+    assert all(reach[path] == 1 for path in SHARED[:6])
+    # Far enough from the threshold that one more import does not move these across it.
+    assert all(reach[path] > 0.4 for path in SHARED[6:])
+    assert all(reach[path] < 0.15 for path in LEAVES)
+
+
+def test_every_static_import_of_the_client_is_counted():
+    _, importers = ci_select_tests.web_structure(ROOT)
+    found = {(path.name, name) for path in (ROOT / "apps/web/src").rglob("*.ts")
+             for name in re.findall(r"""\bfrom\s*['"]\./([\w-]+)\.js['"]""", path.read_text(encoding="utf-8"))}
+    assert found and found == {(Path(path).name, Path(target).stem) for target, paths in importers.items() for path in paths}
+
+
+@pytest.fixture
+def client(small, tmp_path):
+    """A client of ten modules: the page runs entry and boot, eight modules import hub, and only one imports leaf."""
+    files = {
+        "public/index.html": """<link rel="stylesheet" href="/assets/main.css"><link rel="icon" href="/assets/icon.png">
+            <link rel="modulepreload" href="/assets/leaf.js"><script src="/assets/boot.js"></script>
+            <script type="module" src="/assets/entry.js"></script>""",
+        "public/assets/main.css": "", "public/assets/print.css": "", "public/assets/icon.png": "", "tsconfig.json": "{}",
+        "src/entry.ts": "import {\n  a,\n} from './hub.js';import type {B} from './leaf.js';\nvoid import('./lazy.js');\n",
+        "src/boot.ts": "import {clock} from './clock.js';\n", "src/clock.ts": "", "src/hub.ts": "import {x} from './part_0.js';",
+        "src/leaf.ts": "", "src/lazy.ts": "// import {no} from './leaf.js'\n",
+        **{f"src/part_{number}.ts": "export {a} from './hub.js';" for number in range(4)},
+    }
+    for name, text in files.items():
+        path = tmp_path / "apps/web" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    add(small, {f"tests/test_browser_{number}.py": "" for number in range(4)})
+    return small, tmp_path
+
+
+def test_reach_is_read_from_pages_direct_importers_and_recorded_use(client):
+    repository, root = client
+    browser = [f"tests/test_browser_{number}.py" for number in range(4)]
+    # The page preloads leaf, so every browser test has a record of it. That says nothing.
+    known = history({"apps/web/src/leaf.ts": browser, "apps/web/tsconfig.json": browser, "apps/web/src/gone.ts": browser,
+                     "apps/web/public/assets/print.css": [browser[0], "tests/test_client.py", "tests/test_browser_gone.py"]})
+    expected = {"public/index.html": 1, "public/assets/main.css": 1, "src/entry.ts": 1, "src/boot.ts": 1, "src/clock.ts": 1,
+                "src/hub.ts": 0.5, "src/part_0.ts": 0.1, "src/leaf.ts": 0.1, "src/lazy.ts": 0,
+                "public/assets/print.css": 0.25, "public/assets/icon.png": 0, "tsconfig.json": 0}
+    changed = [*web(*expected, "src/gone.ts"), "apps/api/service.py"]
+    assert ci_select_tests.web_reach(changed, repository, known, root) == dict(zip(web(*expected), expected.values()))
+    cold = ci_select_tests.web_reach(changed, repository, history(), root)
+    assert cold["apps/web/public/assets/print.css"] == 0 and cold["apps/web/src/hub.ts"] == 0.5
+    # However low the threshold, a file without reach never escalates.
+    assert ci_select_tests.web_blast_radius(web("tsconfig.json", "src/lazy.ts", "src/gone.ts"), repository, known, 0, root) == []
+
+
+@pytest.fixture
+def api_calls(monkeypatch):
+    """Requests to GitHub during the test. Planning survives a failed one, so raising alone would not show it."""
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request.full_url)
+        raise OSError("401")
+
+    monkeypatch.setattr(ci_select_tests, "urlopen", urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/synthetic")
+    return calls
+
+
+@pytest.mark.parametrize("source", web("src/app.ts", "src/dom.ts", "src/loading_clock.ts", "public/assets/app.css"))
+def test_a_change_to_the_shared_client_runs_every_browser_test_and_the_same_python_tests(
+        planned, repository, tmp_path, capsys, api_calls, source):
+    summary = tmp_path / "summary.md"
+    _, _, plan = planned(tmp_path, [source], GH_TOKEN="", CI_ORG_CONCURRENCY="180", GITHUB_STEP_SUMMARY=str(summary))
+    output = capsys.readouterr().out
+    assert files_of(plan["browser"]) == {(path, "full") for path in browser_tests(repository.tests)}
+    assert 32 < len(plan["tests"]) + len(plan["browser"]) <= 60
+    blast = plan["web_blast_radius"]
+    assert blast["triggered"] and blast["threshold"] == 0.25 and [file["path"] for file in blast["files"]] == [source]
+    assert (blast["browser_tests"], blast["browser_shards"]) == (len(browser_tests(repository.tests)), len(plan["browser"]))
+    assert blast["note"] in output and blast["note"] in summary.read_text(encoding="utf-8")
+    assert api_calls == [] and "::warning::" not in output
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ci_select_tests, "web_blast_radius", lambda *args: [])
+        _, _, normal = planned(tmp_path, [source])
+    assert files_of(normal["tests"]) == files_of(plan["tests"])
+    assert files_of(normal["browser"]) < files_of(plan["browser"])
+
+
+@pytest.mark.parametrize("source", [*web("src/autoschedule_live.ts", "src/rules_pack.ts", "tsconfig.json", "src/gone.ts"),
+                                    "apps/api/commands.py"])
+def test_a_change_with_little_reach_keeps_the_normal_plan(planned, repository, tmp_path, api_calls, source):
+    summary = tmp_path / "summary.md"
+    _, _, plan = planned(tmp_path, [source], GH_TOKEN="", CI_ORG_CONCURRENCY="180", GITHUB_STEP_SUMMARY=str(summary))
+    assert "web_blast_radius" not in plan and not summary.exists() and api_calls == []
+    assert len(files_of(plan["browser"])) < len(browser_tests(repository.tests))
+    assert len(plan["tests"]) + len(plan["browser"]) <= (32 if source.startswith("apps/web/") else 16)
+
+
+@pytest.mark.parametrize("variables,most", [
+    ({}, 60), ({"CI_ORG_CONCURRENCY": "180"}, 60), ({"CI_ORG_CONCURRENCY": "20"}, 20), ({"CI_ORG_CONCURRENCY": "1"}, 16),
+    ({"CI_PR_FULL_WEB_WORKERS": "80"}, 80), ({"CI_PR_FULL_WEB_WORKERS": "80", "CI_ORG_CONCURRENCY": "70"}, 70),
+    ({"CI_PR_FULL_WEB_WORKERS": "8", "CI_ORG_CONCURRENCY": "180"}, 8),
+])
+def test_an_escalated_plan_fills_its_static_worker_limit(planned, tmp_path, capsys, api_calls, variables, most):
+    _, _, plan = planned(tmp_path, web("src/app.ts"), GH_TOKEN="", EVENT_NAME="pull_request", **variables)
+    assert len(plan["tests"]) + len(plan["browser"]) == most
+    assert api_calls == [] and "::warning::" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("total,busy,most,expected", [
+    ("180", 0, 60, 60), ("180", 900, 60, 60), ("40", 900, 60, 40), ("180", 900, 20, 20),
+    ("180", 100, 120, 80), ("180", 900, 120, 60), ("180", 0, 120, 120), ("1", 0, 60, 16),
+])
+def test_with_a_token_an_escalated_plan_shrinks_to_the_free_runners_but_not_below_a_full_run(
+        monkeypatch, total, busy, most, expected):
+    # The buffer is kept for pull requests, so it never counts against one.
+    for name, value in {"GH_TOKEN": "synthetic", "CI_ORG_CONCURRENCY": total, "CI_PR_BUFFER": "50"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(ci_select_tests, "busy_jobs", lambda: busy)
+    assert ci_select_tests.full_web_worker_limit(most) == expected
+
+
+def test_an_escalated_plan_survives_a_failed_request_and_an_unusable_capacity(monkeypatch, capsys, api_calls):
+    monkeypatch.setenv("GH_TOKEN", "synthetic")
+    monkeypatch.setenv("CI_ORG_CONCURRENCY", "40")
+    assert ci_select_tests.full_web_worker_limit(60) == 40
+    assert api_calls and "::warning::Using 40 workers" in capsys.readouterr().out
+    for value in ("many", "0", "-5", "1.5"):
+        monkeypatch.setenv("CI_ORG_CONCURRENCY", value)
+        assert ci_select_tests.full_web_worker_limit(60) == 60
+        assert "::warning::CI_ORG_CONCURRENCY must be" in capsys.readouterr().out
+
+
+# What ci.yml gives the plan of a pull request with the full-ci label.
+FULL_CI = {"EVENT_NAME": "pull_request", "FULL_CI": "true", "GH_TOKEN": "", "CI_ORG_CONCURRENCY": "180",
+           "CI_MAX_WORKERS": "120", "CI_TARGET_SHARD_SECONDS": "90"}
+
+
+@pytest.mark.parametrize("source", ["README.md", "apps/api/commands.py", *web("src/week.ts", "src/app.ts")])
+def test_the_full_ci_label_runs_every_test_like_a_full_run(planned, repository, tmp_path, capsys, api_calls, source):
+    _, seen, plan = planned(tmp_path, [source], given=False, **FULL_CI)
+    output = capsys.readouterr().out
+    assert not seen and "changed" not in plan and "web_blast_radius" not in plan
+    everything = {(path, "full") for path in repository.tests}
+    assert files_of(plan["tests"]) | files_of(plan["browser"]) == everything
+    assert files_of(plan["browser"]) == {(path, "full") for path in browser_tests(repository.tests)}
+    # More than any web change gets, so neither CI_PR_WEB_MAX_WORKERS nor CI_PR_FULL_WEB_WORKERS applies.
+    assert 60 < len(plan["tests"]) + len(plan["browser"]) <= 120
+    assert api_calls == [] and "::warning::" not in output
+
+    _, _, pushed = planned(tmp_path, [], given=False, **{**FULL_CI, "EVENT_NAME": "push", "FULL_CI": "false",
+                                                          "CI_ORG_CONCURRENCY": ""})
+    assert pushed == plan
+
+
+@pytest.mark.parametrize("variables", [{"FULL_CI": "false"}, {"FULL_CI": ""}, {}])
+@pytest.mark.parametrize("source", ["apps/api/commands.py", *web("src/week.ts")])
+def test_without_the_label_a_pull_request_still_gets_its_selection(planned, repository, tmp_path, api_calls, source, variables):
+    workers, _, plan = planned(tmp_path, [source], given=False, EVENT_NAME="pull_request", GH_TOKEN="",
+                               CI_ORG_CONCURRENCY="180", **variables)
+    limit = 32 if source.startswith("apps/web/") else 16
+    assert workers == limit and len(plan["tests"]) + len(plan["browser"]) <= limit
+    assert plan["changed"] == [source] and api_calls == []
+    assert len(files_of(plan["tests"]) | files_of(plan["browser"])) < len(repository.tests)
+
+
+def test_paths_given_by_hand_are_planned_whatever_the_label_says(planned, tmp_path):
+    _, _, labelled = planned(tmp_path, ["apps/api/commands.py"], **{**FULL_CI, "CI_MAX_WORKERS": "16"})
+    _, _, plain = planned(tmp_path, ["apps/api/commands.py"], CI_TARGET_SHARD_SECONDS="90")
+    assert labelled == plain and labelled["changed"] == ["apps/api/commands.py"]
+
+
+@pytest.mark.parametrize("total,buffer,most,expected", [
+    ("180", "", "120", 120), ("180", "80", "120", 100), ("100", "", "120", 84), ("100", "0", "120", 100),
+    ("70", "", "120", 60), ("180", "170", "120", 60), ("40", "", "120", 40),  # Never below a full run's floor.
+    ("180", "", "50", 50), ("500", "", "900", 256), ("", "", "120", 120),
+])
+def test_a_labelled_pull_request_is_sized_without_asking_github(monkeypatch, capsys, api_calls, total, buffer, most, expected):
+    for name, value in {**FULL_CI, "CI_ORG_CONCURRENCY": total, "CI_PR_BUFFER": buffer, "CI_MAX_WORKERS": most}.items():
+        monkeypatch.setenv(name, value)
+    assert worker_limit(ci_select_tests.full_ci()) == expected
+    output = capsys.readouterr().out
+    assert api_calls == [] and "::warning::" not in output and "busy" not in output
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_the_label_flag_means_nothing_outside_a_pull_request(full_run, event):
+    full_run.setenv("EVENT_NAME", event)
+    full_run.setenv("FULL_CI", "true")
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 60)
+    assert not ci_select_tests.full_ci() and worker_limit(ci_select_tests.full_ci()) == 104
+
+
+@pytest.mark.parametrize("name,value,expected", [
+    ("CI_PR_WEB_BLAST_THRESHOLD", "0.5", 0.5), ("CI_PR_WEB_BLAST_THRESHOLD", "1", 1), ("CI_PR_WEB_BLAST_THRESHOLD", " ", 0.25),
+    *(("CI_PR_WEB_BLAST_THRESHOLD", value, None) for value in ("0", "-0.1", "1.01", "nan", "nope")),
+    ("CI_PR_FULL_WEB_WORKERS", "1", 1), ("CI_PR_FULL_WEB_WORKERS", "256", 256), ("CI_PR_FULL_WEB_WORKERS", "", 60),
+    *(("CI_PR_FULL_WEB_WORKERS", value, None) for value in ("0", "-1", "257", "many")),
+])
+def test_blast_radius_variables_are_checked_only_for_a_web_change(
+        planned, recorded, tmp_path, monkeypatch, capsys, name, value, expected):
+    seen = {}
+    radius, limit = ci_select_tests.web_blast_radius, ci_select_tests.full_web_worker_limit
+    monkeypatch.setattr(ci_select_tests, "web_blast_radius",
+                        lambda *args: seen.update(CI_PR_WEB_BLAST_THRESHOLD=args[3]) or radius(*args))
+    monkeypatch.setattr(ci_select_tests, "full_web_worker_limit",
+                        lambda most: seen.update(CI_PR_FULL_WEB_WORKERS=most) or limit(most))
+    planned(tmp_path, web("src/app.ts"), recorded, **{name: value})
+    default = {"CI_PR_WEB_BLAST_THRESHOLD": 0.25, "CI_PR_FULL_WEB_WORKERS": 60}[name]
+    assert seen[name] == (default if expected is None else expected)
+    assert (f"::warning::{name} must be a number" in capsys.readouterr().out) == (expected is None)
+    seen.clear()
+    planned(tmp_path, ["apps/api/service.py"], recorded, **{name: value})
+    assert not seen and "::warning::" not in capsys.readouterr().out
 
 
 def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in_the_plan():
@@ -639,7 +917,8 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
         assert steps["Build web assets for tests"]["if"] == steps["actions/setup-node"]["if"] == "matrix.needs_web"
     assert not any(step.get("if") for step in jobs["static"]["steps"])
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
-        "${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
+        "${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
+        " && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
         " || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}")
     # The gate reads this run's job times and checks out no code.
     assert jobs["plan"]["permissions"] == jobs["ci-gate"]["permissions"] == {"contents": "read", "actions": "read"}
@@ -648,38 +927,121 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     # A pull request's own code runs in this step, so it gets no token.
     assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
     assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
-    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR"):
+    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
+                 "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
-        "ci.yml", "dependency-review.yml", "release.yml"]
+        "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
 
 
-@pytest.mark.parametrize("cached,installs,expected", [
-    (False, True, ["sudo apt-get clean", "python -m playwright install --with-deps chromium"]),
-    (True, True, ["sudo dpkg -i", "python -m playwright install chromium"]),
-    (True, False, ["sudo dpkg -i", "sudo apt-get update", "sudo apt-get install -f -y", "sudo apt-get clean",
-                   "python -m playwright install --with-deps chromium"]),
-])
-def test_chromium_packages_that_do_not_install_are_repaired_and_downloaded(tmp_path, cached, installs, expected):
+REPAIR = "sudo sh -c apt-get update && apt-get install -f -y"
+DOWNLOAD = "python -m playwright install --with-deps chromium"
+REFILL = "sudo apt-get install --reinstall --download-only -y one two"
+
+
+@pytest.fixture
+def install_chromium(tmp_path):
+    """Runs the real step. The commands that would change this machine or wait are only recorded."""
     steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["browser"]["steps"]
     step, = [step for step in steps if step.get("name") == "Install Chromium"]
-    cache, = [step for step in steps if "playwright-debs" in str(step.get("with"))]
-    assert "${{ runner.arch }}" in cache["with"]["key"] and "steps.playwright.outputs.image" in cache["with"]["key"]
-    package = tmp_path / ".cache/playwright-debs/synthetic.deb"
-    if cached:
-        package.parent.mkdir(parents=True)
-        package.write_text("", encoding="utf-8")
-    log, commands = tmp_path / "log", tmp_path / "bin"
-    commands.mkdir()
-    for name in ("sudo", "python"):
-        fails = "" if installs else 'case "$*" in "dpkg -i"*) exit 1;; esac\n'
-        (commands / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n{fails}', encoding="utf-8")
-        (commands / name).chmod(0o755)
-    subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True,
-                   env={"HOME": str(tmp_path), "PATH": f"{commands}:{os.environ['PATH']}"})
-    ran = log.read_text(encoding="utf-8").splitlines()
-    assert len(ran) == len(expected) and all(map(str.startswith, ran, expected))
-    assert package.exists() == (cached and installs)
+    log, commands, output = tmp_path / "log", tmp_path / "bin", tmp_path / "output"
+    debs = tmp_path / ".cache/playwright-debs"
+
+    def run(cached=(), downloaded=(), fails=""):
+        debs.mkdir(parents=True)
+        for name in cached:
+            (debs / name).write_text("old", encoding="utf-8")
+        commands.mkdir()
+        copies = "".join(f'echo new > "{debs}/{name}"\n' for name in downloaded)
+        for name in ("sudo", "python", "sleep", "timeout", "cp"):
+            body = {"timeout": 'shift 2; exec "$@"\n', "cp": copies}.get(name, "")
+            if name == "sudo":
+                body = f'[[ "$1" != tee ]] || cat > "{tmp_path}/apt.conf"\n'
+            (commands / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n'
+                                         f'case "{name} $*" in {fails or "never"}) exit 1;; esac\n{body}', encoding="utf-8")
+            (commands / name).chmod(0o755)
+        result = subprocess.run(["bash", "-e", "-c", step["run"]], check=False, capture_output=True, text=True,
+                                env={"HOME": str(tmp_path), "GITHUB_OUTPUT": str(output), "CHROMIUM_CACHE_MATCHED_KEY": "",
+                                     "PATH": f"{commands}:{os.environ['PATH']}"})
+        ran = log.read_text(encoding="utf-8").splitlines()
+        assert ran[0] == "sudo tee /etc/apt/apt.conf.d/99ci-timeouts"
+        assert (tmp_path / "apt.conf").read_text(encoding="utf-8").splitlines() == [
+            'Acquire::http::Timeout "30";', 'Acquire::https::Timeout "30";', 'Acquire::Retries "2";']
+        # Every download is started by a time limit. The limit itself is not listed again below.
+        limited = [re.sub(r"^timeout --kill-after=15 (180|60) ", "", line) for line in ran if line.startswith("timeout ")]
+        ran = [line for line in ran[1:] if not line.startswith(("timeout ", "cp "))]
+        assert [line for line in ran if line.startswith("python ") or "apt-get update" in line or "--reinstall" in line
+                ] == limited
+        saved = output.read_text(encoding="utf-8") if output.exists() else None
+        return result, ran, saved, {path.name: path.read_text(encoding="utf-8").strip() for path in debs.glob("*.deb")}
+    return run
+
+
+def test_without_a_cache_chromium_is_downloaded_and_saved(install_chromium):
+    result, ran, saved, debs = install_chromium(downloaded=["one_1_all.deb"])
+    assert result.returncode == 0, result.stderr
+    assert ran == ["sudo apt-get clean", DOWNLOAD]
+    assert saved == "save_cache=true\n" and debs == {"one_1_all.deb": "new"}
+
+
+@pytest.mark.parametrize("downloaded,complete", [
+    (["one_2_all.deb", "two_2_amd64.deb", "three_1_all.deb"], True),
+    (["one_2_all.deb"], False),  # A cache without package two would pass the next install and leave Chromium unable to start.
+])
+def test_cached_packages_that_do_not_install_are_replaced_by_a_complete_set(install_chromium, downloaded, complete):
+    result, ran, saved, debs = install_chromium(["one_1_all.deb", "two_1%3a1_amd64.deb"], downloaded, '"sudo dpkg -i"*')
+    assert result.returncode == 0, result.stderr
+    assert ran[0].startswith("sudo dpkg -i --auto-deconfigure ")
+    assert ran[1:] == ["sudo apt-get clean", REPAIR, DOWNLOAD, REFILL]
+    assert debs == dict.fromkeys(downloaded, "new")
+    assert saved == f"save_cache={str(complete).lower()}\n"
+
+
+@pytest.mark.parametrize("cached,fails,before,stuck", [
+    ([], '"python "*', ["sudo apt-get clean"], DOWNLOAD),
+    (["one_1_all.deb"], '"sudo dpkg -i"*|"sudo sh -c apt-get update"*', ["sudo apt-get clean"], REPAIR),
+    (["one_1_all.deb"], '"python "*', [], "python -m playwright install chromium"),
+])
+def test_a_stalled_download_is_tried_three_times_and_then_fails(install_chromium, cached, fails, before, stuck):
+    result, ran, saved, _ = install_chromium(cached, fails=fails)
+    assert result.returncode == 1 and "::warning::Try 3 of 3 failed" in result.stdout
+    # A surviving apt-get would keep the lock from the next try.
+    tries = [line for pause in (5, 15, 1)
+             for line in (stuck, "sudo pkill -KILL -s SESSION", f"sleep {pause}", "sudo dpkg --configure -a")]
+    assert [re.sub(r"-s \d+$", "-s SESSION", line) for line in ran if not line.startswith("sudo dpkg -i")] == [*before, *tries]
+    assert saved is None
+
+
+def test_a_failed_refill_is_tried_twice_and_only_costs_the_cache(install_chromium):
+    result, ran, saved, _ = install_chromium(["one_1_all.deb", "two_1_all.deb"], ["one_2_all.deb", "two_2_all.deb"],
+                                             '"sudo dpkg -i"*|"sudo apt-get install --reinstall"*')
+    assert result.returncode == 0, result.stderr
+    assert ran.count(REFILL) == 2 and len([line for line in ran if line.startswith("sudo pkill -KILL -s ")]) == 2
+    assert saved == "save_cache=false\n"
+
+
+def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
+              "-${{ steps.playwright.outputs.image }}")
+    users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
+    assert users == {"tests", "browser", "quality", "quality-screens"}  # The shards of tests and browser share their steps.
+    for name in users:
+        restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
+                                  or "playwright-debs" in str(step.get("with"))]
+        assert restore["uses"].startswith("actions/cache/restore@") and restore["id"] == "chromium_cache"
+        assert restore["with"]["key"] == f"playwright-chromium-v2-{prefix}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"
+        assert restore["with"]["restore-keys"].splitlines() == [
+            f"playwright-chromium-v2-{prefix}-", f"playwright-chromium-{prefix}"]
+        assert install["id"] == "install_chromium"
+        only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
+        assert save["if"] == f"{only}steps.install_chromium.outputs.save_cache == 'true'"
+        assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
+        assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}
+    # The retry on a red main uses the same bounded downloads, and stops early enough for its alert.
+    retry, = [step for step in jobs["red-main-guard"]["steps"] if step.get("name") == "Install Chromium"]
+    shard, = [step for step in jobs["browser"]["steps"] if step.get("name") == "Install Chromium"]
+    assert retry["run"] == shard["run"] and retry["timeout-minutes"] <= 5
 
 
 def git(root, *arguments):
@@ -742,7 +1104,9 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert workflow["permissions"] == {"contents": "read"}
     # PyYAML reads the "on" key as True. Pushes verify main and hotfix branches, and are never cancelled.
     assert workflow[True]["push"]["branches"] == ["main", "release/*"]
-    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    assert workflow["concurrency"]["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' "
+        "&& github.ref_name != 'main' && !startsWith(github.ref_name, 'release/')) }}")
     assert "format('ci-push-{0}', github.ref_name)" in workflow["concurrency"]["group"]
     # The release job runs no steps itself: it calls release.yml, whose own tests check its runners and actions.
     assert {job["runs-on"] for name, job in jobs.items() if name != "release"} == {"ubuntu-24.04"}
@@ -755,6 +1119,98 @@ def test_workflow_gates_every_job_with_pinned_actions():
                 if "uv pip install" in step.get("run", "")}
     uv = "pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock"
     assert len(installs) == 2 and all(uv in run for run in installs)
+
+
+def evaluate(expression, event, ref_name="main", quality=None, labels=(), **variables):
+    """Evaluate one of ci.yml's expressions for a run. && and || return an operand, as Python's and/or do."""
+    ref = f"refs/pull/{ref_name}" if event == "pull_request" else f"refs/heads/{ref_name}"
+    results = SimpleNamespace(result="success", outputs=SimpleNamespace(lane="", tests="[1]", browser="[1]"))
+    context = {
+        "github": SimpleNamespace(event_name=event, ref_name=ref_name, ref=ref, run_id=987, token="synthetic",
+                                  event=SimpleNamespace(pull_request=SimpleNamespace(number=42, label_names=labels))),
+        "inputs": SimpleNamespace(quality=quality),
+        "vars": defaultdict(str, variables),
+        "needs": defaultdict(lambda: results),
+        "format": lambda text, *values: text.format(*values),
+        "startsWith": lambda text, prefix: text.lower().startswith(prefix.lower()),
+        "contains": lambda items, item: item.lower() in [name.lower() for name in items],
+        "cancelled": lambda: False,
+        "always": lambda: True,
+    }
+    body = re.sub(r"^\$\{\{ | \}\}$", "", expression.strip()).replace("&&", " and ").replace("||", " or ")
+    body = body.replace("labels.*.name", "label_names")
+    body = re.sub(r"\b(vars|needs)\.([\w-]+)", r"\1['\2']", body)
+    return eval(re.sub(r"!(?!=)", " not ", body), {"__builtins__": {}}, context)
+
+
+def concurrency(event, ref_name, quality=None):
+    """Evaluate ci.yml's concurrency block for one run."""
+    block = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["concurrency"]
+    return tuple(evaluate(block[key], event, ref_name, quality) for key in ("group", "cancel-in-progress"))
+
+
+@pytest.mark.parametrize("event,ref_name,quality,group,cancels", [
+    ("pull_request", "42/merge", None, "ci-pr-42", True),
+    ("push", "main", None, "ci-push-main", False),
+    ("push", "release/v0.1.2", None, "ci-push-release/v0.1.2", False),
+    ("schedule", "main", None, "ci-schedule-987", False),
+    ("workflow_dispatch", "feat/x", None, "ci-dispatch-feat/x-none", True),
+    ("workflow_dispatch", "feat/x", "", "ci-dispatch-feat/x-none", True),
+    ("workflow_dispatch", "feat/x", "none", "ci-dispatch-feat/x-none", True),
+    ("workflow_dispatch", "feat/x", "daily", "ci-dispatch-feat/x-daily", True),
+    ("workflow_dispatch", "feat/y", "none", "ci-dispatch-feat/y-none", True),
+    *(("workflow_dispatch", branch, quality, f"ci-dispatch-{branch}-{quality}", False)
+      for branch in ("main", "release/v0.1.2") for quality in ("none", "daily", "weekly")),
+])
+def test_a_new_run_cancels_only_a_stale_run_of_the_same_pull_request_or_feature_branch(
+        event, ref_name, quality, group, cancels):
+    assert concurrency(event, ref_name, quality) == (group, cancels)
+
+
+def test_no_label_starts_or_cancels_a_run():
+    """A labeled event would cancel the running checks, and skipping ci-gate for an unrelated label would pass it."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert set(workflow[True]) == {"pull_request", "push", "schedule", "workflow_dispatch"}
+    assert workflow[True]["pull_request"] is None  # The default types: opened, synchronize and reopened.
+    assert workflow["jobs"]["ci-gate"]["if"] == "always()"
+
+
+@pytest.mark.parametrize("event,labels,full,workers,seconds", [
+    ("pull_request", (), False, "16", "60"),
+    ("pull_request", ("needs-review", "not-full-ci", "full-ci-later"), False, "16", "60"),
+    ("pull_request", ("needs-review", "full-ci"), True, "120", "90"),
+    *((event, (), False, "120", "90") for event in ("push", "schedule", "workflow_dispatch")),
+])
+def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(event, labels, full, workers, seconds):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step, = [step for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "plan"]
+    assert evaluate(step["env"]["FULL_CI"], event, labels=labels) is full
+    assert evaluate(step["env"]["GH_TOKEN"], event, labels=labels) == ("" if event == "pull_request" else "synthetic")
+    limits = [workflow["env"][name] for name in ("CI_MAX_WORKERS", "CI_TARGET_SHARD_SECONDS")]
+    assert [evaluate(limit, event, labels=labels) for limit in limits] == [workers, seconds]
+    tuned = {"CI_PR_MAX_WORKERS": "8", "CI_MAIN_MAX_WORKERS": "99", "CI_PR_TARGET_SHARD_SECONDS": "50",
+             "CI_MAIN_TARGET_SHARD_SECONDS": "70"}
+    assert [evaluate(limit, event, labels=labels, **tuned) for limit in limits] == (
+        ["8", "50"] if workers == "16" else ["99", "70"])
+
+
+@pytest.mark.parametrize("gate", ["success", "failure"])
+def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+
+    def started(labels):
+        found = set()
+        for name, job in jobs.items():
+            condition = job.get("if", "always()").replace("needs.ci-gate.result", f"'{gate}'")
+            # GitHub skips a job whose needs were skipped, unless its condition says otherwise.
+            needs = job.get("needs", [])
+            needs = [needs] if isinstance(needs, str) else needs
+            runs_anyway = "always()" in job.get("if", "") or "cancelled()" in condition
+            if (runs_anyway or found.issuperset(needs)) and evaluate(condition, "pull_request", "42/merge", labels=labels):
+                found.add(name)
+        return found
+
+    assert started(("full-ci",)) == started(()) == {"static", "plan", "tests", "browser", "ci-gate"}
 
 
 def gate_passes(event, *results):

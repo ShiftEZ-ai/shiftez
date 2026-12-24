@@ -14,7 +14,7 @@ from apps.api.snapshots import project_draft_type_labels, workspace_shifts
 from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.time import aware, local_midnight
-from . import schedule, schedule_view
+from . import former_staff, schedule, schedule_view
 from .common import neutral_rota_name, scoped
 from .workspace_access import access_record
 
@@ -225,7 +225,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
                 "NOT_FOUND", "Publication not found", 404)
         first, last, shifts = _published_shifts(db, publication, value, zone, selected, own)
         if include_coverage or value.include_findings:
-            raw_validation = publication.validation
+            raw_validation = former_staff.publication_checks(db, [publication.id])[publication.id]
         if include_coverage:
             validation = _published_validation(publication, shifts, raw_validation)
         version = {"sequence": source.sequence, "current": source.current, "in_force_until": source.in_force_until.isoformat()}

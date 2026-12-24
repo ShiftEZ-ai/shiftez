@@ -246,7 +246,7 @@ def manual_check_harness(client_modules):
         cut(source, r'\n(const issuesDraft = .*?;\nconst checkViewDraft = .*?;\n)'),
         cut(source, r'\n(const checkSurface = .*?\};\n)'),
         # The openings of Submit and Publish (app.ts reviewRuns, openStep): the page's own, over the real loading.js joinRun.
-        cut(source, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\)\);\n)'),
+        cut(source, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\);\n)'),
         cut(source, r'\n(function noteVisit\(\) \{.*?\n\})\n') + '\n',
         cut(source, r'\n(function expireManualPress\(.*?\nfunction releaseManualCheck\(.*?\n\})\n') + '\n',
         cut(source, r'\n(function workerConflict\(.*?\nfunction checkSuperseded\(.*?\n\})\n') + '\n',
@@ -257,6 +257,7 @@ def manual_check_harness(client_modules):
     return (f"const {{compareCheckedAt}} = await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
             f"const {{joinRun,dropRun}} = await import({json.dumps((client_modules / 'loading.js').as_uri())});") + r"""
 const onSessionReset = () => {};
+let stepSaveBlock = () => null;
 const CAPABILITY = {COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead'}, TERMS = {needsCheck:'Needs a check'};
 // An account adopted by refreshOnce carries its own roles; the test's own account follows `roles`.
 let roles = ['coordinator'], session = 1, me = {identity_id:'u1'};
@@ -294,6 +295,7 @@ let followCheckJob = (id, w, job) => calls.push('follow:' + job.id);
 const checkSeen = job => calls.push(job.status);
 // A notice's action (Retry) is kept, so a test can press it later.
 let noticeAction = null;
+const knowRevision = () => {};
 const notify = (text, kind, action) => {calls.push(text);noticeAction = action ?? null;}, reportError = e => calls.push('error:' + (e?.message || e));
 const alive = n => !!n && n.isConnected !== false;
 const button = (cls = 'button fix-check-again', text = 'Check again') => {
@@ -841,7 +843,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     from pathlib import Path
 
     app = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
-    assert 'function renderPage(live=false,readsBefore?:number){retireManualPress();' in app
+    assert 'function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();' in app
     assert "press.surface.startsWith('planner:')&&manualAccess(press,w))" in app
     assert "press.footer=rotaHealth&&(kind==='counts'||kind==='checked')&&fresh&&w.validation_current===true" in app
     assert "press.mounted=data&&!closureReadError&&pageGate.kind==='idle'?{serial:mySerial,root:column," in app
@@ -873,7 +875,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     fix_list = (Path(__file__).resolve().parents[1] / 'apps/web/src/fix_list.ts').read_text(encoding='utf-8')
     assert "},'secondary small warn fix-check-again'):null;" in fix_list
     # Every address read and every draw notes the visit: a draft chosen in place (no address read) is another visit.
-    assert 'function renderPage(live=false,readsBefore?:number){retireManualPress();noteVisit();' in app
+    assert 'function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();' in app
     assert "retireManualPress();  // a press made on another page never speaks here, even when no draw comes in between\n  noteVisit();" in app
     # Every check request of a draft goes through one arbitration (v5 findings 2 and 3): the two automatic requests,
     # the press, Submit, the direct check (readiness, a duty's evidence) and a clash's recheck; no other caller.
@@ -890,7 +892,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     # Never beside a check of the draft already going (checkObserved): the clash's recheck, Submit (and the Fix list's
     # Submit waits for it), the background check; the direct check asks the same in its own body.
     assert '!checkObserved(String(w.id),Number(w.revision))&&(request=claimCheckRequest(w)))' in app
-    assert 'if(checkObserved(String(rota),Number(w.revision)))return stopped(busy);' in app
+    assert 'if(checkObserved(String(rota),Number(w.revision)))return busy();' in app
     assert 'else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0),true);' in app
     assert "kind==='validation'&&!checkObserved(String(w.id),Number(w.revision))?claimCheckRequest(w):null;" in app
     assert 'if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}' in app
@@ -1089,12 +1091,22 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     """refreshOnce adopts the account before it reads the lists and before its early returns. A withdrawal read by a
     refresh that draws nothing (a reader is busy) or that a regrant's refresh overtakes during its list reads expires
     the press and drops its request then: the regrant's draw never revives it. Access kept keeps the press."""
-    from tests.test_client_app_fragments import cut, node
+    from tests.test_client_app_fragments import cut, live_state, node
+    from tests.test_client_rota_visit import access_rule
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    refresh_once = cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
+    refresh_once = live_state(source) + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
     render_page = cut(source, r'\n(function renderPage\(.*?)\nasync function drawPage\(')
-    got = node(manual_check_harness(client_modules) + r"""
+    harness = re.sub(r"const CAPABILITY = \{.*?\}, TERMS = \{.*?\};", '', manual_check_harness(client_modules), count=1)
+    harness = harness.replace('(me.roles ?? roles).includes(k)', 'hasAccess(me.roles ?? roles, k)')
+    # The real access rule and restart (followAccess, startAgain), so an account read here is withdrawn and given back as
+    # in the app. Start-up itself is short: it reads the account and draws.
+    start_again = cut(source, r'\n(function startAgain\(said\) \{.*?\n\})\n')
+    got = node(access_rule(client_modules) + harness + start_again + r"""
+let sourcePublication = '', showsDraft = true, bootAttempt = 0, outlived = null;
+const drawForRoles = () => {}, answers = [], stillSaid = () => true, unsentSaves = () => 0, totalOf = () => 0, FROM_BEST = [], SAVE_OUTCOME = {}, sayEnded = () => {}, clearOfflineDuties = () => {}, typedWords = () => [], dropHoverCard = () => {}, closePopover = () => {}, closeDialogs = () => {}, closeDock = () => {};
+const forgetSession = () => {me = null;}, clearSessionState = () => {session++;}, el = () => null, note = () => null, root = {replaceChildren() {}};
+const allowed = () => true, boot = async () => {me = coordinator;await renderPage();};
 let inPlace = false, refreshScopes, refreshSteady = '', refreshChanges = [], accessRead = null, refreshForeground = null, drops = 0;
 let refreshSkipped = false, plannerMemo = null, redrawOwed = false, foregroundRender = false;
 const savedKinds = new Set(), ME_SCOPES = ['settings', 'access', 'catalogue', 'people'], LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
@@ -1111,7 +1123,7 @@ const drawPage = async () => {draws.push(manualPress ? 'live' : 'retired');};
 const coordinator = {identity_id:'u1', roles:['coordinator']}, withdrawn = {identity_id:'u1', roles:[]};
 const out = {};
 for (const mode of ['regranted', 'overtaken', 'kept']) {
-  calls.length = 0;draws.length = 0;manualPress = null;manualRequests.clear();me = {identity_id:'u1'};roles = ['coordinator'];
+  calls.length = 0;draws.length = 0;manualPress = null;manualRequests.clear();me = {identity_id:'u1', roles:['coordinator']};roles = ['coordinator'];
   routeParts = ['week'];workspaceId = 'w';fixPanelRota = '';refreshFailed = false;pageFailed = false;busy = false;catalogues = null;
   const answer = deferred();
   command = async kind => {calls.push(kind);await answer.promise;return {workspace:{...receipt, validation}, validation};};
@@ -1140,7 +1152,9 @@ console.log(JSON.stringify(out));
 """)
     assert got['kept'] == {'calls': ['workspace.validate', CHECKED], 'draws': ['live'], 'busy': True, 'after': 0, 'failed': False}, got
     for mode in ('regranted', 'overtaken'):
-        assert got[mode] == {'calls': ['workspace.validate'], 'draws': ['retired'], 'busy': False, 'after': 0, 'failed': False}, (mode, got)
+        # The withdrawal is said once (startAgain); the press itself never speaks, and no later draw revives it.
+        assert got[mode] == {'calls': ['workspace.validate', 'You no longer have access to this rota.'], 'draws': ['retired', 'retired'],
+                             'busy': False, 'after': 0, 'failed': False}, (mode, got)
 
 
 def test_closing_the_docked_panel_never_leaves_the_footer_alone_to_confirm(client_modules):
@@ -2196,8 +2210,8 @@ def test_a_submits_retry_is_the_same_submit_and_a_newer_revision_silences_its_la
     that would skip its check (the fingerprint already current) and match nothing: pressed after another check request
     of the draft (one of the same revision, finished or still on its way) it reads nothing, opens nothing and says so; pressed
     with nothing in between it reads the review again and opens the dialog. A failure of its own check or whole read
-    is said only while no later revision is known. The review's Fix list is the receipt's check only while idle: a
-    list still checking with the same stamp opens no dialog and reads the page again."""
+    is said only while no later revision is known. A list with the receipt's stamp while another check of the draft runs
+    opens no dialog, says a check is running and reads the page again; one only waiting for the worker holds nothing up."""
     from tests.test_client_app_fragments import cut, node
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
@@ -2246,6 +2260,8 @@ for (const step of ['check', 'whole']) {
 begin();reviewList = listFor(checked(), {checking:true, check_status:'running'});
 command = async kind => {calls.push(kind);return {workspace:{...receipt, validation}, validation};};
 out.reviewBusy = {ended:await submit(), calls:[...calls]};
+begin();reviewList = listFor(checked(), {checking:true, check_status:'queued'});
+out.reviewWaiting = {ended:await submit(), calls:[...calls]};
 console.log(JSON.stringify(out));
 """)
     check, whole, review = 'workspace.validate', 'whole:w', 'review'
@@ -2254,7 +2270,9 @@ console.log(JSON.stringify(out));
     assert got['retryWhileHeld'] == {'offered': 'Retry', 'retry': [CHANGED], 'after': 1}, got
     assert got['newer:check'] == {'ended': 'done', 'calls': [check, CHANGED], 'after': 0}, got
     assert got['newer:whole'] == {'ended': 'done', 'calls': [check, whole, CHANGED], 'after': 0}, got
-    assert got['reviewBusy'] == {'ended': 'done', 'calls': [check, whole, review, 'refresh', CHANGED]}, got
+    running = 'This rota is already being checked · press Submit when the check ends.'
+    assert got['reviewBusy'] == {'ended': 'done', 'calls': [check, whole, review, 'refresh', running]}, got
+    assert got['reviewWaiting'] == {'ended': 'done', 'calls': [check, whole, review, 'dialog']}, got
 
 
 def test_a_direct_check_never_runs_beside_the_drafts_automatic_check_nor_speaks_after_a_reset(client_modules):

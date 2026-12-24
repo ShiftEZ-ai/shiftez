@@ -7,32 +7,32 @@ import json
 import subprocess
 import pytest
 
+from .client_clock import CLOCK
+
 # A synthetic previous storage prefix, as a deployment in the prefix transition serves it (storage_names.ts).
 PRIOR = 'prior_app'
 
 # A fictional server: a command is committed once per Idempotency-Key and its receipt replayed (apps/api/commands.py).
 # `answer(n,key)` returns how the n-th request is answered: 'drop' (committed, response lost), 'html502' (not reached),
 # 'html503', 'html200' (a 200 with a proxy's page), 'hang' (no answer: committed, nothing comes back until aborted),
-# 'slow' (a 200 after 12 s), 'refuse' (a JSON 422), 'stale' (a JSON 409 STALE_REVISION, nothing committed), 'busy' (the server's own 503: not saved), or 'ok'. Timers run on a virtual clock (Date.now too):
-# the earliest is fired 20 ms of real time after the last one, so an answer that does come always beats its timeout.
+# 'slow' (a 200 after 12 s), 'refuse' (a JSON 422), 'stale' (a JSON 409 STALE_REVISION, nothing committed), 'busy' (the
+# server's own 503: not saved), 'limited' (a JSON 429), 'committed500' and 'fault500' (a JSON 500 after the commit, or
+# without one), or 'ok'. Timers run on the virtual clock (client_clock.py): an answer that does come beats every timer,
+# however busy the machine is. `answer` may
+# return a promise, to answer when the test says so; 'hang' and 'slow' leave the time to the virtual clock.
 # Backoff delays (`delays`) and command timeouts (`timeouts`) are recorded.
 HARNESS = """const PREFIX=%s;
 globalThis.document={cookie:'rota_csrf=fictional',querySelector:q=>q==='meta[name="rota-legacy-client-prefix"]'&&PREFIX?{content:PREFIX}:null,createElement:()=>({classList:{contains:()=>false,add(){},remove(){}},setAttribute(){}})};
 const store=new Map();globalThis.sessionStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
-const realSetTimeout=setTimeout,delays=[],timeouts=[],BACKOFF=[1000,2000,4000,8000,15000,30000];
-let clock=1e6,seq=0,pumping=false;const timers=new Map();Date.now=()=>clock;
-const pump=()=>{pumping=false;let next=null;for(const [id,t] of timers)if(!next||t.at<next[1].at)next=[id,t];if(!next)return;
-  timers.delete(next[0]);clock=Math.max(clock,next[1].at);next[1].run();if(timers.size&&!pumping){pumping=true;realSetTimeout(pump,20);}};
-globalThis.setTimeout=(fn,ms=0,...args)=>{if(ms>=1000)(BACKOFF.includes(ms)?delays:timeouts).push(ms);
-  const id=++seq;timers.set(id,{at:clock+ms,run:()=>fn(...args)});if(!pumping){pumping=true;realSetTimeout(pump,20);}return id;};
-globalThis.clearTimeout=id=>{timers.delete(id);};
+""" + CLOCK + """virtualClock=true;const delays=[],timeouts=[],BACKOFF=[1000,2000,4000,8000,15000,30000],onClock=setTimeout;
+globalThis.setTimeout=(fn,ms=0,...args)=>{if(ms>=1000)(BACKOFF.includes(ms)?delays:timeouts).push(ms);return onClock(fn,ms,...args);};
 const committed=new Map(),keys=[],receipts=[];let n=0;
 globalThis.fetch=async(path,options)=>{
   // The receipt read (GET /api/commands/{key}): committed, or RECEIPT_NOT_FOUND. Not a send: not counted in keys.
   if(String(path).startsWith('/api/commands/')){const k=decodeURIComponent(String(path).slice(14));receipts.push(k);
     return committed.has(k)?new Response(JSON.stringify({status:'committed',result:committed.get(k)}),{headers:{'Content-Type':'application/json'}})
       :new Response(JSON.stringify({error:{code:'RECEIPT_NOT_FOUND',message:'No committed receipt was found for this operation key'}}),{status:404,headers:{'Content-Type':'application/json'}});}
-  const key=new Headers(options.headers).get('Idempotency-Key');keys.push(key);const how=answer(++n,key);
+  const key=new Headers(options.headers).get('Idempotency-Key');keys.push(key);let how=answer(++n,key);if(how instanceof Promise)how=await atWork(how);
   if(how==='html502'||how==='html503')return new Response('<html>Bad gateway</html>',{status:how==='html502'?502:503,headers:{'Content-Type':'text/html'}});
   if(how==='slow')await new Promise(done=>setTimeout(done,12000));  // a slow answer that succeeds (past the old 10 s alarm)
   if(how==='html200')return new Response('<html>Signed out by the proxy</html>',{status:200,headers:{'Content-Type':'text/html'}});
@@ -41,8 +41,10 @@ globalThis.fetch=async(path,options)=>{
   if(how==='stale')return new Response(JSON.stringify({error:{code:'STALE_REVISION',message:'Another session changed this record; reload and reconcile'}}),{status:409,headers:{'Content-Type':'application/json'}});
   if(how==='refuse')return new Response(JSON.stringify({error:{code:'SCHEMA_INVALID',message:'Choose a person.'}}),{status:422});
   if(how==='busy')return new Response(JSON.stringify({error:{code:'CATALOGUE_BUSY',message:'The catalogue is busy. Try again.'}}),{status:503});
+  if(how==='limited')return new Response(JSON.stringify({error:{code:'RATE_LIMITED',message:'Too many changes in a short time; wait a minute and try again'}}),{status:429});
   if(how==='timeout503')return new Response(JSON.stringify({error:{code:'COMMAND_WRITE_TIMEOUT',message:'The system is busy, so this change was not saved. Try again.'}}),{status:503});
   if(how==='uncoded503')return new Response(JSON.stringify({error:{message:'Unavailable'}}),{status:503,headers:{'Content-Type':'application/json'}});
+  if(how==='fault500')return new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'Unexpected error'}}),{status:500});
   if(!committed.has(key))committed.set(key,{workspace:{id:'ws-1',revision:committed.size+2,content_revision:1}});
   if(how==='drop')throw new TypeError('Response lost after the commit');
   if(how==='committed500')return new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'Unexpected error'}}),
@@ -103,6 +105,38 @@ def test_an_unknown_503_is_confirmed_with_the_same_key_never_said_not_saved(clie
               "const r=await assign(m);console.log(JSON.stringify({r:!!r.ok,keys,events}));")
     assert got['r'] and len(got['keys']) == 2 and len(set(got['keys'])) == 1
     assert got['events'] == [{'t': 'rota-save-checking'}, {'t': 'rota-saved', 'replayed': True}]
+
+
+@pytest.mark.parametrize('later', ['busy', 'limited'])
+@pytest.mark.parametrize('first', ['drop', 'timeout503'])
+def test_being_turned_away_after_an_unknown_answer_is_never_said_not_saved(client_modules, first, later):
+    """The first sending may be stored ('drop') or not ('timeout503'). A replay the server turned away before it looked at
+    the command proves neither, so the page keeps asking with the same key until an answer does."""
+    got = run(client_modules, f"(n)=>n===1?'{first}':n<4?'{later}':'ok'",
+              "const r=await assign(m);console.log(JSON.stringify({r:!!r.ok,keys,writes:committed.size,events}));")
+    assert got['r'] and len(got['keys']) == 4 and len(set(got['keys'])) == 1 and got['writes'] == 1
+    assert got['events'] == [{'t': 'rota-save-checking'}, {'t': 'rota-saved', 'replayed': True}]
+
+
+@pytest.mark.parametrize('later,stored', [('committed500', True), ('fault500', False)])
+def test_a_replay_that_fails_on_the_server_is_settled_by_the_receipt_alone(client_modules, later, stored):
+    got = run(client_modules, f"(n)=>n===1?'timeout503':'{later}'",
+              "const r=await assign(m);console.log(JSON.stringify({ok:!!r.ok,code:r.code??null,keys,receipts,events}));")
+    assert (got['ok'], got['code']) == ((True, None) if stored else (False, 'SAVE_UNCONFIRMED'))
+    assert len(got['keys']) == 2 and got['receipts'] == got['keys'][:1]
+    assert got['events'][-1] == ({'t': 'rota-saved', 'replayed': True} if stored
+                                 else {'t': 'rota-save-failed', 'code': 'SAVE_UNCONFIRMED'})
+
+
+def test_a_change_pressed_again_after_an_unknown_end_is_not_said_not_saved_either(client_modules):
+    """The change is stored and every answer lost: unconfirmed. Pressed again while the server is busy, it is still the
+    same operation, so "busy" is no answer about it; one that stays so ends unconfirmed, never "not saved"."""
+    got = run(client_modules, "()=>'drop'",
+              "const first=await assign(m);answer=()=>'busy';const busy=await assign(m);let k=0;answer=()=>++k<3?'busy':'ok';"
+              "const saved=await assign(m);console.log(JSON.stringify({first:first.code,busy:busy.code,saved:!!saved.ok,"
+              "keys:[...new Set(keys)].length,writes:committed.size,failed:events.filter(e=>e.t==='rota-save-failed').map(e=>e.code)}));")
+    assert got == {'first': 'SAVE_UNCONFIRMED', 'busy': 'SAVE_UNCONFIRMED', 'saved': True, 'keys': 1, 'writes': 1,
+                   'failed': ['SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED']}
 
 
 def test_unknown_past_the_bound_is_unconfirmed_and_never_mints_a_new_key(client_modules):
@@ -224,6 +258,30 @@ def test_updating_never_repeats_what_the_footer_already_says(client_modules):
     assert got['states'] and all(not sample['save'] or not sample['updating'] for sample in got['states'])
 
 
+def test_a_save_waiting_for_its_turn_counts_as_a_save_on_its_way(client_modules):
+    """A save of a draft waits until the one before it is answered and the edit is allowed. While it waits, a read that
+    turned slow is not "Updating…" beside "Saving…", and a live update waits for it too; a merge's worker job, held for as
+    long as no worker runs, is said as "Saving…" but keeps no live update waiting."""
+    got = run(client_modules, "(n)=>'ok'",
+              "let open;m.guardDraftEdits(()=>new Promise(r=>{open=r;}));const samples=[];"
+              "const look=()=>samples.push([m.ownSavingNow(),m.updatingNow(),m.savingNow()]);"
+              "for(const t of ['reads-updating','rota-save-pending'])window.addEventListener(t,look);"
+              "const save=n=>m.command('shift.update',{workspace_id:'ws-1',n},'shift-1',2).then(()=>'ok',e=>e.code);"
+              "const real=fetch;let read;globalThis.fetch=(p,o)=>String(p)==='/api/rota-refresh'?new Promise(r=>{read=()=>r(new Response('{}'));}):real(p,o);"
+              "const first=save(1);await new Promise(r=>realSetTimeout(r,5));"
+              # The first save is answered; the second one, still behind the guard, has not been sent when the read turns slow.
+              "let queued;window.addEventListener('rota-saved',()=>look(),{once:true});queued=save(2);open(true);await first;"
+              "const slow=m.background('/api/rota-refresh');await new Promise(r=>setTimeout(r,11000));look();const sent=keys.length,waiting=[...samples];"
+              "open(true);await queued;const after=[m.ownSavingNow(),m.updatingNow(),m.savingNow()];read();await slow;"
+              "const end=m.beginSaveHold('workspace.merge.apply',['ws-1'],{words:'x',label:'y',run(){}});"
+              "const merge=[m.ownSavingNow(),m.savingNow()];end();"
+              "console.log(JSON.stringify({waiting,sent,after,merge}));")
+    assert got['sent'] == 1 and len(got['waiting']) >= 5
+    assert all(sample == [True, False, True] for sample in got['waiting']), got['waiting']
+    assert got['after'] == [False, True, False]
+    assert got['merge'] == [True, False]
+
+
 def test_a_background_check_job_is_not_the_persons_save(client_modules):
     """maintenance: an effect check a review panel starts (job.create kind feasibility) or a rota check (validation) is not
     "Saving…": only the person's own change (an Assign) drives the save state."""
@@ -244,9 +302,11 @@ def test_a_background_check_job_is_not_the_persons_save(client_modules):
     assert got['auto'] == [True, True, False, True, True, True, False, True] and got['saved'] == 6
 
 
-def test_automatic_background_commands_do_not_drop_pending_undo(client_modules):
-    """An automatic validation/read-only command finishing after a reversible draft edit must not wipe its unclaimed Undo."""
-    got = run(client_modules, "(n)=>'ok'",
+@pytest.mark.parametrize('late_ms', [0, 60])
+def test_automatic_background_commands_do_not_drop_pending_undo(client_modules, late_ms):
+    """An automatic validation/read-only command finishing after a reversible draft edit must not wipe its unclaimed Undo.
+    `late_ms`: the Submit that ends the Undo is answered late, as by a busy machine; no timer overtakes it."""
+    got = run(client_modules, f"(n)=>n===5?new Promise(r=>realSetTimeout(r,{late_ms},'ok')):'ok'",
               "const unclaimed=[];window.addEventListener('undo-unclaimed',e=>unclaimed.push(e.detail));"
               "await assign(m);"
               "await m.command('job.create',{workspace_id:'ws-1',kind:'validation',automatic:true},undefined,2);"
@@ -404,6 +464,24 @@ def test_sign_out_clears_pending_keys_under_both_names(client_modules):
     assert got == {'held': [True, True], 'left': [None, None]}
 
 
+def test_an_unconfirmed_command_is_confirmed_only_by_its_own_receipt(client_modules):
+    """Issue 3851: after an unknown outcome, the caller asks whether THIS command committed (its kept key's receipt), never
+    whether something else on the same record did. Editor A's first try commits and its reply is lost; editor B's
+    command on the same record never commits, while another key's receipt for that record exists."""
+    got = run(client_modules, "(n)=>n===1?'hang':'html502'", """
+const a=await m.command('shift.update',{assignments:['person-a']},'shift-1',3).catch(e=>e);
+const mine=await m.committedCommand(a);
+committed.set('another-editor',{reconciliation:{status:'applied'}});
+answer=()=>'html502';
+const b=await m.command('shift.update',{assignments:['person-b']},'shift-1',3).catch(e=>e);
+const theirs=await m.committedCommand(b);
+const unrelated=await m.committedCommand(new Error('not a command'));
+console.log(JSON.stringify({a:a.code,mine,b:b.code,theirs,unrelated:unrelated===undefined,receipts,
+  sends:[...new Set(keys)]}));""")
+    assert got['a'] == got['b'] == 'SAVE_UNCONFIRMED'
+    assert got['mine'] == {'status': 'committed', 'result': {'workspace': {'id': 'ws-1', 'revision': 2, 'content_revision': 1}}}
+    assert got['theirs'] is None and got['unrelated'] is True
+    assert got['receipts'] == got['sends'] and len(got['sends']) == 2
 def test_whole_undo_batch_is_checked_before_any_patch_and_redo_keeps_its_receipt(client_modules):
     got = run(client_modules, """(n,key)=>{
       committed.set(key,{workspace:{id:'ws-1',revision:2,content_revision:1,undo_change_id:'redo'},

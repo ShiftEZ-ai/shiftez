@@ -49,10 +49,10 @@ def test_static_startup_fallbacks_name_the_generated_default_app():
     assert f'<img class="boot-emblem brand-emblem" src="/assets/{s.BRANDING_DEFAULTS["emblem_url"]}"' in html
     # The web manifest is generated from the active branding by the API (one owner); the page links it there.
     assert '<link rel="manifest" href="/api/pwa/manifest.webmanifest">' in html
-    # startup.ts runs only when app.js failed to load: it names the default short name at once, then the configured one
+    # startup.ts runs only when app.js failed to load: it names no brand until the configured one is known,
     # when the public branding still answers (C29).
     startup = (ROOT / 'apps/web/src/startup.ts').read_text(encoding='utf-8')
-    assert f"'{s.BRANDING_DEFAULTS['short_name']} can’t be reached'" in startup
+    assert "'The rota can’t be reached'" in startup
     assert "fetch('/api/branding'" in startup and '`${short} can’t be reached`' in startup
     # Reset/invite links and Integrations use the configured app_name from BRANDING_DEFAULTS, not hardcoded names.
     accounts = (ROOT / 'apps/web/src/accounts.ts').read_text(encoding='utf-8')

@@ -92,8 +92,8 @@ def test_successor_activation_with_rolling_lead_history_is_bounded(pg, monkeypat
     from apps.api.services import fairness as service
     from packages.domain import fairness
     histories, original_history = [], service.history
-    def checked_history(db, data, goals):
-        result = original_history(db, data, goals)
+    def checked_history(db, data, goals, *args, **kwargs):
+        result = original_history(db, data, goals, *args, **kwargs)
         histories.extend(result[fairness.goal_identity(goal)] for goal in goals
                          if goal['definition']['rule']['metric'] == 'lead_turns')
         return result

@@ -1060,6 +1060,11 @@ def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_crea
             yield state
             if session_creation:
                 _finish_session_creation(db, actor, state['session_creation'])
+            if people := state.get("import_people"):
+                from .leavers import scrub_imports
+                # An import shared by several people is one affected record of the change.
+                changed, state["import_counts"] = scrub_imports(db, people)
+                _count_operations(state, changed)
             for kind, row, reason, snapshot in state["history"]:
                 if snapshot.get("created_at") is None:
                     snapshot["created_at"] = json_value(row.created_at or m.now())
@@ -1133,7 +1138,7 @@ def _finish_session_creation(db, actor, groups):
         peers = [row for sid, row in shifts.items() if sid not in created]
         _count_operations(db.info['bulk'], len(peers))
         delta = result.pop('delta', None)
-        aggregates = {key: result.pop(key) for key in ('issues', 'health', 'fix_list', 'fix_list_delta') if key in result}
+        aggregates = {key: result.pop(key) for key in ('issues', 'health', 'fix_list_delta') if key in result}
         summary = compact_reply(result)
         for index, reply in enumerate(group['replies']):
             reply.update(summary, shifts=[shifts[reply['shift_id']]])
@@ -1142,7 +1147,8 @@ def _finish_session_creation(db, actor, groups):
                 reply['affected_count'] += len(peers)
                 reply.update(_compact_session_evidence(aggregates))
                 if delta is not None:
-                    reply['delta'] = delta
+                    # The page draws this reply: its check brings the score, as a single save's does.
+                    reply.update(compact_reply({'validation': result['validation'], 'delta': delta}))
 
 
 def _merge_edit_deltas(rows):
@@ -1565,7 +1571,11 @@ def governed_policy_undo(db, actor, command, result, receipt_id, settings):
     items = _reverse(command, {}, result, "Undo rule decision")
     # An Undo of more than one step (retire the new version, restore the one it replaced; or the versions a retire
     # brought back) is one bulk change: all of it, with the approvals each step needs, or none of it.
-    if len(items) < 2 and not _undoes_retirement_votes(items):
+    grouped_activation = any(
+        row.get("definition", {}).get("merged_ids")
+        for row in (result.get("records") or [result.get("record") or {}])
+    )
+    if len(items) < 2 and not _undoes_retirement_votes(items) and not grouped_activation:
         return None
     payload = {"items": items, "undo_of": receipt_id, "reason": "Undo rule decision"}
     # A grouped activation can also retire members its inverse returns implicitly. Count the versions
@@ -2211,6 +2221,15 @@ def _retained_inverses(items, anonymised):
     return retained
 
 
+def _add_import_counts(state, rows):
+    """Count for each person the imports that the batch boundary cleared for all of them together."""
+    for row in rows:
+        for reply in row.get("results", []):
+            if "scrubbed" in reply and (counts := state.get("import_counts", {}).get(reply["record"]["id"])):
+                reply["scrubbed"].update(counts)
+                reply["affected_count"] += sum(counts.values())
+
+
 def _redact_anonymised_rows(db, rows):
     anonymised = db.info.get("anonymised_records", {})
     if not anonymised:
@@ -2251,8 +2270,10 @@ def _redact_anonymised_rows(db, rows):
             *(part.get("id") for reply in row.get("results", []) for part in reply.get("records", []))) if record_id}
         owned = ids.intersection(anonymised)
         if owned and owned == ids:
-            # Anonymisation never copies the removed personal details into its receipt.
-            row.update(before={}, after={}, record=anonymised[next(iter(owned))], results=[], undoable=False)
+            # Anonymisation never copies the removed personal details into its receipt, only how many records it cleared.
+            row.update(before={}, after={}, record=anonymised[next(iter(owned))], undoable=False, results=[
+                {key: reply[key] for key in ("scrubbed", "affected_count")}
+                for reply in row.get("results", []) if "scrubbed" in reply])
             row["irreversible_count"] = row.get("irreversible_count", 0) + row.get("reversible_count", 0)
             row["reversible_count"] = 0
         elif owned:
@@ -2639,7 +2660,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
         try:
             rows = []
             with _preview_savepoint(db), _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
-                                              session_creation=_session_creation(value, items)):
+                                              session_creation=_session_creation(value, items)) as state:
                 _prepare_series_context(db, actor, value, _planned_items(value, items, only=only), preview_only=True)
                 _prepare_approval_context(db, actor, value, _planned_items(value, items, only=only), settings)
                 for index, original in enumerate(items):
@@ -2652,6 +2673,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
                         item = {**original, "allow_shorten": True} if chosen == "shorten_anyway" else original
                         row, _ = _run_item(db, actor, item, value, settings, None)
                     rows.append({"index": index, **row})
+            _add_import_counts(state, rows)
             return rows
         except Exception as error:
             _problem(error)
@@ -2746,6 +2768,7 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
                         reply.update(overlap_conflicts=checked['conflicts'], conflicts=checked['conflicts'],
                                      conflict_token=context['checked']['conflict_token'])
         db.info["_bulk_preview_trial"] = (trial, previous, trial_state, plan)
+    _add_import_counts(state, rows)
     return rows
 
 
@@ -2927,6 +2950,7 @@ def apply(db, actor, command, settings):
             if row["result"] == "ready":
                 row["result"] = "changed"
             rows.append({"index": index, **row})
+    _add_import_counts(batch, rows)
     warnings, impacts = [], []
     if sources is not None:
         # Report actual session IDs; any refused impact rolls back the whole transaction.
@@ -3035,6 +3059,6 @@ def apply(db, actor, command, settings):
             "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
-                "fix_list": workspace_reply.get('fix_list'), "fix_list_delta": workspace_reply.get('fix_list_delta')}
+                "fix_list_delta": workspace_reply.get('fix_list_delta')}
                 if workspace_reply is not None else {"delta": None}),
             "message": f"{applied_count} records processed."})

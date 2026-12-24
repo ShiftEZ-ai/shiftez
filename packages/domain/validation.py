@@ -20,7 +20,7 @@ from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
+from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout)
@@ -1237,7 +1237,15 @@ def session_scope(scope):
     return {k: v for k, v in scope.items() if k not in PERSON_SCOPE_KEYS}
 
 
-_PURE_STATIC_SESSION_FIELDS = frozenset({'service_ids', 'location_ids', 'assignment_type_ids'})
+def policy_session_scope(data, policy):
+    """session_scope() of one rule, built once per evaluation so answers kept by its identity can be found again."""
+    scope = policy['definition']['scope']
+    if type(data) is not EvaluationSnapshot:
+        return session_scope(scope)
+    entry = data.session_selectors.get(id(scope))
+    if entry is None:
+        entry = data.session_selectors[id(scope)] = scope, session_scope(scope)
+    return entry[1]
 
 
 def _pure_static_session_tree(node) -> bool:
@@ -1246,7 +1254,7 @@ def _pure_static_session_tree(node) -> bool:
         return True
     if 'conditions' in node:
         return all(_pure_static_session_tree(child) for child in node.get('conditions') or ())
-    if node.get('field') not in _PURE_STATIC_SESSION_FIELDS:
+    if node.get('field') not in SESSION_SETUP_FIELDS:
         return False
     val = node.get('value')
     if isinstance(val, dict) and val.get('kind') == 'relative':
@@ -2159,7 +2167,7 @@ def duty_requirements(definition, start, end, a, b):
 
 
 def staffing_applies(data, policy, shift, a, b, *, scope=None):
-    selector = session_scope(policy['definition']['scope']) if scope is None else scope
+    selector = policy_session_scope(data, policy) if scope is None else scope
     return (policy['status'] == 'active'
             and policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
             and within_dates(policy, a, b, data['organisation']['timezone'])
@@ -2396,7 +2404,7 @@ def _staffing_peers_index(data, source_shifts):
 
 def staffing_peers(data, policy, a, b, *, shifts=None):
     """Overlapping sessions selected by a staffing line, shared by validation and reach."""
-    selector = session_scope(policy['definition']['scope'])
+    selector = policy_session_scope(data, policy)
     source_shifts = data['shifts'] if shifts is None else shifts
     if data.get('_line_index_cache') is not None:
         dept_index = _staffing_peers_index(data, source_shifts).get(policy['department_id'])
@@ -2992,7 +3000,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     _scope_matches = bound_fact_cache(data.get("_scope_matches_cache"), data) if "_active_policies" in data else None
     _categories = bound_fact_cache(data.get("_categories_cache"), data) if "_active_policies" in data else None
     _capabilities = bound_fact_cache(data.get("_capabilities_cache"), data) if "_active_policies" in data else None
-    data = {**data, "policies": policies,
+    data = EvaluationSnapshot({**data, "policies": policies,
             "_person_rows": data["_person_rows"] if "_series_state_cache" in data or "_active_policies" in data else index_person_rows(data),
             "_policy_applies_cache": data.get("_policy_applies_cache", {}),
             "_policy_applies_people": True,
@@ -3020,7 +3028,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_categories_cache": {} if _categories is None else _categories,
             "_capabilities_cache": {} if _capabilities is None else _capabilities,
             "_eval_location_authorities": {},
-            "_supervision_commitments": sup_commitments}
+            "_supervision_commitments": sup_commitments})
     from .date_sets import prepare_date_sets
     data['_date_set_cache'] = prepare_date_sets(data)
     leadership.prepare(data)

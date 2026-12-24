@@ -162,7 +162,7 @@ import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from
 import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
 import {awayOf} from './rota_availability.js';
-import {menu,menuSource,opens,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,menuSource,opens,formButton,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup,underHand} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -4437,7 +4437,9 @@ function baselineEvidenceDialog(w:Row){
       const paintRows=()=>{
         const {status,rows,page}=view,filtered=!!(filter.source||filter.mode);
         if(status==='missing')list.replaceChildren(emptyLine('This rota has no saved baseline.'));
-        else if(page&&!page.manifest)list.replaceChildren(emptyLine('This baseline was saved before rows were recorded. It still sets this rota’s configuration.'));
+        else if(page?.manifest_state==='damaged')list.replaceChildren(emptyLine('The record of this baseline’s rows is damaged and cannot be read. The baseline still sets this rota’s configuration. Before the next Auto-schedule, use Refresh draft baseline.'));
+        else if(page&&!page.manifest)list.replaceChildren(emptyLine((page.manifest_state??'not_recorded')==='not_recorded'
+          ?'This baseline was saved before rows were recorded. It still sets this rota’s configuration.':'The rows of this baseline cannot be shown here.'));
         else if(rows.length)list.replaceChildren(el('table',{class:'cfg-table'},el('caption',{class:'sr-only'},'Baseline evidence'),
           el('thead',{},el('tr',{},...['Row','Source','Status'].map(h=>el('th',{scope:'col'},h)))),
           el('tbody',{},...rows.map(row=>{const {title,detail}=evidenceRow(row,evidenceNames);
@@ -5355,7 +5357,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       menuSource(tools,(_a,close)=>scheduleToolEntries(close));
     }
   }
-  if(!w&&planner&&permits(CAPABILITY.COORDINATOR))workflow.append(compact(button('New rota',()=>workspaceForm(ctx(),undefined,inView()),'primary add-session',{'aria-label':'New rota','data-tip':'New rota'}),'plus'));
+  if(!w&&planner&&permits(CAPABILITY.COORDINATOR))workflow.append(compact(formButton('New rota',()=>workspaceForm(ctx(),undefined,inView()),'primary add-session',{'aria-label':'New rota','data-tip':'New rota'}),'plus'));
   const planning=w?planningOf(whole||draftData,fixCache.get(w.id)?.list):null;  // a window: its compact detail's
   const bar=el('div',{class:'planner-bar review-bar'},planner?switcher:el('div',{class:'department-title page-title'},el('h1',{},'Schedule')),statusPill||'',driftButton||'',planning&&w?groupScopeButton(w.id,planning):'',changeChip||'',el('span',{class:'grow'}),help||'',undoButton||'',redoButton||'',tools||'',auto||'',workflow);  // the main action (workflow) last, next to the bell
   // Add session on a window draft reads the whole rota first (its form checks the rota).
@@ -8914,7 +8916,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       ...(kind==='programme_calendar_entries'?[button('Protected time',()=>calendarProtectionPanel(ctx(),r),'secondary small')]:[]),
       ...(kind==='date_sets'?[button('Dates',()=>dateSetDates(ctx(),r),'secondary small',{'aria-label':'Dates of '+labelOf(r)})]:[]),
       ...(rowEditable(kind)(r)?[button('Edit',()=>catalogueForm(ctx(),kind,r),'secondary small')]:[])],
-    rowActions:r=>[{label:'History',icon:'history',run:()=>showHistory(r)},
+    rowActions:r=>[{label:'History',icon:'history',form:true,run:()=>showHistory(r)},
       ...(kind==='date_sets'&&catalogueEditable(kind)&&r.active!==false?[{label:'Import entries…',icon:'upload' as const,run:()=>importDateSet(ctx(),r)},{label:'Copy to next year…',icon:'copy' as const,run:()=>copyDateSet(ctx(),r)}]:[])],
   });
   target.append(list.root);
@@ -9038,8 +9040,8 @@ async function peoplePage(target:HTMLElement){
   // Ranks and skills for one person are row actions (several people: bulk); the programme roster acts on a whole programme, so it stays here.
   // On a phone People is the read-only Where is everyone: no desktop forms in its head.
   const desk=!phoneLite();
-  target.append(sectionHead('People','',manager&&desk?button('New person',()=>newPerson(),'primary'):null,
-    cred&&!manager&&desk?button('Authorise eligibility',()=>relationshipForm(ctx(),'eligibility'),'primary'):null,cred&&desk?button('Authorise programme',()=>programmeEligibilityForm(ctx()),'secondary'):null));
+  target.append(sectionHead('People','',manager&&desk?formButton('New person',()=>newPerson(),'primary'):null,
+    cred&&!manager&&desk?formButton('Authorise eligibility',()=>relationshipForm(ctx(),'eligibility'),'primary'):null,cred&&desk?formButton('Authorise programme',()=>programmeEligibilityForm(ctx()),'secondary'):null));
   // Everything a row needs, worked out once per person per As of day: each record list is grouped by person in one pass.
   const byPerson=(kind:string)=>{const m=new Map<string,Row[]>();for(const r of rows(kind)){const l=m.get(r.person_id);if(l)l.push(r);else m.set(r.person_id,[r]);}return m;};
   const eligibleOf=byPerson('eligibilities'),grantsOf=byPerson('grants'),ranksOf=byPerson('memberships'),programmesOf=byPerson('programme_memberships');
@@ -9240,11 +9242,11 @@ async function peoplePage(target:HTMLElement){
     // sections for this reader, personSections) and what this reader may do, by the contract's permissions.
     rowActions:p=>{if(!full)return [];
       const open=personSections(ctx(),p,holdsLists(catalogues)&&canLookupRules()).map(([key,label,icon])=>({label,icon,run:():void=>personDetails(p,table.position(p.id),key)}));
-      const acts=[...(may('availability.record')?[{label:'Record leave',icon:'leave' as const,run:()=>availabilityForm(ctx(),false,{person_id:p.id})}]:[]),
-        ...(may('membership.create')?[{label:'Add rank',icon:'people' as const,run:()=>relationshipForm(ctx(),'membership',p)}]:[]),
-        ...(may('eligibility.create')?[{label:'Authorise eligibility',icon:'shield' as const,run:()=>relationshipForm(ctx(),'eligibility',p)}]:[]),
-        ...(may('grant.create')?[{label:'Grant skill',icon:'check' as const,run:()=>relationshipForm(ctx(),'grant',p)}]:[]),
-        ...(may('rule.propose')?[{label:'Add a rule for this person',icon:'rules' as const,run:()=>policyForm(ctx(),'',{person_id:p.id,title:p.display_name+' · '})}]:[])];
+      const acts=[...(may('availability.record')?[{label:'Record leave',icon:'leave' as const,form:true,run:()=>availabilityForm(ctx(),false,{person_id:p.id})}]:[]),
+        ...(may('membership.create')?[{label:'Add rank',icon:'people' as const,form:true,run:()=>relationshipForm(ctx(),'membership',p)}]:[]),
+        ...(may('eligibility.create')?[{label:'Authorise eligibility',icon:'shield' as const,form:true,run:()=>relationshipForm(ctx(),'eligibility',p)}]:[]),
+        ...(may('grant.create')?[{label:'Grant skill',icon:'check' as const,form:true,run:()=>relationshipForm(ctx(),'grant',p)}]:[]),
+        ...(may('rule.propose')?[{label:'Add a rule for this person',icon:'rules' as const,form:true,run:()=>policyForm(ctx(),'',{person_id:p.id,title:p.display_name+' · '})}]:[])];
       return [...(open.length?[{group:'Open',items:open}]:[]),...(open.length&&acts.length?['separator' as const]:[]),...acts];},
     });
   target.append(el('section',{class:'panel'},table.root));
@@ -10325,7 +10327,7 @@ function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,link
     rowButtons:r=>r.can_approve===true?[button('Approve',()=>{const p=find('policies',r.policy_id),asks=p?.definition?.rule?ruleSentence(p.definition.rule,p.definition):'';
       confirmAction('Approve bounded exception',[name('policies',r.policy_id),asks,name('people',r.person_id),`${formatDate(r.starts_on,zone())} – ${formatDate(lastIncludedDate(r.ends_on),zone())}`,r.reason?`“${r.reason}”`:''].filter(Boolean).join(' · '),
         async reason=>{await command('exception.approve',{reason},r.id,r.revision);await changed();},'Confirm',
-        canLookupRules()?el('p',{},button('Which rule applies?',()=>whichRuleDialog(r.person_id),'',{class:'link-button'})):undefined);},'small',{'aria-label':'Approve exception'}),
+        canLookupRules()?el('p',{},formButton('Which rule applies?',()=>whichRuleDialog(r.person_id),'',{class:'link-button'})):undefined);},'small',{'aria-label':'Approve exception'}),
       // Declining is the server's end of a request (exception.end: kept in the history as withdrawn, audited; Undo restores it).
       ...(r.can_end===true?[button('Decline',()=>confirmAction('Decline exception request',`${name('people',r.person_id)} · ${name('policies',r.policy_id)}. The request is kept in the history; Undo restores it.`,
         async reason=>{await command('exception.end',{reason},r.id,r.revision);notify('Exception request declined.');await changed();},'Decline'),'secondary small',{'aria-label':'Decline exception'})]:[])]:[],
@@ -10379,9 +10381,9 @@ async function rulesPage(target:HTMLElement){
   const pendingExceptions=rows('exceptions').filter(r=>r.status==='proposed').length;
   // Retired versions are history: never counted here. One primary action: Add rule.
   target.append(sectionHead('Rules',current.length?`${plural(current.length,'rule')}${attention.length?` · ${attention.length} ${attention.length===1?'needs':'need'} attention`:''}`:'Rules apply once an approver activates them.',
-    canPropose?button('Add rule',()=>policyForm(ctx()),'primary'):null,
+    canPropose?formButton('Add rule',()=>policyForm(ctx()),'primary'):null,
     (canPropose||permits(CAPABILITY.APPROVER))&&all.length?compact(button('Group similar rules',()=>groupRulesDialog(),'secondary'),'layers'):null,
-    canLookupRules()&&all.length?compact(button('Which rule applies?',()=>whichRuleDialog(),'secondary'),'search'):null,
+    canLookupRules()&&all.length?compact(formButton('Which rule applies?',()=>whichRuleDialog(),'secondary'),'search'):null,
     // Exceptions are one counted control (as in the catalogue), not a section under the list: the panel holds the
     // collection, its approvals and Request exception.
     compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>exceptionsPanel(),'secondary'),'shield'),
@@ -11614,7 +11616,7 @@ function runErrorNode(code:string,refusal:unknown,runId:string,close?:()=>void,k
     return el('li',{},a,l.reason?el('span',{class:'muted'},' '+l.reason):'');});
   return outcome('err',e.head,e.body,lines.length?el('ul',{class:'run-error-lines'},...lines):'',
     e.action==='rules'?el('div',{class:'actions'},button('Open Rules',()=>go(routeHash('rules')),'secondary small')):
-    e.action==='feedback'?el('div',{class:'actions'},button('Send feedback',()=>{close?.();openFeedback({error:`Reference: ${code}${runId?` · Run ${runId}`:''}`});},'secondary small')):'');
+    e.action==='feedback'?el('div',{class:'actions'},formButton('Send feedback',()=>{close?.();openFeedback({error:`Reference: ${code}${runId?` · Run ${runId}`:''}`});},'secondary small')):'');
 }
 async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/'+job.id)).job;
   const rota=await rotaWhole(result.workspace_id).catch(()=>null);
@@ -13143,7 +13145,7 @@ async function inboxPage(target:HTMLElement){
   const messages:Row[]=[...page.notifications];let totals=page;
   inboxSnapshot=inboxSig(page.notifications);
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
-  target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(button('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
+  target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
     unread?(phoneQuery.matches?iconButton:(label:string,_:IconName,run:()=>void)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
   const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
   const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
@@ -13224,7 +13226,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const onboard=staffPasswords?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
   const modeFailure=signIn&&!staffPasswords&&mode!=='institutional_only'
     ?readFailed('the sign-in mode for staff onboarding',signIn.status==='unavailable'?signIn.error:undefined,retryRefresh):null;
-  const addInstitutional=!admin?null:button('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'});
+  const addInstitutional=!admin?null:formButton('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'});
   async function institutionalSignIn(){
     const cfg=access.institutional_provider;
     if(!cfg?.issuer){showDialog('Institutional sign-in is not set up','',(body,close)=>body.append(note('This server has no institutional sign-in provider yet, so no one can be added this way.'+(may('access.installation_admin')?'':' An installation administrator sets this up.'),'warning'),
@@ -13310,7 +13312,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   };
   const enabledStatus=fullAccess&&!admin?'Enabled':'Active';
   const accountState=(i:Row)=>{const a=accounts[i.id];return i.disabled?'Disabled':a&&!a.accepted_at?(a.invite_open?'Invited':a.invite_expires_at?'Invitation expired':'No active invitation'):enabledStatus;};
-  const testAccountAction=(i:Row):RowAction=>({label:'Change test account status',icon:'edit',run:()=>formDialog('Change test account status','',form=>{
+  const testAccountAction=(i:Row):RowAction=>({label:'Change test account status',icon:'edit',form:true,run:()=>formDialog('Change test account status','',form=>{
     const test=check('Test account',i.is_test===true),reason=area('Reason');
     reason.input.required=true;form.append(test.wrap,reason.wrap);
     return async()=>{await command('account.test_classification',{is_test:test.input.checked,reason:reason.input.value} satisfies AccountTestClassification,i.id,i.revision);await refresh();};
@@ -13329,7 +13331,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
     empty:[emptySpec.title,emptySpec.description],
     emptyIcon:'people',
     emptyAction:emptySpec.actionLabel==='Invite person'?()=>withIcon(button('Invite person',openInvite,'primary'),'plus')
-      :emptySpec.actionLabel==='Add institutional sign-in'?()=>withIcon(button('Add institutional sign-in',institutionalSignIn,'primary'),'plus')
+      :emptySpec.actionLabel==='Add institutional sign-in'?()=>withIcon(formButton('Add institutional sign-in',institutionalSignIn,'primary'),'plus')
       :undefined,
     bulk:fullAccess?accessActions:undefined,
     columns:[
@@ -13342,7 +13344,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
         return el('span',{class:'status-dot '+(state===enabledStatus?'on':'off'),'data-tip':a&&!a.accepted_at&&a.invite_expires_at?(a.invite_open?'Link expires ':'Link expired ')+formatDate(a.invite_expires_at,zone()):''},state);}},
       ...(admin?[{key:'last',label:'Last sign-in',text:(i:Row)=>String(i.last_sign_in_at||''),sort:(i:Row)=>String(i.last_sign_in_at||''),cell:(i:Row)=>i.last_sign_in_at?el('span',{},dateUnits([formatDate(i.last_sign_in_at,zone())]),el('small',{class:'muted'},' '+formatTime(i.last_sign_in_at,zone()))):el('span',{class:'muted'},'Never')}]:[]),
     ],
-    rowActions:i=>i.id===me!.identity_id?[...removeRoles(i),...(admin?[testAccountAction(i)]:[])]:!admin?(i.disabled||!canManageRoles?removeRoles(i):[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)}]:[]),{label:i.person_id?'Change linked person':'Link to a person',icon:'people' as const,run:()=>linkPerson(i)},...removeRoles(i),testAccountAction(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
+    rowActions:i=>i.id===me!.identity_id?[...removeRoles(i),...(admin?[testAccountAction(i)]:[])]:!admin?(i.disabled||!canManageRoles?removeRoles(i):[{label:'Give a role',icon:'plus' as const,form:true,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,form:true,run:()=>giveRole(i)}]:[]),{label:i.person_id?'Change linked person':'Link to a person',icon:'people' as const,form:true,run:()=>linkPerson(i)},...removeRoles(i),testAccountAction(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
       :[{label:TERMS.enableSignIn,icon:'check' as const,run:()=>confirmAction(TERMS.enableSignIn,'They can sign in again with the access roles they still hold.',async reason=>{await command('identity.enable',{reason},i.id,i.revision);await refresh();},TERMS.enableSignIn)}])]});
   function history(){
     const bindings:Row[]=access.bindings;

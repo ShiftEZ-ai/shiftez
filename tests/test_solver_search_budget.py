@@ -256,6 +256,22 @@ def test_prepared_state_compression_preserves_legacy_envelope_bytes(h):
     assert solver_resume.compress_state(state) == legacy
 
 
+@pytest.mark.parametrize('piece', [1, 3, 1000])
+def test_a_large_preparation_is_encoded_in_pieces_of_the_same_json(monkeypatch, piece):
+    state = {'key': 'a "key"', 'model': 'x: "\\n\t\u2028 عيادة \U0001f3e5"\n' * 5, 'empty': {}, 'none': None, '': [],
+             'prepared': {'rows': [[1, 'a'], {'b': 2.5}, None, True, 'é'], 'field': {'json': '{"a":[1,2]}' * 3},
+                          'choices': {'mapping': {'p|s': {'variable': 3}, 7: False}}}}
+    monkeypatch.setattr(solver_resume, 'JSON_PIECE', piece)
+    pieces = list(solver_resume._json_pieces(state))
+    assert ''.join(pieces) == json.dumps(state, ensure_ascii=False, separators=(',', ':'))
+    if piece < 1000:
+        assert max(map(len, pieces)) < len(json.dumps(state)) / 4
+        encoded, dumps = [], json.dumps
+        monkeypatch.setattr(solver_resume.json, 'dumps', lambda *args, **kwargs: encoded.append(dumps(*args, **kwargs)) or encoded[-1])
+        solver_resume.compress_state(state)
+        assert max(map(len, encoded)) < len(dumps(state)) / 4
+
+
 def test_prepared_state_compression_roundtrip_and_legacy_raw_support(monkeypatch):
     state = {'key': 'bound-to-input', 'model': 'variables { domain: 0 domain: 1 }\n' * 200,
              'prepared': {'mapping': [['label', 'عيادة تجريبية'], ['values', list(range(20))]]}}

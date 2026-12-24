@@ -7,7 +7,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
-from . import audiences, duty_reminders, event_delivery, published_cover_alerts
+from . import audiences, duty_reminders, event_delivery, former_staff, published_cover_alerts
 from .common import expected
 
 
@@ -60,8 +60,11 @@ def _rows(db, actor, *filters, limit=100, offset=0):
     N, O = m.Notification, m.Outbox
     rows = db.execute(select(N, _kind(), O.payload, m.DepartmentContent.importance,
         m.EventOccurrence.data, m.EventOccurrence.cancelled, m.AnnouncementReceipt.acknowledged_at,
-        m.SwapRequest.proposer_person_id, m.SwapRequest.recipient_person_id)
+        m.SwapRequest.proposer_person_id, m.SwapRequest.recipient_person_id, m.SwapRequest.kind.label("swap_kind"),
+        O.event_key, m.RequestRecord.person_id.label("request_person_id"), m.Identity.person_id.label("actor_person_id"))
         .join(O, O.id == N.outbox_id)
+        .outerjoin(m.RequestRecord, m.RequestRecord.id == O.payload["request_id"].as_string())
+        .outerjoin(m.Identity, m.Identity.id == O.payload["actor_id"].as_string())
         .outerjoin(m.SwapRequest, m.SwapRequest.id == O.payload["swap_id"].as_string())
         .outerjoin(m.EventOccurrence, (N.source_kind == "event") & (m.EventOccurrence.id == N.source_id))
         .outerjoin(m.DepartmentContent, (N.source_kind == "department_content")
@@ -86,10 +89,13 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         m.Policy.department_id == actor.department_id, m.Policy.id.in_(rule_policy_ids))).all())
         if rule_policy_ids and actor.permits("admin", "coordinator", "approver") else {})
     links = ("workspace_id", "publication_id", "request_id", "swap_id", "feedback_report_id", "event_id", "staged_id")
+    from .notification_names import current_labels
     from .swaps import stored_audience_reason
+    labels = current_labels(db, rows, actor.person_id)
     result = [{**record(row), "kind": kind,
         **({"message": stored_audience_reason(row.message)}
            if kind == "swap" and payload.get("notice") == "no_recipients" else {}),
+        **labels.get(row.id, {}),
         "acknowledged_at": json_value(acknowledged_at if row.source_kind in {"department_content", "event"}
                                       else row.acknowledged_at),
         "acknowledgement_required": importance == "must_acknowledge" or bool(
@@ -109,7 +115,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
                     **({"policy_name": rule_policies[(payload or {}).get("policy_id")]}
                        if rule_policies[(payload or {}).get("policy_id")] else {})}
                    if kind == "rule" and (payload or {}).get("policy_id") in rule_policies else {})}}
-        for row, kind, payload, importance, data, cancelled, acknowledged_at, proposer, recipient in rows]
+        for row, kind, payload, importance, data, cancelled, acknowledged_at, proposer, recipient, *_ in rows]
     # The historical link stays as issued. Only the Replace button follows a still-approved duty.
     actionable = [item for item in result if item['replace_action']]
     if actionable:
@@ -125,8 +131,10 @@ def _rows(db, actor, *filters, limit=100, offset=0):
     swappers = {pid: {a, b} for pid, a, b in db.execute(
         select(m.Publication.id, m.SwapRequest.proposer_person_id, m.SwapRequest.recipient_person_id)
         .join(m.SwapRequest, m.SwapRequest.workspace_id == m.Publication.workspace_id).where(m.Publication.id.in_(ids)))} if ids else {}
+    left = former_staff.left(db, set().union(*swappers.values()) - {None}) if swappers else {}
     for item in named:
-        if not may_name_swap(actor.roles, actor.person_id, swappers.get(item["link"].get("publication_id"), set())):
+        pair = swappers.get(item["link"].get("publication_id"), set())
+        if pair & left.keys() or not may_name_swap(actor.roles, actor.person_id, pair):
             item["title"] = neutral_notification_title(item["title"])
     return result
 

@@ -570,6 +570,9 @@ button[aria-busy=true]:disabled{cursor:progress}
 dialog #toast-tray{bottom:20px}
 /* On a phone what scrolls under the messages ends with room for them (dom.ts makeRoom). */
 [data-message-room]::after{content:"";display:block;flex:none;height:var(--message-room)}
+/* A form's buttons stay at the bottom edge: its room lies above them, not under them. */
+[data-message-room]:has(>form:last-child>.form-footer:last-child)::after{content:none}
+[data-message-room]>form:last-child>.form-footer:last-child{margin-top:var(--message-room)}
 /* An open action menu sits above messages (the person just opened it): its items stay clickable where a message overlaps. */
 .popover.menu-list{z-index:2700}
 .toast{background:var(--ink);color:var(--bg);border-radius:var(--r-lg);padding:var(--space-3) var(--space-4);font-size:calc((var(--text-sm) + var(--text-base)) / 2);line-height:1.5;box-shadow:var(--sh-lg);animation:pop .16s var(--ease)}
@@ -676,8 +679,8 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .date-box:has(>.date-text:disabled,>.date-text[readonly])>.date-open{display:none}
 .field .date-box.range{gap:var(--space-1-5);flex-wrap:wrap;min-height:38px;padding:0 var(--space-10) 0 var(--space-1);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface)}
 /* A date and time: the date field, a 24-hour time and optional time zone suffix (date_picker.ts dateTimeInput). */
-.datetime-box{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 9.5em;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
-.datetime-box>.time-text{flex:0 0 5.2em;width:5.2em;font-family:var(--mono);text-align:center}
+.datetime-box{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 12em;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
+.datetime-box>.time-text{flex:none;width:calc(5ch + 2 * var(--space-2-5));padding-inline:var(--space-2);font-family:var(--mono);text-align:center}  /* no wider than its time: the date beside it is read whole, or has a row of its own */
 .datetime-box>.time-zone{flex:0 1 auto;min-width:0;font-size:var(--text-xs);color:var(--muted);white-space:nowrap}
 .field .date-box.range:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .field .date-box.range:has([aria-invalid=true]){border-color:var(--err)}
@@ -801,6 +804,7 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .dialog-head p{font-size:var(--text-sm);max-width:620px;margin:var(--space-1) 0 0}
 .dialog-head p:empty{display:none}
 .dialog-body{--pad-top:20px;--pad-x:24px;padding:var(--pad-top) var(--pad-x) var(--space-6)}
+.dialog-body:focus-visible{outline-offset:-2px}  /* a long text has the focus itself (dom.ts focusFirst): its ring stays inside */
 .dialog .field{scroll-margin-top:12px}
 .dialog .table-scroll{margin-bottom:var(--space-4)}
 
@@ -1163,8 +1167,8 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .login-resume{border:0;padding:0;margin:0;width:100vw;height:100vh;max-width:none;max-height:none;background:var(--bg);color:var(--ink)}
 .login-resume[open]{display:flex}
 .login-resume::backdrop{background:var(--bg)}
-.login-form-wrap{display:flex;align-items:center;justify-content:center;flex:1;padding:var(--space-12) var(--space-4)}
-.login-form{position:relative;width:100%;max-width:400px;padding:var(--space-8);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
+.login-form-wrap{min-width:0;display:flex;align-items:center;justify-content:center;flex:1;padding:var(--space-12) var(--space-4)}
+.login-form{position:relative;width:100%;min-width:0;max-width:400px;padding:var(--space-8);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
 .login-form>.env-badge{position:absolute;top:12px;right:12px}
 .login-form>h1{margin-bottom:var(--space-4)}
 .login-form>h1+p{margin-top:calc(-1 * var(--space-2-5))}
@@ -1174,7 +1178,7 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .login-form #login-error>.notice{margin-bottom:0}
 .login-form .button{min-height:40px}
 .login-account{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2-5) var(--space-2) var(--space-2-5) var(--space-3);margin-bottom:var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
-.login-account .who{display:flex;flex-direction:column;min-width:0;flex:1}
+.login-account .who{display:flex;flex-direction:column;min-width:0;flex:1;overflow-wrap:anywhere}  /* whose account it is, read whole */
 .login-account .who small{color:var(--muted);font-size:var(--text-xs)}
 .login-switch{margin-top:var(--space-3)}
 .login-who{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-3);min-width:0}
@@ -2500,6 +2504,7 @@ button.pg-more{min-width:var(--target-min)}
 @media (min-width:721px){.dt-toolbar .field.date-range .date-box.range{flex-wrap:nowrap;min-height:32px}}
 .dt-toolbar .field.date-range .date-box.range>.date-text{min-height:30px;padding:var(--space-1) var(--space-1-5)}
 .dt-toolbar .field select,.dt-toolbar .field input{height:32px;min-height:32px;padding:0 var(--space-2);font-size:var(--text-sm);width:auto}
+.dt-toolbar .field select{max-width:100%;padding-right:var(--space-7);text-overflow:ellipsis}  /* room for the arrow */
 .dt-count{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);white-space:nowrap}
 .dt-filtered,.dt-unresolved{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--subtle);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .dt-filtered[hidden],.dt-unresolved[hidden]{display:none}
@@ -3101,6 +3106,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .cond-value{display:inline-flex;align-items:center;gap:var(--space-1-5);flex:0 1 auto;min-width:48px;max-width:100%;height:30px;padding:0 var(--space-2);border:1px solid var(--control-line);border-radius:calc((var(--radius-sm) + var(--radius-md)) / 2);background:var(--surface);color:var(--ink);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);cursor:pointer;overflow:hidden;white-space:nowrap}
 .cond-value:hover{border-color:var(--muted)}
 .cond-value .icon{width:14px;height:14px;flex:none;color:var(--muted)}
+.cond-value .spinner{width:12px;height:12px}
 .cond-value-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cond-value-dates{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:clip;color:var(--muted)}
 .cond-between{display:flex;align-items:center;gap:var(--space-1-5);min-width:0}
@@ -3990,7 +3996,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* A slow background read (api.ts updatingNow): neutral, not a warning (LEAD-UIUX, supersedes D-1's "Server busy"). */
 .footer-updating:not([hidden]){flex:none;display:inline-flex;align-items:center;gap:var(--space-1-5);color:var(--muted)}
 .footer-updating>.spinner{width:12px;height:12px}
-.footer-status>:not(.health-pills){min-width:0;overflow:hidden;text-overflow:ellipsis}.app-footer .footer-status>.health-pills{flex:none}
+/* Long words end in an ellipsis; the cut is sideways only, for a control's 44 px target stands above and below it. */
+.footer-status>:not(.health-pills,.footer-key){min-width:0;overflow-x:clip;overflow-y:visible;text-overflow:ellipsis}.app-footer .footer-status>.health-pills{flex:none}
 .footer-status>.dt-count+:is(.footer-total,.muted):not(:empty){margin-left:calc(-1 * var(--space-1-5))}.footer-status>.dt-count+:is(.footer-total,.muted):not(:empty)::before{content:"· "}
 .app-footer .health-pills{gap:var(--space-1);flex-wrap:nowrap;min-width:0}
 .app-footer .health-pill{height:26px;font-size:var(--text-xs);padding:0 calc(var(--space-2-5) - var(--space-px))}
@@ -4130,6 +4137,12 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 
 /* People & merged pages (People side panel, Insights › Exports) */
 .person-panel .page-tabs{position:sticky;z-index:3}
+/* The page passes behind a tab row that stays, and a mask makes the row itself see-through at its ends. Here the row's own
+   ground lies over the tabs at that end instead; it takes no room and no press. */
+.person-panel .page-tabs:is(.fade-start,.fade-end){--fade:56px;-webkit-mask-image:none;mask-image:none}
+.person-panel .page-tabs.fade-start::before,.person-panel .page-tabs.fade-end::after{content:"";position:sticky;z-index:1;flex:none;width:var(--fade);pointer-events:none}
+.person-panel .page-tabs.fade-start::before{left:calc(-1 * var(--space-0-5));margin-right:calc(-1 * (var(--fade) + var(--space-0-5)));background:linear-gradient(to right,var(--sub),transparent)}
+.person-panel .page-tabs.fade-end::after{right:calc(-1 * var(--space-0-5));margin-left:calc(-1 * (var(--fade) + var(--space-0-5)));background:linear-gradient(to left,var(--sub),transparent)}
 /* Eight short tabs fit one row at the 1024 panel width (557px): a little less padding than the shared tab row. */
 .person-panel .page-tabs [role=tab]{padding-inline:calc(var(--space-2) - var(--space-px))}
 .person-panel .rule-facts a{color:var(--accent-text)}
@@ -4617,6 +4630,9 @@ b.tl-more{color:var(--accent-text)}
 .rc-prop-table tr:first-child td{border-top:0}
 .rc-prop-table td>small{display:block}
 .rc-prop-was{margin-top:var(--space-0-5);color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--muted) 60%,transparent)}
+.rc-prop-gone{color:var(--ink)}
+.rc-prop-gone s{color:var(--muted)}
+.rc-gone-list{margin:0;padding:0;list-style:none;display:grid;gap:var(--space-1);font-size:var(--text-sm)}
 .rc-prop-note{display:block;margin-top:var(--space-0-5);color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2)}
 .rc-prop-same td{color:var(--muted)}
 .rc-prop-tools{display:flex;gap:var(--space-4);margin-top:var(--space-1)}
@@ -4769,7 +4785,8 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .dock-panel .side-head{min-height:var(--top-h)}
 .dock-panel .side-head h2{white-space:normal}
 .dock-panel .side-head h2:focus{outline:none}
-.dock-panel .side-head h2:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
+/* The lines of a head stand close: the ring goes round all of them, never through one. */
+.dock-panel .side-head-text:has(>h2:focus-visible){outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
 .dock-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 /* WCAG 2.2 SC 2.4.11: keyboard focus revealed by scrolling clears sticky dock tabs, steppers and footers. */
 .dock-body:has(.sheet-tabs,.stepper-head,.step-rail-wrap),.person-panel .dock-body:has(.page-tabs){scroll-padding-top:68px}

@@ -484,10 +484,8 @@ let legendSeq=0;
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string};
 const legendFits=new WeakMap<Element,(force?:boolean)=>void>();
 function fitLegends(scope:ParentNode,force=false){
-  for(const key of scope.querySelectorAll('.view-legend')){
-    sizeMounted(key);
-    legendFits.get(key)?.(force);
-  }
+  sizeMounted();
+  for(const key of scope.querySelectorAll('.view-legend'))legendFits.get(key)?.(force);
 }
 let legendEventsWired=false;
 const isPrintMedia=()=>typeof matchMedia==='function'&&!!matchMedia('print')?.matches;
@@ -960,7 +958,8 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
 export function latestReading(source:{value:string}){let turn=0,text='';
   return {start:()=>{text=source.value;return ++turn;},current:(t:number)=>t===turn&&text===source.value};}
 /** Change a button's text without losing its icon. */
-export function relabel(b:HTMLElement,text:string){const l=b.querySelector('.label');if(l){l.textContent=text;if(b.dataset.ctip)b.dataset.ctip=text;b.setAttribute('aria-label',text);}else b.textContent=text;}
+export function relabel(b:HTMLElement,text:string){const l=b.querySelector('.label');if(l){l.textContent=text;if(b.dataset.ctip)b.dataset.ctip=text;b.setAttribute('aria-label',text);return;}
+  b.textContent=text;if(b.hasAttribute('aria-busy')&&b.hasAttribute('aria-label'))b.setAttribute('aria-label',text);}  // busy: its label gave way to the spinner (loading.ts), its name did not
 /** A button's attributes. A disabled button always says why: `disabled` needs `why`, the type
  *  refuses one without it (tests/test_web_rules_review_shared.py). Later changes go through `disabledWhy`. */
 export type ButtonAttrs=Record<string,unknown>&({disabled?:undefined;why?:undefined}|{disabled:boolean;why:string});
@@ -2069,7 +2068,7 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -2087,7 +2086,10 @@ export function notify(message: string, tone = 'success', action?: {label:string
   const tray = document.querySelector('#toast-tray') || document.body.appendChild(el('div',{id:'toast-tray','aria-live':'polite'}));
   if (!tray.hasAttribute('role')) { tray.setAttribute('role','region'); tray.setAttribute('aria-label','Messages'); }
   placeTray(tray as HTMLElement);
-  const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status'},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message));
+  // On a phone two messages of one kind (`group`) cover a card's buttons: the newest takes the other's place and says how many more there are.
+  const group=options?.group,old=group&&phoneQuery.matches?tray.querySelector<HTMLElement>(`:scope>[data-group="${group}"]`):null,more=old?Number(old.dataset.more||0)+1:0;
+  if(old)toastDismiss.get(old)?.(false);
+  const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status',...(group?{'data-group':group,'data-more':more}:{})},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message,more?` · ${more} more`:null));
   let timer = 0;
   // WCAG 2.4.3: a message closing (Undo, Dismiss, its timeout) with focus in it gives focus back to where it came from.
   const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)scheduleStackToasts(tray);if(had)backFromTray();};
@@ -2737,6 +2739,9 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
  *  (search boxes and row selection do not count).
  *  A successful form save counts as its new starting point; unrelated commands never clear unsaved edits.
  *  `formsOnly` counts only what is inside a <form> (popovers whose other controls apply at once, like filters). */
+const guarded = new WeakMap<HTMLElement,() => boolean>();
+/** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
+export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
 export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
@@ -2768,7 +2773,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   });
   const saved=(e:Event)=>{e.stopPropagation();if(e.target instanceof Element)reset(e.target);};
   root.addEventListener('rota-form-saved',saved);
-  const dispose=()=>root.removeEventListener('rota-form-saved',saved);
+  const dispose=()=>{root.removeEventListener('rota-form-saved',saved);if(guarded.get(root)===dirty)guarded.delete(root);};
   const dirty = () => [...touched].some(t => !t.isConnected || !isControl(t) || !initial.has(t) || valueOf(t) !== initial.get(t));
   function tryCloseThen(next:()=>void) {
     afterClose=next;
@@ -2780,6 +2785,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
       () => { bar?.remove(); bar = null; const next=afterClose; afterClose=close; next(); });
     bar = made.bar; root.append(bar); made.keep.focus();
   }
+  root.dataset.guarded='';guarded.set(root,dirty);
   return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose};
 }
 /** The one unsaved-changes choice, for a dialog or panel (guard) and for leaving a page (leaveGuard): "Not saved." and
@@ -3279,6 +3285,20 @@ export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close(
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). */
 export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
+/** Text fields someone types in from empty: only those words are certainly their own (a field that came
+ *  filled in, a pick from a list or a search may name other people). */
+const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])',typedIn=new WeakMap<Element,boolean>();
+globalThis.document?.addEventListener?.('beforeinput',e=>{const t=e.target;
+  if((t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD)&&(!t.value||!typedIn.has(t)))typedIn.set(t,!t.value);},true);
+/** The words typed in the fields of these windows or panels, before they close without asking. */
+export const typedWords=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
+  .filter(f=>typedIn.get(f)).map(f=>f.value.trim()).filter(Boolean);
+/** Gives them back once the form around them had to go: the words alone. */
+export function showTyped(why:string,words:string[]){
+  const {dialog}=showDialog('What you typed',why+' The form you had open was closed. Copy what you still need.',body=>
+    body.append(...words.map(w=>{const box=el('textarea',{readonly:true,rows:Math.min(8,w.split('\n').length+1),'aria-label':'What you typed'});box.value=w;return box;})));
+  dialog.dataset.typed='';
+}
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
  *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */
@@ -3295,7 +3315,10 @@ export function askDirtyDialog(then?:()=>void){
 /** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button,
  *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
  *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
- *  first other control is taken only once that moment has passed. */
+ *  first other control is taken only once that moment has passed.
+ *  It opens at its beginning (issue 4253): only a field is scrolled to. A button or link further down than the first
+ *  screen would take the reader past the text before it, so the text itself has the focus then: the arrow keys scroll it,
+ *  and Tab goes on to its first control. */
 const FIRST_FIELD='input:not([type=hidden]):not([disabled]):not(.file-input-native),select:not([disabled]),textarea:not([disabled]),.pick-button,.file-input-trigger:not([disabled])';
 const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
@@ -3307,7 +3330,12 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
     ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
   const settle=(any:boolean)=>{if(!dialog.open)return false;const target=pick(any);if(!target)return false;
-    if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
+    if(document.activeElement!==close&&dialog.contains(document.activeElement)&&document.activeElement!==dialog)return true;
+    if(target.matches(FIRST_FIELD)||target.hasAttribute('autofocus')){target.focus();return true;}
+    const room=body.getBoundingClientRect(),at=target.getBoundingClientRect();
+    if(at.top>=room.top&&(at.bottom<=room.bottom||at.top<room.bottom&&at.height>room.height))target.focus({preventScroll:true});
+    else{body.tabIndex=-1;body.focus({preventScroll:true});}
+    return true;};
   if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
 /** Who opened a dialog or sheet, noted when it opens: a weak ref to the control (so redraws can collect old views),
@@ -3529,7 +3557,13 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     form.append(error,el('div',{class:'form-footer span-2'},button('Cancel',tryClose,'secondary'),submit));
     if(!buildSteps(form))addStepRail(form,body);
     form.addEventListener('input',()=>error.replaceChildren());
-    form.addEventListener('change',()=>error.replaceChildren());
+    // A field typed in before the message appeared reports its change only when it is left, often by pressing Save. That is no
+    // new edit: clearing the message then would move Save away from under the press.
+    let typing:{field:HTMLInputElement;value:string}|undefined;
+    form.addEventListener('change',e=>{
+      const was=typing;typing=undefined;
+      if(!was||e.target!==was.field||was.field.value!==was.value)error.replaceChildren();
+    });
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
     // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
@@ -3553,6 +3587,8 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           if((e as {details?:{recoverable?:boolean}}).details?.recoverable)said.append(' ',button('Retry',()=>form.requestSubmit(),'secondary small'));
           const action=refusalAction?.(e,close);
           if(action)said.append(' ',action);
+          const field=document.activeElement as HTMLInputElement|null;
+          typing=field?.matches?.('input,textarea')?{field,value:field.value}:undefined;
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);

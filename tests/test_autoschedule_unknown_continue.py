@@ -49,7 +49,7 @@ def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_
     # The same preparation belongs to a different model under the previous compiler.
     from packages.domain import solver_resume
     from tests.test_staffing_limit_currency import PRE_STAFFING_LIMIT
-    for previous_version in ('cp-sat-60', 'cp-sat-61', *PRE_STAFFING_LIMIT, 'cp-sat-64', 'cp-sat-65', 'cp-sat-69', 'cp-sat-73'):
+    for previous_version in ('cp-sat-60', 'cp-sat-61', *PRE_STAFFING_LIMIT, 'cp-sat-64', 'cp-sat-65', 'cp-sat-69', 'cp-sat-73', 'cp-sat-74'):
         old_snapshot = {**snapshot, 'compiler_version': previous_version}
         with monkeypatch.context() as old:
             old.setattr(solver_resume, 'COMPILER_VERSION', previous_version)
@@ -961,8 +961,8 @@ def test_terminal_writer_rechecks_engine_without_reloading_missing_projections(c
     store(engine, job_id, 'persisted_no_metadata', claim['input'])
     original, loads, metadata, observers = worker.prepare_candidate_write, [], [], []
 
-    def prepare(*args):
-        encoded = original(*args)
+    def prepare(*args, **kwargs):
+        encoded = original(*args, **kwargs)
         if changed:
             change_engine(monkeypatch, 'fairness')
         observers.append(job_columns_read(engine, loads, metadata_reads=metadata))

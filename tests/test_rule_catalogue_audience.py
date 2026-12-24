@@ -35,6 +35,32 @@ def test_rule_detail_uses_the_rules_read_audience(h):
     assert refused.status_code == 403, (non_reader, refused.text)
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_rules_kept_from_before_a_draft_captured_its_settings_are_read_again(h):
+    """The capture gives the draft no new revision, but the list of rules to look at then has the draft too."""
+    author = h.seed['identities']['coordinator']
+    with transaction(h.app.state.engine, write=True) as db:  # a draft from before settings were captured
+        draft = m.Workspace(department_id=h.seed['department_id'], created_by=author, last_edited_by=author,
+                            name='Synthetic older draft', starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11), status='draft')
+        db.add(draft)
+        db.flush()
+        ident, revision = draft.id, draft.revision
+    client = h.client('coordinator')
+
+    def drafts(response):
+        assert response.status_code == 200, 'the browser keeps an old answer'
+        return [option['workspace_id'] for option in response.json()['source_options']]
+
+    before = client.get(PATH)
+    assert ident not in drafts(before)
+    h.command('coordinator', 'workspace.baseline.capture', {'reason': 'Synthetic capture'}, ident, revision)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, ident).revision == revision
+    after = client.get(PATH, headers={'If-None-Match': before.headers['etag']})
+    assert ident in drafts(after)
+    assert client.get(PATH, headers={'If-None-Match': after.headers['etag']}).status_code == 304
+
+
 def readers(h, count=3):
     for i in range(count):
         identity(h, f'catalogue_reader_{i}', ['coordinator', 'approver'], person=h.seed['people'][i % 3])

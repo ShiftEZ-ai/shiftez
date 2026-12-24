@@ -153,7 +153,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     Coverage shares a session and diagnosis at its strongest level. Fairness is not a breach.
     """
     from .validation import finding_observations
-    from .finding_causes import COVERAGE_CODES, DUTIES_DURING_APPROVED_LEAVE
+    from .finding_causes import APPROVED_LEAVE_SENTENCE, COVERAGE_CODES, DUTIES_DURING_APPROVED_LEAVE
     from .finding_identity import public_finding_key
     from packages.contracts.schemas import NEVER_OVERRIDDEN
     from packages.contracts.rule_catalogue import V2_CATALOGUE_BY_ID, catalogue_entry
@@ -480,7 +480,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         action = identity[3]
         template = templates[0] if templates else V2_CATALOGUE_BY_ID['workload_limit']['fix_template']
         if family == 'leave_conflict':
-            sentence = 'Duties during approved leave'
+            sentence = APPROVED_LEAVE_SENTENCE
         elif family == 'fairness':
             template = V2_CATALOGUE_BY_ID['fair_share']['fix_template']
         elif family == 'coverage':
@@ -659,6 +659,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         'summary': {'must': len(must), 'could': len(causes) - len(must),
             'checking': bool(check.get('checking')),
             'population_note': population_note(check),
+            **({'rules_note': check['rules_note']} if check.get('rules_note') else {}),
             'since': {'at': since['at'], 'cleared': len(set(since['ids']) - ids), 'new': len(ids - set(since['ids']))} if since else None,
             'checked_at': checked_at(check),
             'places_filled': places['places_filled'], 'places_total': places['places_needed'], 'places_open': places['places_open'],

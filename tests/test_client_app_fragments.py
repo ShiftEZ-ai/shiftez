@@ -237,6 +237,67 @@ console.log(JSON.stringify(Object.fromEntries(await Promise.all(cases.map(async 
         assert got[case] == loaded, case
 
 
+def test_a_run_button_drawn_before_the_panel_moved_on_sends_nothing(client_modules):
+    """A screen reader's click has no tracked press, so watchPanelPresses lets it through: a button that acts on a run
+    asks by itself whether the panel still shows its run. A panel that names no run (its first read is on its way, or
+    its rota has none) must be the same rota's. On the run shown each button sends its request once."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    asks = cut(source, r'\n(const shown(?:Panel|Run) = .*?\nconst stillShown = .*?;\s*\};)\n')
+    resume = cut(source, r'\n\s*(const continueJob = async .*?\n\s*\};)\n')
+    fill = cut(source, r'\n\s*(const fillRest = async .*?\n\s*\};)\n')
+    footer = cut(source, r'\n\s*else if \(step === 3 && shortfall && editable && cpSat\)(.*?)'
+                         r'\n\s*(?://[^\n]*\n\s*)*else if \(active')
+    choice = cut(source, r"button\('Fill everything else', (\(\) => fillRest\(latest\)),")
+    leave_open = cut(source, r'leaveOpen: (\(\) => fillRest\(latest\))')
+    changes = cut(source, r"button\('Run again with the changes', (\(\) => .*?), 'link-button'\)")
+    discard = cut(source, r"button\('Discard', (async \(\) => \{.*?await renderPage\(\);\s*\}), 'link-button'\)")
+    again = cut(source, r"const again = button\(`Run again for \$\{said\(\)\}`, (\(\) => \{.*?\}), 'primary'\);")
+    got = node(r"""
+let shown;  // the open panel's data-rota and data-run; none while the panel is closed
+const document={querySelector:()=>shown?{dataset:shown}:null};
+""" + asks + r"""
+async function press(name,checkpoint,after){
+  const w={id:'rota-1'},latest={id:'run-1',revision:1,result:{resume_available:checkpoint}},job=latest,sent=[];
+  const settings={},st=()=>settings,editable=true,cpSat=true,dismissedJobs=new Set();
+  let shortfall=latest,proposal=null,jobsKey='',liveModule,drawn=null;
+  const command=async(kind,_,id)=>{sent.push([kind,id]);return {};},loadQueuedJob=async()=>{},renderPage=async()=>{};
+  const queue=async(kind,diagnostic,extra)=>{sent.push(['job.create',w.id,extra?.on_conflict??null]);};
+  const button=(_,action)=>{drawn=action;},el=()=>null,validate=null,foot={replaceChildren(){}},runnable=()=>true,runReason=()=>'';
+  const minutes={set(){}},more={value:()=>5,input:{reportValidity:()=>true}};
+""" + '\n'.join((resume, fill)) + r"""
+  const footer=()=>{""" + footer + r"""};
+  footer();
+  const old={footer:drawn,choice:""" + choice + ',leaveOpen:' + leave_open + ',changes:' + changes + r""",
+    discard:""" + discard + ',again:' + again + r"""}[name];
+  shown={rota:'rota-1',run:'run-1'};
+  if(after==='run'){shown={rota:'rota-1',run:'run-2'};shortfall={...latest,id:'run-2'};}  // it stopped at a conflict too
+  if(after==='running'){shown={rota:'rota-1',run:'run-2'};shortfall=null;}
+  if(after==='rota')shown={rota:'rota-2',run:'run-3'};
+  if(after==='rota without runs')shown={rota:'rota-2',run:''};
+  if(after==='rota being read')shown={rota:'rota-2'};
+  let said='';
+  try{await old();}catch(e){said=e.message;}  // dom.ts button: a thrown message is shown (reportError)
+  return {sent,said};
+}
+const out={};
+for(const name of ['footer','choice','leaveOpen','changes','discard','again'])for(const checkpoint of [false,true])
+  for(const after of ['same','run','running','rota','rota without runs','rota being read'])
+    out[[name,checkpoint?'checkpoint':'none',after].join('|')]=await press(name,checkpoint,after);
+console.log(JSON.stringify(out));
+""")
+    fills = {'none': ['job.create', 'rota-1', 'continue_flagged'], 'checkpoint': ['job.continue', 'run-1']}
+    sends = {'changes': ['job.create', 'rota-1', None], 'again': ['job.create', 'rota-1', None],
+             'discard': ['job.dismiss', 'run-1']}
+    refused = {'sent': [], 'said': 'The panel now shows another run · nothing was done.'}
+    wrong = {}
+    for case, result in got.items():
+        name, checkpoint, after = case.split('|')
+        wanted = {'sent': [sends.get(name) or fills[checkpoint]], 'said': ''} if after == 'same' else refused
+        if result != wanted:
+            wrong[case] = result
+    assert len(got) == 72 and wrong == {}
+
+
 def test_queued_job_already_drawn_during_load_needs_no_second_redraw(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     queue = cut(source, r'\n\s*(const loadQueuedJob = async .*?)\n\s*function runScope\(')
@@ -357,7 +418,7 @@ def test_planner_rechecks_for_a_dialog_at_the_background_swap(client_modules):
     assert 'redraw(true)' in check_due_call, check_due_call
     assert 'redraw(true)' in check_seen_call, check_seen_call
     got = node(r"""
-const serial=4, renderSerial=4, keep=true, frameShown=null, homeNow=null, view='schedule', routeParts=[];
+const serial=4, renderSerial=4, keep=true, sameRota=false, frameShown=null, homeNow=null, view='schedule', routeParts=[];
 const main={setAttribute(){}}, restoreFrame=()=>{}, buildingPage=()=>{}, waitToolbar=()=>{}, waitDrafts=()=>{};
 function swap({quiet, open=false, active=null, saved=false, dirty=false}){
   const ownSaveCount=saved?1:0, savesAtStart=0;
@@ -447,6 +508,48 @@ saving=false;liveTick();await settle();                          // the command 
 console.log(JSON.stringify({during,kept,stillSaving,after:refreshes,left:deferredPulse}));""")
     assert (got['during'], got['kept'], got['stillSaving']) == (0, True, 0), got  # no redraw under the command
     assert got['after'] == [['people']] and got['left'] is None, got             # the owed redraw ran, once
+
+
+@pytest.mark.parametrize('lost', [True, False], ids=['a role is lost', 'no role is lost'])
+def test_a_check_that_finds_a_lost_role_ends_there(client_modules, lost):
+    """An update is kept, and the page's own check hears of the next one. With a role lost the page has started again
+    (followAccess), which reads everything: nothing more is read or drawn for the old account, and nothing is left kept.
+    Otherwise the kept update goes along with the next one."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    tick = pulse_timer(source)
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
+const ownChange=()=>false;  // someone else's change
+const view='people',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
+  autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={people:{live:['people']},home:{live:[]},schedule:{live:['workspace']}};
+let saving=false,poll;const savingNow=()=>saving,editingNow=()=>false;  // your command is on its way; nothing else is open
+const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
+const refreshes=[],refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>poll;
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
+  applyDriftInputs=nothing;
+let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
+const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + on_pulse + tick + r"""
+const noteDriftInputs=nothing,sayLiveChanges=pulse=>{if(LOST){me={...me,roles:pulse.roles};drops++;deferredPulse=null;}return LOST;};  // as drawForRoles
+deferPulse({activity:5,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:'c'}]});
+poll={activity:6,input_revision:1,availability_revision:1,roles:LOST?[]:['coordinator'],changes:[{scope:'people',id:null}]};
+await onPulse();await settle();
+console.log(JSON.stringify({refreshes,left:deferredPulse,polling,seenActivity,dirty:catalogueDirty}));""".replace('LOST', json.dumps(lost)))
+    if lost:
+        assert got == {'refreshes': [], 'left': None, 'polling': False, 'seenActivity': 5, 'dirty': 0}, got
+    else:
+        assert got['refreshes'] == [['people']] and got['left'] is None and got['dirty'] == 1, got
 
 
 def test_your_own_writes_live_changes_redraw_nothing_in_any_order_or_merge(client_modules):
@@ -711,7 +814,7 @@ def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
+let me={}, bootAttempt=0, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
   accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false;
 const savedKinds=new Set(['workspace.publish']), routeParts=[], draws=[];
 const pageStep=()=>page, sessionKey=()=>1, view='insights', manualAccessRead=()=>{};
@@ -719,7 +822,7 @@ const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection
 const ME_SCOPES=[], LIST_SCOPES=[], loadCatalogues=async()=>{}, readerBusy=()=>false;
 const background=()=>new Promise(resolve=>{release=()=>resolve(me);});
 const renderPage=async()=>draws.push([page,foregroundRender]);
-const sessionChanged=()=>false, document={querySelector:()=>null};
+const sessionChanged=()=>false, document={querySelector:()=>null}, followAccess=()=>false;
 const notify=message=>{throw new Error(message);};
 """ + refresh + r"""
 const pending=refreshOnce();
@@ -739,7 +842,7 @@ def test_a_refusal_for_a_page_left_meanwhile_is_not_shown_on_the_next_one(client
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, page='people/', refuse, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead,
+let me={}, bootAttempt=0, drops=0, page='people/', refuse, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead,
   inPlace=true, refreshSkipped, refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, drawFailure=null;
 const savedKinds=new Set(), routeParts=[], shown=[];
 const pageStep=()=>page, sessionKey=()=>1, view='people', refused=e=>e.status===403, failedPageName=()=>'People';
@@ -812,7 +915,7 @@ def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(cli
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
+let me={}, bootAttempt=0, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
   refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, banner=null, drawFailure=null;
 const savedKinds=new Set(), routeParts=[], toasts=[];
 const pageStep=()=>'people/', sessionKey=()=>1, view='people';
@@ -1577,7 +1680,7 @@ def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(cli
     """Issue 2427: boot records the initial unread count from /api/pulse, and inboxPulse uses freshBackground
     so back-to-back rises never lose a toast or duplicate one."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    boot_src = cut(source, r'\n(async function boot\(card\) \{.*?\n\})\n')
+    boot_src = cut(source, r'\n(async function boot\(card, shown\) \{.*?\n\})\n')
     assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
     assert "'notification.ack', 'notification.acknowledge', 'notification.ack_all', 'notification.unack'" in source
     assert "'notification.read'" not in source
@@ -1977,7 +2080,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
   const main=new FakeEl('main');
   const body=new FakeEl('div');
   const shownBefore=hasShown?[form]:[];
-  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,view='configuration',routeParts=['department'],serial=1;
+  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,view='configuration',routeParts=['department'],serial=1,sameRota=false,lostRota=null;
   const savedTitle=el('div',{class:'page-title'},'Configuration');
   const savedAction=el('button',{},'Save');
   const savedStatus=el('span',{},'Department');

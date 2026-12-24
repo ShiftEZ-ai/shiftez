@@ -2960,6 +2960,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .rule_lines import read_quality_for
     # Rule resolution refreshes diagnostics for this policy set. Preserve the caller's captured evidence.
     read_quality = dict(read_quality_for(data))
+    # A published rota whose rules are not all known (apps/api/publication_rules.py): every new check of it says so.
+    rules_note = {'rules_note': data['_rules_note']} if data.get('_rules_note') else {}
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
     person_cache = trial_cache.setdefault('people', {}) if trial_cache is not None else None
     contribution_cache = trial_cache.setdefault('quota_contributions', {}) if trial_cache is not None else None
@@ -3246,7 +3248,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             from .fairness import evaluate_goals
             evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
         return {'scope': 'quotas', 'findings': checked_findings(findings, data),
-                'quota_report': quota_report}
+                'quota_report': quota_report, **rules_note}
 
     if complete_partial and isinstance(partial['previous'].get('findings'), list):
         findings.extend(f for f in partial['previous']['findings']
@@ -4643,4 +4645,4 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             **({"_apply_rounds": apply_rounds} if apply_round_source is not None else {}),
             **({"ranked_turns": ranked_turns} if ranked_turns else {}),
             **({"_ranked_pending": True} if ranked and ranked_turns is None else {}),
-            **({"planning_population": population} if population is not None else {})}
+            **({"planning_population": population} if population is not None else {}), **rules_note}

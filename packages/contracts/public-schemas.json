@@ -2978,6 +2978,19 @@
         },
         "title": "Lines",
         "type": "array"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
       }
     },
     "required": [
@@ -9832,7 +9845,7 @@
       },
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -9936,7 +9949,8 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number"
             ],
             "title": "Effect",
             "type": "string"
@@ -10475,6 +10489,19 @@
             ],
             "default": null,
             "title": "Population Note"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "must": {
             "minimum": 0,
@@ -26280,6 +26307,146 @@
     "type": "object"
   },
   "WorkspaceCompactDetail": {
+    "$defs": {
+      "ChangedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "change": {
+            "enum": [
+              "changed",
+              "added",
+              "removed"
+            ],
+            "title": "Change",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "change"
+        ],
+        "title": "ChangedRule",
+        "type": "object"
+      },
+      "ReviewedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name"
+        ],
+        "title": "ReviewedRule",
+        "type": "object"
+      },
+      "ReviewedRuleChanges": {
+        "additionalProperties": false,
+        "description": "For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.\n`same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known.",
+        "properties": {
+          "state": {
+            "enum": [
+              "same",
+              "changed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/$defs/ChangedRule"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "not_checked": {
+            "items": {
+              "$ref": "#/$defs/ReviewedRule"
+            },
+            "title": "Not Checked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "changed",
+          "not_checked"
+        ],
+        "title": "ReviewedRuleChanges",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "view": {
@@ -26379,6 +26546,17 @@
         ],
         "default": null,
         "title": "Planning Context"
+      },
+      "rule_changes": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReviewedRuleChanges"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
@@ -28782,7 +28960,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -28886,7 +29064,8 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number"
             ],
             "title": "Effect",
             "type": "string"
@@ -30205,6 +30384,19 @@
             ],
             "default": null,
             "title": "Population Note"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "must": {
             "minimum": 0,
@@ -38104,6 +38296,27 @@
         "title": "RelativeOperand",
         "type": "object"
       },
+      "RevisionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "title": "RevisionRef",
+        "type": "object"
+      },
       "RuleLine": {
         "additionalProperties": false,
         "description": "A line of a catalogue rule: who (person fields; empty: everyone), where (clinics, places, duty types; empty:\neverywhere), days and hours, its numbers, its own settings (by old rule kind, over the rule's), dates (end not\nincluded), the academic calendar entry it protects, and a note.",
@@ -38688,6 +38901,16 @@
         "title": "Acknowledged Overlaps",
         "type": "array",
         "writeOnly": true
+      },
+      "consolidates": {
+        "description": "Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.",
+        "items": {
+          "$ref": "#/$defs/RevisionRef"
+        },
+        "maxItems": 1999,
+        "title": "Consolidates",
+        "type": "array",
+        "writeOnly": true
       }
     },
     "required": [
@@ -38811,6 +39034,7 @@
           {
             "enum": [
               "invalid_rule_settings",
+              "unreadable_rule",
               "no_catalogue_slot",
               "mixed_conditions",
               "too_many_conditions",
@@ -38825,6 +39049,9 @@
               "safety_review",
               "pending_catalogue_proposal",
               "different_checks",
+              "catalogue_conversion",
+              "private_rota",
+              "outside_catalogue_dates",
               "fair_share_measure_missing",
               "pending_proposals",
               "selector_review",
@@ -39322,6 +39549,19 @@
         "maxItems": 2000,
         "title": "Conflicts",
         "type": "array"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
       }
     },
     "required": [
@@ -57019,6 +57259,7 @@
           }
         ],
         "default": null,
+        "description": "Only on the replay of a receipt stored before edit replies stopped carrying the whole Fix list. New replies send fix_list_delta; read /api/workspaces/{workspace_id}/fix-list for the whole list.",
         "title": "Fix List"
       },
       "fix_list_delta": {
@@ -73077,6 +73318,446 @@
     "title": "RuleCatalogueCheckContext",
     "type": "object"
   },
+  "RuleFamilyConflicts": {
+    "$defs": {
+      "RevisionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "title": "RevisionRef",
+        "type": "object"
+      },
+      "RuleFamilyNote": {
+        "additionalProperties": false,
+        "description": "What consolidating did where a source and the catalogue rule held the same line on the same dates.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "covered",
+              "strictest",
+              "split",
+              "same_line"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "source_line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Source Line Id",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "policy_id",
+          "line_id",
+          "source_line_id",
+          "message"
+        ],
+        "title": "RuleFamilyNote",
+        "type": "object"
+      },
+      "RuleFamilyReplacedLine": {
+        "additionalProperties": false,
+        "description": "What a replaced rule says today, and the lines that hold the same people, places and days in its place.",
+        "properties": {
+          "was": {
+            "additionalProperties": true,
+            "title": "Was",
+            "type": "object"
+          },
+          "now": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Now",
+            "type": "array"
+          }
+        },
+        "required": [
+          "was",
+          "now"
+        ],
+        "title": "RuleFamilyReplacedLine",
+        "type": "object"
+      },
+      "RuleFamilyReplacement": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "$ref": "#/$defs/RuleFamilyVersion"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/$defs/RuleFamilyReplacedLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy",
+          "lines"
+        ],
+        "title": "RuleFamilyReplacement",
+        "type": "object"
+      },
+      "RuleFamilyResolution": {
+        "additionalProperties": false,
+        "description": "The one supported way out of a conflict: propose the catalogue rule with `consolidates`. `changed_lines` are its new\nand changed lines and `removed_line_ids` those it drops; every other line stays as it is.",
+        "properties": {
+          "action": {
+            "const": "consolidate",
+            "title": "Action",
+            "type": "string"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "catalogue_version": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "Catalogue Version",
+            "type": "integer"
+          },
+          "expected_policy_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Policy Id"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "consolidates": {
+            "items": {
+              "$ref": "#/$defs/RevisionRef"
+            },
+            "title": "Consolidates",
+            "type": "array"
+          },
+          "changed_lines": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changed Lines",
+            "type": "array"
+          },
+          "removed_line_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Removed Line Ids",
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/$defs/RuleFamilyNote"
+            },
+            "title": "Notes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "action",
+          "supported",
+          "reason",
+          "catalogue_version",
+          "expected_policy_id",
+          "expected_revision",
+          "consolidates",
+          "changed_lines",
+          "removed_line_ids",
+          "notes"
+        ],
+        "title": "RuleFamilyResolution",
+        "type": "object"
+      },
+      "RuleFamilyVersion": {
+        "additionalProperties": false,
+        "description": "One rule in force in a policy family. `reason` says why a consolidation cannot take it over (none: it can).",
+        "properties": {
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "catalogue",
+              "rota_only",
+              "legacy"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          },
+          "workspace_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Name"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "proposed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective From"
+          },
+          "effective_to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first day it no longer applies; a rota-only rule ends with its rota.",
+            "title": "Effective To"
+          },
+          "lines": {
+            "minimum": 0,
+            "title": "Lines",
+            "type": "integer"
+          },
+          "safety": {
+            "title": "Safety",
+            "type": "boolean"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "invalid_rule_settings",
+                  "unreadable_rule",
+                  "no_catalogue_slot",
+                  "mixed_conditions",
+                  "too_many_conditions",
+                  "rota_only",
+                  "replaces_rule",
+                  "replaced_rule",
+                  "person_exceptions",
+                  "rota_adjustment",
+                  "target_override",
+                  "pending_replacement",
+                  "overtime_limit_needed",
+                  "safety_review",
+                  "pending_catalogue_proposal",
+                  "different_checks",
+                  "catalogue_conversion",
+                  "private_rota",
+                  "outside_catalogue_dates",
+                  "fair_share_measure_missing",
+                  "pending_proposals",
+                  "selector_review",
+                  "override_review",
+                  "already_converted",
+                  "source_default_needed",
+                  "overtime_people_needed",
+                  "inherited_default",
+                  "invalid_converted_catalogue",
+                  "invalid_converted_fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "policy_id",
+          "revision",
+          "name",
+          "kind",
+          "source",
+          "workspace_id",
+          "workspace_name",
+          "status",
+          "effective_from",
+          "effective_to",
+          "lines",
+          "safety",
+          "reason_code",
+          "reason"
+        ],
+        "title": "RuleFamilyVersion",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "The versions of one policy family that apply on the same dates (none: no conflict) and how to resolve them.\n`replaces`: the rules the waiting proposal takes over, else those `resolution` would, with their old and new lines.",
+    "properties": {
+      "catalogue_id": {
+        "title": "Catalogue Id",
+        "type": "string"
+      },
+      "catalogue_version": {
+        "enum": [
+          1,
+          2
+        ],
+        "title": "Catalogue Version",
+        "type": "integer"
+      },
+      "day": {
+        "format": "date",
+        "title": "Day",
+        "type": "string"
+      },
+      "versions": {
+        "items": {
+          "$ref": "#/$defs/RuleFamilyVersion"
+        },
+        "title": "Versions",
+        "type": "array"
+      },
+      "resolution": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RuleFamilyResolution"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "replaces": {
+        "items": {
+          "$ref": "#/$defs/RuleFamilyReplacement"
+        },
+        "title": "Replaces",
+        "type": "array"
+      }
+    },
+    "required": [
+      "catalogue_id",
+      "catalogue_version",
+      "day",
+      "versions",
+      "resolution",
+      "replaces"
+    ],
+    "title": "RuleFamilyConflicts",
+    "type": "object"
+  },
   "CatalogueCounts": {
     "additionalProperties": false,
     "description": "Compact catalogue counts used by setup badges, including the checker-owned rules count.",
@@ -75222,6 +75903,19 @@
             ],
             "default": null,
             "title": "Population Note"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "must": {
             "minimum": 0,
@@ -88281,7 +88975,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -88385,7 +89079,8 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number"
             ],
             "title": "Effect",
             "type": "string"
@@ -88840,6 +89535,19 @@
             ],
             "default": null,
             "title": "Population Note"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "must": {
             "minimum": 0,
@@ -89310,7 +90018,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -89414,7 +90122,8 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number"
             ],
             "title": "Effect",
             "type": "string"
@@ -90009,6 +90718,19 @@
             "minimum": 0,
             "title": "Could",
             "type": "integer"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "checking": {
             "default": false,

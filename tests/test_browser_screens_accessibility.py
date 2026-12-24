@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .route_screens import PHONE_TARGETS
 from .test_browser import browser, live_server, sign_in  # noqa: F401
 from .test_browser_schedule import at, checked, show
 
@@ -180,7 +181,39 @@ def test_a_request_card_opens_from_the_keyboard_and_takes_focus_back(browser, li
         page.keyboard.press('Escape')
         expect(panel).to_have_count(0)
         expect(opener).to_be_focused()
+        page.locator('#main .dt-card').first.locator('dd').first.click()  # A tap on the words opens it too.
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
         # Approve is reached and pressed on its own.
         expect(page.locator('#main .dt-card').first.get_by_role('button', name=re.compile('^Approve')).first).to_be_visible()
+    finally:
+        context.close()
+
+
+
+# A card 300 px wide, as table_view.ts draws one: its button is as large as the card and lies behind what the card holds.
+CARD = """<style>* { margin: 0; padding: 0; border: 0 } body { padding: 100px 20px }
+    .dt-card { position: relative; isolation: isolate; width: 300px } .dt-card > * { position: absolute }
+    .dt-card-open { inset: 0; z-index: -1; width: 100%; height: 100% } p { left: 20px; font: 16px/20px sans-serif }</style>"""
+WORDS = '<p style="top: 52px">Words 12 px below the middle of the card</p>'
+
+
+@pytest.mark.parametrize(('height', 'inside', 'opens', 'reported'), [
+    (80, WORDS, True, []),
+    (80, WORDS, False, ['Open the card']),  # A tap on the words of this card does nothing
+    (80, '<button style="left: 100px; top: 52px; width: 100px; height: 20px">Approve</button>', True, ['Approve', 'Open the card']),
+    (80, '<button style="left: 100px; top: 10px; width: 100px; height: 60px">Approve</button>', True, []),
+    (30, '<p style="top: 5px">Words in a low card, over its middle</p>', True, ['Open the card']),
+], ids=['words', 'words-that-do-not-open', 'small-control', 'large-control', 'low-card'])
+def test_the_phone_target_check_takes_a_card_and_its_words_as_one_target(browser, height, inside, opens, reported):
+    """tests/phone_targets.js reports a card only when a tap 21 px from its middle would not open it."""
+    context = browser.new_context(viewport=PHONE)
+    try:
+        page = context.new_page()
+        page.set_content(f'''{CARD}<article class="dt-card {'dt-open' if opens else ''}" style="height: {height}px">
+            <button class="dt-card-open" aria-label="Open the card"></button>{inside}</article>''')
+        found = [re.search(r'"(.*)"', fault['detail'])[1] for fault in page.evaluate(PHONE_TARGETS)]
+        assert sorted(found) == reported, found
     finally:
         context.close()

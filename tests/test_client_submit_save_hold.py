@@ -280,7 +280,7 @@ def test_composable_hold_reasons_visible_way_out_and_cross_page_reconcile(client
                               ('rule_check_api.js', 'createSaveCheckClock,CHECK_WAIT')) + r"""
 const calls=[];
 let view='schedule',workspaceId='w1',saveState=null,autoChecking=false,autoCheckKey='',checkAccessEpoch=1,session=1;
-let unconfirmedIds=[],wholeReads=[],wholeFails=false,refreshFailed=false,pageFailed=false,readsCount=0;
+let unconfirmedIds=[],wholeReads=[],wholeFails=false,refreshFailed=false,pageFailed=false,readsCount=0,bootAttempt=0;
 let saveError='',saveUnconfirmed=false,inPlace=true;
 const WHOLE_LOADING='Loading the whole rota…';
 const schedSubPage=()=>false,onSessionReset=()=>{},routeQuery=new URLSearchParams();
@@ -759,7 +759,8 @@ HELD_REPLIES = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 const held=[];
 globalThis.fetch=(p,o)=>o?.method==='POST'?new Promise((ok,no)=>{
-  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),lose:()=>no(new TypeError('connection lost'))});
+  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),answer:body=>ok(J(body)),lose:()=>no(new TypeError('connection lost')),
+    refuse:(status=422)=>ok(J({error:{code:'SYNTHETIC',message:'Refused'}},status))});
   o.signal?.addEventListener('abort',()=>no(new DOMException('aborted','AbortError')));}):Promise.resolve(J({identity_id:'me'}));
 const signInAgain=async()=>(await api.probeSession()).adopt();await signInAgain();
 const events=[];for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed'])
@@ -791,6 +792,83 @@ console.log(JSON.stringify(got));
         assert r['after'] == ['unconfirmed', None] and r['saving'] is False, r
         if r['name'] == 'closure':
             assert r['code'] == 'SAVE_UNCONFIRMED' and r['failed'] == ['rota-save-failed:SAVE_UNCONFIRMED'], r
+
+
+# The compiled restart (app.ts startAgain) and what it says of the saves, over the real api.js.
+RESTART = r"""
+const {SAVE_OUTCOME,SESSION_CHANGED_MESSAGE,ownSavingNow,stepSaveBlock,unsentSaves,onSessionReset,clearSessionState}=api;
+let me={identity_id:'me'};const tray=[],nothing=()=>{},applyWrote=()=>true,ownSave=e=>!api.automatic(e.detail?.kind,e.detail?.payload);
+const notify=words=>{const t={words,isConnected:true};tray.push(t);return ()=>{t.isConnected=false;tray.splice(tray.indexOf(t),1);};};
+const typedWords=()=>[],dropHoverCard=nothing,closePopover=nothing,closeDialogs=nothing,closeDock=nothing,clearOfflineDuties=nothing,manualAccessRead=nothing,showTyped=nothing,el=nothing,note=nothing;
+const NO_ROTA_ACCESS='no access',allowed=()=>false,root={replaceChildren(){tray.length=0;}},forgetSession=()=>{me=null;},boot=async()=>{me={identity_id:'me'};};
+document.querySelectorAll=q=>q.startsWith('#')?[...tray]:[];
+const said=async()=>{for(let i=0;i<40;i++)await new Promise(r=>setImmediate(r));return tray.map(t=>t.words).filter(w=>w!=='access');};
+const update=()=>api.command('shift.update',{workspace_id:'A'},undefined,1).catch(e=>e.code);
+"""
+
+
+def restarted(client_modules, body):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    return run_api(client_modules, HELD_REPLIES + RESTART
+                   + cut(source, r'\n(const toastsNow = .*?\nonSessionReset\(\(\) => \{ answers = \[\]; outlived = null; \}\);)\n')
+                   + cut(source, r'\n(function startAgain\(said\) \{.*?\n\})\n') + body)
+
+
+NOT_SENT = 'The change you were saving was not sent, so it was not saved.'
+
+
+@pytest.mark.parametrize('waiting, end, first, last', [
+    (1, 'ok', NOT_SENT, 'One change was saved, one was not sent.'),
+    (2, 'ok', 'Two changes were not sent.', 'One change was saved, two were not sent.'),
+    (1, 'refuse', NOT_SENT, 'One change was not saved, one was not sent.'),
+    (1, 'lose', NOT_SENT, 'One change could not be confirmed, one was not sent. Check the page.')])
+def test_a_change_waiting_behind_another_is_never_lost_without_a_word(client_modules, waiting, end, first, last):
+    """Changes to one rota go one after the other. The app starts again while the first is on its way: the ones waiting
+    are dropped, said at once, and never sent afterwards; the first one's answer joins them in one sentence."""
+    got = restarted(client_modules, f"const waiting={waiting},end={json.dumps(end)};" + r"""
+const all=[update()];for(let i=0;i<waiting;i++)all.push(update());await until('the first is sent',()=>held.length);
+startAgain('access');const first=await said();held[0][end]();const codes=await Promise.all(all);
+console.log(JSON.stringify({first,last:await said(),codes:[...new Set(codes)],sent:held.length}));process.exit(0);""")
+    assert got == {'first': [first], 'last': [last], 'codes': ['SESSION_CHANGED'], 'sent': 1}
+
+
+def test_a_closure_never_waits_and_both_ends_are_said(client_modules):
+    """A closure is sent at once, beside a change of the same rota: neither is counted as waiting."""
+    got = restarted(client_modules, r"""
+const all=[closure(),update()];await until('both are sent',()=>held.length===2);
+startAgain('access');const first=await said();held[0].refuse();held[1].ok();await Promise.all(all);
+console.log(JSON.stringify([first,await said(),held.length]));process.exit(0);""")
+    assert got == [[], ['One change was saved, one was not saved.'], 2]
+
+
+# `edits` changes are undone together, one step each. `restart` after so many answered steps, before the next one is sent.
+UNDO_RUN = r"""
+for(let i=0;i<edits;i++){const saved=api.command('workspace.archive',{reason:'x'},'A',1);await until('archived',()=>held.length);held.shift().ok();await saved;}
+const now=Date.now;Date.now=()=>now()+60_000;  // all were said long ago
+let answered=0;const restartAfter=n=>window.addEventListener('rota-saved',()=>{if(++answered===n)queueMicrotask(()=>startAgain('access'));});
+const undo=api.takeUndo(),next=async n=>{await until('step '+n+' is sent',()=>held.length===n);return held[n-1];};
+"""
+
+
+@pytest.mark.parametrize('edits, restart, said, sent', [
+    (2, "startAgain('access');await undo.run().catch(()=>{});", 'Two changes were not sent.', 0),
+    (2, "restartAfter(1);const run=undo.run().catch(()=>{});(await next(1)).ok();await run;", 'One change was saved, one was not sent.', 1),
+    (3, "restartAfter(2);const run=undo.run().catch(()=>{});(await next(1)).ok();(await next(2)).ok();await run;",
+     'Two changes were saved, one was not sent.', 2),
+    (3, "const run=undo.run().catch(()=>{});const step=await next(1);startAgain('access');step.ok();await run;", 'One change was saved, two were not sent.', 1),
+    # On its way: its own answer tells it, and it is not counted a second time.
+    (2, "const run=undo.run().catch(()=>{});(await next(1)).ok();const step=await next(2);startAgain('access');step.ok();await run;", 'Two changes were saved.', 2),
+    (2, "const run=undo.run().catch(()=>{});(await next(1)).ok();const step=await next(2);startAgain('access');step.refuse();await run;",
+     'One change was saved, one was not saved.', 2),
+    # Stopped on purpose: another approver is still to agree, so the next step was never meant to be sent.
+    (2, "restartAfter(1);const run=undo.run().catch(()=>{});(await next(1)).answer({record:{id:'A',revision:2},approval:{complete:false}});await run;",
+     'The change you were saving was saved.', 1)],
+    ids=['before the first', 'after the first of two', 'after the second of three', 'during the first of three', 'during the last, saved', 'during the last, refused', 'stopped on purpose'])
+def test_an_undo_in_steps_says_each_step_it_never_sent(client_modules, edits, restart, said, sent):
+    """What counts is whether a step was handed over to be sent, whichever step it is."""
+    got = restarted(client_modules, f"const edits={edits};" + UNDO_RUN + restart + r"""
+console.log(JSON.stringify([await said(),held.length]));process.exit(0);""")
+    assert got == [[said], sent]
 
 
 def test_closure_of_a_signed_out_account_says_nothing_to_the_next_person(client_modules):
@@ -835,11 +913,25 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
 const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,sessionChanged,ApiError}=api;
-let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,workspaceId='X',during=()=>{},reads=0,unreadable=false;
+let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,bootAttempt=0,workspaceId='X',during=()=>{},reads=0,unreadable=false;
 const checkViewDraft=()=>workspaceId,forgetSchedule=()=>{},paintSave=()=>{},settleRefusal=()=>{},releaseSteps=()=>{},holdSteps=()=>{};
 const notify=()=>{},couldntLoad=x=>x,readsDone=()=>reads,refresh=async()=>{await null;if(!workspaceId)during();reads++;};
 const wholeRota=async()=>{during();if(unreadable)throw new ApiError('NOT_FOUND','gone',404);};
 """
+
+
+@pytest.mark.parametrize('where', ['rota', 'unreadable', 'home'])
+def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules, where):
+    """The rota answered, was no longer readable, or (on a page without one) the refresh was the reading, after the page
+    started again for other roles: the save stays unconfirmed, with its words and the hold, until the next check."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS.replace('releaseSteps=()=>{}', 'releaseSteps=()=>{released++;}') + "let saveErrorIn=null,released=0;\n" + cut(source, CHECK_FRAGMENT)
+                  + f"const where={json.dumps(where)};" + r"""
+workspaceId=where==='home'?'':'X';unreadable=where==='unreadable';mark(where==='home'?[]:['X']);saveError='Couldn’t confirm';saveUnconfirmed=true;
+during=()=>{bootAttempt++;during=()=>{};};const now=()=>[kind('X'),saveError,saveUnconfirmed,released];
+await checkRotaAfterUnconfirmed(workspaceId||undefined);const overtaken=now();await checkRotaAfterUnconfirmed(workspaceId||undefined);
+console.log(JSON.stringify([overtaken,now()]));process.exit(0);""")
+    assert got == [['unconfirmed', 'Couldn’t confirm', True, 0], [None, '', False, 1]]
 
 
 def test_read_answered_before_a_mark_never_clears_it(client_modules):
@@ -890,7 +982,7 @@ const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Ty
 let status='queued',down=false,polls=0;const sent=[];
 globalThis.fetch=async(p,o)=>{
   const b=o?.body?JSON.parse(o.body):null;if(b)sent.push(b.kind);
-  if(b?.kind==='workspace.merge.apply'){await late(LATE);status='queued';return J({job:{id:'j1',status}});}
+  if(b?.kind==='workspace.merge.apply'){await answerLate(LATE);status='queued';return J({job:{id:'j1',status}});}
   if(b?.kind==='job.cancel'){status='cancelled';return J({});}
   if(String(p).startsWith('/api/jobs/j1/status')){polls++;
     if(down)return J({error:{code:'SERVICE_UNAVAILABLE',message:'x'}},503);
@@ -941,3 +1033,31 @@ const during=[api.savingNow(),api.ownChange({command:sent})];answer();await save
 console.log(JSON.stringify({length:sent?.length,during,seen,after:api.savingNow()}));
 """)
     assert got == {'length': 36, 'during': [True, False], 'seen': [[True, 7, True, ['A'], False, True]], 'after': False}
+
+
+def test_an_undo_or_redo_under_way_holds_every_step(client_modules):
+    """The top bar's Undo (undoLatestDraft), a message's Undo and a Redo hold Submit, Approve, Publish and Merge like any
+    other save: from the press, while it waits behind another save, until its reply. A lost reply, or one that comes after
+    signing in again, leaves the rota unconfirmed."""
+    got = run_api(client_modules, HELD_REPLIES + r"""
+const steps=['workspace.submit','workspace.approve','workspace.publish','workspace.merge.apply'],got={},slow=fetch;
+globalThis.fetch=(p,o)=>steps.includes(JSON.parse(o?.body||'{}').kind)?Promise.resolve(J({})):slow(p,o);  // a step sent is answered at once
+const press=async()=>{const all=new Set();for(const k of steps)all.add(await api.command(k,{reason:'x'},'A',1).then(()=>'SENT',e=>e.code));return [...all];};
+const next=()=>until('write sent',()=>held.length),went=send=>send().then(()=>'ok',()=>0);
+const ways={bar:()=>api.undoLatestDraft('A',{id:'e1',revision:1,own:false}),message:()=>api.command('workspace.undo',{reason:'Undo',undo_of:'e1'},'A',1),
+  redo:()=>api.redoDraft({id:'A',revision:1})};
+for(const [name,send] of Object.entries(ways)){
+  const row=got[name]={};
+  let save=went(send);row.pressed=kind('A');await next();row.steps=await press();held.shift().ok();await save;row.done=[kind('A'),...await press()];
+  const first=api.command('shift.action',{workspace_id:'A'},undefined,1);save=went(send);await next();
+  window.addEventListener('rota-saved',()=>{row.queued=kind('A');},{once:true});held.shift().ok();await first;await next();held.shift().ok();await save;
+  save=went(send);await next();await signInAgain();row.signedInAgain=[kind('A')];held.shift().ok();await save;row.signedInAgain.push(kind('A'));api.clearUnconfirmedSave();
+  save=went(send);await next();held.shift().lose();await until('checking',()=>api.confirmingNow());
+  virtualClock=true;setTimeout(()=>{},0);const drop=async()=>{while(virtualClock){held.splice(0).forEach(h=>h.lose());await new Promise(r=>setImmediate(r));}};void drop();
+  await save;virtualClock=false;row.lost=kind('A');api.clearUnconfirmedSave();
+}
+console.log(JSON.stringify(got));process.exit(0);
+""")
+    row = {'pressed': 'saving', 'steps': ['SAVE_IN_PROGRESS'], 'done': [None, 'SENT'], 'queued': 'saving',
+           'signedInAgain': ['saving', 'unconfirmed'], 'lost': 'unconfirmed'}
+    assert got == {'bar': row, 'message': row, 'redo': row}

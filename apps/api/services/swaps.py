@@ -4,7 +4,7 @@ import copy
 from collections import Counter
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Text, and_, case, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, defer, load_only, object_session
 from packages.contracts import schemas as s
@@ -25,6 +25,7 @@ from .access import SWAP_AUTOMATION_ISSUER
 from .leave_disclosure import staff_overlap_labels
 from . import former_staff
 from .common import scoped, expected, outbox, supersede_outbox, neutral_rota_name
+from .conditional_reads import row_revision_stamp
 from .people import active_people_on
 from .person_record import require_person
 from .schedule import current_ids, current_publications, is_current
@@ -803,6 +804,17 @@ def audience_states(db, rows):
                                  'no_eligible_recipients_reason': stored_audience_reason(payload.get('no_eligible_recipients_reason')),
                                  "no_eligible_recipients": payload.get("audience_count") == 0 and not payload.get("audience_pending") and not payload.get("audience_failed")}
             for payload in db.scalars(select(m.Outbox.payload).where(m.Outbox.event_key.in_(keys)))} if keys else {}
+
+
+def open_stamp(db, department_id):
+    """The open offers, each with the notice that audience_states() reads: one that expires leaves without a write."""
+    S, O = m.SwapRequest, m.Outbox
+    key = 'swap:' + S.id + ':1:' + case((S.reopened_from_id.is_not(None), 'reopened'), else_='offered')
+    # Looked up by its unique key: a join would read the whole outbox.
+    notice = select(O.revision).where(O.event_key == key).scalar_subquery()
+    version = cast(S.revision, Text) + '|' + func.coalesce(cast(notice, Text), '')
+    return row_revision_stamp(db, select(S.id, version.label('revision')).where(
+        S.department_id == department_id, S.status.in_(OPEN_STATES), S.expires_at > m.now()))
 
 
 def audience_live(db, row):

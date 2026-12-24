@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, expect_loaded, fill_sign_in, live_server, navigate, reads_settled, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, expect_loaded, fill_sign_in, live_server, navigate, press_escape, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_published_absence_journey import published_absence_case  # noqa: F401
 from .test_home import identity
@@ -155,10 +155,105 @@ def test_a_link_opened_again_keeps_its_address(desk, rota):
     expect_loaded(desk.page, 'home')
     desk.page.go_forward()
     desk.opened(rota['first'])
-    expect(desk.panel.locator(':focus')).to_have_count(1)  # until #4244: Escape is heard only there, and it is drawn a moment before
     desk.page.keyboard.press('Escape')
     expect(desk.panel).to_have_count(0)
     expect(desk.page).not_to_have_url(re.compile(r'[?&](shift|panel)='))
+
+
+def test_escape_before_the_session_opens_closes_its_panel_for_good(desk, rota):
+    """After Forward the panel is seen a frame before the link opens it: Escape in between counts."""
+    page = desk.page
+    desk.go(rota['link'])
+    desk.opened(rota['first'])
+    page.go_back()
+    expect_loaded(page, 'home')
+    page.evaluate('() => {frames_.hold = true}')
+    page.go_forward()
+    desk.opened(rota['first'])
+    page.keyboard.press('Escape')
+    expect(desk.panel).to_have_count(0)
+    page.evaluate('() => frames_.release()')
+    desk.two_frames()
+    reads_settled(page)
+    expect(desk.panel).to_have_count(0)
+    expect(page).not_to_have_url(re.compile(r'[?&](shift|panel)='))
+
+
+def test_escape_before_a_first_link_opens_its_session_leaves_it_closed(desk, rota):
+    """The rota is drawn and nothing of the session is seen yet: Escape gives up the link."""
+    page = desk.page
+    page.evaluate('() => {frames_.hold = true}')
+    desk.go(rota['link'])
+    expect(page.locator('#main[data-loaded-view=schedule] .planner-main .wk')).to_be_visible()
+    expect(desk.panel).to_have_count(0)
+    page.keyboard.press('Escape')
+    page.evaluate('() => frames_.release()')
+    desk.two_frames()
+    reads_settled(page)
+    expect(desk.panel).to_have_count(0)
+    expect(page).not_to_have_url(re.compile(r'[?&](shift|panel)='))
+
+
+def test_escape_before_a_published_session_opens_leaves_it_closed(published_absence_case, desk):
+    """A published rota hears it as a draft does, though its page draws no session of its own."""
+    case, page = published_absence_case, desk.page
+    page.evaluate('() => {frames_.hold = true}')
+    desk.go(f"schedule/week/2026-10-06?source={case['publication_id']}&shift={case['shift_id']}&panel=session")
+    expect(page.locator('#main[data-loaded-view=schedule] .planner-main .wk')).to_be_visible()
+    page.keyboard.press('Escape')
+    page.evaluate('() => frames_.release()')
+    desk.two_frames()
+    reads_settled(page)
+    expect(page.locator('.wk-panel, .dock-panel')).to_have_count(0)
+    expect(page).not_to_have_url(re.compile(r'[?&](shift|panel)='))
+
+
+def escape_from_nowhere(page):
+    """Escape with the focus on nothing (the page's body), and no help card under the pointer to take it."""
+    assert page.evaluate('() => {document.activeElement.blur(); return document.activeElement === document.body;}')
+    press_escape(page)
+
+
+def test_escape_closes_the_panel_when_the_focus_is_on_nothing(desk, rota):
+    """What is in front takes its own Escape first: a menu, a dialog, a field, a drag, a selection."""
+    page = desk.page
+    desk.go(rota['link'])
+    desk.opened(rota['first'])
+    reads_settled(page)
+
+    page.get_by_role('button', name='Rota tools', exact=True).click()
+    expect(page.locator('.popover')).to_be_visible()
+    escape_from_nowhere(page)
+    expect(page.locator('.popover')).to_have_count(0)
+    expect(desk.panel).to_be_visible()
+
+    page.keyboard.press('ControlOrMeta+k')
+    expect(page.locator('dialog[open]')).to_be_visible()
+    escape_from_nowhere(page)
+    expect(page.locator('dialog[open]')).to_have_count(0)
+    expect(desk.panel).to_be_visible()
+
+    page.get_by_role('searchbox', name='Search sessions', exact=True).press('Escape')
+    expect(desk.panel).to_be_visible()
+
+    grip = desk.panel.locator(':scope > .panel-grip').bounding_box()
+    page.mouse.move(grip['x'] + grip['width'] / 2, grip['y'] + grip['height'] / 2)
+    page.mouse.down()
+    expect(desk.panel).to_have_class(re.compile(r'\bresizing\b'))
+    assert page.evaluate('() => {document.activeElement.blur(); return document.activeElement === document.body;}')
+    page.keyboard.press('Escape')  # the pointer stays: it holds the grip
+    page.mouse.up()
+    expect(desk.panel).to_be_visible()
+
+    page.locator('#schedule-view input.wk-check').first.check(force=True)
+    expect(page.locator('#selection-bar')).to_be_visible()
+    escape_from_nowhere(page)
+    expect(page.locator('#selection-bar')).to_be_hidden()
+    expect(desk.panel).to_be_visible()
+
+    escape_from_nowhere(page)
+    expect(desk.panel).to_have_count(0)
+    expect(page).not_to_have_url(re.compile(r'[?&](shift|panel)='))
 
 
 def test_a_link_opens_its_session_when_a_change_lands_while_the_rota_is_read(desk, rota):
@@ -231,7 +326,9 @@ def rota_not_read(desk, rota):
 def test_a_rota_that_cannot_be_read_ends_there_and_retry_opens_the_session(desk, rota):
     """The page also reads again by itself (the next test), so live updates and its own check wait until Retry has asked."""
     page = desk.page
-    page.evaluate('() => {frames_.deaf = true}')
+    desk.context.add_init_script('frames_.deaf = true')  # from its start: an update heard just before is applied 300 ms later
+    page.reload()
+    expect_loaded(page, 'home')
     checks = Held(page, CHECK)
     readable = rota_not_read(desk, rota)
     reads_settled(page, checks.routes)

@@ -2726,7 +2726,7 @@ function swapStaleScheduleBody(serial:number,target:HTMLElement,nextKey:string,t
 }
 /** A Schedule redraw that found its grid off screen (another redraw's or the load's skeleton) rebuilds the frame, which
  *  drops a focused top bar or toolbar control: the newest drawn page gives focus back to the same control. */
-let lostFocus:ControlKey|null=null;
+let lostFocus:ControlKey|null=null,lostCause:string|null=null;
 /** What a page kept on screen while the next one loads may not be used: a Configuration section's pane (its nav stays
  *  live), else everything kept. */
 const staleShown=(kept:HTMLElement)=>kept.querySelector<HTMLElement>('.config-pane')||kept;
@@ -2845,7 +2845,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const sk=keep||homeNow||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
-  dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
+  dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active&&active.closest('.topbar,#main')){if(active.matches(FOCUS_CONTROLS))lostFocus=controlKey(active);lostCause=active.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null;}shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
   // SW3-C-12: a planning address (a draft to edit, the Fix list) or a role-restricted tab/section is refused the same
@@ -3012,7 +3012,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       // The banner speaks for data this page showed before; a page just opened has none of its own to be stale (N-10).
       if(changedPage)pageReadsFrom=readsDone()===readsAtStart&&readsAsked()>askedAtStart?readsAtStart:-1;
       sayFreshness(serial,changedPage,refreshed);main.setAttribute('data-loaded-tab',routeParts[0]||'');
-      if(lostFocus&&!changedPage&&document.activeElement===document.body){const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];found[sameControl(lostFocus,found.map(controlKey))]?.focus({preventScroll:true});}lostFocus=null;
+      if((lostFocus||lostCause)&&!changedPage&&document.activeElement===document.body){const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];let next=lostFocus?found[sameControl(lostFocus,found.map(controlKey))]:undefined;if(!next&&lostCause){const row=[...main.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===lostCause);if(row){next=[...row.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)].find(c=>!c.closest('[hidden]')&&!(c as HTMLButtonElement).disabled);if(!next){if(!row.hasAttribute('tabindex'))row.setAttribute('tabindex','-1');next=row;}}}next?.focus({preventScroll:true});}lostFocus=null;lostCause=null;
       revealConfigNav(main,!changedPage);orient();restoreTableScroll(main);restoreRulesScroll(main);trackWidths(main);markOpen(main);openCatalogueSource(content);
       main.querySelectorAll<HTMLElement>('.page-tabs').forEach(revealSelectedTab);
       if(view==='home')seeNotices(homeNow||content);
@@ -7387,7 +7387,9 @@ function focusIn(root:HTMLElement|null):(to:HTMLElement|null)=>void{
     if(now&&now!==document.body&&!(to.closest('.dock-panel')||to).contains(now))return;
     const scope=cause?to.querySelector<HTMLElement>(`[data-cause="${CSS.escape(cause)}"]`):to;
     const same=[...(scope||to).querySelectorAll<HTMLElement>('button,a[href],[tabindex]')].find(n=>(n.getAttribute('aria-label')||n.textContent?.trim()||'')===name);
-    (same||scope?.querySelector<HTMLElement>('button')||null)?.focus({preventScroll:true});};
+    let target=same||scope?.querySelector<HTMLElement>('button')||null;
+    if(!target&&cause&&scope){if(!scope.hasAttribute('tabindex'))scope.setAttribute('tabindex','-1');target=scope;}
+    target?.focus({preventScroll:true});};
 }
 /** Opens (or draws again, in place) the Fix list panel of `fixPanelRota` beside the Planner. Read again only when the
  *  rota or its check changed; a recheck in flight keeps the rows, with "Checking…". */

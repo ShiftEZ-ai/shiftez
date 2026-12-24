@@ -77,7 +77,7 @@ def fix_page(client_modules, body, data):
     """fix_list.ts drawn for real over a small DOM; `i` is `data`."""
     from .test_client_fix_gate_check import GATE_DOM
     modules = {name: json.dumps((client_modules / f'{file}.js').as_uri())
-               for name, file in (('f', 'fix_list'), ('t', 'table_view'))}
+               for name, file in (('d', 'dom'), ('f', 'fix_list'), ('t', 'table_view'))}
     script = ("import fs from 'node:fs';" + GATE_DOM
               + 'globalThis.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};'
               + 'const disk=globalThis.localStorage={getItem:k=>disk[k]??null,setItem(k,v){disk[k]=String(v);},'
@@ -187,37 +187,175 @@ def test_show_more_and_show_all_move_keyboard_focus_without_mouse_scroll_jump(cl
     rows = causes(500)
     got = fix_page(client_modules, """
       const scroller=document.createElement('div');scroller.className='planner-main';body.append(scroller);
-      // 1. Keyboard activation (detail=0): Show 50 more -> focus lands on row 50; Show all 500 -> focus lands on row 100.
+      const activeCause=()=>document.activeElement?.closest?.('[data-cause]')?.attrs?.['data-cause']??null;
+      // 1a. Keyboard activation (detail=0) on actionable rows: focus lands on the first focusable control inside row 50 / row 100.
+      const kbAct=f.fixLevel('must',i,{act(){}});scroller.append(kbAct);
+      press(kbAct,'Show 50 more',0);
+      const kbActMore={id:activeCause(),tag:document.activeElement.tagName,hidden:!!document.activeElement.closest('[hidden]')};
+      press(kbAct,'Show all 500',0);
+      const kbActAll={id:activeCause(),tag:document.activeElement.tagName,hidden:!!document.activeElement.closest('[hidden]'),tailHidden:tail(kbAct)===null};
+
+      // 1b. Keyboard activation on control-less read-only rows: falls back to <li tabindex="-1"> on row 50 / row 100.
       const kb=f.fixLevel('must',i,{});scroller.append(kb);
       press(kb,'Show 50 more',0);
-      const kbMore={id:document.activeElement.attrs['data-cause']??null,tab:document.activeElement.getAttribute('tabindex'),
+      const kbMore={id:activeCause(),tag:document.activeElement.tagName,tab:document.activeElement.getAttribute('tabindex'),
         hidden:!!document.activeElement.hidden};
       press(kb,'Show all 500',0);
-      const kbAll={id:document.activeElement.attrs['data-cause']??null,tab:document.activeElement.getAttribute('tabindex'),
+      const kbAll={id:activeCause(),tag:document.activeElement.tagName,tab:document.activeElement.getAttribute('tabindex'),
         hidden:!!document.activeElement.hidden,tailHidden:tail(kb)===null};
 
       // 2. Keyboard on 120 rows where Show 50 more itself hides (100 of 120 leaves 20 <= 50): focus still lands on row 50.
-      const kb120=f.fixLevel('must',i.slice(0,120),{});scroller.append(kb120);
+      const kb120=f.fixLevel('must',i.slice(0,120),{act(){}});scroller.append(kb120);
       press(kb120,'Show 50 more',0);
-      const kb120More={id:document.activeElement.attrs['data-cause']??null,hidden:!!document.activeElement.hidden};
+      const kb120More={id:activeCause(),tag:document.activeElement.tagName,hidden:!!document.activeElement.closest('[hidden]')};
 
       // 3. Mouse/pointer clicks (detail=1): zero focus-induced scroll jump, scrollTop/scrollY preserved, hidden button blurred.
-      const mouse=f.fixLevel('must',i,{});scroller.append(mouse);
+      const mouse=f.fixLevel('must',i,{act(){}});scroller.append(mouse);
       scroller.scrollTop=420;window.scrollY=180;focusScrolls=0;
       press(mouse,'Show 50 more',1);
-      const mMore={activeCause:document.activeElement.attrs['data-cause']??null,scrollTop:scroller.scrollTop,
+      const mMore={activeCause:activeCause(),scrollTop:scroller.scrollTop,
         scrollY:window.scrollY,focusScrolls,count:ids(mouse).length};
       press(mouse,'Show all 500',1);
       const mAll={activeTag:document.activeElement.tagName,activeHidden:!!document.activeElement.hidden,
-        activeCause:document.activeElement.attrs['data-cause']??null,scrollTop:scroller.scrollTop,
+        activeCause:activeCause(),scrollTop:scroller.scrollTop,
         scrollY:window.scrollY,focusScrolls,count:ids(mouse).length};
-      console.log(JSON.stringify({kbMore,kbAll,kb120More,mMore,mAll}));""", rows)
-    assert got['kbMore'] == {'id': 'must-50', 'tab': '-1', 'hidden': False}
-    assert got['kbAll'] == {'id': 'must-100', 'tab': '-1', 'hidden': False, 'tailHidden': True}
-    assert got['kb120More'] == {'id': 'must-50', 'hidden': False}
+      console.log(JSON.stringify({kbActMore,kbActAll,kbMore,kbAll,kb120More,mMore,mAll}));""", rows)
+    assert got['kbActMore'] == {'id': 'must-50', 'tag': 'BUTTON', 'hidden': False}
+    assert got['kbActAll'] == {'id': 'must-100', 'tag': 'BUTTON', 'hidden': False, 'tailHidden': True}
+    assert got['kbMore'] == {'id': 'must-50', 'tag': 'LI', 'tab': '-1', 'hidden': False}
+    assert got['kbAll'] == {'id': 'must-100', 'tag': 'LI', 'tab': '-1', 'hidden': False, 'tailHidden': True}
+    assert got['kb120More'] == {'id': 'must-50', 'tag': 'BUTTON', 'hidden': False}
     assert got['mMore'] == {'activeCause': None, 'scrollTop': 420, 'scrollY': 180, 'focusScrolls': 0, 'count': 100}
     assert got['mAll'] == {'activeTag': 'BODY', 'activeHidden': False, 'activeCause': None,
                            'scrollTop': 420, 'scrollY': 180, 'focusScrolls': 0, 'count': 500}
+
+
+def test_safety_causes_stay_first_and_hidden_safety_count_is_shown_flat_and_grouped(client_modules):
+    # Case A: 50 new non-safety causes + 1 old safety cause under Sort: Newest.
+    mixed = [
+        {**c, 'new': True, 'safety': False, 'rule_lines': [{'rule_id': 'r-non'}],
+         'group': {'key': 'plan_duties', 'label': 'Plan'},
+         'attribution': {'classification': 'mine', 'group_ids': ['g1']}}
+        for c in causes(50)
+    ] + [{
+        **causes(1)[0], 'id': 'old-safety', 'new': False, 'safety': True,
+        'rule_lines': [{'rule_id': 'r-safe'}], 'group': {'key': 'review_rule', 'label': 'Review'},
+        'attribution': {'classification': 'mine', 'group_ids': ['g1']},
+    }]
+    # Case B: 60 safety causes (and 60 safety + 70 non-safety = 130).
+    sixty_safety = [
+        {**c, 'id': f'safe-{n}', 'safety': True, 'new': False, 'rule_lines': [{'rule_id': 'r-safe'}],
+         'group': {'key': 'plan_duties' if n < 40 else 'review_rule', 'label': 'Plan' if n < 40 else 'Review'},
+         'attribution': {'classification': 'mine', 'group_ids': ['g1']}}
+        for n, c in enumerate(causes(60))
+    ]
+    safety_plus_rest = sixty_safety + [
+        {**c, 'id': f'rest-{n}', 'safety': False, 'new': True, 'rule_lines': [{'rule_id': 'r-safe'}],
+         'attribution': {'classification': 'mine', 'group_ids': ['g1']}}
+        for n, c in enumerate(causes(70))
+    ]
+    got = fix_page(client_modules, """
+      globalThis.fetch=async()=>new Response(JSON.stringify({views:[]}),{headers:{'Content-Type':'application/json'}});
+      t.setTableAccount('person','department');
+      const planning={group_id:'g1',groups:[{group_id:'g1',name:'Ward A',filled:1,total:2,must:60,could:0}]};
+      const open=async(rota,list,view)=>{
+        t.keepPageState('fix-list',{workspace:rota,active:'',view});
+        const target=document.createElement('div');body.replaceChildren(target);
+        const h={checks(){},step:'submit',read:async()=>({workspace_id:rota,revision:1,fingerprint:'x',causes:structuredClone(list),
+          planning_context:planning,summary:{must:list.length,could:0,places_total:0,places_filled:0}}),
+          ruleName:id=>id==='r-safe'?'Safety rule':'Ordinary rule'};
+        await f.fixListPage(target,rota,h);await settle();return target;};
+      const out={};
+      // 1. 50 new non-safety + 1 old safety with Sort: Newest -> safety row IS drawn first in flat, rule-grouped, scheduling-grouped, and fixLevel sub-groups.
+      const flatNew=await open('s1',i.mixed,{filters:{},conditions:null,group:'',sort:['new','desc']});
+      out.flatNewFirst=ids(flatNew)[0];out.flatNewHas=ids(flatNew).includes('old-safety');out.flatNewTail=tail(flatNew);
+      const ruleNew=await open('s2',i.mixed,{filters:{},conditions:null,group:'rule',sort:['new','desc']});
+      out.ruleNewHeads=ruleNew.all().filter(x=>x.tagName==='H2').map(h=>h.textContent);out.ruleNewHas=ids(ruleNew).includes('old-safety');
+      const schedNew=await open('s3',i.mixed,{filters:{},conditions:null,group:'scheduling',sort:['new','desc']});
+      out.schedNewFirst=ids(schedNew)[0];out.schedNewHas=ids(schedNew).includes('old-safety');
+      const subGrp=f.fixLevel('must',i.mixed,{});
+      out.subGrpFirst=ids(subGrp)[0];out.subGrpHas=ids(subGrp).includes('old-safety');
+      out.subGrpHeads=subGrp.querySelectorAll('.fix-group').filter(x=>!x.hidden).map(x=>x.textContent);
+
+      // 2. 60 safety causes -> tail names "10 safety rules not shown" in flat, rule-grouped, scheduling-grouped, and fixLevel sub-groups.
+      const flat60=await open('s4',i.sixty,{filters:{},conditions:null,group:'',sort:null});
+      out.flat60Tail=tail(flat60);
+      const rule60=await open('s5',i.sixty,{filters:{},conditions:null,group:'rule',sort:null});
+      out.rule60Tail=tail(rule60);
+      const sched60=await open('s6',i.sixty,{filters:{},conditions:null,group:'scheduling',sort:null});
+      out.sched60Tail=tail(sched60);
+      const sub60=f.fixLevel('must',i.sixty,{});
+      out.sub60Tail=tail(sub60);
+
+      // 3. 60 safety + 70 non-safety = 130 -> "50 of 130, 10 safety rules not shown"; after Show 50 more -> "100 of 130" (all 60 safety shown).
+      const flat130=await open('s7',i.safetyPlusRest,{filters:{},conditions:null,group:'',sort:['new','desc']});
+      out.flat130Before=tail(flat130);
+      press(flat130,'Show 50 more',0);
+      out.flat130After=tail(flat130);
+      console.log(JSON.stringify(out));""",
+                   {'mixed': mixed, 'sixty': sixty_safety, 'safetyPlusRest': safety_plus_rest})
+    assert got['flatNewFirst'] == 'old-safety' and got['flatNewHas'] is True and got['flatNewTail'] == ['50 of 51', 'Show all 51']
+    assert got['ruleNewHeads'][0] == 'Safety rule' and got['ruleNewHas'] is True
+    assert got['schedNewFirst'] == 'old-safety' and got['schedNewHas'] is True
+    assert got['subGrpFirst'] == 'old-safety' and got['subGrpHas'] is True and got['subGrpHeads'][0] == 'Review'
+    assert got['flat60Tail'] == ['50 of 60, 10 safety rules not shown', 'Show all 60']
+    assert got['rule60Tail'] == ['50 of 60, 10 safety rules not shown', 'Show all 60']
+    assert got['sched60Tail'] == ['50 of 60, 10 safety rules not shown', 'Show all 60']
+    assert got['sub60Tail'] == ['50 of 60, 10 safety rules not shown', 'Show all 60']
+    assert got['flat130Before'] == ['50 of 130, 10 safety rules not shown', 'Show 50 more', 'Show all 130']
+    assert got['flat130After'] == ['100 of 130', 'Show all 130']
+
+
+def test_keyboard_focus_on_revealed_row_survives_both_live_redraw_paths(client_modules):
+    rows = causes(120)
+    held = {'workspace_id': 'w-focus', 'revision': 1, 'fingerprint': 'x', 'causes': rows,
+            'summary': {'must': 120, 'could': 0, 'places_total': 0, 'places_filled': 0}}
+    got = fix_page(client_modules, """
+      globalThis.fetch=async()=>new Response(JSON.stringify({views:[]}),{headers:{'Content-Type':'application/json'}});
+      t.setTableAccount('person','department');
+      const activeCause=()=>document.activeElement?.closest?.('[data-cause]')?.attrs?.['data-cause']??null;
+      const runCase=async(rota,withAct)=>{
+        const main=document.createElement('div');main.id='main';body.replaceChildren(main);
+        const mount=async(target,overrideAction)=>{
+          const list=structuredClone(i);list.workspace_id=rota;
+          if(overrideAction)list.causes[50].action={kind:'assign',scope:{}};
+          const h={checks(){},step:'submit',...(withAct?{act(){}}:{}),read:async()=>list};
+          await f.fixListPage(target,rota,h);await settle();return h;};
+        const wrap1=document.createElement('div');wrap1.className='planner-main';main.append(wrap1);
+        const h=await mount(wrap1,false);
+        // Keyboard Show 50 more -> focus lands on/inside must-50.
+        press(main,'Show 50 more',0);
+        const afterMore={cause:activeCause(),tag:document.activeElement.tagName,isBody:document.activeElement===document.body};
+        // Path 1: in-place pageHooks.redraw() (check result landing).
+        h.redraw();
+        const afterInPlace={cause:activeCause(),tag:document.activeElement.tagName,connected:document.activeElement.isConnected,
+          isBody:document.activeElement===document.body};
+        // Path 2: full renderPage/drawPage redraw (detached build + keepFocus(main, () => main.replaceChildren(nextBody))).
+        const nextWrap=document.createElement('div');nextWrap.className='planner-main';
+        await mount(nextWrap,false);
+        d.keepFocus(main,()=>main.replaceChildren(nextWrap));
+        const afterFull={cause:activeCause(),tag:document.activeElement.tagName,connected:document.activeElement.isConnected,
+          isBody:document.activeElement===document.body};
+        // Path 2b: full redraw where the row's action button label changed -> still falls back to must-50, never body.
+        const nextWrap2=document.createElement('div');nextWrap2.className='planner-main';
+        await mount(nextWrap2,true);
+        d.keepFocus(main,()=>main.replaceChildren(nextWrap2));
+        const afterLabelChange={cause:activeCause(),tag:document.activeElement.tagName,connected:document.activeElement.isConnected,
+          isBody:document.activeElement===document.body};
+        return {afterMore,afterInPlace,afterFull,afterLabelChange};};
+      const withControls=await runCase('w-act',true);
+      const readOnly=await runCase('w-ro',false);
+      console.log(JSON.stringify({withControls,readOnly}));""", held)
+    for key in ('afterMore', 'afterInPlace', 'afterFull', 'afterLabelChange'):
+        assert got['withControls'][key]['cause'] == 'must-50', (key, got['withControls'][key])
+        assert got['withControls'][key]['tag'] == 'BUTTON', (key, got['withControls'][key])
+        assert got['withControls'][key]['isBody'] is False
+        assert got['readOnly'][key]['cause'] == 'must-50', (key, got['readOnly'][key])
+        assert got['readOnly'][key]['tag'] == 'LI', (key, got['readOnly'][key])
+        assert got['readOnly'][key]['isBody'] is False
+    for key in ('afterInPlace', 'afterFull', 'afterLabelChange'):
+        assert got['withControls'][key]['connected'] is True
+        assert got['readOnly'][key]['connected'] is True
 
 
 def test_each_filter_group_sort_and_live_redraw_preserve_rows_scroll_and_view(client_modules):

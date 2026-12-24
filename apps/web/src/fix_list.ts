@@ -1,6 +1,6 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
-import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
+import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
 import {get,keptRead,forgetInflight,ApiError,onSessionReset,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
 import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
@@ -220,23 +220,32 @@ const REMEDIATION_LABELS:Record<string,string>={data:'Data',configuration:'Confi
 const remediationLabel=(raw:string)=>REMEDIATION_LABELS[raw.toLowerCase()]||raw;
 /** One page of Fix-list rows: the rows a screen draws at once, with Show 50 more / Show all N for longer lists. */
 export const FIX_LIST_PAGE_SIZE=50;
-/** What a long list leaves out, said and one press away: "50 of 120 · Show 50 more · Show all 120". `draw` adds rows
- *  `from`…`to`, first the opening ones, and returns how many are drawn now plus the first newly revealed row.
- *  Keyboard presses (`!(e.detail>0)`) move focus to the first newly revealed row (never leaving focus on a hidden
+/** Move keyboard focus into a newly revealed row: its first visible enabled control when it has one (so `keepFocus`
+ *  recognizes it across redraws), else the row itself with `tabindex="-1"`. */
+function focusRevealed(row:HTMLElement|null,opts?:FocusOptions){
+  if(!row)return;
+  const ctrl=[...row.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)].find(c=>!c.closest('[hidden]')&&!(c as HTMLButtonElement).disabled);
+  if(ctrl){ctrl.focus(opts);return;}
+  if(!row.hasAttribute('tabindex'))row.setAttribute('tabindex','-1');
+  row.focus(opts);
+}
+/** What a long list leaves out, said and one press away: "50 of 120 · Show 50 more · Show all 120" (and when safety
+ *  causes sit beyond the page, "50 of 130, 10 safety rules not shown"). `draw` adds rows `from`…`to`, first the opening
+ *  ones, and returns how many are drawn now, the first newly revealed row, and how many safety causes remain hidden.
+ *  Keyboard presses (`!(e.detail>0)`) move focus into the first newly revealed row (never leaving focus on a hidden
  *  button); pointer clicks (`e.detail>0`) never force a scroll jump (and blur a button that just hid). */
-function moreTail(total:number,first:number,draw:(from:number,to:number)=>{shown:number;firstNew:HTMLElement|null},drawn?:(count:number)=>void):{root:HTMLElement;all:()=>void}{
-  let count=0,shown=0,rest=total;const left=el('span',{class:'muted'}),root=el('div',{class:'fix-tail'});
+function moreTail(total:number,first:number,draw:(from:number,to:number)=>{shown:number;firstNew:HTMLElement|null;hiddenSafety?:number},drawn?:(count:number)=>void):{root:HTMLElement;all:()=>void}{
+  let count=0,shown=0,rest=total,hiddenSafety=0;const left=el('span',{class:'muted'}),root=el('div',{class:'fix-tail'});
   const grow=(to:number,e?:MouseEvent)=>{
     const from=count;count=Math.min(total,to);let firstNew:HTMLElement|null=null;
-    if(count>from){const added=draw(from,count);shown=added.shown;firstNew=added.firstNew;}
+    if(count>from){const added=draw(from,count);shown=added.shown;firstNew=added.firstNew;hiddenSafety=added.hiddenSafety||0;}
     rest=Math.max(0,total-shown);
-    left.textContent=`${shown} of ${total}`;
+    left.textContent=hiddenSafety?`${shown} of ${total}, ${plural(hiddenSafety,'safety rule')} not shown`:`${shown} of ${total}`;
     next.hidden=rest<=FIX_LIST_PAGE_SIZE;
     root.hidden=rest<=0;
     if(e){
-      if(!(e.detail>0)){
-        if(firstNew){if(!firstNew.hasAttribute('tabindex'))firstNew.setAttribute('tabindex','-1');firstNew.focus();}
-      }else{
+      if(!(e.detail>0))focusRevealed(firstNew);
+      else{
         const pressed=e.currentTarget as HTMLElement|null;
         if(pressed&&(pressed.hidden||root.hidden))pressed.blur?.();
       }
@@ -265,7 +274,8 @@ export function causeRows(id:string,sections:{head?:HTMLElement;causes:FixCause[
       if(!li&&(idx<to||c.id===focus||opened.has(c.id))){li=row(c,idx);drawn.set(c.id,li);if(after)after.before(li);else ul.append(li);if(idx<to&&idx<firstIdx){firstIdx=idx;firstNew=li;}}
       if(li)after=li;}
     start+=causes.length;ul.hidden=!after;if(head)head.hidden=!after;}
-    return {shown:drawn.size,firstNew};};
+    let hiddenSafety=0;for(const {causes} of lists)for(const c of causes)if(c.safety&&!drawn.has(c.id))hiddenSafety++;
+    return {shown:drawn.size,firstNew,hiddenSafety};};
   const tail=moreTail(total,Math.max(o.first??FIX_LIST_PAGE_SIZE,rowsAsked.get(key)||0),draw,h.rows?count=>rowsAsked.set(key,count):undefined);
   h.rows?.all.push(tail.all);
   return [...lists.flatMap(s=>[...(s.head?[s.head]:[]),s.ul]),tail.root];
@@ -376,8 +386,10 @@ export function fixLevel(level:FixLevel,causes:FixCause[],h:FixHooks,o:{primary?
   const first=level==='must'||o.all||grouped||causes.length<=TAIL+1?FIX_LIST_PAGE_SIZE:TAIL;
   const row=(c:FixCause,i:number)=>fixRow(c,h,{primary:!many&&o.primary&&i===0,...o.row?.(c)});
   // A collapsed level draws its rows on its first Show: the key enters only marks on screen (its chips' duty hues).
+  // Safety causes (and any sub-group containing them) come first so they can never fall behind non-safety rows.
+  const ordered=[...causes].sort((a,b)=>(a.safety?0:1)-(b.safety?0:1));
   const fill=()=>{if(body.childElementCount)return;
-    const by=new Map<string,FixCause[]>();for(const c of causes){const k=grouped&&c.group?.label||'';by.set(k,[...(by.get(k)||[]),c]);}
+    const by=new Map<string,FixCause[]>();for(const c of ordered){const k=grouped&&c.group?.label||'';by.set(k,[...(by.get(k)||[]),c]);}
     body.append(...causeRows(`${level}|${o.heading||''}`,[...by].map(([label,list])=>({causes:list,
       ...(label?{head:el(o.tag==='h2'||!o.tag?'h3':'h4',{class:'fix-group'},label)}:{})})),h,row,{first}));};
   const body=el('div',{class:'fix-level-body',id:id+'-b'});
@@ -580,7 +592,8 @@ export function causeMatches(c:FixCause,f:FilterState,facts?:(id:string)=>Record
 }
 const stateOf=(v:Pick<FixView,'filters'|'conditions'>):FilterState=>({filters:v.filters||{},conditions:v.conditions||null});
 const narrows=(v:Pick<FixView,'filters'|'conditions'>)=>!!joinFilter(v.filters||{},v.conditions);
-const rankOf=(c:FixCause,sort:FixView['sort'])=>sort?.[0]==='new'?(c.new?0:1):0;
+/** Safety causes come first in every sort order, then Newest when asked, then the server's own order. */
+const rankOf=(c:FixCause,sort:FixView['sort'])=>(c.safety?0:2)+(sort?.[0]==='new'?(c.new?0:1):0);
 
 /** Schedule › Fix list (A1 + R1/R2, #schedule/issues?draft=<id>): a reading column. The collection toolbar (saved view,
  *  Search, Filter by people, Group: Level / Rule, Sort: Checks cleared / Newest, then All checks as a built-in view),
@@ -634,7 +647,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
       const rows=[...others.map(v=>row(v.name,rest.filter(c=>inView(c,stateOf(v.definition))).length,()=>{take(v);})),...(elsewhere.length?[row('Everyone else',elsewhere.length)]:[])];
       if(rows.length)parts.push(el('section',{class:'panel fix-panel','aria-label':'Outside this view'},el('div',{class:'fix-level'},el('h2',{},'Outside this view'),badge(String(rest.length),'neutral')),el('ul',{class:'fix-list'},...rows)));}
     if(busy)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
-    body.replaceChildren(...parts);search();bar.sync();
+    keepFocus(body,()=>{body.replaceChildren(...parts);search();});bar.sync();
     if(scroller&&scrollTop&&scroller.scrollTop!==scrollTop)scroller.scrollTop=scrollTop;
     if(winY&&typeof window!=='undefined'&&window.scrollY!==winY&&typeof window.scrollTo==='function')window.scrollTo({top:winY,behavior:'instant'});};
   // Search reads what each row says (its sentence, line and evidence, names included): nothing is counted again.

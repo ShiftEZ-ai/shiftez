@@ -1900,11 +1900,47 @@ def _by_number(rule):
     return out
 
 
+def strength_of(number):
+    """A number's own strength: blank is None, one left out or unknown is a must, never advice."""
+    level = number.get('level', 'mandatory')
+    return level if level is None or level in LEVELS else 'mandatory'
+
+
+def _strength_takes_over(policy, entry, by_number=None):
+    """takes_over(number, broad line, narrow line): whether their strengths let the narrower line replace the number.
+    A must and advice never replace each other. A strength left blank counts as what the line can take from its broader
+    lines (`_levels`), never as equal to any: nothing that can only be advice replaces what can only be a must."""
+    rule = policy['definition']['rule']
+    lines, shared, known = rule.get('lines') or [], {}, {}
+
+    def strengths(n, k):
+        if (n, k) not in known:
+            level = strength_of(lines[n]['numbers'][k])
+            if level is None:
+                if not shared:
+                    shared.update(broader=_broader_levels(lines, by_number or _by_number(rule)), sources=_source_lines(policy),
+                                  keys=[source_key(policy, line) for line in lines], groups={})
+                slot = _slot(entry, k, rule, lines[n], list(lines[n]['numbers']))
+                known[n, k] = {found for found, _ in _levels(lines, n, k, shared['broader'], entry, slot, shared['sources'],
+                                                             shared['keys'], shared['groups'])}
+            else:
+                known[n, k] = {level}
+        return known[n, k]
+
+    def takes_over(k, broad, narrow):
+        level, higher = (strength_of(lines[n]['numbers'][k]) for n in (broad, narrow))
+        if level is not None and higher is not None:
+            return (level == 'mandatory') == (higher == 'mandatory')
+        return strengths(broad, k) != {'mandatory'} or 'mandatory' in strengths(narrow, k)
+    return takes_over
+
+
 def outranking_by_number(policy):
     """{(line index, number): [winning line indexes]} — blank inherits reviewed: a more specific line
     replaces a broader line's number only when it sets that number itself (a value, or None to remove it), with the same
-    where, days, hours and measure on overlapping dates; a number it leaves blank stays the broader line's, from the
-    nearest tier that sets it. Safety entries: none (every line applies, the strictest binds)."""
+    where, days, hours and measure on overlapping dates and a strength that lets it (`_strength_takes_over`); a number it
+    leaves blank stays the broader line's, from the nearest tier that sets it. A strength that differs from person to
+    person is decided at the moment (`_expand`). Safety entries: none (every line applies, the strictest binds)."""
     rule = policy['definition']['rule']
     entry = _entry(rule)
     lines = rule.get('lines') or []
@@ -1913,19 +1949,17 @@ def outranking_by_number(policy):
     tiers = [tier(line) for line in lines]
     if len(set(tiers)) < 2:
         return {}
-    spans, out = _spans(rule, lines, policy), {}
-    for (k, _), group in _by_number(rule).items():
+    spans, out, by_number = _spans(rule, lines, policy), {}, _by_number(rule)
+    takes_over = _strength_takes_over(policy, entry, by_number)
+    for (k, _), group in by_number.items():
         if _slot(entry, k, rule, lines[group[0]], list(lines[group[0]].get('numbers') or {}))['kind'] in NEVER_OVERRIDDEN:
             continue
-        levels = {n: lines[n]['numbers'][k].get('level', 'mandatory') for n in group}
         for n, w in _pairs(group, spans):
             if tiers[n] == tiers[w]:
                 continue
             if tiers[n] > tiers[w]:
                 n, w = w, n
-            level, higher = levels[n], levels[w]
-            order_place = entry['id'] == 'allocation_order' and k == 'session_priority'
-            if order_place or level is None or higher is None or (level == 'mandatory') == (higher == 'mandatory'):
+            if entry['id'] == 'allocation_order' and k == 'session_priority' or takes_over(k, n, w):
                 out.setdefault((n, k), []).append(w)
     return {key: sorted(winners) for key, winners in sorted(out.items())}
 
@@ -1945,6 +1979,7 @@ def line_relations(policy, would=None):
     tiers = [tier(line) for line in lines]
     if len(set(tiers)) < 2:
         return {}
+    takes_over = _strength_takes_over(policy, _entry(rule))
     broader = [[] for _ in lines]
     for left, right in _pairs(range(len(lines)), _spans(rule, lines, policy)):
         if tiers[left] < tiers[right]:
@@ -1973,9 +2008,7 @@ def line_relations(policy, would=None):
                 and line.get('end_time', '24:00') == other.get('end_time', '24:00'))
             same_settings = all(group(n, key) == group(k, key) for key in shared)
             strength = {key: other['numbers'][key].get('level', 'mandatory') for key in shared}
-            same_strength = all(line['numbers'][key].get('level') is None or
-                (line['numbers'][key].get('level', 'mandatory') == 'mandatory') ==
-                (strength[key] == 'mandatory') for key in shared)
+            same_strength = all(takes_over(key, k, n) for key in shared)
             safety = any(_slot(_entry(rule), key, rule, line, list(line['numbers']))['kind'] in NEVER_OVERRIDDEN for key in shared)
             reason = ('safety' if safety else 'where_differs' if not same_where else
                       'settings_differ' if not same_settings else 'strength_differs' if not same_strength else None)
@@ -2160,8 +2193,8 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
     if effective_severity(slot['kind'], None, advisory_slot=slot['advisory']) == 'mandatory':
         return [('mandatory', None)]
     number = lines[n]['numbers'][k]
-    if number.get('level', 'mandatory') is not None:
-        return [(number.get('level', 'mandatory'), None)]
+    if strength_of(number) is not None:
+        return [(strength_of(number), None)]
     fallback = 'medium' if slot['advisory'] or 'mandatory' not in entry['levels'] else 'mandatory'
     if entry['id'] == 'allocation_order' and k == 'session_priority':
         fallback = entry['default_line']['numbers'][k]['level']
@@ -2172,7 +2205,7 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
                                                                        (sources[keys[w]]['starts_on'], sources[keys[w]]['ends_on'])))
         groups[group_key] = (candidates, tuple(keys[w] for w in candidates))
     candidates, references = groups[group_key]
-    levels = {lines[w]['numbers'][k].get('level', 'mandatory') for w in candidates}
+    levels = {strength_of(lines[w]['numbers'][k]) for w in candidates}
     # An everyone line covering this line's complete dates guarantees that fallback cannot be reached.
     covers = any(not (lines[w].get('who') or {}).get('conditions')
                  and (not sources[keys[w]]['starts_on'] or mine['starts_on'] and sources[keys[w]]['starts_on'] <= mine['starts_on'])
@@ -2256,15 +2289,15 @@ def _expand(policy, outrank=True, stored_goal=True):
     source_keys = [source_key(policy, line) for line in lines]
     level_groups = {}
     beaten = outranking_by_number(policy) if outrank else {}
-    broader = _broader_levels(lines, _by_number(rule)) if any(v.get('level', 'mandatory') is None for line in lines
-                                                               for v in (line.get('numbers') or {}).values()) else {}
-    # An inherited advisory line cannot replace a mandatory zero.
-    inherited_winners = {w for (n, k), winners in beaten.items() if k == 'max'
-                         and lines[n]['numbers'][k].get('value') == 0
-                         for w in winners if lines[w]['numbers'][k].get('level', 'mandatory') is None}
-    winner_levels = {w: dict(_levels(lines, w, 'max', broader, entry,
-        _slot(entry, 'max', rule, lines[w], list(lines[w]['numbers'])), sources, source_keys, level_groups))
-        for w in sorted(inherited_winners)}
+    blank = any(v.get('level', 'mandatory') is None for line in lines for v in (line.get('numbers') or {}).values())
+    broader = _broader_levels(lines, _by_number(rule)) if blank else {}
+    # A must gives way only to a line whose strength, its own or the one it takes at that moment, is a must too.
+    # Allocation order still lets advice replace a place.
+    keeps_must = {k for _, k in beaten if blank and not (entry['id'] == 'allocation_order' and k == 'session_priority')}
+    winner_levels = {(w, k): dict(_levels(lines, w, k, broader, entry,
+        _slot(entry, k, rule, lines[w], list(lines[w]['numbers'])), sources, source_keys, level_groups))
+        for w, k in sorted({(w, k) for (_, k), winners in beaten.items() if k in keeps_must for w in winners
+                            if lines[w]['numbers'][k].get('level', 'mandatory') is None})}
     live_zero_lines = set(policy.get('_live_zero_line_ids', ()))
     plans = []  # per line: {(kind, fixed, level, winners): [first key, [(slot, value, key)]]}
     for n, line in enumerate(lines):
@@ -2287,9 +2320,9 @@ def _expand(policy, outrank=True, stored_goal=True):
                 if slot['advisory'] and level == 'mandatory' and not mandatory_share_cap:
                     raise ValueError(f"{entry['name']}: a {key.replace('_', ' ')} here is a preference, not mandatory")
                 winners = tuple((w, None) for w in beaten.get((n, key), ()))
-                if key == 'max' and level == 'mandatory' and number.get('value') == 0:
-                    winners = tuple((w, winner_levels.get(w, {}).get('mandatory')) for w, _ in winners
-                                    if 'mandatory' in winner_levels.get(w, (lines[w]['numbers'][key].get('level', 'mandatory'),)))
+                if level == 'mandatory' and key in keeps_must:
+                    winners = tuple((w, winner_levels.get((w, key), {}).get('mandatory')) for w, _ in winners
+                                    if 'mandatory' in winner_levels.get((w, key), (strength_of(lines[w]['numbers'][key]),)))
                 bound = lead_bounds.get(key)
                 group = groups.setdefault((slot['kind'], json.dumps(slot['fixed'], sort_keys=True), level, winners, selector,
                                            key if bound else None), [key, []])

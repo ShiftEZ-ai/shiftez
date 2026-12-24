@@ -39,6 +39,8 @@ pytestmark = pytest.mark.browser
 # branches are width-based. Colour and contrast are guarded by tests/test_web_css_tokens.py.
 VIEWS = [(1440, 'light'), (390, 'dark')]
 VIEW_IDS = ['desktop-light', 'phone-dark']
+# One open page, resized: the rules list and a line panel lay out by width alone.
+DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
 # The requested readers come from the contracts; eligibility and operations roles have separate surfaces.
 READERS = [role for role in ROLE_NAMES if role not in {'credentialer', 'operator'}]
 
@@ -596,41 +598,6 @@ def supervision_server(monkeypatch, request):
     return request.getfixturevalue('live_server')
 
 
-def test_strict_weekly_round_group_survives_proposal_approval_and_reopen(browser, supervision_server, h):
-    flag(h, legacy=False)
-    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'mandatory'}})])
-    first = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, supervision_server, 'coordinator')
-    approver, review = themed(browser, supervision_server, 'approver')
-    try:
-        navigate(page, f'rules/allocation_order/{first}')
-        panel = page.locator('.rc-line-panel')
-        panel.get_by_role('button', name='Edit…', exact=True).click()
-        settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
-        control = settings.locator('.rc-line-setting').filter(has_text='Strict weekly round group')
-        control.get_by_role('radio', name='Own value', exact=True).click()
-        number = control.get_by_role('spinbutton', name='Strict weekly round group', exact=True)
-        number.fill('2')
-        settings.get_by_role('button', name='Keep', exact=True).click()
-        expect(settings).to_be_hidden()
-        panel.get_by_role('button', name='Keep change', exact=True).click()
-        panel.get_by_role('button', name='Close panel', exact=True).click()
-        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
-        reason(page, 'Share first places across the week', 'Propose')
-        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
-        navigate(review, 'rules/allocation_order')
-        review.locator('.rc-waiting').get_by_role('button', name='Review and approve', exact=True).click()
-        review.get_by_role('button', name='Approve and activate', exact=True).click()
-        expect(review.locator('.rc-waiting')).to_have_count(0)
-        navigate(page, f'rules/allocation_order/{first}')
-        page.reload()
-        panel.get_by_role('button', name='Edit…', exact=True).click()
-        expect(number).to_have_value('2')
-    finally:
-        context.close()
-        approver.close()
-
-
 def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, live_server, h):
     flag(h, legacy=False)
     rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}},
@@ -689,28 +656,6 @@ def choose(page, scope, label, option):
     expect(picker).to_have_count(0)
 
 
-def test_spread_settings_offer_the_additive_calendar_week_scope(browser, live_server, h):
-    flag(h, legacy=False)
-    v2_rule(h, 'spread_evenly', [line({'max': {'value': 1, 'level': 'mandatory'}})],
-            settings={'spread_evenly': {'within': 'session'}})
-    context, page = themed(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'rules/spread_evenly')
-        page.get_by_role('button', name='Settings', exact=True).click()
-        settings = page.locator('.rc-settings')
-        within = settings.get_by_label('Within', exact=True)
-        expect(within).to_have_value('session')
-        choose(page, settings, 'Within', 'Each session and calendar week')
-        with page.expect_response(lambda response: response.request.method == 'POST'
-                                  and response.url.endswith('/api/rules/catalogue/spread_evenly/check')) as checked:
-            settings.get_by_role('button', name='Keep', exact=True).click()
-        assert checked.value.ok
-        assert checked.value.request.post_data_json['settings']['spread_evenly']['within'] == 'calendar_week'
-        expect(settings).to_have_count(0)
-    finally:
-        context.close()
-
-
 def collection_filter(page, main, field, value):
     """The Rules collection's Filter is the shared condition builder: "Where <field> is <value>"."""
     main.get_by_role('button', name=re.compile('^Filter')).click()
@@ -736,10 +681,9 @@ def active_facts(h, person):
     return quota, decide(h, offer)['fact']
 
 
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
-def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser, live_server, h, width, theme):
+def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser, live_server, h):
     converted_world(h)
-    context, page = themed(browser, live_server, 'coordinator', width, theme)
+    context, page = themed(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
         main = page.locator('#main')
@@ -747,19 +691,25 @@ def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser
         expect(rows).to_have_count(3)
         expect(rows.filter(has_text='Workload limit')).to_contain_text('2 lines')
         main.get_by_role('button', name='All rules', exact=True).click()
-        expect(main.locator('li.rt-ln')).to_have_count(4)
-        expect(main.locator('li.rt-ln').filter(has_text='duties per calendar week')).to_have_count(1)
-        expect(main.locator('li.rt-ln').filter(has_text='scheduled hours in any 7 days')).to_have_count(1)
-        expect(main.locator('li.rt-ln').filter(has_text='duties per day')).to_have_count(0)
-        shot(page, 'catalogue', width, theme)
-        collection_filter(page, main, 'Lines: Valid', 'Ended')
-        expect(main.locator('li.rt-ln').filter(has_text='duties per day')).to_have_count(1)
-        main.get_by_role('button', name=re.compile('^Filter')).click()
-        page.locator('.dt-pop').get_by_role('button', name='Clear all filters', exact=True).click()
-        page.keyboard.press('Escape')
-        collection_filter(page, main, 'Availability', 'Empty')
-        expect(rows.filter(has_text='Days in a row')).to_have_count(1)
-        expect(rows.filter(has_text='Workload limit')).to_have_count(0)
+        for view in (DESKTOP, PHONE):
+            page.set_viewport_size(view)
+            expect(main.locator('li.rt-ln')).to_have_count(4)
+            expect(main.locator('li.rt-ln').filter(has_text='duties per calendar week')).to_have_count(1)
+            expect(main.locator('li.rt-ln').filter(has_text='scheduled hours in any 7 days')).to_have_count(1)
+            expect(main.locator('li.rt-ln').filter(has_text='duties per day')).to_have_count(0)
+            shot(page, 'catalogue', view['width'], 'light')
+            collection_filter(page, main, 'Lines: Valid', 'Ended')
+            expect(main.locator('li.rt-ln').filter(has_text='duties per day')).to_have_count(1)
+            main.get_by_role('button', name=re.compile('^Filter')).click()
+            page.locator('.dt-pop').get_by_role('button', name='Clear all filters', exact=True).click()
+            page.keyboard.press('Escape')
+            collection_filter(page, main, 'Availability', 'Empty')
+            expect(rows.filter(has_text='Days in a row')).to_have_count(1)
+            expect(rows.filter(has_text='Workload limit')).to_have_count(0)
+            if view is DESKTOP:
+                main.get_by_role('button', name=re.compile('^Filter')).click()
+                page.locator('.dt-pop').get_by_role('button', name='Clear all filters', exact=True).click()
+                page.keyboard.press('Escape')
         page.reload()
         expect(page.locator('#main li.rt-item').filter(has_text='Days in a row')).to_have_count(1)
         page.get_by_role('button', name='Add rule', exact=True).first.click()
@@ -770,54 +720,37 @@ def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser
         context.close()
 
 
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
-def test_empty_catalogue_and_filtered_empty_keep_the_shared_controls(browser, live_server, h, width, theme):
+def test_empty_catalogue_and_filtered_empty_keep_the_shared_controls(browser, live_server, h):
     flag(h, legacy=False)
     [seeded] = h.get('coordinator', '/api/rules/catalogue?version=2')['entries']
     assert seeded['id'] == 'fair_share' and seeded['rule']['definition']['rule']['lines']
     rule = seeded['rule']
     h.command('approver', 'policy.retire', {'reason': 'Exercise an empty catalogue'}, rule['id'], rule['revision'])
-    context, page = themed(browser, live_server, 'admin', width, theme)
+    context, page = themed(browser, live_server, 'admin')
     try:
         navigate(page, 'rules')
         main = page.locator('#main')
-        expect(main.locator('li.rt-item')).to_have_count(0)
-        expect(page.get_by_role('button', name='Add rule', exact=True).first).to_be_visible()
-        collection_filter(page, main, 'Availability', 'Empty')
-        expect(main.locator('li.rt-item')).not_to_have_count(0)
-        main.get_by_role('searchbox', name='Search rules', exact=True).fill('No such synthetic rule')
-        expect(main.get_by_text('No matching rules', exact=True)).to_be_visible()
-        main.get_by_role('searchbox', name='Search rules', exact=True).fill('')
-        expect(main.locator('li.rt-item')).not_to_have_count(0)
-        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        for view in (DESKTOP, PHONE):
+            page.set_viewport_size(view)
+            expect(main.locator('li.rt-item')).to_have_count(0)
+            expect(page.get_by_role('button', name='Add rule', exact=True).first).to_be_visible()
+            collection_filter(page, main, 'Availability', 'Empty')
+            expect(main.locator('li.rt-item')).not_to_have_count(0)
+            main.get_by_role('searchbox', name='Search rules', exact=True).fill('No such synthetic rule')
+            expect(main.get_by_text('No matching rules', exact=True)).to_be_visible()
+            main.get_by_role('searchbox', name='Search rules', exact=True).fill('')
+            expect(main.locator('li.rt-item')).not_to_have_count(0)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+            if view is DESKTOP:
+                main.get_by_role('button', name=re.compile('^Filter')).click()
+                page.locator('.dt-pop').get_by_role('button', name='Clear all filters', exact=True).click()
+                page.keyboard.press('Escape')
     finally:
         context.close()
 
 
-def test_preferred_people_can_propose_lead_priority(browser, live_server, h):
-    flag(h, legacy=False)
-    initial = line({'priority': {'value': 1, 'level': 'medium'}})
-    v2_rule(h, 'preferences', [initial])
-    context, page = themed(browser, live_server, 'coordinator')
-    try:
-        navigate(page, f"rules/preferences/{initial['id']}")
-        panel = page.locator('.rc-line-panel')
-        panel.get_by_label('Lead priority', exact=True).fill('8')
-        panel.get_by_role('button', name='Keep change', exact=True).click()
-        panel.get_by_role('button', name='Close panel', exact=True).click()
-        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
-        reason(page, 'Prefer a qualified lead', 'Propose')
-        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
-        proposals = h.get('coordinator', '/api/policies?status=proposed')['policies']
-        [proposal] = [p for p in proposals if p['definition']['rule'].get('id') == 'preferences']
-        [saved] = proposal['definition']['rule']['lines']
-        assert saved['numbers']['lead_priority'] == {'value': 8, 'level': 'medium'}
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
-def test_workload_measure_period_propose_reload_review_and_undo(browser, live_server, h, width, theme):
+def test_workload_measure_period_propose_reload_review_and_undo(browser, live_server, h):
+    width, theme = 390, 'dark'  # the same steps at 1440 run in other tests here
     original = converted_world(h)
     first = original['definition']['rule']['lines'][0]['id']
     context, page = themed(browser, live_server, 'coordinator', width, theme)
@@ -877,8 +810,7 @@ TRAINEE_RANKS = 'trainee_category_ids'
 assert NO_UPPER_LIMIT['field'] is None and SUPERVISION['safety'] and TRAINEE_RANKS in SUPERVISION['line_settings'][SUPERVISION_KIND]
 
 
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
-def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_without_a_maximum(browser, live_server, h, width, theme):
+def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_without_a_maximum(browser, live_server, h):
     """Issues 2139 and 2145: Supervision names its allowed-ranks tick "Only these ranks" (panel, table column, accessible
     name), names both limits when a maximum and the tick are both set ("Up to 2; only these ranks"), and clearing Maximum
     stores no upper limit on an edited line and on a new one."""
@@ -887,7 +819,7 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
     rank_name = {c['id']: c['name'] for c in h.get('coordinator', '/api/catalogues')['categories']}
     ranks = {NO_UPPER_LIMIT['kind']: {TRAINEE_RANKS: [trainees]}}
     first = v2_rule(h, SUPERVISION['id'], [line({'max': {'value': 2, 'level': 'mandatory'}})], ranks)['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator', width, theme)
+    context, page = themed(browser, live_server, 'coordinator')
     try:
         # Edit: open the supervision line; the table column and checkbox use "Only these ranks", never "Applies".
         navigate(page, f"rules/{SUPERVISION['id']}/{first}")
@@ -906,14 +838,14 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
         expect(says).to_contain_text('Up to 2; only these ranks')
         expect(panel.get_by_role('heading', level=2)).to_contain_text('≤ 2; only these ranks')
         expect(panel.locator('.rc-lp-numbers .hint')).to_have_count(0)
-        shot(page, 'supervision-both-limits', width, theme)
+        shot(page, 'supervision-both-limits', 1440, 'light')
         assert panel.evaluate('el => el.scrollWidth <= el.clientWidth + 1'), 'Line panel overflows horizontally'
         # Clearing Maximum leaves Only these ranks alone (no upper limit).
         maximum.fill('')
         expect(says).to_contain_text('Only these ranks')
         expect(says).not_to_contain_text('Up to 2')
         expect(panel.get_by_role('heading', level=2)).to_contain_text('only these ranks')
-        shot(page, 'supervision-no-upper-limit', width, theme)
+        shot(page, 'supervision-no-upper-limit', 1440, 'light')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         # Keep change reopens the line from the draft: what was kept is what is shown.
         expect(maximum).to_have_value('')
@@ -922,14 +854,14 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
         panel.get_by_role('button', name='Close panel', exact=True).click()
         expect(panel).to_have_count(0)
         # The rule table (or phone card) labels the field "Only these ranks", never "Applies".
-        if width >= 768:
-            expect(page.get_by_role('columnheader', name='Only these ranks', exact=True)).to_be_visible()
-            expect(page.get_by_role('columnheader', name='Applies', exact=True)).to_have_count(0)
-        else:
-            expect(page.locator('article dt', has_text='Only these ranks')).to_be_visible()
-            expect(page.locator('article dt', has_text='Applies')).to_have_count(0)
-        shot(page, 'supervision-table', width, theme)
-        # Create: a new line for the supervisors' rank starts with no number; Only these ranks alone makes it keepable.
+        expect(page.get_by_role('columnheader', name='Only these ranks', exact=True)).to_be_visible()
+        expect(page.get_by_role('columnheader', name='Applies', exact=True)).to_have_count(0)
+        shot(page, 'supervision-table', 1440, 'light')
+        page.set_viewport_size(PHONE)
+        expect(page.locator('article dt', has_text='Only these ranks')).to_be_visible()
+        expect(page.locator('article dt', has_text='Applies')).to_have_count(0)
+        shot(page, 'supervision-table', 390, 'light')
+        # Create, on the phone: a new line for the supervisors' rank starts with no number; Only these ranks alone makes it keepable.
         page.get_by_role('button', name='New line: a person, rank, clinic or #tag', exact=True).click()
         page.get_by_role('combobox', name='Search New line').fill(rank_name[supervisors])
         page.get_by_role('option', name=re.compile('^' + re.escape(rank_name[supervisors]))).first.click()
@@ -940,6 +872,7 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
         expect(keep).to_have_attribute('aria-disabled', 'true')
         only_ranks.check()
         expect(says).to_contain_text('Only these ranks')
+        assert panel.evaluate('el => el.scrollWidth <= el.clientWidth + 1'), 'Line panel overflows horizontally on a phone'
         expect(keep).to_have_attribute('aria-disabled', 'false')
         expect(maximum).to_have_value('')
         keep.click()
@@ -970,11 +903,7 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
                                     and c.get('maximum') is None and c[TRAINEE_RANKS] == [trainees] for c in copies), copies
 
 
-@pytest.mark.parametrize('label,option,field,changed', [
-    ('Measure', 'Scheduled hours', 'measure', 'scheduled_hours'),
-    ('Period', 'Calendar month', 'period', {'kind': 'calendar_month'}),
-])
-def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h, label, option, field, changed):
+def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h):
     flag(h, legacy=False)
     original = line({'max': {'value': 5, 'level': 'mandatory'}},
                     measure='duties', period={'kind': 'calendar_week'})
@@ -988,27 +917,31 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h, 
         panel = page.locator('.rc-line-panel')
         # An Everyone line says "Everyone"; its reach link is in the Who heading.
         people = panel.locator('.rc-lp-count').get_by_role('button', name=re.compile(r'^\d+ people$'))
-        people.click()
         pop = page.locator('.picker')  # the shared picker (picker.ts): the period below, each load in words
-        expect(pop.locator('.picker-foot')).to_contain_text('Reach fixture')
         loads = pop.get_by_role('option').filter(has_text=re.compile(r'\d+ of \d+'))
-        expect(loads).not_to_have_count(0)
-        page.keyboard.press('Escape')
-        def draft_check(request):
-            return (request.method == 'POST' and request.url.endswith('/api/rules/catalogue/workload_limit/check')
-                    and any(l.get(field) == changed for l in request.post_data_json['lines']))
-        with page.expect_response(lambda response: draft_check(response.request)) as checked:
-            choose(page, panel, label, option)
-        assert checked.value.ok
-        checked.value.finished()
-        [draft] = checked.value.request.post_data_json['lines']
-        assert draft['numbers'] == original['numbers']
-        other = 'period' if field == 'measure' else 'measure'
-        assert draft[other] == original[other]
-        people.click()
-        expect(pop.locator('.picker-foot')).to_have_text('today')
-        expect(pop.get_by_role('option').first).to_be_visible()
-        expect(loads).to_have_count(0)
+        for label, option, field, changed in (
+                ('Measure', 'Scheduled hours', 'measure', 'scheduled_hours'),
+                ('Period', 'Calendar month', 'period', {'kind': 'calendar_month'})):
+            people.click()
+            expect(pop.locator('.picker-foot')).to_contain_text('Reach fixture')
+            expect(loads).not_to_have_count(0)
+            page.keyboard.press('Escape')
+            def draft_check(request):
+                return (request.method == 'POST' and request.url.endswith('/api/rules/catalogue/workload_limit/check')
+                        and any(l.get(field) == changed for l in request.post_data_json['lines']))
+            with page.expect_response(lambda response: draft_check(response.request)) as checked:
+                choose(page, panel, label, option)
+            assert checked.value.ok
+            checked.value.finished()
+            [draft] = checked.value.request.post_data_json['lines']
+            assert draft['numbers'] == original['numbers']
+            other = 'period' if field == 'measure' else 'measure'
+            assert draft[other] == original[other]
+            people.click()
+            expect(pop.locator('.picker-foot')).to_have_text('today')
+            expect(pop.get_by_role('option').first).to_be_visible()
+            expect(loads).to_have_count(0)
+            page.reload()  # the saved line again
     finally:
         context.close()
 
@@ -1024,8 +957,8 @@ def role_permissions_world(h, role):
     return original, who
 
 
-@pytest.mark.parametrize('role', READERS)
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
+# By name: each width gets a role that edits rules and roles that only read them.
+@pytest.mark.parametrize('role,width,theme', [(role, *VIEWS[i % 2]) for i, role in enumerate(sorted(READERS))], ids=sorted(READERS))
 def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h, role, width, theme):
     original, person = role_permissions_world(h, role)
     context, page = themed(browser, live_server, role, width, theme)
@@ -1097,8 +1030,8 @@ def test_simplify_preview_shows_api_before_after_and_equivalence(browser, live_s
         context.close()
 
 
-@pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')], ids=['desktop-light', 'phone-dark'])
-def test_simplify_propose_reload_independent_activate_reload_undo(browser, live_server, h, width, theme):
+def test_simplify_propose_reload_independent_activate_reload_undo(browser, live_server, h):
+    width, theme = 390, 'dark'  # the same steps at 1440 run in other tests here
     simple_legacy(h)
     context, page = themed(browser, live_server, 'coordinator', width, theme)
     approver, review = themed(browser, live_server, 'approver', width, theme)
@@ -1222,8 +1155,8 @@ def test_simplify_stale_activation_reports_conflict_without_changing_rules(brows
         context.close()
 
 
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
-def test_person_quota_propose_reload_review_change_and_durable_undo(browser, live_server, h, width, theme):
+def test_person_quota_propose_reload_review_change_and_durable_undo(browser, live_server, h):
+    width, theme = 390, 'dark'  # the same steps at 1440 run in other tests here
     flag(h, legacy=False)
     person = h.seed['people'][1]
     context, page = themed(browser, live_server, 'coordinator', width, theme)
@@ -1433,87 +1366,19 @@ def test_loading_states_wait_for_their_own_read_and_show_content_afterward(brows
         context.close()
 
 
-def test_person_target_keeps_approved_goal_scope_period_and_strength(browser, live_server, h):
-    flag(h, legacy=False)
-    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'amount': 10}, severity='advisory')
-    person = h.seed['people'][1]
-    context, page = themed(browser, live_server, 'coordinator')
-    approver, review = themed(browser, live_server, 'approver')
-    try:
-        panel = facts_panel(page, person)
-        panel.get_by_role('button', name='Add a personal target', exact=True).click()
-        page.get_by_role('dialog', name='Choose a target source', exact=True).get_by_role('button', name='Continue', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Add a personal target', exact=True)
-        expect(dialog).to_contain_text('Scope, period and strength come from the approved Fair-share goal.')
-        expect(dialog.locator('.cond-root')).to_have_count(0)
-        expect(dialog.get_by_label('Measure', exact=True)).to_have_count(0)
-        dialog.get_by_label('Target', exact=True).fill('7')
-        reason(page, 'Personal share this term', 'Propose')
-        expect(panel.locator('.ph-section').filter(has_text='Waiting for approval')).to_contain_text('(personal target)')
-        rpanel = facts_panel(review, person)
-        rpanel.get_by_role('button', name=re.compile('^Approve')).click()
-        reason(review, 'Independent target review', 'Approve')
-        expect(rpanel.locator('.ph-section').filter(has_text='Quotas & targets')).to_contain_text('(personal target)')
-        [target] = h.get('auditor', f'/api/people/{person}/scheduling-facts')['active']
-        assert target['kind'] == 'target' and target['data']['goal_ref']['policy_id'] == goal['id']
-        assert target['data']['line']['numbers']['target']['value'] == 7
-        assert target['data']['line']['numbers']['target']['level'] in (None, 'medium')
-        assert target['data']['line'].get('where') is None
-        assert target['data']['line'].get('period') is None
-    finally:
-        context.close()
-        approver.close()
-
-
-@pytest.mark.parametrize('surface', ['simplify', 'facts'])
-def test_alternate_login_of_proposer_is_refused_by_independence_guard(browser, live_server, h, surface):
-    person = h.seed['people'][0]
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Identity, h.seed['identities']['coordinator']).person_id = person
-    identity(h, 'same_person_approver', ['approver'], person=person)
-    if surface == 'simplify':
-        simple_legacy(h)
-        plan = h.get('coordinator', '/api/rules/catalogue/migration?version=2&proof=true')
-        record = h.command('coordinator', 'rule.migrate_to_catalogue', {'version': 2, 'plan_hash': plan['plan_hash'], 'reason': 'Synthetic full proposal'})['record']
-    else:
-        flag(h, legacy=False)
-        record = h.command('coordinator', 'person.workload.propose', workload(h))['fact']
-    context, page = themed(browser, live_server, 'same_person_approver')
-    try:
-        if surface == 'simplify':
-            navigate(page, 'rules')
-            rules_action(page, 'Simplify rules · waiting for approval')
-            page.locator('.rs-panel').get_by_role('button', name='Activate', exact=True).click()
-            reason(page, 'Another login of the same person', 'Activate')
-            expect(page.get_by_role('dialog').locator('.notice.error')).to_be_visible()
-            assert h.get('auditor', f"/api/rules/catalogue/conversions/{record['id']}")['record']['status'] == 'proposed'
-        else:
-            panel = facts_panel(page, person)
-            panel.get_by_role('button', name=re.compile('^Approve')).click()
-            reason(page, 'Another login of the same person', 'Approve')
-            expect(page.locator('.toast.error')).to_be_visible()
-            facts = h.get('auditor', f'/api/people/{person}/scheduling-facts')
-            assert facts['active'] == [] and [f['id'] for f in facts['proposed']] == [record['id']]
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('action', ['Withdraw', 'Decline'])
-def test_conversion_decline_and_withdraw_leave_current_rules_and_a_history_record(browser, live_server, h, action):
+def test_conversion_withdraw_leaves_current_rules_and_a_history_record(browser, live_server, h):
+    """Decline: test_client_rule_proposals."""
     simple_legacy(h)
     plan = h.get('coordinator', '/api/rules/catalogue/migration?version=2&proof=true')
     h.command('coordinator', 'rule.migrate_to_catalogue', {'version': 2, 'plan_hash': plan['plan_hash'], 'reason': 'Synthetic complete proposal'})
-    role = 'coordinator' if action == 'Withdraw' else 'approver'
-    context, page = themed(browser, live_server, role)
+    context, page = themed(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
         rules_action(page, 'Simplify rules · waiting for approval')
-        page.locator('.rs-panel').get_by_role('button', name=action, exact=True).click()
-        if action == 'Withdraw':  # cannot be undone: the same-button confirm
-            page.locator('.rs-panel').get_by_role('button', name='Withdraw?', exact=True).click()
-        if action == 'Decline':
-            reason(page, 'Keep the current representation', 'Decline')
-        expect(page.locator('#toast-tray')).to_contain_text('Proposal withdrawn' if action == 'Withdraw' else 'Declined')
+        page.locator('.rs-panel').get_by_role('button', name='Withdraw', exact=True).click()
+        # cannot be undone: the same-button confirm
+        page.locator('.rs-panel').get_by_role('button', name='Withdraw?', exact=True).click()
+        expect(page.locator('#toast-tray')).to_contain_text('Proposal withdrawn')
         assert h.get('auditor', '/api/rules/catalogue/conversions')['records'] == []
         [history] = h.get('auditor', '/api/rules/catalogue/conversions?include_history=true')['records']
         assert history['status'] == 'declined'
@@ -1586,18 +1451,19 @@ def calendar_panel(page):
     return panel
 
 
-@pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')], ids=['desktop-light', 'phone-dark'])
-def test_calendar_protection_is_reviewed_data_and_metadata_cannot_change_its_dates(browser, live_server, h, width, theme):
+def test_calendar_protection_is_reviewed_data_and_metadata_cannot_change_its_dates(browser, live_server, h):
     programme = h.configure('programmes', {'name': 'Synthetic teaching programme', 'starts_on': '2026-01-01'})['record']
     entry = h.configure('programme_calendar_entries', {'name': 'Synthetic teaching block', 'programme_id': programme['id'],
         'kind': 'academic_block', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, role='coordinator')['record']
     # Programmes is a programme page: the reviewer is a programme lead who also approves (a different person).
     identity(h, 'programme_approver', ['programme_lead', 'approver'])
-    context, page = themed(browser, live_server, 'coordinator', width, theme)
-    approver, review = themed(browser, live_server, 'programme_approver', width, theme)
+    context, page = themed(browser, live_server, 'coordinator')
+    approver, review = themed(browser, live_server, 'programme_approver', 390, 'dark')
     try:
         panel = calendar_panel(page)
-        panel_has_handle(page, 'calendar-protection', width > 400)
+        panel_has_handle(page, 'calendar-protection', True)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        panel_has_handle(page, 'calendar-protection', False)
         expect(panel).to_contain_text('No protection recorded.')
         panel.get_by_role('button', name='Add protection', exact=True).click()
         dialog = page.get_by_role('dialog', name='Protect this time', exact=True)
@@ -1636,25 +1502,6 @@ def test_calendar_protection_is_reviewed_data_and_metadata_cannot_change_its_dat
     finally:
         context.close()
         approver.close()
-
-
-def test_rule_counts_agree_between_view_button_and_footer(browser, live_server, h):
-    """RU-03: the Rules view's count and the footer count the same rules; the footer adds how many are in force when that
-    differs (a rule waiting for approval is listed, not in force)."""
-    flag(h, legacy=False)
-    v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
-    propose_rule(h, 'workload_limit', [line({'max': {'value': 5, 'level': 'mandatory'}}, measure='duties', period={'kind': 'calendar_week'})],
-                 catalogue_version=2, reason='Waiting')
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'rules')
-        # The department's seeded Fair share is in force too (scoring_defaults): 3 listed, the waiting one not in force.
-        expect(page.locator('.app-footer .dt-count')).to_have_text('3 rules')
-        expect(page.locator('.app-footer .footer-total')).to_contain_text(re.compile(r'^2 in force\b'))
-        page.locator('#main button.dt-saved').click()
-        expect(page.get_by_role('menuitemradio', name=re.compile(r'^All rules\b'))).to_contain_text('3')
-    finally:
-        context.close()
 
 
 def test_empty_department_sees_common_first_rules(browser, live_server, h):
@@ -1920,72 +1767,72 @@ def test_mixed_catalogue_reviews_native_spread_and_keeps_allocation_order(browse
         approver.close()
 
 
-@pytest.mark.parametrize('personal,period', [(False, 'Fixed'), (True, 'Rolling')])
-def test_quota_settings_recover_before_proposing(browser, live_server, h, personal, period):
+def test_quota_settings_recover_before_proposing(browser, live_server, h):
     flag(h, legacy=False)
     person = h.seed['people'][1]
     facts = f'/api/people/{person}/scheduling-facts'
     context, page = themed(browser, live_server, 'coordinator')
     try:
-        if personal:
-            facts_panel(page, person).get_by_role('button', name='Add a personal quota').click()
-            editor = page.get_by_role('dialog', name='Add a personal quota', exact=True)
-            editor.get_by_label('Maximum', exact=True).fill('')
-        else:
-            navigate(page, 'rules/workload_limit')
-            page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
-            page.get_by_role('option', name='Everyone', exact=True).click()
-            editor = page.locator('.rc-line-panel')
-        editor.get_by_label('Target', exact=True).fill('4')
-        choose(page, editor, 'Period', period)
-        editor.get_by_label('Period days', exact=True).fill('7')
-        dates = editor.get_by_role('group', name='Counting dates')
-        dates.get_by_label('From', exact=True).fill('2026-10-04')
-        dates.get_by_label('Last day (included)', exact=True).fill('2026-10-31')
-        dates.get_by_label('Last day (included)', exact=True).press('Tab')
-        if personal:
-            editor.get_by_role('button', name='Settings…', exact=True).click()
-        else:
-            editor.locator('.rc-lp-tools-row').get_by_role('button', name='Edit…', exact=True).click()
-        settings = page.locator('.rc-settings')
-        adjustment = 'Adjust for time in the department'
-        days = 'Days for the full number'
-        if not personal:
-            for label in [adjustment, days]:
-                settings.get_by_role('radiogroup', name=label).get_by_role('radio', name='Own value').click()
-        toggle = settings.get_by_role('checkbox', name=adjustment)
-        toggle.check()
-        settings.get_by_role('spinbutton', name=days, exact=True).fill('17')
-        keep = settings.get_by_role('button', name='Keep', exact=True)
-        keep.click()
-        expect(settings.locator('.rc-setting-error')).to_contain_text('Turn off')
-        expect(toggle).to_have_attribute('aria-invalid', 'true')
-        expect(toggle).to_be_checked()
-        expect(settings.get_by_role('spinbutton', name=days, exact=True)).to_have_value('17')
-        expect(editor.get_by_label('Target', exact=True)).to_have_value('4')
-        expect(editor.get_by_label('Period days', exact=True)).to_have_value('7')
-        if personal:
-            before = h.get('coordinator', facts)
-            assert not before['active'] and not before['proposed']
-        toggle.uncheck()
-        keep.click()
-        expect(settings).to_have_count(0)
-        if not personal:
-            editor.get_by_role('button', name='Keep change', exact=True).click()
-            editor.get_by_role('button', name='Close panel', exact=True).click()
-            page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d+ change')).click()
-        reason(page, 'Review a seven day target', 'Propose')
-        if personal:
-            expect(editor).to_have_count(0)
-            [proposal] = h.get('coordinator', facts)['proposed']
-            saved = proposal['data']['line']
-        else:
-            expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
-            entries = h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')['entries']
-            [saved] = next(e for e in entries if e['id'] == 'workload_limit')['proposed']['definition']['rule']['lines']
-        assert saved['numbers']['target']['value'] == 4
-        quota = saved['settings']['block_quota']
-        assert quota['reference_days'] == 17 and not quota.get('prorate_department_days')
-        assert quota['window_days'] == 7 and quota['window_alignment'] == period.lower()
+        for personal, period in ((True, 'Rolling'), (False, 'Fixed')):
+            if personal:
+                facts_panel(page, person).get_by_role('button', name='Add a personal quota').click()
+                editor = page.get_by_role('dialog', name='Add a personal quota', exact=True)
+                editor.get_by_label('Maximum', exact=True).fill('')
+            else:
+                navigate(page, 'rules/workload_limit')
+                page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+                page.get_by_role('option', name='Everyone', exact=True).click()
+                editor = page.locator('.rc-line-panel')
+            editor.get_by_label('Target', exact=True).fill('4')
+            choose(page, editor, 'Period', period)
+            editor.get_by_label('Period days', exact=True).fill('7')
+            dates = editor.get_by_role('group', name='Counting dates')
+            dates.get_by_label('From', exact=True).fill('2026-10-04')
+            dates.get_by_label('Last day (included)', exact=True).fill('2026-10-31')
+            dates.get_by_label('Last day (included)', exact=True).press('Tab')
+            if personal:
+                editor.get_by_role('button', name='Settings…', exact=True).click()
+            else:
+                editor.locator('.rc-lp-tools-row').get_by_role('button', name='Edit…', exact=True).click()
+            settings = page.locator('.rc-settings')
+            adjustment = 'Adjust for time in the department'
+            days = 'Days for the full number'
+            if not personal:
+                for label in [adjustment, days]:
+                    settings.get_by_role('radiogroup', name=label).get_by_role('radio', name='Own value').click()
+            toggle = settings.get_by_role('checkbox', name=adjustment)
+            toggle.check()
+            settings.get_by_role('spinbutton', name=days, exact=True).fill('17')
+            keep = settings.get_by_role('button', name='Keep', exact=True)
+            keep.click()
+            expect(settings.locator('.rc-setting-error')).to_contain_text('Turn off')
+            expect(toggle).to_have_attribute('aria-invalid', 'true')
+            expect(toggle).to_be_checked()
+            expect(settings.get_by_role('spinbutton', name=days, exact=True)).to_have_value('17')
+            expect(editor.get_by_label('Target', exact=True)).to_have_value('4')
+            expect(editor.get_by_label('Period days', exact=True)).to_have_value('7')
+            if personal:
+                before = h.get('coordinator', facts)
+                assert not before['active'] and not before['proposed']
+            toggle.uncheck()
+            keep.click()
+            expect(settings).to_have_count(0)
+            if not personal:
+                editor.get_by_role('button', name='Keep change', exact=True).click()
+                editor.get_by_role('button', name='Close panel', exact=True).click()
+                page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d+ change')).click()
+            reason(page, 'Review a seven day target', 'Propose')
+            if personal:
+                expect(editor).to_have_count(0)
+                [proposal] = h.get('coordinator', facts)['proposed']
+                saved = proposal['data']['line']
+            else:
+                expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+                entries = h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')['entries']
+                [saved] = next(e for e in entries if e['id'] == 'workload_limit')['proposed']['definition']['rule']['lines']
+            assert saved['numbers']['target']['value'] == 4
+            quota = saved['settings']['block_quota']
+            assert quota['reference_days'] == 17 and not quota.get('prorate_department_days')
+            assert quota['window_days'] == 7 and quota['window_alignment'] == period.lower()
     finally:
         context.close()

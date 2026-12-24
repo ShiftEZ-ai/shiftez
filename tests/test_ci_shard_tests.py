@@ -395,13 +395,84 @@ def test_merging_drops_cache_files_from_the_history_and_from_old_records(tmp_pat
 
 
 def test_one_slow_run_moves_an_unchanged_test_only_half_way(tmp_path):
-    row = ["time", "tests/test_a.py", "test_x", 30, "", False, True]
+    row = ["time", "tests/test_a.py", "test_x", 18, "", False, True]
     (tmp_path / "1.jsonl").write_text(json.dumps(row), encoding="utf-8")
     old = {"files": {"tests/test_a.py": {"seconds": 15, "items": {"test_x": 10, "test_y": 5}, "signature": "same"}}, "sources": {}}
     merged = lambda signature: ci_test_history.merge(old, tmp_path, lambda path: signature, lambda path: True)["files"]["tests/test_a.py"]
-    assert merged("same")["items"] == {"test_x": 20, "test_y": 5} and merged("same")["seconds"] == 25
+    assert merged("same")["items"] == {"test_x": 14, "test_y": 5} and merged("same")["seconds"] == 19
     # An edited test is a different test.
-    assert merged("edited")["items"] == {"test_x": 30}
+    assert merged("edited")["items"] == {"test_x": 18}
+
+
+def merge_rows(tmp_path, rows, record=None, signature="same"):
+    """The merged record of tests/test_a.py after one run with these (test, seconds, layer, failed) rows."""
+    (tmp_path / "1.jsonl").write_text("\n".join(json.dumps(["time", "tests/test_a.py", *row, True]) for row in rows),
+                                      encoding="utf-8")
+    old = {"files": {"tests/test_a.py": record} if record else {}, "sources": {}}
+    merged = ci_test_history.merge(old, tmp_path, lambda path: signature, lambda path: True)
+    cache = tmp_path / "history.json"
+    cache.write_text(json.dumps(merged), encoding="utf-8")
+    assert ci_test_history.load(cache) == merged  # Planning reads the record back whole.
+    return merged["files"]["tests/test_a.py"]
+
+
+@pytest.mark.parametrize("signature", ["same", "edited"])
+def test_a_failed_test_keeps_its_earlier_duration(tmp_path, signature):
+    old = {"seconds": 15, "unit": 10, "items": {"test_x": 10, "test_y": 5}, "signature": "same", "web": False}
+    # One failed case of a parametrised test is enough: the time of the others is not the test's time either.
+    rows = [["test_x", 600, "unit", True], ["test_x", 1, "unit", False], ["test_y", 5, "", False]]
+    merged = merge_rows(tmp_path, rows, old, signature)
+    assert merged["items"] == {"test_x": 10, "test_y": 5} and (merged["seconds"], merged["unit"]) == (15, 10)
+    assert merged["web"] is True  # The web build may have been missing.
+
+
+def test_a_failure_without_an_earlier_duration_never_makes_a_file_look_free(tmp_path):
+    rows = [["test_x", 600, "unit", True]]
+    new = merge_rows(tmp_path, rows)
+    assert new["items"] == {} and new["seconds"] == 5 and "unit" not in new and new["web"] is True  # A typical file.
+    known = merge_rows(tmp_path, rows, {"seconds": 30, "unit": 12})  # The seed lists no tests of a short file.
+    assert known["items"] == {} and (known["seconds"], known["unit"]) == (30, 12)
+    # The next run that passes measures the test in full.
+    assert merge_rows(tmp_path, [["test_x", 9, "unit", False]], known)["seconds"] == 9
+    planned = plan({"tests/test_a.py": "full"}, {"tests/test_a.py": new}, sources={"tests/test_a.py": "def test_x(): pass"})
+    assert [shard["full"] for shard in planned["tests"]] == [["tests/test_a.py"]]
+
+
+@pytest.mark.parametrize("measured, expected", [(100, 15), (20, 15), (12, 11), (4, 7)])
+def test_one_run_raises_a_duration_by_half_at_most(tmp_path, measured, expected):
+    old = {"seconds": 10, "items": {"test_x": 10}, "signature": "same"}
+    assert merge_rows(tmp_path, [["test_x", measured, "", False]], old)["items"] == {"test_x": expected}
+
+
+@pytest.mark.parametrize("before, after, runs", [(10, 20, 4), (10, 30, 5), (0.01, 5, 6)])
+def test_a_test_that_became_slower_gets_its_new_duration_within_a_few_runs(tmp_path, before, after, runs):
+    record = {"seconds": before, "items": {"test_x": before}, "signature": "same"}
+    for _ in range(runs):
+        record = merge_rows(tmp_path, [["test_x", after, "", False]], record)
+    assert record["items"] == {"test_x": pytest.approx(after, rel=0.1)}
+
+
+def test_a_new_test_records_its_full_duration(tmp_path):
+    old = {"seconds": 1, "items": {"test_x": 1}, "signature": "same"}
+    assert merge_rows(tmp_path, [["test_new", 300, "", False]], old)["items"] == {"test_x": 1, "test_new": 300}
+    assert merge_rows(tmp_path, [["test_new", 300, "", False]])["seconds"] == 300
+
+
+def test_the_summary_still_names_a_test_stopped_by_its_time_limit(tmp_path):
+    limit = TEST_TIMEOUT_SECONDS["tests"]
+    for shard, name, seconds, failed in ((1, "test_hangs", limit, True), (2, "test_x", 60, False), (3, "test_y", 60, False)):
+        row = ["time", "tests/test_a.py", name, seconds, "", failed, True]
+        (tmp_path / f"tests-{shard}-9.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    merged = ci_test_history.merge({"files": {}, "sources": {}}, tmp_path, lambda path: "new", lambda path: True)
+    assert "test_hangs" not in merged["files"]["tests/test_a.py"]["items"]
+    summary = ci_test_history.skew_summary(tmp_path)
+    assert f"straggler tests-1, {limit}s" in summary and f"`tests/test_a.py::test_hangs`, {limit}s" in summary
+
+
+def test_the_committed_seed_has_no_damaged_records(capsys):
+    seed = json.loads(ci_test_history.SEED.read_text(encoding="utf-8"))
+    assert ci_test_history.load(ci_test_history.SEED)["files"] == seed["files"]
+    assert capsys.readouterr().err == ""
 
 
 def test_a_damaged_history_cache_falls_back_to_the_seed(tmp_path):

@@ -23,6 +23,13 @@ WEB_BUILD = "apps/web/dist/"
 CACHE_FILE = re.compile(r"(^|/)(__pycache__|\.[^/]*_cache)/|\.py[co](\.\d+)?$")
 
 
+# One run counts at most this many times a test's earlier duration, so averaging raises it by half at most. A test that
+# really became slower gets there over the next runs.
+MAX_UPWARD_FACTOR = 2.0
+# Below this, a duration counts as this long when capped: such noise unbalances no shard, and rounding cannot hold it back.
+MIN_CAPPED_SECONDS = 1.0
+
+
 def empty():
     return {"files": {}, "sources": {}}
 
@@ -228,10 +235,20 @@ def web_source(name):
     return None
 
 
+def smoothed(value, earlier):
+    """A new measurement averaged with the earlier duration. A test without one keeps its full measurement."""
+    if earlier is None:
+        return round(value, 2)
+    return round((min(value, MAX_UPWARD_FACTOR * max(earlier, MIN_CAPPED_SECONDS)) + earlier) / 2, 2)
+
+
 def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_file()):
-    """Fold a run's records into the history. Tests that did not run keep their earlier records."""
-    times, layers, uses = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float)), defaultdict(set)
-    failed, cases = set(), defaultdict(lambda: defaultdict(int))
+    """Fold a run's records into the history. Tests that did not run, or failed, keep their earlier durations."""
+    from scripts.ci_shard_tests import durations
+
+    times, units = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float))
+    failures, uses, postgres = defaultdict(set), defaultdict(set), set()
+    cases = defaultdict(lambda: defaultdict(int))
     for record in sorted(Path(directory).rglob("*.jsonl")):
         for line in record.read_text(encoding="utf-8").splitlines():
             try:
@@ -244,25 +261,40 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
                 name, seconds, layer, failure, started = rest
                 cases[path][name] += started
                 times[path][name] += seconds
-                layers[path][layer] += seconds
+                if layer == "unit":
+                    units[path][name] += seconds
+                elif layer == "postgres":
+                    postgres.add(path)
                 if failure:
-                    failed.add(path)
+                    failures[path].add(name)
+    expected = durations(history)
     files = {path: record for path, record in history["files"].items() if exists(path)}
-    for path in sorted(set(times)):
+    for path in sorted(times):
         if not exists(path):
             continue
-        current, record = signature(path), files.get(path, {})
+        current, record, failed = signature(path), files.get(path, {}), failures.get(path, set())
+        earlier, unchanged = record.get("items", {}), record.get("signature") == current
         # An edited file may have lost tests; an unchanged one may be missing a shard that never reported.
-        items = dict(record.get("items", {})) if record.get("signature") == current else {}
-        # The same test takes up to twice as long on a slow runner, so one run moves an unchanged test only half way.
-        items.update((name, round((value + items.get(name, value)) / 2, 2)) for name, value in times[path].items())
+        items = {name: value for name, value in earlier.items() if unchanged or name in failed}
+        # The time of a failed test says when it broke or reached its time limit, not how long it takes.
+        items.update((name, smoothed(value, items.get(name))) for name, value in times[path].items() if name not in failed)
+        total = sum(items.values())
+        unit = sum(items.get(name, 0) if name in failed else value for name, value in units[path].items())
+        unknown = failed - items.keys()
+        if unknown:  # Without these tests the file would look too short, or even free.
+            total = max(total, expected(path))
         files[path] = {
-            "seconds": round(sum(items.values()), 2), "unit": round(layers[path]["unit"], 2), "items": items,
+            "seconds": round(total, 2), "unit": round(unit, 2), "items": items,
             "cases": {name: count for name, count in cases[path].items() if count > 1},
-            "signature": current, "postgres": "postgres" in layers[path],
+            "signature": current, "postgres": path in postgres,
             # A failure may mean the web build was missing, so the next run provides it.
-            "web": path in failed or any(name.startswith(WEB_BUILD) for name in uses[path]),
+            "web": bool(failed) or any(name.startswith(WEB_BUILD) for name in uses[path]),
         }
+        if unknown & units[path].keys():
+            if "unit" in record:
+                files[path]["unit"] = max(files[path]["unit"], record["unit"])
+            else:
+                del files[path]["unit"]  # Planning then counts the whole file.
     sources = defaultdict(set)
     for source, tests in history["sources"].items():
         sources[source].update(test for test in tests if test not in times and exists(test))

@@ -64,7 +64,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   const status = el('div', {class: 'hint span-2'});
   let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' = 'empty', failure: unknown;
   let choices: Choice[] = [], choiceById = new Map<string, Choice>(), optionsTemplate: DocumentFragment | null = null;
-  let sharing = false, pending: AbortController | undefined;
+  let sharing = false, pending: AbortController | undefined, reading: Promise<void> | undefined;
   let retained = new Map<string, string>(), savedNames: Record<string, string> = {}, hasSavedNames = false;
 
   function buildTemplate() {
@@ -96,8 +96,12 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     return '/api/people-picker?' + params;
   };
 
-  async function load(on?: string) {
-    if (day === on && (state === 'loading' || state === 'ready')) return;
+  function load(on?: string): Promise<void> {
+    if (day === on && (state === 'loading' || state === 'ready')) return reading ?? Promise.resolve();
+    const mine: Promise<void> = read(on).finally(() => { if (reading === mine) reading = undefined; });
+    return reading = mine;
+  }
+  async function read(on?: string) {
     day = on;
     pending?.abort();
     if (workspace && !day) { state = 'empty'; draw(); settled?.(); return; }
@@ -161,7 +165,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     value?: string; saved?: Choice; savedActive?: () => boolean; required?: boolean; emptyLabel?: string;
   } = {}) {
     const field = select(label, saved ? [saved] : [], value, required, emptyLabel);
-    let current = value, cleared = '', controlled = false;
+    let current = value, cleared = '', controlled = false, refusedDay = '';
     let sharedPick: SharedPick | undefined;
     const warning = el('small', {class: 'hint', id: field.input.id + '-membership', 'aria-live': 'polite'});
     field.wrap.append(warning);
@@ -177,9 +181,11 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       return name ? {id: saved.value, name} : undefined;
     };
     const isSavedCurrent = () => Boolean(saved && savedActive() && current === saved.value);
+    const savedNonmemberShown = () => state === 'ready' && Boolean(day && current && isSavedCurrent() && !choiceById.has(current));
+    const refusal = () => `${savedNameOf() || 'The selected person'} can’t stay as ${label.toLowerCase()} on ${showDay(day!)}: not a current department member that day. Choose another, clear the field or change the day.`;
     const explain = () => {
-      warning.textContent = cleared || (state === 'ready' && day && current && isSavedCurrent() && !choiceById.has(current)
-        ? `Not a current department member on ${showDay(day)}.` : '');
+      warning.textContent = cleared || (!savedNonmemberShown() ? ''
+        : refusedDay === day ? refusal() : `Not a current department member on ${showDay(day!)}.`);
       warning.hidden = !warning.textContent;
     };
     const searchSlot = 'people-picker:' + field.input.id;
@@ -293,7 +299,13 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
         drawField(true); // Revealing a masked option is not a rename.
       }
     };
-    return {...field, control, closePicker, dispose: () => { abortSlot(searchSlot); closePicker(); fields.delete(tracked); }};
+    /** While the saved person shown is not a member on this day: says at the field that the server refused to keep them. */
+    const ended = () => controlled || !savedNonmemberShown() ? undefined : () => {
+      refusedDay = day!;
+      explain();
+      return refusal();
+    };
+    return {...field, control, closePicker, ended, dispose: () => { abortSlot(searchSlot); closePicker(); fields.delete(tracked); }};
   }
 
   const ready = (on?: string) => state === 'ready' && on === day;
@@ -303,5 +315,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   }
 
   draw();
-  return {picker, load, status, ready, requireReady};
+  return {picker, load, status, ready, requireReady,
+    // For a save that comes sooner than the list (needed_read.ts).
+    pending: () => reading, failed: () => state === 'failed' ? failure ?? new Error() : undefined, again: () => load(day)};
 }

@@ -237,3 +237,27 @@ console.log(JSON.stringify({rows:[row('types','t'),row('people','p'),row('member
     # Every kind the server can list has words of its own: never a raw key, never the fallback.
     assert not [kind for kind, title in out['kinds'].items() if title == 'Record' or '_' in title], out['kinds']
     assert len(set(out['kinds'].values())) == len(kinds), out['kinds']
+
+
+def test_draft_baseline_helpers_preserve_unknown_stored_values(client_modules):
+    out = node(client_modules, """const m=await mod('draft_baseline.js');
+const manifest={dependency_count:13,captured_count:6,live_count:3,safety_overlay_count:1,derived_count:2};
+const groups=m.reviewGroups([{source:'future_source',status:'future_status',snapshot_hash:'a',department_hash:'b',
+  draft_hash:'a',safety:false,mandatory:false,decision_group:'future_group'}]);
+console.log(JSON.stringify({
+  source:m.evidenceSourceLabel('future_source'),
+  mode:m.evidenceModeLabel('future_mode'),
+  summary:m.evidenceSummary({total:13,manifest},false),
+  status:m.changeLabel({source:'future_source',status:'future_status'}),
+  groupName:groups[0].name,
+  plan:m.refreshPlan({changes:[{status:'future_status'}],unknown_sources:['future_source']}),
+}));""")
+    assert out['source'] == 'Future_source'
+    assert out['mode'] == 'future_mode'
+    assert out['summary'] == {
+        'count': '13 rows',
+        'split': 'All rows: 6 captured · 3 live · 1 safety overlay · 2 derived · 1 other',
+    }
+    assert out['status'] == 'future_status'
+    assert out['groupName'] == 'Future_group'
+    assert out['plan']['count'] == 1 and out['plan']['missing'] == 'Future_source' and out['plan']['apply'] is True

@@ -147,3 +147,110 @@ def test_timeline_hidden_layers_do_not_change_people_filter_semantics(h):
     empty = read(h, collection_filter=filt, layers='')
     assert ids['person'] in {p['id'] for p in empty['people']}
     assert {p['id'] for p in full['people']} == {p['id'] for p in empty['people']}
+
+
+TIMELINE_READS = ('/api/timeline?', '/api/people/{person}/timeline?')
+
+
+@pytest.mark.parametrize('path', TIMELINE_READS)
+def test_timeline_staff_view_covers_every_stored_finding_kind(h, path):
+    from apps.api.services import schedule_view, swaps
+    from tests.test_person_score import COLLEAGUES, named_people
+    me, *colleagues = named_people(h)
+    fixed = {'UNAVAILABLE', 'TIME_OVERLAP', 'LEAD_NOT_QUALIFIED'}
+    worded = set(schedule_view._STAFF_WORDS)
+    useful = schedule_view._STAFF_SAFE_SHIFT_CODES - fixed - worded
+    kinds = sorted({*swaps.AUDIENCE_WORDS, *useful, *fixed, 'BALANCE_PAIR', 'A_KIND_ADDED_LATER', *worded})
+    quoted = f'Raw text about {COLLEAGUES[0]} {colleagues[0]}'
+    named = [{'person_id': pid, 'display_name': name} for pid, name in zip(colleagues, COLLEAGUES)]
+    # Whatever a stored row holds, only a person's own quota keeps its cause and hints, without anybody else in them.
+    cause = {'code': 'unfilled', 'sessions_found': 2, 'eligible_people': 1, 'days_in_window': 6, 'required': 2.0,
+             'basis': 'known_records_not_solver_proof'}
+    dates = {'starts_on': '2026-10-04', 'ends_on': '2026-10-10'}
+    hint = {'action': 'add_sessions', 'prefill': {**dates, 'person_id': colleagues[0], 'shift_ids': [colleagues[0]],
+                                                  'scope': {'person_ids': colleagues, 'name': quoted}},
+            'matching_series': [{'id': colleagues[0], 'revision': 1, 'name': quoted, 'active': True, 'starts_on': '2026-10-04',
+                                 'action': 'expand'}]}
+    stored = [{'code': code, 'cause': cause, 'fix_hints': [hint], 'message': f'Own {code}' if code in useful else quoted, 'severity': 'warning',
+               'person_id': me, 'shift_id': m.uid(), 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
+               'detail': {'skipped_candidates': named, 'partners': named, 'derived_findings': [{'message': quoted}]}}
+              for code in kinds]
+    stored_publication(h, findings=stored)
+    path = path.format(person=me) + f'start=2026-10-01&end=2026-10-10&layers=conflict&person_ids={me}'
+
+    response = h.client('staff').get(path)
+    assert response.status_code == 200, response.text
+    assert not [value for value in (*COLLEAGUES, *colleagues) if value in response.text]
+    [person] = response.json()['people']
+    shown = {row['code']: row for row in person['conflicts']}
+    assert set(shown) == useful | fixed | worded and len(person['conflicts']) == len(shown)
+    assert all(shown[code]['message'] == f'Own {code}' for code in useful)
+    assert all(shown[code]['message'] == schedule_view._STAFF_WORDS[code][0] for code in worded)
+    assert all(row['detail'] == {} for row in shown.values())
+    explained = {code: (row['cause'], row['fix_hints']) for code, row in shown.items() if {'cause', 'fix_hints'} & set(row)}
+    own_hint = {'action': 'add_sessions', 'matching_series': [], 'prefill': {**dates, 'person_id': me}}
+    assert explained == {code: (cause, [own_hint]) for code in useful if code.startswith('QUOTA_')} != {}
+    assert next(row for row in response.json()['layers'] if row['kind'] == 'conflict')['count'] == len(shown)
+    for role in ('admin', 'coordinator', 'approver', 'auditor'):
+        assert h.get(role, path)['people'][0]['conflicts'] == stored
+
+
+def test_timeline_staff_view_of_an_issued_check(h):
+    from tests.test_person_score import COLLEAGUES, named_people, publish_named_check
+    me, *colleagues = named_people(h)
+    publish_named_check(h, me, colleagues)
+    for path in TIMELINE_READS:
+        path = path.format(person=me) + 'start=2026-10-04&end=2026-10-11'
+        planned = [row for person in h.get('coordinator', path)['people'] for row in person['conflicts']]
+        assert {'LEAD_TURNS_PREFERENCE', 'BALANCE_PAIR'} <= {row['code'] for row in planned}
+        [person] = h.get('staff', path)['people']
+        assert {row['code'] for row in person['conflicts']} == {'BALANCE_GOAL'}
+        text = str(person['conflicts'])
+        assert not [value for value in (*COLLEAGUES, *colleagues) if value in text]
+
+
+def test_staff_view_follows_every_role_the_reader_holds(h):
+    from tests.test_person_score import COLLEAGUES, named_people, publish_named_check
+    me, *colleagues = named_people(h)
+    publish_named_check(h, me, colleagues)
+    paths = [path.format(person=me) + 'start=2026-10-04&end=2026-10-11' for path in TIMELINE_READS]
+
+    def answers(role):
+        return [h.get(role, f'/api/people/{me}/score')['published'],
+                *([person['conflicts'] for person in h.get(role, path)['people'] if person['id'] == me] for path in paths)]
+    staff, team = answers('staff'), answers('coordinator')
+    assert staff != team and COLLEAGUES[0] in str(team)
+    for role, expected in (('credentialer', staff), ('operator', staff), ('coordinator', team)):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.RoleBinding(identity_id=h.seed['identities']['staff'], department_id=h.seed['department_id'],
+                                 role=role, starts_on=date(2020, 1, 1)))
+        assert answers('staff') == expected, role
+    assert not [value for value in (*COLLEAGUES, *colleagues) if value in str(staff)]
+
+
+def test_staff_timeline_view_reads_rows_stored_in_another_shape(h, dropped_explanations):
+    from apps.api.services import schedule_view, timeline
+    me = h.seed['people'][0]
+    good = {'action': 'open_rota', 'prefill': {'starts_on': '2026-10-04', 'ends_on': '2026-10-10'}}
+    odd = [{'cause': 3, 'fix_hints': 3}, {'cause': None, 'fix_hints': None}, {'cause': {'code': 'unfilled'}},
+           {'cause': {}, 'fix_hints': [3, {'action': 'open_rota'}, {'prefill': {}}, {**good, 'prefill': None},
+                                          {**good, 'prefill': {}}, {**good, 'prefill': {'starts_on': 'bad'}}, good]}]
+    cause = {'code': 'unfilled', 'sessions_found': 2, 'eligible_people': 1, 'days_in_window': 6, 'required': 2.0}
+    odd.append({'cause': {**cause, 'leave_shift_ids': ['a duty'], 'later_field': 1}})
+    with transaction(h.app.state.engine) as db:
+        shown = timeline.staff_timeline_findings(db, actor_for(h, db, 'staff'), [
+            {'code': 'QUOTA_BELOW_MINIMUM', 'message': 'Own', 'severity': 'warning', 'person_id': me, **row} for row in odd])
+    assert schedule_view.staff_finding_message({'code': 'MIN_REST', 'person_id': me, 'shift_id': []}, me, set()) is None
+    assert schedule_view.staff_finding_message({'code': [], 'person_id': me}, me) is None
+    assert [row['message'] for row in shown] == ['Own'] * len(odd) and [row.get('cause') for row in shown] == [None] * 4 + [cause]
+    assert [row.get('fix_hints') for row in shown] == [None, None, None, [
+        {**good, 'matching_series': [], 'prefill': {**good['prefill'], 'person_id': me}}], None]
+    # Each kind of explanation left out is logged once, by contract names only.
+    dates = ['prefill.ends_on', 'prefill.starts_on']
+    assert [(row.part, row.cause_code, row.fields) for row in dropped_explanations] == [
+        ('cause', 'unknown', ['']), ('fix_hints', 'unknown', ['']),
+        ('cause', 'unfilled', ['days_in_window', 'eligible_people', 'required', 'sessions_found']),
+        ('cause', 'unknown', ['code', 'days_in_window', 'eligible_people', 'required', 'sessions_found']),
+        ('fix_hints', 'unknown', ['prefill']), ('fix_hints', 'unknown', ['action', *dates]), ('fix_hints', 'unknown', dates)]
+    assert me not in str([vars(row) for row in dropped_explanations])
+    dropped_explanations.clear()

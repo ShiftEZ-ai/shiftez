@@ -209,5 +209,5 @@ def test_page_clock_guard_recognises_millisecond_instants(source, forbidden):
 def test_page_clock_instants_are_dates_not_page_milliseconds(clock_findings):
     _, found = clock_findings
     assert not found, ('Playwright reads a number as seconds, so Date.now() milliseconds move the page clock tens of thousands of '
-                       "years ahead. Pass a date instead, e.g. page.evaluate('new Date(Date.now() + 1000).toISOString()'):\n"
+                       "years ahead. Pass a date instead, e.g. page.evaluate('new Date(Date.now() + 1000).toISOString()'); to stop the clock, test_browser.pause_clock:\n"
                        + '\n'.join(found))

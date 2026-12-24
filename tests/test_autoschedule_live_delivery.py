@@ -46,7 +46,7 @@ def test_terminal_jobs_drop_live_payload_and_keep_summary(h, terminal):
     if terminal == 'cancel':
         h.command('coordinator', 'job.cancel', {'reason': 'Stop synthetic run'}, target=job['id'])
     elif terminal in {'expired', 'recovered', 'rejected'}:
-        assert retry_write(engine, worker.claim_job) is None
+        assert worker.claim_pending(engine) is None
     else:
         assert retry_write(engine, lambda db: worker.finish_job(db, claim,
             {'status': 'candidate_feasible', 'additions': [], 'removals': []},

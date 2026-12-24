@@ -39,9 +39,11 @@ def chosen(db, workspace, keys):
         fresh = evaluate({**domain_snapshot(db, workspace), '_skip_rounds': True})['findings']
         stored = normalized_check(workspace.validation)['findings']
         def evidence(value):
-            # Candidate explanations may change while the checked breach stays the same.
+            # Candidate explanations may change while the checked breach stays the same. The key and evidence
+            # state are derived from it, and checks stored before they existed lack them.
             if isinstance(value, dict):
-                return {key: evidence(item) for key, item in value.items() if key not in {'cause', 'fix_hints'}}
+                return {key: evidence(item) for key, item in value.items()
+                        if key not in {'cause', 'fix_hints', 'finding_key', 'evidence_state'}}
             if isinstance(value, list):
                 return [evidence(item) for item in value]
             return value

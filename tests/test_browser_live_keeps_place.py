@@ -181,6 +181,7 @@ def test_a_new_message_does_not_push_the_one_being_read(browser, live_server, h)
         page.clock.run_for(70_000)  # written outside the live server: the minute's check finds it (app.ts onPulse)
         expect(page.locator('#main .note-item')).to_have_count(21)
         assert_row_stayed(page)
+        expect(page.locator('#main')).to_be_focused()  # the page opened with the focus; its redraw keeps that too
     finally:
         context.close()
 

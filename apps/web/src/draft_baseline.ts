@@ -1,7 +1,15 @@
 /** Draft Snapshot words and order, one place for New rota and Refresh draft baseline. Pure, for Node tests. */
-import type {BaselineDependency,WorkspaceBaselineDependenciesPage,WorkspaceBaselineScope} from './generated.js';
+import type {
+  BaselineDependency,
+  BaselineDependencyMode,
+  BaselineDependencySource,
+  BaselineRefreshChange,
+  BaselineRefreshFieldChange,
+  BaselineSourceName,
+  WorkspaceBaselineDependenciesPage,
+} from './generated.js';
 
-export type BaselineSource=NonNullable<WorkspaceBaselineScope['sources']>[number];
+export type BaselineSource=BaselineSourceName;
 /** Groups offered by the New rota form, in display order. A refresh can also report groups outside this selection. */
 export const BASELINE_SOURCES:[BaselineSource,string][]=[
   ['duties','Duties and places'],
@@ -15,7 +23,7 @@ export const baselineSourceLabel=(source:string)=>BASELINE_SOURCES.find(s=>s[0]=
 /** A refresh row's state (workspace_baselines._diff) in words; a rules conflict says whether a mandatory or safety
  *  rule is in it. */
 const CHANGE:Record<string,string>={department:'Department changed',draft:'Changed in this draft',same:'Same change in both',conflict:'Conflict'};
-export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rule_changes?:{baseline_known:boolean}[]})=>{
+export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rule_changes?:{baseline_known:boolean}[]|null})=>{
   if(c.status!=='conflict'||c.source!=='rules')return CHANGE[c.status]||c.status;
   if(c.mandatory&&c.rule_changes?.some(rule=>!rule.baseline_known))return CHANGE.conflict;
   return c.mandatory?'Conflict · mandatory':'Conflict · advisory';};
@@ -23,13 +31,8 @@ export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rul
 export const SAFETY_DECIDED='Use department (required)';
 export const UNDECIDED='Choose an outcome for each conflict';
 export type ComparedValues<T>={baseline:T;department:T;draft:T;baseline_known:boolean};
-export type BaselineField=ComparedValues<unknown>&{field:string;label:string;both_limits?:boolean};
-export type BaselineChange={source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety:boolean;mandatory:boolean;
-  rule_changes?:(ComparedValues<string[]|null>&{id:string;name:string})[];
-  settings_changes?:BaselineField[];
-  catalogue_changes?:{name:string;fields:BaselineField[]}[];
-  keep_available?:boolean;
-  decision_group?:'generation_defaults'};
+export type BaselineField=BaselineRefreshFieldChange;
+export type BaselineChange=BaselineRefreshChange;
 /** The server marks rows that Apply saves together. Any unavailable setting rules out Keep for that whole decision. */
 export function reviewGroups(changes:BaselineChange[]){
   const groups=new Map<string,BaselineChange[]>();
@@ -41,7 +44,7 @@ export function reviewGroups(changes:BaselineChange[]){
   return [...groups.values()].map(items=>{
     const first=items[0],required=items.some(c=>c.safety||c.keep_available===false||c.settings_changes?.some(s=>!s.baseline_known));
     const conflict=items.some(c=>c.status==='conflict');
-    return {items,source:first.source,name:first.decision_group?'score and auto-schedule defaults':baselineSourceLabel(first.source),
+    return {items,source:first.source,name:first.decision_group==='generation_defaults'?'score and auto-schedule defaults':baselineSourceLabel(first.decision_group||first.source),
       required,conflict,hasDecision:required||conflict||!!first.decision_group||items.some(c=>c.keep_available||c.settings_changes?.length)};
   });
 }
@@ -62,13 +65,13 @@ export function nearestGaps<G extends {starts_on:string;ends_on:string}>(gaps:G[
 // Baseline evidence: the rows a baseline recorded, read page by page (GET …/baseline/dependencies).
 export type EvidenceFilter={source:string;mode:string};
 /** Every group a row can be recorded under: the New rota groups, the two always followed live, and derived inputs. */
-export const EVIDENCE_SOURCES:readonly [string,string][]=[...BASELINE_SOURCES,
-  ...(['people','calendars'] satisfies BaselineSource[]).map((s):[string,string]=>[s,baselineSourceLabel(s)]),['derived','Derived inputs']];
+export const EVIDENCE_SOURCES:readonly [BaselineDependencySource,string][]=[...BASELINE_SOURCES,
+  ...(['people','calendars'] satisfies BaselineSource[]).map((s):[BaselineDependencySource,string]=>[s,baselineSourceLabel(s)]),['derived','Derived inputs']];
 export const evidenceSourceLabel=(source:string)=>EVIDENCE_SOURCES.find(s=>s[0]===source)?.[1]||baselineSourceLabel(source);
 /** Every mode in the contract: a new one fails the type check here. */
-const MODES:Record<BaselineDependency['mode'],string>={captured:'Captured',captured_safety:'Captured safety',live:'Live',
+const MODES:Record<BaselineDependencyMode,string>={captured:'Captured',captured_safety:'Captured safety',live:'Live',
   safety_overlay:'Safety overlay',derived:'Derived'};
-export const evidenceModeLabel=(mode:BaselineDependency['mode'])=>MODES[mode];
+export const evidenceModeLabel=(mode:string)=>MODES[mode as BaselineDependencyMode]||mode;
 /** The server's `captured` filter takes the captured safety rows with it, as its captured count does. */
 export const EVIDENCE_MODES:readonly {value:string;label:string;hint?:string}[]=Object.entries(MODES)
   .map(([value,label])=>value==='captured'?{value,label,hint:'Includes captured safety'}:{value,label});
@@ -100,8 +103,10 @@ export function evidenceRow(row:BaselineDependency,{record,named,singular}:Evide
 /** The panel's two counts: the rows the filters match out of all of them, then all of them by mode. */
 export function evidenceSummary({total,manifest}:Pick<WorkspaceBaselineDependenciesPage,'total'|'manifest'>,filtered:boolean){
   const all=manifest?.dependency_count??total,rows=`${all} ${all===1?'row':'rows'}`;
+  const known=(manifest?.captured_count??0)+(manifest?.live_count??0)+(manifest?.safety_overlay_count??0)+(manifest?.derived_count??0);
+  const other=manifest?Math.max(0,all-known):0;
   const modes:[number|undefined,string][]=[[manifest?.captured_count,'captured'],[manifest?.live_count,'live'],
-    [manifest?.safety_overlay_count,'safety overlay'],[manifest?.derived_count,'derived']];
+    [manifest?.safety_overlay_count,'safety overlay'],[manifest?.derived_count,'derived'],[other,'other']];
   const split=modes.filter(([n])=>n).map(([n,word])=>`${n} ${word}`).join(' · ');
   return {count:filtered?`${total} of ${rows}`:rows,split:split&&`All rows: ${split}`};
 }

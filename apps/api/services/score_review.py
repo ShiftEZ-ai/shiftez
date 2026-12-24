@@ -1,7 +1,7 @@
 """The bounded score-review read used by the coordinator's advisory-line review."""
 from sqlalchemy import case, func, select, true
 
-from apps.api import models as m
+from apps.api import models as m, publication_rules
 from apps.api.auth import require_role
 from apps.api.snapshots import HINT_DATE_UNRESOLVED, currency_hint, domain_snapshot
 from apps.api.settings import quota_policy_limit
@@ -39,7 +39,7 @@ def _review_stamp(db, workspace):
         return None
     # The hint carries input, availability and content revisions, the captured baseline (and so its settings)
     # and draft context; current department defaults cover uncaptured and published options.
-    return digest(['score_review', hint, workspace.revision, workspace.status, organisation.revision,
+    return digest(['score_review', publication_rules.SUPPORTED, hint, workspace.revision, workspace.status, organisation.revision,
                    department.generation_defaults, digest(toolchain(quota_policy_limit())),
                    [list(row[:3]) for row in rows], list(rows[0][3:]), digest(workspace.validation)])
 
@@ -59,7 +59,7 @@ def read(db, actor, workspace_id):
         else:
             validation = evaluate(data, explain_findings=False, _skip_rounds=True)
             result = score_review_lines(data, validation, options, schedule_score(data, validation, options))
-        return {'fingerprint': data['fingerprint'], **result}
+        return {'fingerprint': data['fingerprint'], **result, 'rules_note': validation.get('rules_note')}
 
     # Warm reads match relational revisions before any snapshot is built; every input change moves the stamp.
     stamp = _review_stamp(db, workspace)
@@ -72,4 +72,5 @@ def read(db, actor, workspace_id):
         score=result['score'],
         total_lost_points=result['total_lost_points'],
         lines=result['lines'],
+        rules_note=result['rules_note'],
     ).model_dump(mode='json')

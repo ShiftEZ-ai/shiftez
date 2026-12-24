@@ -1,9 +1,9 @@
 import {el,badge,field,select,check,multiPick,button,note,table,plural,dayRange,formatDate,type Choice} from './dom.js';
 import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request} from './api.js';
-import {conditionBuilder,type ConditionField} from './conditions.js';
+import {conditionBuilder,orderedTrees,type ConditionField} from './conditions.js';
 import {GOAL_WINDOWS,MAX_SCORE_INPUT,RULE_CATALOGUE_V2} from './generated.js';
-import type {PersonAmount,BalanceGoal,FairnessViewSettings} from './generated.js';
+import type {Conditions,PersonAmount,BalanceGoal,FairnessViewSettings} from './generated.js';
 
 /** The Balance goal sentence: "Count WHAT for WHO over PERIOD aiming for AIM, strength S" (who is the rule scope). */
 /** Every measure a fair share goal or the Fairness page counts, named once (the contract's enums: a measure added there
@@ -65,8 +65,90 @@ export function goalPeriodWords(rule:Record<string,any>,style:'sentence'|'label'
   const words=GOAL_PERIODS.find(c=>c.value===period)?.label;
   return words?' over '+words:'';
 }
+/** The strict aim (checked against the contract's aims). */
+export const RANKED_TURNS:BalanceGoal['aim']='tiered_turns';
+/** Beside a stored strict order this version cannot write: what it blocks and the way out (the server refuses with the same). */
+export const RANKED_OFF='Read-only in this version: ranked fair turns are switched off. Drafts cannot be scheduled or changed while this rule is active; to continue, retire it, then use Refresh draft baseline on each open draft.';
+/** What ranked fair turns count: supervised links per named supervisor, or duties once per service group. */
+export const RANKED_METRICS:Choice[]=[{value:'pair_exposure',label:'Named supervisor'},{value:'duties',label:'Service group'}];
+/** The measure picker in a strict order's words, "Count turns by · Named supervisor / Service group"; its usual words otherwise.
+ *  `root` holds the picker and its label (`usual`). */
+export function rankedMeasure(root:HTMLElement,usual:string,strict:boolean){
+  const input=root.querySelector('select');if(!input)return;
+  for(const label of root.querySelectorAll<HTMLElement>('label,.rc-tree-label')){
+    const words=label.firstChild;
+    if(words&&[usual,'Count turns by'].includes(words.textContent||''))words.textContent=strict?'Count turns by':usual;}
+  for(const {value,label} of RANKED_METRICS){
+    const option=[...input.options].find(o=>o.value===value);if(!option)continue;
+    option.dataset.words??=option.textContent||'';option.textContent=strict?label:option.dataset.words;}
+}
+export const TURN_PERIODS:Choice[]=[{value:'week',label:'Each week'},{value:'month',label:'Each calendar month'},{value:'rota',label:'Each rota'}];
+export const HISTORY_UNITS:Choice[]=[{value:'',label:'No history'},{value:'days',label:'Days'},{value:'weeks',label:'Weeks'},{value:'months',label:'Months'}];
+const HISTORY_MAX:Record<string,number>={days:366,weeks:52,months:12};
+const MONTH_NAMES=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const utc=(day:string)=>new Date(day+'T00:00:00Z'),isoDay=(d:Date)=>d.toISOString().slice(0,10);
+const plusDays=(day:string,n:number)=>{const d=utc(day);d.setUTCDate(d.getUTCDate()+n);return isoDay(d);};
+/** Calendar months later (or earlier), keeping the day of month where it exists (31 January + 1 month = 28/29 February). */
+const plusMonths=(day:string,n:number)=>{const d=utc(day),y=d.getUTCFullYear(),m=d.getUTCMonth()+n;
+  return isoDay(new Date(Date.UTC(y,m,Math.min(d.getUTCDate(),new Date(Date.UTC(y,m+1,0)).getUTCDate()))));};
+/** The turn period containing `day` and the history before it, as inclusive local dates; the same arithmetic as the
+ *  server (packages/domain/fairness.turn_periods and turn_history). A rota period needs the rota's dates. */
+export function turnRanges(rule:Record<string,any>,day:string,weekStart:number,rota?:{first:string;end:string}){
+  let start:string,end:string;
+  if(rule.turn_period==='week'){start=plusDays(day,-(((utc(day).getUTCDay()+6)%7-weekStart+7)%7));end=plusDays(start,7);}
+  else if(rule.turn_period==='month'){start=day.slice(0,8)+'01';end=plusMonths(start,1);}
+  else if(rota){start=rota.first;end=rota.end;}
+  else return null;
+  const n=Number(rule.history_length)||0;
+  const from=!n?null:rule.history_unit==='months'?plusMonths(start,-n):plusDays(start,-n*(rule.history_unit==='weeks'?7:1));
+  return {period:[start,plusDays(end,-1)] as [string,string],history:from?[from,plusDays(start,-1)] as [string,string]:null};
+}
+/** "12–18 October", "14 September–11 October": local dates without a year, as review and both editors show them. */
+export function turnDates([first,last]:[string,string]):string{
+  const day=(d:string)=>Number(d.slice(8)),month=(d:string)=>MONTH_NAMES[Number(d.slice(5,7))-1];
+  if(first===last)return `${day(first)} ${month(first)}`;
+  return first.slice(0,7)===last.slice(0,7)?`${day(first)}–${day(last)} ${month(last)}`:`${day(first)} ${month(first)}–${day(last)} ${month(last)}`;
+}
+export function turnRangeWords(ranges:{period:[string,string];history:[string,string]|null}):string[]{
+  return [`Turn period · ${turnDates(ranges.period)}`,ranges.history?`History · ${turnDates(ranges.history)}`:'History · None'];
+}
+/** How a ranked line restarts and looks back, in words: "Each week, with 28 days of history before it". */
+export function turnSettingWords(rule:Record<string,any>):string{
+  const period=TURN_PERIODS.find(c=>c.value===rule.turn_period)?.label||'Each rota';
+  const n=Number(rule.history_length)||0,unit=String(rule.history_unit||'day').replace(/s$/,'');
+  return `${period}, ${n?`with ${plural(n,unit)} of history before it`:'with no history'}`;
+}
+/** "Turn period" and "History to include": adjacent, strict-only controls, with the dates they resolve to now.
+ *  Read-only shows the stored choice; `read` then returns it unchanged. */
+export function turnSettings(given:Record<string,any>,options:{readOnly:boolean;weekStart:number;today:string}){
+  const period=select('Turn period',TURN_PERIODS,String(given.turn_period||'week'));
+  const unit=select('History to include',HISTORY_UNITS,given.history_length?String(given.history_unit||'days'):'',false);
+  const length=field('Length of history','number',String(given.history_length||28),{min:1,max:366,step:1,required:true});
+  const resolved=el('p',{class:'hint','aria-live':'polite'});
+  const sync=()=>{
+    length.wrap.hidden=!unit.input.value;length.input.disabled=options.readOnly||length.wrap.hidden;
+    length.input.max=String(HISTORY_MAX[unit.input.value]||366);
+    const ranges=turnRanges(current(),options.today,options.weekStart);
+    resolved.textContent=ranges?'Now: '+turnRangeWords(ranges).join('. ')+'.':'Each rota is its own turn period; history ends the day before it starts.';
+  };
+  const current=()=>options.readOnly?{...given}:{turn_period:period.input.value,
+    history_length:unit.input.value?Number(length.input.value):0,...(unit.input.value?{history_unit:unit.input.value}:{})};
+  for(const input of [period.input,unit.input,length.input]){input.disabled=options.readOnly;input.addEventListener('change',sync);}
+  sync();
+  return {root:el('div',{class:'goal-line span-2'},period.wrap,unit.wrap,length.wrap,resolved),
+    read:()=>({turn_period:current().turn_period,history_length:current().history_length,
+      ...(current().history_length?{history_unit:current().history_unit}:{})})};
+}
+/** Ranked fair turns in words: a strict order, never a strength or a weighted aim. */
+export function rankedSentence(rule:Record<string,any>,name:(kind:string,id:string)=>string):string{
+  const by=rule.metric==='pair_exposure'?'Named supervisor (supervised links only)'
+    :'Service group (a duty once)'+(rule.service_ids?.length?': '+rule.service_ids.map((id:string)=>name('services',id)).join(', '):'');
+  const tiers=(rule.tiers||[]).length;
+  return `Ranked fair turns · Strict order · Fewest turns first within each tier. Count turns by ${by}; ${plural(tiers,'tier')}. ${turnSettingWords(rule)}.`;
+}
 /** One plain sentence for a saved goal (rule lists and summaries). */
 export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string)=>string):string{
+  if(rule.aim===RANKED_TURNS)return rankedSentence(rule,name);
   const what=goalMetric(rule.metric)+(rule.assignment_type_ids?.length?' of '+rule.assignment_type_ids.map((id:string)=>name('assignment_types',id)).join(', '):'')
     +(rule.service_ids?.length?' at '+rule.service_ids.map((id:string)=>name('services',id)).join(', '):'');
   const over=goalOver(rule);
@@ -80,8 +162,11 @@ export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string
 /** The sentence builder. `strength` is the form's own strength select, kept in step both ways. `perPerson` makes the
  *  rule-template per-person table (forms.ts perPersonEditor) for own targets. */
 export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];services:Choice[];partners:ConditionField[];within?:ConditionField[]},strength:HTMLSelectElement,
-  perPerson:(rows:PersonAmount[])=>{wrap:HTMLElement;read:()=>PersonAmount[]},onChange?:()=>void){
+  perPerson:(rows:PersonAmount[])=>{wrap:HTMLElement;read:()=>PersonAmount[]},onChange?:()=>void,
+  ranked?:{fields:ConditionField[];weekStart:number;today:string}){
   const g:Record<string,any>={metric:'duties',period:'month',aim:'equal_share',share_by:'available_days',pairing:'present',weekend_start:4,weekend_days:2,distribution:'people',alternation_unit:'session',...given};
+  // Ranked fair turns are offered only where this version may save them (`ranked` given), for their two counting units.
+  const aimsHere=(metric:string):Choice[]=>[...aimsFor(metric),...(ranked&&RANKED_METRICS.some(c=>c.value===metric)?[{value:String(RANKED_TURNS),label:'Ranked fair turns'}]:[])];
   if(!given.share_by&&OVERTIME.includes(g.metric))g.share_by='offered';
   const metric=select('Count',GOAL_METRICS,g.metric);
   const types=multiPick('Duty types',choices.types.map(c=>({...c,tone:'place'})),g.assignment_type_ids||[],undefined,'any duty type');
@@ -89,7 +174,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const period=select('Over',GOAL_PERIODS,g.period);
   const days=field('Days','number',g.period_days||28,{min:1,max:366,step:1,required:true});
   const from=field('From','date',g.starts_on||''),until=field('Until (included)','date',g.ends_on||'');lastDayIncluded(until.input);const dates=dateRange('Dates',from,until);
-  const aim=select('Aiming for',aimsFor(g.metric),g.aim);
+  const aim=select('Aiming for',aimsHere(g.metric),g.aim);
   const distribution=select('Share out',[{value:'people',label:'Across people'},{value:'share',label:'Share of duties'}],g.distribution==='share'?'share':'people');
   const within=conditionBuilder(choices.within||choices.partners,g.within||null,{context:'rule'});
   const targetShare=field('Target share (%)','number',g.target_share!=null?Math.round(Number(g.target_share)*10000)/100:50,{min:0,max:100,step:'any',required:true});
@@ -115,16 +200,23 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const withinRow=el('div',{class:'goal-line span-2'},word('duties in the share'),el('div',{class:'audience-conditions'},within.root),targetShare.wrap,shareBound.wrap);
   const leadRow=el('div',{class:'goal-line'},alternationUnit.wrap,sequenceStart.wrap);
   const toleranceRow=el('div',{class:'goal-line'},tolerancePercent.wrap,toleranceUnits.wrap);
+  const tiers=ranked&&orderedTrees('Tier eligibility, in order',ranked.fields,(g.tiers||[]) as Conditions[],'tier'),turns=ranked&&turnSettings(g,{readOnly:false,weekStart:ranked.weekStart,today:ranked.today});
+  const strict=el('div',{class:'span-2'},el('p',{class:'goal-word'},'Strict order · Fewest turns first within each tier'),
+    ...(tiers?[tiers.wrap]:[]),...(turns?[turns.root]:[]));
+  const windowLine=el('div',{class:'goal-line'},word('for the people in Scope, over'),period.wrap,days.wrap,dates);
+  const aimLine=el('div',{class:'goal-line'},aim.wrap,distribution.wrap,amount.wrap,share.wrap,ownStrength.wrap);
+  const fixedRow=el('div',{class:'goal-line'},excludeFixed.wrap);
   const root=el('div',{class:'goal-sentence span-2','data-goal-builder':''},
     el('div',{class:'goal-line'},metric.wrap,el('div',{class:'field'},el('span',{class:'pick-label'},'of duty types'),types.wrap),el('div',{class:'field'},el('span',{class:'pick-label'},'or at clinics'),services.wrap)),
     weekendRow,partnerRow,
-    el('div',{class:'goal-line'},word('for the people in Scope, over'),period.wrap,days.wrap,dates),
-    el('div',{class:'goal-line'},aim.wrap,distribution.wrap,amount.wrap,share.wrap,ownStrength.wrap),withinRow,leadRow,toleranceRow,
-    el('div',{class:'goal-line'},excludeFixed.wrap),own.wrap,
+    windowLine,aimLine,withinRow,leadRow,toleranceRow,strict,fixedRow,own.wrap,
     note('History from published rotas (the fairness ledger) counts toward the period. Shares are pro rata to days in the department, excluding leave and away rotations, or to the hours each person offered for overtime.'));
   const sync=()=>{
-    const pair=metric.input.value==='pair_exposure';
-    const wanted=aimsFor(metric.input.value),current=aim.input.value;
+    const pair=metric.input.value==='pair_exposure',isRanked=aim.input.value===RANKED_TURNS;
+    // A strict order counts only its two units: other measures are closed rather than swapping in a weighted aim.
+    for(const option of metric.input.options)option.disabled=isRanked&&!RANKED_METRICS.some(c=>c.value===option.value);
+    rankedMeasure(metric.wrap,'Count',isRanked);
+    const wanted=aimsHere(metric.input.value),current=aim.input.value;
     if(wanted.length!==aim.input.options.length||wanted.some((choice,index)=>choice.value!==aim.input.options[index].value)){
       aim.input.replaceChildren(...wanted.map(c=>el('option',{value:c.value},c.label)));
       aim.input.value=wanted.some(c=>c.value===current)?current:wanted[0].value;
@@ -141,8 +233,11 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
     share.wrap.hidden=!amount.wrap.hidden||isShare;
     const isLead=aim.input.value==='least_used_lead';
     leadRow.hidden=!isLead;alternationUnit.input.disabled=sequenceStart.input.disabled=!isLead;
-    const noTolerance=aim.input.value==='min_per_pair';
+    const noTolerance=isRanked||aim.input.value==='min_per_pair';
     toleranceRow.hidden=noTolerance;tolerancePercent.input.disabled=toleranceUnits.input.disabled=noTolerance;
+    strict.hidden=!isRanked;windowLine.hidden=fixedRow.hidden=isRanked;ownStrength.wrap.hidden=isRanked;
+    if(isRanked){amount.wrap.hidden=share.wrap.hidden=own.wrap.hidden=true;amount.input.required=false;}
+    pairing.input.disabled=isRanked;if(isRanked&&pair)pairing.input.value='supervised';
     const overtime=OVERTIME.includes(metric.input.value),offered=share.input.querySelector<HTMLOptionElement>('option[value="offered"]')!;
     offered.hidden=offered.disabled=!overtime;if(!overtime&&share.input.value==='offered')share.input.value='available_days';
     onChange?.();
@@ -159,6 +254,10 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   exclusive();
   const read=()=>{
     const m=metric.input.value,p=period.input.value,a=aim.input.value;
+    if(a===RANKED_TURNS)return {kind:'balance_goal',metric:m,aim:a,period:'rota',tiers:tiers?.read()||[],...turns!.read(),
+      // The duty types and clinics shown are kept for both units; the server says if a combination is unsupported.
+      assignment_type_ids:types.values(),service_ids:services.values(),
+      ...(m==='pair_exposure'?{partners:partners.read(),pairing:'supervised'}:{})};
     const isShare=m==='duties'&&a==='equal_share'&&distribution.input.value==='share';
     const isLead=a==='least_used_lead';
     const tolPct=a!=='min_per_pair'&&tolerancePercent.input.value!==''?Number(tolerancePercent.input.value):null;
@@ -178,12 +277,13 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
       ...(tolPct!==null&&tolPct!==10?{tolerance_percent:tolPct}:{}),
       ...(tolUnits!==null?{tolerance_units:tolUnits}:{})};
   };
-  return {root,read};
+  return {root,read,ranked:()=>aim.input.value===RANKED_TURNS};
 }
 
 type PreviewRow={person_id:string;name:string;prior:number;planned:number;actual:number;expected:number;low:number;high:number|null;status:string;partner_name?:string;available_days?:number};
 
-/** "Preview on current draft": each person's value now against their aim, on a chosen rota being planned. */
+/** "Preview on current draft": each person's value now against their aim, on a chosen rota being planned.
+ *  A ranked line has no preview (its proof is a whole-rota search): the server refuses it and says to check the draft. */
 export function goalPreview(definition:()=>Record<string,unknown>,title:()=>string,workspaceId?:string){
   const pick=select('Draft rota',workspaceId?[{value:workspaceId,label:'This rota'}]:[],workspaceId||'',false,'Choose a draft rota');
   const out=el('div',{class:'goal-preview','aria-live':'polite'});
@@ -200,7 +300,8 @@ export function goalPreview(definition:()=>Record<string,unknown>,title:()=>stri
     if(!pick.input.value){out.replaceChildren(note('No rota is being planned yet.'));return;}
     out.replaceChildren(working('Counting…'));
     try{
-      const r=await request<{unit:string;score:number;people:PreviewRow[];pairs:PreviewRow[];history:boolean}>('/api/fairness/preview',{method:'POST',body:JSON.stringify({workspace_id:pick.input.value,definition:definition(),name:title()})});
+      const r=await request<{unit:string;score:number;people:PreviewRow[];pairs:PreviewRow[];history:boolean}>('/api/fairness/preview',
+        {method:'POST',body:JSON.stringify({workspace_id:pick.input.value,definition:definition(),name:title()})});
       const status=(s:string)=>badge(({within:'On aim',below:'Below aim',above:'Above aim'} as Record<string,string>)[s]||s,s==='within'?'ok':'warn');
       const rows=r.pairs.length?r.pairs.map(p=>[p.name,p.partner_name||'',String(p.prior),String(p.planned),String(p.actual),`≥ ${p.expected}`,status(p.status)])
         :r.people.map(p=>[p.name,String(p.prior),String(p.planned),String(p.actual),`${p.expected} (${p.low}–${p.high??'…'})`,status(p.status)]);

@@ -45,10 +45,12 @@ const dropped=new WeakSet<Node>();
 const letGo=(el:Element)=>{const s=sized.get(el);if(s)observed.delete(s.ref);sized.delete(el);sizes?.unobserve(el);};
 function sweep(){sweepDue=false;for(const ref of observed){const el=ref.deref(),s=el&&sized.get(el);if(!el||!s){observed.delete(ref);continue;}
   if(el.isConnected)s.attached=true;else if(s.attached||dropped.has(el.getRootNode()))letGo(el);}}
-/** A box built off-page can mount and leave between frames, even without a size report while hidden. */
-export function sizeMounted(el:Element){
-  const s=sized.get(el);if(!s||s.attached||!el.isConnected)return;
-  s.attached=true;sweepDue=true;sizesLater();
+/** Content built off-page is on screen now. A box in it can leave again before the next frame, even without a size report
+ *  while hidden: whoever puts content on screen says so here (a page, a card's late answer), and the sweep lets it go. */
+export function sizeMounted(){
+  let mounted=false;
+  for(const ref of observed){const el=ref.deref(),s=el&&sized.get(el);if(s&&!s.attached&&el.isConnected)s.attached=mounted=true;}
+  if(mounted){sweepDue=true;sizesLater();}  // a sweep left over from an abandoned page still asks for no frame
 }
 /** `page`, built off-page, will never be shown: the boxes observed in it leave the observer at its next frame (the next
  *  page's own observing, or any size report, brings one; abandoning a page never asks for a frame). */
@@ -221,10 +223,7 @@ export function skeleton(shape:Shape,label='Loading…',o:{fill?:boolean;retry?:
     unwatch=observeSize(document.documentElement,()=>measure());addEventListener('resize',measure);requestAnimationFrame(()=>measure());}
   later(SHOW_AFTER,()=>{box.classList.remove('sk-wait');measure();if(box.isConnected)say(label);});
   // D-1, DL-045: past RETRY_AFTER one line says how long it has waited, in flow; the clock is not re-announced.
-  later(RETRY_AFTER,()=>{if(!box.isConnected)return;const born=Number(box.dataset.born),time=node('span','elapsed-time');
-    time.setAttribute('aria-hidden','true');const line=node('p','sk-slow',WAIT_WORDS.slow+' · ');line.append(time);
-    const tick=()=>{if(!box.isConnected||!box.getAttribute('aria-busy')){clearInterval(timer);return;}time.textContent=clock(now()-born);};
-    const timer=setInterval(tick,1000);tick();
+  later(RETRY_AFTER,()=>{if(!box.isConnected)return;const line=slowLine(Number(box.dataset.born),()=>box.isConnected&&!!box.getAttribute('aria-busy'));
     const again=o.retry;
     if(again&&shape!=='boot'){const run=retrying(again),b=node('button','link-button','Retry') as HTMLButtonElement;b.type='button';
       b.addEventListener('click',()=>{const hadFocus=document.activeElement===b,parent=box.parentElement;b.disabled=true;
@@ -235,6 +234,19 @@ export function skeleton(shape:Shape,label='Loading…',o:{fill?:boolean;retry?:
     say(WAIT_WORDS.slow);});
   return box;
 }
+/** "Still loading · 0:18", its clock ticking while `waits`. */
+function slowLine(born:number,waits:()=>boolean):HTMLElement{
+  const line=node('p','sk-slow',WAIT_WORDS.slow+' · '),time=node('span','elapsed-time');time.setAttribute('aria-hidden','true');line.append(time);
+  const tick=()=>{if(!waits()){clearInterval(timer);return;}time.textContent=clock(now()-born);};
+  const timer=setInterval(tick,1000);tick();return line;}
+let endLast=()=>{};
+/** The same line over content that stays on screen while it is read again: it is not said to be current meanwhile. The
+ *  content can outlast the wait (a newer read that failed gives it back), so the line goes with its own wait: at once when
+ *  the next one starts, else at its next tick. */
+export function stillLoading(host:HTMLElement,waits:()=>boolean){
+  endLast();const born=now();let line:HTMLElement|undefined;
+  const end=()=>{clearTimeout(timer);line?.remove();line=undefined;};endLast=end;
+  const timer=setTimeout(()=>{if(!waits())return;line=slowLine(born,()=>waits()||(end(),false));host.prepend(line);say(WAIT_WORDS.slow);},RETRY_AFTER);}
 /** When the skeleton may give way: at once if it never showed (false), else once it has been shown 400 ms (true). */
 export function settle(sk:Element|null):Promise<boolean>{
   const age=sk instanceof HTMLElement&&sk.dataset.born?now()-Number(sk.dataset.born):0;
@@ -245,13 +257,13 @@ export function settle(sk:Element|null):Promise<boolean>{
 }
 /** Content that replaced a shown skeleton fades in as one block (P-07: staggered rows left the table half blank). */
 export function reveal(content:Element){
-  for(const p of content.children){p.classList.add('fade-in');(p as HTMLElement).style.setProperty('--i','0');}
+  for(const p of content.children)p.classList.add('fade-in');
 }
 /** Put `content` where a skeleton is, once settle() allows, fading in if the skeleton showed. A host that changed
  *  meanwhile (its skeleton gone) is left alone. */
 export async function swap(host:Element,...content:Node[]){
   const sk=host.querySelector(':scope>.loading');const shown=await settle(sk);
-  if(sk&&!sk.isConnected)return;host.replaceChildren(...content);if(shown)reveal(host);
+  if(sk&&!sk.isConnected)return;host.replaceChildren(...content);sizeMounted();if(shown)reveal(host);
 }
 
 /** A spinner line for work being done (not data being read): "Checking 40 people against every active rule…". */

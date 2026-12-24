@@ -4,7 +4,7 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select, update
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
@@ -46,6 +46,7 @@ def test_all_old_failed_outbox_events_remain_discoverable_without_payloads(h):
     h.command("auditor", "outbox.retry", {"reason": "Read authority cannot retry"}, older, 1, status=403)
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_queue_measurements_are_scoped_read_only_and_explicit_about_unknowns(h, monkeypatch):
     w = h.workspace()
     h.client("operator")  # Login before measuring append-only operation counts.
@@ -79,6 +80,46 @@ def test_queue_measurements_are_scoped_read_only_and_explicit_about_unknowns(h, 
     with transaction(h.app.state.engine) as db:
         after = {cls.__tablename__: db.scalar(select(func.count()).select_from(cls)) for cls in (m.AuditEvent, m.CommandReceipt, m.Outbox, m.Job)}
     assert before == after
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("queue", ["outbox", "job"])
+def test_a_queues_counts_and_age_describe_one_moment(h, monkeypatch, queue):
+    """The last waiting row leaves its queue right after the statement that read its age (issue 4394)."""
+    w = h.workspace()
+    h.client("operator")
+    dept = h.seed["department_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        if queue == "outbox":
+            cls, done, ident = m.Outbox, {"state": "available_in_app"}, outbox(db, dept, due=NOW-timedelta(seconds=30))
+        else:
+            job = m.Job(department_id=dept, kind="validation", workspace_id=w["id"], requested_by=h.seed["identities"]["coordinator"],
+                        status="queued", created_at=NOW-timedelta(seconds=30), input_fingerprint="f"*64, input_snapshot={})
+            db.add(job); db.flush()
+            cls, done, ident = m.Job, {"status": "succeeded"}, job.id
+    freeze_clock(monkeypatch, lambda: NOW)
+    left = []
+
+    def leave(_connection, _cursor, statement, *_):
+        if not left and "min(" in statement and f"FROM {cls.__tablename__}" in statement:
+            left.append(ident)
+            with transaction(h.app.state.engine, write=True) as db:
+                db.execute(update(cls).where(cls.id == ident).values(**done))
+
+    def seen():
+        metrics = h.get("operator", "/api/operations")["metrics"]
+        if queue == "outbox":
+            return metrics["outbox_states"]["queued"], metrics["outbox_due_count"], metrics["outbox_oldest_due_age_seconds"]
+        return metrics["job_states"]["queued"], metrics["oldest_queued_job_age_seconds"]
+
+    event.listen(h.app.state.engine, "after_cursor_execute", leave)
+    try:
+        during = seen()
+    finally:
+        event.remove(h.app.state.engine, "after_cursor_execute", leave)
+    assert left == [ident]
+    assert during == ((1, 1, 30) if queue == "outbox" else (1, 30))
+    assert seen() == ((0, 0, None) if queue == "outbox" else (0, None))
 
 
 def test_empty_and_future_dated_measurements_do_not_imply_health(h, monkeypatch):
@@ -180,7 +221,6 @@ def test_failed_job_diagnostics_trace_build_and_worker_without_exposing_payloads
     assert set(entry) == {
         "id", "kind", "status", "error_code", "attempts",
         "worker_id", "release", "created_at", "started_at", "completed_at",
-        "phase_timings", "correlation_id", "trace_id",
         "attempt_history",
     }
     assert entry["id"] == job_id
@@ -312,9 +352,8 @@ def test_failed_job_attempt_history_preserves_distinct_builds_across_retries(h, 
     freeze_clock(monkeypatch, lambda: t2)
     worker._beat.clear()
     worker.heartbeat(h.app.state.engine)
-    with transaction(h.app.state.engine, write=True) as db:
-        claim_2 = worker.claim_job(db, kinds=("validation",))
-        assert claim_2 is not None and claim_2["id"] == job_id
+    claim_2 = worker.claim_pending(h.app.state.engine, kinds=("validation",))
+    assert claim_2 is not None and claim_2["id"] == job_id
     with transaction(h.app.state.engine, write=True) as db:
         assert worker.finish_job(
             db, claim_2,
@@ -495,7 +534,7 @@ def test_operations_and_operator_job_history_redact_person_ids_workspace_service
     assert set(job_row) == {
         "id", "kind", "status", "error_code", "attempts",
         "worker_id", "release", "created_at", "started_at", "completed_at",
-        "revision", "phase_timings", "correlation_id", "trace_id", "attempt_history",
+        "revision", "attempt_history",
     }
     for forbidden_key in ("requested_by", "workspace_id", "input_snapshot", "result", "progress", "raw_payload"):
         assert forbidden_key not in job_row

@@ -10,6 +10,7 @@ from sqlalchemy import event
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
+from tests import once_a_minute
 from tests.test_performance_budget import python_budget
 from .governance_support import add_department_people, identity
 from .unit_seed import synthetic_additions
@@ -69,11 +70,11 @@ def test_home_strip_reference_queries_are_constant_for_checked_rotas(h):
     sql = []
     def collect(conn, cursor, statement, parameters, context, executemany):
         sql.append(statement.upper())
-    event.listen(h.app.state.engine, 'before_cursor_execute', collect)
+    once_a_minute.listen(h.app.state.engine, collect)
     try:
         value = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', collect)
+        once_a_minute.remove(h.app.state.engine, collect)
     assert len(value['workspaces']) == 10
     # Constant, never per rota: the actor's department, the strip's, and the shared inputs' department ids (maintenance).
     assert sum(statement.startswith('SELECT DEPARTMENTS.') for statement in sql) <= 3

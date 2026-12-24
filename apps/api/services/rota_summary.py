@@ -1,5 +1,5 @@
 """Read-only, current rota summaries and department date gaps."""
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, union_all
 from .job_slots import CHECK_NOT_STARTED, expired_validation
 from apps.api import models as m
 from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints, workspace_shifts
@@ -79,9 +79,10 @@ def reusable_check(check, current_fingerprint, options, *, publication=False, no
         expected_settings = settings_of(options)
     except (ValidationError, TypeError, ValueError):
         return False
-    if (check.get('_rounds_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint
+    if (check.get('_rounds_pending') or check.get('_ranked_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint
             or check.get('engine_version') != ENGINE_VERSION
             or not isinstance(fix_context, dict) or 'sessions' not in fix_context
+
             or check.get('diagnostic_version') != DIAGNOSTIC_VERSION or check.get('scope')
             or check.get('score_dependencies') != expected_dependencies
             or not check.get('evaluated_at') or (not publication and '_session_parts' not in check)
@@ -127,7 +128,7 @@ def amendment_contract():
 
 def amendment_evidence(check):
     """Keep the scope proof and covered IDs, without copying findings or duty details into lists."""
-    if not check or check.get('_rounds_pending') or check.get('scope') != 'published_changes':
+    if not check or check.get('_rounds_pending') or check.get('_ranked_pending') or check.get('scope') != 'published_changes':
         return None
     manifest = check.get('input_manifest') or {}
     components = manifest.get('components') or {}
@@ -305,6 +306,36 @@ def live_amendment(workspace):
     return bool(workspace.base_publication_id and workspace.archived_at is None and workspace.status in LIVE)
 
 
+def named_inputs():
+    """Every scheduling input with a name of its own: (model, name column). A later input joins without an edit here.
+
+    A check shows no rota's, account's or organisation's name, and rotas are created all day."""
+    from apps.api.snapshots import snapshot_input_specs
+    found = {}
+    for spec in snapshot_input_specs():
+        columns = spec.model.__table__.c
+        name = 'display_name' if spec.model is m.Person else 'name'
+        if name in columns and spec.model not in (m.Workspace, m.Organisation):
+            found[spec.model] = columns[name]
+    return list(found.items())
+
+
+def shown_names_stamp(db, organisation_id):
+    """A digest of every name a stored check can show: the input fingerprint leaves labels out on purpose.
+
+    Table columns, not mapped ones: one stored check serves every reader, so its stamp must not depend on whose
+    private drafts the reader may see."""
+    from .conditional_reads import row_revision_stamp
+    departments = select(m.Department.__table__.c.id).where(m.Department.__table__.c.organisation_id == organisation_id)
+    labels = []
+    for model, name in named_inputs():
+        columns = model.__table__.c
+        owner = (columns.organisation_id == organisation_id if 'organisation_id' in columns
+                 else columns.department_id.in_(departments))
+        labels.append(select(columns.id, name.label('revision')).where(owner))
+    return db.scalar(select(row_revision_stamp(db, union_all(*labels))))
+
+
 def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=None):
     # Hold the parent rows for the fingerprint and snapshot reads in this session.
     department, organisation, defaults = workspace_generation_context(db, workspace)
@@ -368,15 +399,19 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             focus = set(data['focus_ids'])
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
         # Invalidate amendment projections when their check scope changes.
-        stamp = [current_fingerprint, defaults, workspace.validation,
+        from apps.api.publication_rules import SUPPORTED
+        stamp = [SUPPORTED, shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
                  workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
             stamp.extend((display_contract(), organisation.input_revision, organisation.availability_revision))
-        value = cached(db, {workspace.id: workspace}, 'summary_check', {workspace.id: digest(stamp)}, build)[workspace.id]
+        # Not the rows of the version before, `summary_check`: while both versions run during an update, each finds the
+        # row it wrote. In one row they would take turns to work the same check out again.
+        value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
-    return current_fingerprint, {**validation, **check_job}, shifts or [], checked_at
+    from .former_staff import published_check
+    return current_fingerprint, {**published_check(db, workspace, validation), **check_job}, shifts or [], checked_at
 
 
 def _score_fingerprint(data):
@@ -435,7 +470,12 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     from .planning_groups import fix_list_context
     summary['fix_list'] = fix_list_context(db, actor, workspace, summary['fix_list'],
         group_version_id=group_version_id, validation=validation)
+    # Beside the check, never a finding: what a rota may be submitted with, its score and its fingerprint stay as they were.
+    from .duty_relative import rota_notices
+    summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
     liveness = worker_state(db, m.now())
+    from .leave_disclosure import with_leave_wording
+    summary = with_leave_wording(db, actor, summary)
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,
             'worker_liveness': liveness['worker_liveness'],
@@ -445,11 +485,24 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
                               if workspace.id in (gap['before_workspace_id'], gap['after_workspace_id'])]}
 
 
+def workspace_worker_summary(db, workspace):
+    """Return the bounded worker evidence projection without building a rota snapshot."""
+    from .operations import worker_heartbeat_max_age_seconds, worker_state
+    now = m.now()
+    liveness = worker_state(db, now)
+    return {
+        'workspace_id': workspace.id,
+        'revision': workspace.revision,
+        'worker_liveness': liveness['worker_liveness'],
+        'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db),
+    }
+
+
 def lean_fix_list(value):
     """Bounded reader projection over the canonical Fix-list causes."""
     from packages.contracts.schemas import FIX_ACTION_LABELS
     summary = value['summary']
-    summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', 'since', 'checked_at',
+    summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', *(('rules_note',) if summary.get('rules_note') else ()), 'since', 'checked_at',
                     'places_filled', 'places_total', 'places_open', 'checks_must', 'checks_could',
                     'fairness_checks', 'acknowledged', 'submit_blocked', 'submission_issue', 'score', 'uncapped_score')
 
@@ -526,7 +579,8 @@ def lean_fix_list(value):
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},
             'summary': {key: summary.get(key) for key in summary_keys},
             'causes': [cause_row(cause) for cause in value['causes']],
-            'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context')}
+            'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context'),
+            **({'rule_notices': value['rule_notices']} if 'rule_notices' in value else {})}
 
 
 def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
@@ -536,6 +590,7 @@ def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
     callers. The cause panel needs only the bounded references below.
     """
     current_fingerprint, validation, _, _ = summary_check(db, workspace, include_shifts=False)
-    projected = cause_summary(validation, workspace.accepted_issues or [])
+    from .leave_disclosure import with_leave_wording
+    projected = with_leave_wording(db, actor, cause_summary(validation, workspace.accepted_issues or []))
     return {'workspace_id': workspace.id, 'revision': workspace.revision,
             'fingerprint': current_fingerprint, **projected}

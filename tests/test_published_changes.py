@@ -12,6 +12,7 @@ from apps.api.db import transaction
 from apps.api.services import published_changes, swaps
 from apps.api.services.leave_disclosure import PLANNING_ROLES, leave_wording
 from packages.contracts.schemas import ABSENCE_REPORTER_CATEGORIES, ROLE_NAMES
+from packages.domain import time as clock
 from packages.domain.validation import evaluate
 from .governance_support import identity
 from .test_email_delivery import configuration
@@ -158,13 +159,20 @@ def test_pending_change_reach_uses_the_net_effect_of_changes_that_must_be_sent_t
     assert [row['reach']['inbox_only'] for row in after] == [3, 3]
 
 
-def test_pending_change_reach_query_count_is_constant_as_the_audience_grows(h):
+def test_pending_change_reach_query_count_is_constant_as_the_audience_grows(h, monkeypatch):
     pub, shifts = issued(h)
     stage_cancellation(h, pub, shifts[0])
     h.client('coordinator')
     path = f'/api/publications/{pub}/pending-changes'
+    # A session's activity is written at most once a minute, by whichever read comes first after it. One uncounted read
+    # writes it at `at`; both counted reads then start at `at`, however long the 147 inserts take.
+    monkeypatch.setattr(clock, '_offset', clock._offset)  # pin_clock sets it; this puts it back
+    at = clock.now() + timedelta(minutes=1)
+    clock.pin_clock(at)
+    h.get('coordinator', path)
 
     def read():
+        clock.pin_clock(at)
         statements = []
 
         def count(conn, cursor, statement, parameters, context, executemany):

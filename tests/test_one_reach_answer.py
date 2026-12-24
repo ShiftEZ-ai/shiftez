@@ -7,6 +7,8 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.rule_lines import inherited
+from .test_overtime_eligibility import DAY, limit as overtime_limit, volunteer_rule
+from .test_overtime_volunteer import eligibility
 from .test_rule_catalogue_api import approve, entry, line, propose
 
 WEEK = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
@@ -189,3 +191,20 @@ def test_one_rules_details_know_the_rule_that_replaces_it(h):
         alone = h.get('coordinator', f'/api/policies/reach?details=true&day={today}&policy_id={rule_id}')
         found = {p['person_id'] for row in alone['details'][rule_id]['lines'] for p in row['people']}
         assert (found, alone['reach'][rule_id], whole[rule_id]) == (people, len(people), len(people))
+
+
+def test_only_what_is_said_changes(h):
+    """The dates of a date set are read for what the page says. Who may offer overtime is a decision, and stays as it was."""
+    days = h.configure('date_sets', {'name': 'Synthetic extra days', 'entries': [
+        {'name': 'Synthetic day', 'first_day': DAY, 'last_day': DAY}]})['record']
+    volunteer_rule(h, [overtime_limit()], where=tree(among('date_set_ids', days['id'])))
+    assert not eligibility(h)['eligible']
+
+
+def test_a_new_line_still_takes_its_strength_from_the_broader_line(h):
+    """A strength left open is stored as before, also where the list now counts more people."""
+    skill = clinic_skill(h, h.seed['people'][0])
+    broad = line(numbers={'max': number(5, 'high')}, **WEEK)
+    new = line(numbers={'max': {'value': 3}}, who=tree(among('capability_ids', skill)), **WEEK)
+    stored = propose(h, 'workload_limit', [broad, new], catalogue_version=2)['record']['definition']['rule']['lines']
+    assert [row['numbers']['max']['level'] for row in stored] == ['high', 'high']

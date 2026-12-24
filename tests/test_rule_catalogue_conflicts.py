@@ -189,7 +189,7 @@ def test_approvers_see_the_check_of_the_waiting_version_and_the_page_reads_what_
     first = propose(h, 'duties_per_week', [everyone, mine], acknowledged=[everyone['id']])['record']
     waiting = next(e for e in h.get('approver', '/api/rules/catalogue')['entries'] if e['id'] == 'duties_per_week')['proposed']
     assert waiting['check'] == {k: found[k] for k in (
-        'duplicates', 'overlaps', 'warnings', 'issues', 'counting_attention', 'applied_strengths')}
+        'duplicates', 'overlaps', 'warnings', 'issues', 'counting_attention', 'block_years', 'applied_strengths')}
     live = approve(h, first)
     shown = next(e for e in h.get('auditor', '/api/rules/catalogue')['entries'] if e['id'] == 'duties_per_week')
     assert shown['line_overlaps'] == found['line_overlaps'] and shown['overlaps'] == 1

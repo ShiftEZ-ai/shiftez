@@ -16,6 +16,7 @@ from .test_allocation_quality import (addition, assert_round_apply, rank_counts,
 from .test_generation_apply_scale import completed_proposal
 from .test_participation_segments import at
 from .test_rule_catalogue_api import approve, propose
+from .test_stored_check_after_apply import assert_check_current
 from .test_team_lead import lead_type
 
 
@@ -101,6 +102,7 @@ def test_one_off_promotion_keeps_the_booked_hours(h, monkeypatch, case):
                           'reason': 'Cover both duties'}, revision=workspace['revision'])
         receipt = reply['reconciliation']
         assert receipt['status'] == 'applied' and rank_counts(receipt['allocation_quality']) == {10: (1, 1)}
+        assert_check_current(h, reply['workspace'])
         a, b = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
         assert [p['person_id'] for p in a['participants']] == [low]
         assert [(p['person_id'], p['team_lead']) for p in b['participants']] == [(high, True)]

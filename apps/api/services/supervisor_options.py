@@ -4,7 +4,6 @@
 and Move) and a Move that names a supervisor both call it on the same proposed draft content, so an option that
 is offered is one the save accepts, apart from unrelated whole-rota problems the save still checks.
 """
-import copy
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -12,14 +11,14 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.auth import can_read_catalogue
 from apps.api.errors import require
-from apps.api.snapshots import domain_snapshot, workspace_content
+from apps.api.snapshots import domain_snapshot, shift_records, workspace_content
 from packages.contracts import schemas as s
 from packages.domain import supervisor_reasons as reasons
 from packages.domain.time import aware
-from packages.domain.validation import effective_type_definition, trainee_intervals
+from packages.domain.validation import _effective_type_definition_view, trainee_intervals
 from .planner_tools import PLANNER_ROLES
-from .staffing import (MAX_SCOPE_SHIFTS, QUALIFICATION_TEXT, blocker_text, people_index, supervision_plan,
-                       supervision_pool_context)
+from .staffing import (MAX_SCOPE_SHIFTS, QUALIFICATION_TEXT, blocker_text, cached_supervisor_context, people_index,
+                       supervision_plan, supervision_pool_context)
 
 # Safe, private-free wording. Attendance and restriction causes reuse the fill panel's sentences.
 MESSAGES = {
@@ -257,7 +256,8 @@ def _current_trainees(db, actor, workspace, requests):
     if not any(people for _, _, people in requests):
         return [set() for _ in requests]
     from apps.api.snapshots import domain_snapshot
-    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False)
+    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False,
+                           include_manifest=False)
     rows = {row['id']: row for row in data['shifts']}
     found, proposals = [set() for _ in requests], []
     for index, (shift, participants, people) in enumerate(requests):
@@ -299,8 +299,8 @@ def supervisor_choices(db, actor, workspace, proposed, *, shift_id, trainee_pers
     A session that resolves no supervision (`configured_sessions`, or the caller's `configured` from it) is answered
     after the trainee's destination check and before the whole-rota snapshot, its session bound or any trial:
     `supervision_configured` false and no choices, however large the draft."""
-    shifts = copy.deepcopy(proposed['shifts'])
-    target = next((row for row in shifts if row['id'] == shift_id), None)
+    raw_shifts = proposed['shifts']
+    target = next((row for row in raw_shifts if row['id'] == shift_id), None)
     require(target is not None, 'NOT_FOUND', 'Session not found in this draft', 404)
     seat = next((p for p in target['participants'] if p['person_id'] == trainee_person_id), None)
     require(seat is not None, 'TRAINEE_MISMATCH', 'The proposed session does not include this trainee', 422)
@@ -309,17 +309,28 @@ def supervisor_choices(db, actor, workspace, proposed, *, shift_id, trainee_pers
     require(trainee_person_id in allowed, 'NOT_FOUND', 'Person not found', 404)
     if not (session_configured(db, actor, workspace, target) if configured is None else configured):
         return {'supervision_configured': False, 'is_trainee': False, 'eligible_ids': [], 'decisions': []}
-    seat['supervisor_person_id'] = None
-    source = domain_snapshot(db, workspace, own_shifts=shifts)
-    from .published_changes import validation_scope
-    evidence = {}
-    validation_scope(db, workspace, source, evidence=evidence)
-    source.pop('_published_session_checks', None)
-    source['focus_ids'] = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
-    require(len(source['focus_ids']) <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT',
-            f'Supervisor options are bounded to {MAX_SCOPE_SHIFTS} sessions. Narrow the planning period.', 409)
-    if 'policies' in evidence:
-        source['_active_policies'] = evidence['policies']
+    cleared_target = {**target, 'participants': [
+        {**p, 'supervisor_person_id': None} if p is seat else p for p in target['participants']]}
+    shifts = [cleared_target if row is target else row for row in raw_shifts]
+    has_prep = db.info.get('_planning_preparation') is not None
+    cached_ctx = None if has_prep else cached_supervisor_context(db, actor, workspace, shifts, cleared_target)
+    if cached_ctx is not None:
+        source, prebuilt_index = cached_ctx
+        require(len(source['focus_ids']) <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT',
+                f'Supervisor options are bounded to {MAX_SCOPE_SHIFTS} sessions. Narrow the planning period.', 409)
+    else:
+        prebuilt_index = None
+        source = domain_snapshot(db, workspace, own_shifts=shifts, include_fairness=False, include_objectives=False,
+                                 include_manifest=has_prep)
+        from .published_changes import validation_scope
+        evidence = {}
+        validation_scope(db, workspace, source, evidence=evidence)
+        source.pop('_published_session_checks', None)
+        source['focus_ids'] = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
+        require(len(source['focus_ids']) <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT',
+                f'Supervisor options are bounded to {MAX_SCOPE_SHIFTS} sessions. Narrow the planning period.', 409)
+        if 'policies' in evidence:
+            source['_active_policies'] = evidence['policies']
     visible = allowed - {trainee_person_id}
     disclosure = disclosure_for(actor)
     from .planning_preparation import command_compute
@@ -327,14 +338,16 @@ def supervisor_choices(db, actor, workspace, proposed, *, shift_id, trainee_pers
     # repeats every check above and reuses the result only for the same inputs, proposal, people and disclosure
     # (`command_compute` keys on them); anything else refuses as stale, and nothing is computed again under it.
     return command_compute(db, 'supervisor_choices', source,
-                           lambda: _choices(source, shift_id, trainee_person_id, visible, disclosure),
+                           lambda: _choices(source, shift_id, trainee_person_id, visible, disclosure,
+                                            index=prebuilt_index),
                            options={'shift_id': shift_id, 'trainee_person_id': trainee_person_id,
-                                    'visible': sorted(visible), 'disclosure': disclosure})
+                                    'visible': sorted(visible), 'disclosure': disclosure},
+                           input_token=source.get('fingerprint') if has_prep else None)
 
 
-def _choices(source, shift_id, trainee_person_id, visible, disclosure):
+def _choices(source, shift_id, trainee_person_id, visible, disclosure, *, index=None):
     """The pure trial for `supervisor_choices` on its prepared snapshot: no database and no actor."""
-    index = people_index(source)
+    index = people_index(source) if index is None else index
     data = index['fast']
     shift = next(row for row in data['shifts'] if row['id'] == shift_id)
     trainee = next(p for p in shift['participants'] if p['person_id'] == trainee_person_id)
@@ -343,18 +356,21 @@ def _choices(source, shift_id, trainee_person_id, visible, disclosure):
         # Configured: no named supervisor is needed for this participation (never the unconfigured answer).
         return {'supervision_configured': True, 'is_trainee': False, 'eligible_ids': [], 'decisions': []}
     kept = [p for p in shift['participants'] if p['id'] != trainee['id']]
-    plan = supervision_plan(index, shift, kept, trainee, {})['supervision']
+    plan = supervision_plan(index, shift, kept, trainee, {}, choices_only=True)['supervision']
     chosen = {choice['supervisor_person_id'] for choice in plan['choices']} & visible
     context, pool_target = supervision_pool_context(data, shift, kept)
-    definition = effective_type_definition(context, pool_target)
+    definition = _effective_type_definition_view(context, pool_target)
+    pool_cache = {}
     decisions = []
     for supervisor in sorted((p for p in kept if p['person_id'] in visible),
                              key=lambda p: (data['people'][p['person_id']]['display_name'].casefold(), p['person_id'])):
         pid = supervisor['person_id']
-        rows = [(a, b, reasons.pool_reasons(context, pool_target, supervisor, a, b, definition)) for a, b in intervals]
+        rows = [(a, b, reasons.pool_reasons(context, pool_target, supervisor, a, b, definition, pool_cache=pool_cache))
+                for a, b in intervals]
         if pid not in chosen and not any(codes for _, _, codes in rows):
             # In the pool throughout, yet the whole-rota pairing trial refused it.
-            rows = [(a, b, reasons.pairing_reasons(context, pool_target, trainee, pid, a, b, definition))
+            rows = [(a, b, reasons.pairing_reasons(context, pool_target, trainee, pid, a, b, definition,
+                                                   pool_cache=pool_cache))
                     for a, b in intervals]
         decisions.append({'supervisor_person_id': pid, 'eligible': pid in chosen, 'intervals': [
             {'start': a, 'end': b, 'eligible': not codes,
@@ -391,12 +407,19 @@ def editor_proposal(db, actor, value: s.SupervisorOptionsInput) -> dict:
         # The save's own reference, access, interval and type checks; the row is rolled back below.
         row = write_shift(db, actor, workspace, proposal, existing)
         db.flush()
-        proposed, shift_id = workspace_content(db, workspace), row.id
+        updated = shift_records(db, [row])[0]
+        shift_id = row.id
+        if existing is not None:
+            proposed_shifts = [updated if s['id'] == shift_id else s for s in before['shifts']]
+        else:
+            proposed_shifts = [*before['shifts'], updated]
+        proposed_shifts.sort(key=lambda s: (aware(s['start']), s['id']))
+        proposed = {'workspace': before['workspace'], 'shifts': proposed_shifts}
         # Planning group and session definition authority over this exact edit, as the save requires.
         require_change_authority(db, actor, workspace, before, after=proposed)
     finally:
         savepoint.rollback()
-    return {'proposed': proposed, 'shift_id': shift_id, 'saved': saved, 'currency': currency,
+    return {'before': before, 'proposed': proposed, 'shift_id': shift_id, 'saved': saved, 'currency': currency,
             'actor': (actor.identity_id, actor.department_id)}
 
 
@@ -424,7 +447,8 @@ def evaluate_options(db, actor, value: s.SupervisorOptionsInput, prepared=None) 
         # Authority afresh on this pass's own read of the exact before and after: a grant revoked since pass one
         # refuses here, before any person is evaluated or explained.
         from .planning_groups import require_change_authority
-        require_change_authority(db, actor, workspace, workspace_content(db, workspace), after=proposed)
+        before_content = prepared.get('before') if 'before' in prepared else workspace_content(db, workspace)
+        require_change_authority(db, actor, workspace, before_content, after=proposed)
         target = next(row for row in proposed['shifts'] if row['id'] == shift_id)
         if saved is not None and local_day(db, actor, saved) == local_day(db, actor, target):
             # Only this session's saved seat and its exact saved pair keep the retained policy (same local day).

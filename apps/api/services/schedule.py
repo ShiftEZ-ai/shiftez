@@ -14,6 +14,13 @@ from apps.api.errors import require
 from packages.domain.time import aware, local_midnight
 
 LIVE = ("draft", "submitted", "approved")  # rotas still being planned or reviewed
+
+
+def planned_rotas(department_id, today):
+    """What makes a rota one the department is planning: shared, not discarded, not published and not over yet."""
+    from .workspace_access import shared_clause
+    return (shared_clause(), m.Workspace.department_id == department_id, m.Workspace.archived_at.is_(None),
+            m.Workspace.status.in_(LIVE), m.Workspace.ends_on > today)
 DAY = timedelta(days=1)
 
 
@@ -240,7 +247,8 @@ def make_room(db, workspace):
             require(not outside, "REPLACED_DAYS", f"{outside} session{'s are' if outside != 1 else ' is'} on days a later rota "
                     f"replaced from {old.effective_until.isoformat()}; remove them before publishing", 409)
         old.current = False
-        db.get(m.Workspace, old.workspace_id).status = "superseded"
+        replaced = db.get(m.Workspace, old.workspace_id)
+        replaced.status, replaced.revision = "superseded", replaced.revision + 1
         db.flush()  # before the new row: the database refuses two current rotas on one day
         return old, None, old.effective_until
     if workspace.replaces_publication_id:

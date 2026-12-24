@@ -32,3 +32,14 @@ export const runSilent=(job:Row):boolean=>job.status==='running'&&watch?.run===r
  *  scheduler version, access and rota), so nothing of that is foretold here. Sure is only that a last attempt is the last. */
 export const runSilentWords=(job:Row):string=>job.status==='queued'?'The run was interrupted and waits for the scheduler to take it up again.'
   :`No sign of life from the scheduler for over a minute. If it has stopped, ${job.last_attempt?'this was the run’s last attempt, so it is not started again.':'the run is taken up again, or you see here how it ended.'}`;
+
+/** A lost run that could not be taken up again yet. The server says so itself (recovery_wait), so no silence is counted. */
+export const runWaits=(job:Row):boolean=>job.status==='running'&&!!job.recovery_wait;
+/** Whether its next try is due: from then on no time is named, only that it comes soon. */
+export const nextTryDue=(iso:string,now:number):boolean=>Date.parse(iso)<=now;
+/** What is saved, when the next try is and what a person can do. Without `time` (a live region) no time is said. */
+export function runWaitsWords(job:Row,now:number,time?:(iso:string)=>string):string{
+  const {next_try_at:next,schedule_saved:saved}=job.recovery_wait as {next_try_at:string;schedule_saved:boolean};
+  return `${saved?'Your schedule is saved but not finished yet.':'The run was interrupted and could not be taken up again yet.'} ${
+    !time?'It is tried again.':nextTryDue(next,now)?'Next try soon.':`Next try about ${time(next)}.`} You can wait, or cancel and run again.`;
+}

@@ -228,13 +228,17 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       ...(!r.resolved&&r.f.detail?.overlap?cancelButtons(r.f.detail.overlap as Clash,reload):[]),
       // A person's limit dated on this session: the same exception the bar offers, where the rule allows one (never safety).
       ...(canEdit&&fresh&&!r.resolved&&excepted(r)?[button('Exception…',()=>h.exceptions([{policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal(r.shift!.start as string,zone).slice(0,10)}],()=>redraw()),'ghost small')]:[]),
+      ...(r.resolved?[]:thatDay(r)),
       button('Show on schedule',()=>h.showOnSchedule(w.id,r.shift!),'ghost small')]  // said in words, not an unexplained icon
       // An issue over a period (no session): its rule for that person (Which rule applies, the numbers and lines), an
       // exception where the rule allows one, and Accept for an advisory one — the same actions the bar offers (SR-20).
       :r.resolved?[]:[...(r.f.rule_id&&h.openRule?[fixMenu(r)||button('Open rule',()=>h.openRule!(r.f.rule_id,r.f.person_id),'secondary small')]:[]),
-        ...(r.f.rule_id&&r.f.person_id&&r.f.start&&h.ruleDay?[button('Rules that day',()=>h.ruleDay!(r.f.person_id,String(r.f.start),r.f.rule_id,r.f.detail?.line_id,/_BELOW_/.test(r.f.code)?'min':/_ABOVE_|^MAX_/.test(r.f.code)?'max':undefined),'ghost small')]:[]),
+        ...thatDay(r),
         ...(canEdit&&fresh&&excepted(r)?[button('Exception…',()=>h.exceptions([{policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal(r.f.start as string,zone).slice(0,10)}],()=>redraw()),'ghost small')]:[]),
         ...(canEdit&&fresh&&r.f.severity!=='error'?[button('Accept',()=>void resolve('accept',[r.key],'Accepted').catch(reportError),'ghost small')]:[])]});
+  /** Which rule applies? for the finding's person and day, with what it is about marked. */
+  function thatDay(r:Issue):HTMLElement[]{const f=r.f;
+    return f.rule_id&&f.person_id&&f.start&&h.ruleDay?[button('Rules that day',()=>h.ruleDay!(f.person_id,String(f.start),f.rule_id,f.detail?.line_id,/_BELOW_/.test(f.code)?'min':/_ABOVE_|^MAX_/.test(f.code)?'max':undefined),'ghost small')]:[];}
   // B4: a person short under a catalogue line gets ⋯ (Relax for <name>…, Open line N) where its binding line is known.
   function fixMenu(r:Issue):HTMLElement|null{const f=r.f,p=rule(f),d=f.detail||{},lines=(p?.definition?.rule?.lines||[]) as Row[];
     const n=d.line_id?lines.findIndex(l=>l.id===d.line_id):typeof d.line==='number'?d.line:-1,win=(f.window||{}) as Row;

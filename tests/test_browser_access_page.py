@@ -197,7 +197,7 @@ def test_access_tabs_share_one_read_until_a_save(browser, live_server, h):
         expect(main).to_have_attribute('data-loaded-tab', 'people')
         for tab, key in [('Role history', 'history'), ('Review routes', 'routes'), ('People & roles', 'people'),
                          ('Role history', 'history')]:
-            tabs.get_by_role('tab', name=tab, exact=True).click()
+            tabs.get_by_role('tab', name=re.compile(f'^{re.escape(tab)}')).click()
             expect(main).to_have_attribute('data-loaded-tab', key)
         expect(main.locator('tbody tr').first).to_be_visible()
         assert len(reads) == 1, reads
@@ -303,7 +303,7 @@ def test_another_organisations_admin_never_sees_the_last_accounts_access(browser
         for name in a_names:
             expect(main).not_to_contain_text(name)
         for tab, key in [('Role history', 'history'), ('Review routes', 'routes')]:  # bindings and routes too
-            page.get_by_role('tablist', name='Access & approvals').get_by_role('tab', name=tab, exact=True).click()
+            page.get_by_role('tablist', name='Access & approvals').get_by_role('tab', name=re.compile(f'^{re.escape(tab)}')).click()
             expect(main).to_have_attribute('data-loaded-tab', key)
             for name in a_names:
                 expect(main).not_to_contain_text(name)

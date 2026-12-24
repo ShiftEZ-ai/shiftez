@@ -752,7 +752,7 @@ def test_status_views_replace_status_tabs_with_counts_and_a_warning(browser, liv
         expect(views).to_have_accessible_name('Saved views: Waiting for approval, 2 waiting for you')
         expect(rows(page)).to_have_count(2)
         # The view's own status filter is the view, not one the person set: Filter stays plain (X-01).
-        expect(toolbar.get_by_role('button', name=re.compile(r'^Filter( \(\d+ from the view\))?$'))).to_be_visible()  # F-C2
+        expect(toolbar.get_by_role('button', name=re.compile(r'^Filter(, \d+ from the view)?$'))).to_be_visible()  # F-C2
         views.click()
         menu.get_by_role('menuitemradio', name=re.compile('^All requests')).click()
         expect(rows(page)).to_have_count(3)

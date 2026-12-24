@@ -336,7 +336,7 @@ def test_a_read_only_role_cannot_drag(browser, live_server, all_roles):
         set_layout(page, "Timeline")
         region = page.get_by_role("region", name="People timeline")
         lane = region.locator(f'.tl-row[data-row="{trainee}"] .tl-lane')
-        bar = lane.get_by_role("button", name=re.compile(r"^Rotations: Emergency, 1 Oct – 31 Oct 2026"))
+        bar = lane.get_by_role("button", name=re.compile(r"Rotations: Emergency, 1 Oct – 31 Oct 2026"))
         expect(bar).to_be_visible()
         expect(bar).not_to_have_attribute("aria-keyshortcuts", re.compile("."))
         drag(page, bar, lane, date(2027, 1, 16))

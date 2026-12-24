@@ -16,6 +16,8 @@ from packages.contracts.schemas import DraftEditDelta, LiveChange
 from .settings import Settings
 
 CHANNEL = "rota_changes"
+# The payload with its commit's number added, equal for all changes of one commit: PostgreSQL still drops an exact repetition.
+NOTIFY = text("""SELECT pg_notify(:channel, left(:payload, -1) || ',"commit":"' || pg_current_xact_id()::text || '"}')""")
 # What a committed edit carries beside its rota's ID, for readers of that rota only.
 EDIT_FIELDS = ('delta', 'workspace', 'validation', 'health', 'fix_list_delta')
 log = logging.getLogger("rota.live")
@@ -436,9 +438,7 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
         payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
         if len(payload.encode()) >= 7950:
             return
-    # The commit's own number, equal for all its changes, so PostgreSQL still drops an exact repetition within it.
-    db.execute(text("""SELECT pg_notify(:channel, :payload || ',"commit":"' || pg_current_xact_id()::text || '"}')"""),
-               {'channel': CHANNEL, 'payload': payload[:-1]})
+    db.execute(NOTIFY, {'channel': CHANNEL, 'payload': payload})
 
 
 def announce(db, department_id, kind, payload=None, result=None, *, target_id=None):

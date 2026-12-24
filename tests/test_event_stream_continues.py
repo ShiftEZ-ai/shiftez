@@ -169,6 +169,25 @@ def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
     on_streams(h, monkeypatch, scenario)
 
 
+def test_a_role_changed_while_the_stream_opens_names_nothing(h, monkeypatch):
+    job, place = _job(h, h.workspace()), live.position
+
+    async def scenario(streams):
+        since = (await streams.first())[0]['cursor']
+
+        def then_the_role(*_):
+            monkeypatch.setattr(live, 'position', place)
+            _also_staff(h)
+            return place()
+        monkeypatch.setattr(live, 'position', then_the_role)
+        pulse, _ = await streams.first(since, [job])
+        assert 'staff' in pulse['roles'] and pulse['changes'] is None
+        again, _ = await streams.first(pulse['cursor'], [job])  # the cursor is for the roles of now
+        assert again['changes'] == []
+
+    on_streams(h, monkeypatch, scenario)
+
+
 def test_a_cursor_opens_no_job_the_reader_may_not_follow(h, monkeypatch):
     from apps.api.errors import Problem
     _also_staff(h)

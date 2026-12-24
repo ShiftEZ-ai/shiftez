@@ -1321,24 +1321,24 @@ def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions(
 
 
 @pytest.mark.parametrize(
-    "missing,hit,downloads",
+    "missing,matched,downloads",
     [
-        (None, "true", False),
-        (None, "false", True),
+        (None, "synthetic-key", False),
         (None, "", True),
-        ("chromium-1255/chrome-linux64/chrome", "true", True),
-        ("chromium-1255/INSTALLATION_COMPLETE", "true", True),
-        ("chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell", "true", True),
-        ("ffmpeg-1013/ffmpeg-linux", "true", True),
+        ("chromium-1255/chrome-linux64/chrome", "synthetic-key", True),
+        ("chromium-1255/INSTALLATION_COMPLETE", "synthetic-key", True),
+        ("chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell", "synthetic-key", True),
+        ("ffmpeg-1013/ffmpeg-linux", "synthetic-key", True),
     ],
 )
-def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missing, hit, downloads):
+def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missing, matched, downloads):
     job = _workflow("ci.yml")["jobs"]["browser"]
     cache = next(step for step in job["steps"] if step.get("id") == "chromium_cache")
     assert "~/.cache/ms-playwright" in cache["with"]["path"]
     install = next(step for step in job["steps"] if step.get("name") == "Install Chromium")
-    assert install["env"] == {"CHROMIUM_CACHE_HIT": "${{ steps.chromium_cache.outputs.cache-hit }}"}
+    assert install["env"] == {"CHROMIUM_CACHE_MATCHED_KEY": "${{ steps.chromium_cache.outputs.cache-matched-key }}"}
     browsers, tools, log = tmp_path / ".cache/ms-playwright", tmp_path / "bin", tmp_path / "log"
+    output = tmp_path / "output"
     for name in ("chromium-1255/chrome-linux64/chrome", "chromium-1255/INSTALLATION_COMPLETE",
                  "chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
                  "chromium_headless_shell-1255/INSTALLATION_COMPLETE",
@@ -1353,12 +1353,15 @@ def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missi
     for name in ("sudo", "python"):
         (tools / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n', encoding="utf-8")
         (tools / name).chmod(0o755)
-    result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), CHROMIUM_CACHE_HIT=hit,
-                       PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+    result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), CHROMIUM_CACHE_MATCHED_KEY=matched,
+                       GITHUB_OUTPUT=str(output), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
     assert result.returncode == 0, result.stderr
     ran = log.read_text(encoding="utf-8").splitlines()
-    assert ran[0].startswith("sudo dpkg -i")
-    assert ran[1:] == (["python -m playwright install chromium"] if downloads else [])
+    assert ran[0] == "sudo tee /etc/apt/apt.conf.d/99ci-timeouts"
+    assert ran[1].startswith("sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version ")
+    assert ran[2:] == (["python -m playwright install chromium"] if downloads else [])
+    assert ("Chromium is already in the cache, so nothing is downloaded" in result.stdout) == (not downloads)
+    assert output.read_text(encoding="utf-8") == f"save_cache={str(downloads).lower()}\n"
 
 
 def _gate_report(tmp_path: Path, jobs: list[dict] | None, event: str, attempt: str = "1") -> str:

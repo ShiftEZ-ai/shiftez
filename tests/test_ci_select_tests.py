@@ -934,32 +934,105 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
         "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
 
 
-@pytest.mark.parametrize("cached,installs,expected", [
-    (False, True, ["sudo apt-get clean", "python -m playwright install --with-deps chromium"]),
-    (True, True, ["sudo dpkg -i", "python -m playwright install chromium"]),
-    (True, False, ["sudo dpkg -i", "sudo apt-get update", "sudo apt-get install -f -y", "sudo apt-get clean",
-                   "python -m playwright install --with-deps chromium"]),
-])
-def test_chromium_packages_that_do_not_install_are_repaired_and_downloaded(tmp_path, cached, installs, expected):
+REPAIR = "sudo sh -c apt-get update && apt-get install -f -y"
+DOWNLOAD = "python -m playwright install --with-deps chromium"
+CLEAN_UP = ["sudo pkill -KILL -x apt-get", "sudo dpkg --configure -a"]
+
+
+@pytest.fixture
+def install_chromium(tmp_path):
+    """Runs the real step. The commands that would change this machine or wait are only recorded."""
     steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["browser"]["steps"]
     step, = [step for step in steps if step.get("name") == "Install Chromium"]
-    cache, = [step for step in steps if "playwright-debs" in str(step.get("with"))]
-    assert "${{ runner.arch }}" in cache["with"]["key"] and "steps.playwright.outputs.image" in cache["with"]["key"]
-    package = tmp_path / ".cache/playwright-debs/synthetic.deb"
-    if cached:
-        package.parent.mkdir(parents=True)
-        package.write_text("", encoding="utf-8")
-    log, commands = tmp_path / "log", tmp_path / "bin"
-    commands.mkdir()
-    for name in ("sudo", "python"):
-        fails = "" if installs else 'case "$*" in "dpkg -i"*) exit 1;; esac\n'
-        (commands / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n{fails}', encoding="utf-8")
-        (commands / name).chmod(0o755)
-    subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True,
-                   env={"HOME": str(tmp_path), "PATH": f"{commands}:{os.environ['PATH']}"})
-    ran = log.read_text(encoding="utf-8").splitlines()
-    assert len(ran) == len(expected) and all(map(str.startswith, ran, expected))
-    assert package.exists() == (cached and installs)
+    log, commands, output = tmp_path / "log", tmp_path / "bin", tmp_path / "output"
+    debs = tmp_path / ".cache/playwright-debs"
+
+    def run(cached=(), downloaded=(), fails=""):
+        debs.mkdir(parents=True)
+        for name in cached:
+            (debs / name).write_text("old", encoding="utf-8")
+        commands.mkdir()
+        copies = "".join(f'echo new > "{debs}/{name}"\n' for name in downloaded)
+        for name in ("sudo", "python", "sleep", "timeout", "cp"):
+            body = {"timeout": 'shift 2; exec "$@"\n', "cp": copies}.get(name, "")
+            if name == "sudo":
+                body = f'[[ "$1" != tee ]] || cat > "{tmp_path}/apt.conf"\n'
+            (commands / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n'
+                                         f'case "{name} $*" in {fails or "never"}) exit 1;; esac\n{body}', encoding="utf-8")
+            (commands / name).chmod(0o755)
+        result = subprocess.run(["bash", "-e", "-c", step["run"]], check=False, capture_output=True, text=True,
+                                env={"HOME": str(tmp_path), "GITHUB_OUTPUT": str(output), "CHROMIUM_CACHE_MATCHED_KEY": "",
+                                     "PATH": f"{commands}:{os.environ['PATH']}"})
+        ran = log.read_text(encoding="utf-8").splitlines()
+        assert ran[0] == "sudo tee /etc/apt/apt.conf.d/99ci-timeouts"
+        assert (tmp_path / "apt.conf").read_text(encoding="utf-8").splitlines() == [
+            'Acquire::http::Timeout "30";', 'Acquire::https::Timeout "30";', 'Acquire::Retries "2";']
+        # Every download is started by a time limit. The limit itself is not listed again below.
+        limited = [line.removeprefix("timeout --kill-after=15 180 ") for line in ran if line.startswith("timeout ")]
+        ran = [line for line in ran[1:] if not line.startswith(("timeout ", "cp "))]
+        assert [line for line in ran if line.startswith("python ") or "apt-get update" in line] == limited
+        saved = output.read_text(encoding="utf-8") if output.exists() else None
+        return result, ran, saved, {path.name: path.read_text(encoding="utf-8").strip() for path in debs.glob("*.deb")}
+    return run
+
+
+def test_without_a_cache_chromium_is_downloaded_and_saved(install_chromium):
+    result, ran, saved, debs = install_chromium(downloaded=["one_1_all.deb"])
+    assert result.returncode == 0, result.stderr
+    assert ran == ["sudo apt-get clean", DOWNLOAD]
+    assert saved == "save_cache=true\n" and debs == {"one_1_all.deb": "new"}
+
+
+@pytest.mark.parametrize("downloaded,complete", [
+    (["one_2_all.deb", "two_2_amd64.deb", "three_1_all.deb"], True),
+    (["one_2_all.deb"], False),  # A cache without package two would pass the next install and leave Chromium unable to start.
+])
+def test_cached_packages_that_do_not_install_are_replaced_by_a_complete_set(install_chromium, downloaded, complete):
+    result, ran, saved, debs = install_chromium(["one_1_all.deb", "two_1%3a1_amd64.deb"], downloaded, '"sudo dpkg -i"*')
+    assert result.returncode == 0, result.stderr
+    assert ran[0].startswith("sudo dpkg -i --auto-deconfigure ")
+    assert ran[1:] == ["sudo apt-get clean", REPAIR, DOWNLOAD,
+                       "sudo timeout --kill-after=15 180 apt-get install --reinstall --download-only -y one two"]
+    assert debs == dict.fromkeys(downloaded, "new")
+    assert saved == f"save_cache={str(complete).lower()}\n"
+
+
+@pytest.mark.parametrize("cached,fails,before,stuck", [
+    ([], '"python "*', ["sudo apt-get clean"], DOWNLOAD),
+    (["one_1_all.deb"], '"sudo dpkg -i"*|"sudo sh -c apt-get update"*', ["sudo apt-get clean"], REPAIR),
+    (["one_1_all.deb"], '"python "*', [], "python -m playwright install chromium"),
+])
+def test_a_stalled_download_is_tried_three_times_and_then_fails(install_chromium, cached, fails, before, stuck):
+    result, ran, saved, _ = install_chromium(cached, fails=fails)
+    assert result.returncode == 1 and "::error::Three tries did not finish" in result.stdout
+    # A surviving apt-get would keep the lock from the next try.
+    tries = [line for pause in (5, 15, 0) for line in (stuck, *CLEAN_UP, f"sleep {pause}")]
+    assert [line for line in ran if not line.startswith("sudo dpkg -i")] == [*before, *tries]
+    assert saved is None
+
+
+def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
+              "-${{ steps.playwright.outputs.image }}")
+    users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
+    assert users == {"tests", "browser", "quality", "quality-screens"}  # The shards of tests and browser share their steps.
+    for name in users:
+        restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
+                                  or "playwright-debs" in str(step.get("with"))]
+        assert restore["uses"].startswith("actions/cache/restore@") and restore["id"] == "chromium_cache"
+        assert restore["with"]["key"] == f"playwright-chromium-v2-{prefix}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"
+        assert restore["with"]["restore-keys"].splitlines() == [
+            f"playwright-chromium-v2-{prefix}-", f"playwright-chromium-{prefix}"]
+        assert install["id"] == "install_chromium"
+        only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
+        assert save["if"] == f"{only}steps.install_chromium.outputs.save_cache == 'true'"
+        assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
+        assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}
+    # The retry on a red main uses the same bounded downloads, and stops early enough for its alert.
+    retry, = [step for step in jobs["red-main-guard"]["steps"] if step.get("name") == "Install Chromium"]
+    shard, = [step for step in jobs["browser"]["steps"] if step.get("name") == "Install Chromium"]
+    assert retry["run"] == shard["run"] and retry["timeout-minutes"] <= 5
 
 
 def git(root, *arguments):

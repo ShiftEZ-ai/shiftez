@@ -446,13 +446,12 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         validation_data = {**checked, '_partial': partial} if partial is not None else checked
         result = evaluate_complete(validation_data, _skip_rounds=_skip_rounds)
         if comparison is not None and any(f['severity'] == 'error' for f in result['findings']):
-            from packages.domain.feasibility import unworsened_observations
-            published, comparable = comparison()
             # Nothing derived from the changed rota may reach this check: it would excuse what the change causes.
-            published.update(fresh_caches(), _policy_applies_people=True, _supervision_commitments=supervision_commitments(published),
-                             **{key: checked[key] for key in ('_check_budget',) if key in checked})
-            result['already_published'] = unworsened_observations(
-                evaluate_complete(published, _skip_rounds=_skip_rounds), result, comparable)
+            result['already_published'] = comparison(result, lambda published: evaluate(
+                {**published, **fresh_caches(), '_policy_applies_people': True,
+                 '_supervision_commitments': supervision_commitments(published),
+                 **{key: checked[key] for key in ('_check_budget',) if key in checked}},
+                explain_findings=False, _skip_rounds=_skip_rounds))
         if not amendment_scope:
             result['score'] = schedule_score(checked, result, defaults)
             if trial is not None:

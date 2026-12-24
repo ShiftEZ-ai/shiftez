@@ -403,28 +403,31 @@ CHANGED_FIELDS = ('cancelled', 'cancellation_reason', 'closed', 'closure_reason'
 
 
 def published_comparison(db, workspace, data):
-    """What compares the change list with the published rota as it stands today, or None for any other rota.
-
-    Called, without the database and only for a check with errors, it gives that rota's inputs and which errors it can
-    answer for.
+    """What says which errors of a change list's check the published rota has already, or None for any other rota.
 
     Leave and eligibility change after a rota is published, so its stored check does not say what is wrong with it now.
-    The same scope is therefore checked once more without the listed changes, on today's facts. That can never excuse:
+    The same scope is therefore checked once more without the listed changes, on today's facts. The answer is called without
+    the database: `older(result, check)`, where `check` evaluates a snapshot. That can never excuse:
     - anything outside the publication's change list: a full amendment is made to put the rota right;
     - a rule or its exceptions that this publication was not checked with (publication_rules), or a session whose duty type
       asks for something else since: what became stricter stops the change, as before;
-    - a person the change puts on the session, and evidence that is incomplete."""
+    - a person the change puts on the session, and evidence that is incomplete;
+    - a rule broken by somebody on a changed session who came under it after the publication."""
     from apps.api.publication_rules import checked_rules
     from packages.domain.conditions import reported_rule_id
+    from packages.domain.feasibility import unworsened_observations
+    from packages.domain.finding_identity import observation_key
     from packages.domain.quotas import global_quota_error
     from packages.domain.recurrence import with_series_state
-    from packages.domain.validation import effective_type_definition, index_person_rows
+    from packages.domain.validation import effective_type_definition, finding_observations, index_person_rows
+    from packages.domain.validation_scope import affected_sessions
 
     publication = db.get(m.Publication, workspace.base_publication_id)
     row = change_list(db, publication.id)
     if row is None or workspace.id not in change_list_owners(row):
         return None
     before, workspace_id = schedule.in_force_snapshot(db, publication)['shifts'], workspace.id
+    issued_findings = publication.validation.get('findings') or []
     kept = checked_rules(db, publication, data.get('source_bindings') or [])
     staged = {absence['id'] for absence in staged_availability(db, workspace)}
 
@@ -434,18 +437,23 @@ def published_comparison(db, workspace, data):
             result[rule_of(value)].add((value['id'] if 'policy_id' in value else None, value['revision']))
         return result
 
-    def compare():
-        issued, stricter, joined, unpaired = {}, set(), set(), False
-        for old, new in pairs(before, [sh for sh in data['shifts'] if sh.get('workspace_id') == workspace_id]):
+    def sessions_of(finding):
+        return {finding.get('shift_id'), *((finding.get('detail') or {}).get('affected_shift_ids') or ())} - {None}
+
+    def older(result, check):
+        own = [sh for sh in data['shifts'] if sh.get('workspace_id') == workspace_id]
+        issued, mapping, stricter, joined, touched = {}, {}, set(), set(), set()
+        for old, new in pairs(before, own):
             if old is None or new is None:
-                unpaired = True
-                continue
+                return []  # not the same sessions: nothing can be told apart
+            mapping[old['id']] = new['id']
             now, then = effective_type_definition(data, new), issued_type_definition(old)
             if any((now.get(key) or None) != (then.get(key) or None) for key in ('requirements', 'supervision')):
                 stricter.add(new['id'])
             if _duty_changed(old, new):
-                joined |= {(new['id'], pid) for pid in {p['person_id'] for p in new['participants']}
-                           - {p['person_id'] for p in old['participants']}}
+                people = {p['person_id'] for p in new['participants']}
+                touched |= people
+                joined |= {(new['id'], pid) for pid in people - {p['person_id'] for p in old['participants']}}
                 issued[new['id']] = {**new, **{key: old[key] for key in CHANGED_FIELDS if key in old},
                                      'participants': [{**p, 'shift_id': new['id']} for p in old['participants']]}
         known = set()
@@ -453,21 +461,34 @@ def published_comparison(db, workspace, data):
             then, now = (versions(rows, reported_rule_id) for rows in (kept['policies'], data['policies']))
             excused, excuses = (versions(rows, lambda e: e['policy_id']) for rows in (kept['exceptions'], data['exceptions']))
             known = {rule for rule in now if now[rule] <= then.get(rule, set()) and excused.get(rule) == excuses.get(rule)}
+        at_issue = {'findings': [{**f, 'shift_id': mapping.get(f.get('shift_id'))} for f in issued_findings]}
+        broken_at_issue = set(unworsened_observations(at_issue, result, lambda finding: True))
 
         def comparable(finding):
-            sessions = {finding.get('shift_id'), *((finding.get('detail') or {}).get('affected_shift_ids') or ())}
-            return (not unpaired and not global_quota_error(finding) and finding.get('proven') is not False
-                    and not finding.get('implementation_error') and not sessions & stricter
-                    and (not finding.get('rule_id') or finding['rule_id'] in known)
-                    and (finding.get('shift_id'), finding.get('person_id')) not in joined)
+            rule, person = finding.get('rule_id'), finding.get('person_id')
+            return (not global_quota_error(finding) and finding.get('proven') is not False
+                    and not finding.get('implementation_error') and not sessions_of(finding) & stricter
+                    and (not rule or rule in known) and (finding.get('shift_id'), person) not in joined
+                    and not (rule and person in touched and observation_key(finding) not in broken_at_issue))
 
+        candidates = [f for f in finding_observations(result) if f['severity'] == 'error' and comparable(f)]
+        if not candidates:
+            return []
+        shifts = [issued.get(sh['id'], sh) for sh in data['shifts']]
+        # Only what these errors are about is checked again. A smaller scope can miss an older finding, which then stops
+        # the change; it cannot make one up: the sessions at the same time come with it, and everybody on them.
+        named = set().union(*map(sessions_of, candidates))
+        sessions = data['_published_session_checks'] & affected_sessions(own, [sh for sh in own if sh['id'] in named])
+        people = {f['person_id'] for f in candidates if f.get('person_id')} | {
+            p['person_id'] for sh in shifts if sh['id'] in sessions for p in sh['participants']}
+        people &= data['person_rule_subjects']
         state = {key: value for key, value in data.items() if key != '_series_state_cache'}
-        state.update(shifts=[issued.get(sh['id'], sh) for sh in data['shifts']],
+        state.update(shifts=shifts, _published_session_checks=sessions, person_rule_subjects=people, quota_subjects=people,
                      availability=[absence for absence in data['availability'] if absence.get('id') not in staged])
         state['_person_rows'] = index_person_rows(state)
-        return dict(with_series_state(state)), comparable
+        return unworsened_observations(check(with_series_state(state)), result, comparable)
 
-    return compare
+    return older
 
 
 def retain_issued_checks(db, workspace, data, result):

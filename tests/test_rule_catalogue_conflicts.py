@@ -153,6 +153,24 @@ def test_the_check_and_propose_agree_case_by_case(h, case):
         assert found['line_replaces'] == expected
 
 
+@pytest.mark.parametrize('case', [case for case, row in CASES.items() if not row[0]])
+def test_a_line_that_is_there_twice_silences_no_other_line(h, case):
+    """The second copy, with another number, is refused as a copy; everything said of the others stays word for word."""
+    entry, lines = lines_for(h, case)
+    alone = check(h, entry, lines)
+    for n, original in enumerate(lines):
+        copy_of = {**copy.deepcopy(original), 'id': str(uuid.uuid4())}
+        found = check(h, entry, [*lines, copy_of])
+        assert [d['lines'] for d in found['duplicates']] == [[n, len(lines)]] and found['issues'] == []
+        for part in ('overlaps', 'line_overlaps', 'line_replaces', 'warnings'):
+            assert found[part] == alone[part], (n, part)
+        assert found['relations'] == {ident: said for ident, said in alone['relations'].items() if ident != original['id']}
+        assert {ident: found['inherited'].get(ident) for ident in alone['inherited']} == alone['inherited']
+    assert any(alone[part] for part in ('overlaps', 'warnings', 'relations')) or case.startswith('other') or case == 'safety minimum of a kind'
+    refused = propose(h, entry, [*lines, copy_of], status=422)
+    assert refused['error']['code'] == 'DUPLICATE_LINES'
+
+
 def test_a_larger_weekly_maximum_wins_in_a_mixed_safety_rule(h):
     p = h.seed['people'][0]
     anchor = line(numbers=most(5), settings={'max_duties': {'window': 'week'}})

@@ -2064,7 +2064,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     overlaps, warnings, line_overlaps, inherited_now, line_replaces = [], [], {}, {}, {}
     details = {'lines': []}
     strengths = {}
-    if not issues and not duplicates:
+    if not issues:
         row = {"id": "00000000-0000-4000-9000-000000000000", "name": entry["name"], "kind": "catalogue", "status": "active", "active": True,
                "revision": 1, "department_id": actor.department_id, "starts_on": "2000-01-01", "ends_on": None, "definition": definition}
         spans = [when(definition['rule'], line) for line in lines]
@@ -2129,7 +2129,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             duplicates = [{'lines': [k, n], 'line_ids': [lines[k]['id'], lines[n]['id']],
                            'message': f'Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)'}
                           for k, n in duplicate_pairs]
-            if issues or duplicates:
+            if issues:
                 return {'duplicates': duplicates, 'overlaps': [], 'line_overlaps': {}, 'line_replaces': {}, 'warnings': [],
                         'counting_attention': counting, 'dated': dated, 'block_years': [], 'inherited': {}, 'issues': issues,
                         'lines': lines, 'relations': {}, 'line_specificity': {}}
@@ -2171,8 +2171,12 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
         if catalogue_id == 'allocation_order':
             warnings.extend(_split_order_warnings(db, actor, data, row, lines, would, a, b))
-        by_number = outranking_by_number(row)
-        outranked, both = outranking(row, by_number=by_number), _both(row, would, same=duplicate_pairs if rule == definition['rule'] else None)
+        # A line that is there twice is compared once: its second copy says nothing new, and it silences no other line.
+        copies = {n for _, n in duplicate_pairs}
+        by_number = {(n, key): kept for (n, key), wins in outranking_by_number(row).items()
+                     if n not in copies and (kept := [w for w in wins if w not in copies])}
+        outranked = outranking(row, by_number=by_number)
+        both = [(k, n, count) for k, n, count in _both(row, would, same=duplicate_pairs if rule == definition['rule'] else None) if not {k, n} & copies]
         line_overlaps = _line_overlaps(row, would, outranked=outranked, both=both)
         line_replaces = _line_replaces(row, would, by_number=by_number)
         replaced = {}
@@ -2238,14 +2242,16 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                         warnings.append({"kind": "weaker", "line": n, "line_id": line["id"], "broader": k, "other": k, "other_id": other["id"],
                                          "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
                                                     f"safety lines all apply, so line {k + 1} still binds"})
+        warnings = [w for w in warnings if w.get('line') not in copies and w.get('other') not in copies]
+    twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}  # that it is there twice is said of both; not how each stands besides
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],
-            'relations': line_relations(row, would) if not issues and not duplicates else {},
+            'relations': {line: said for line, said in line_relations(row, would).items() if line not in twice} if not issues else {},
             'lines': lines,
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
             **({'applied_strengths': strengths} if strength_day is not None else {}),
-            "line_specificity": {line['id']: tier(line) for line in tagged} if not issues and not duplicates else {}}
+            "line_specificity": {line['id']: tier(line) for line in tagged} if not issues else {}}
 
 
 def propose(db, actor, command):

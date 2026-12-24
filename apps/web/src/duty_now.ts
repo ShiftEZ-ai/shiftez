@@ -39,11 +39,13 @@ export const DUTY_FIELDS:Readonly<Record<string,{read:(s:Row)=>unknown;said:stri
 export const changedFields=(was:Row,now:Row)=>Object.keys(DUTY_FIELDS)
   .filter(k=>canonicalJson(DUTY_FIELDS[k].read(was))!==canonicalJson(DUTY_FIELDS[k].read(now)));
 
-/** The rota and these sessions as they are now, read past every cache. A session is null once it is no longer in the rota.
+/** `light`: one request, the sessions of those days. It carries the rota's version; its stage is the server's to say, to the
+ *  check or the save that follows.
+ *  The rota and these sessions as they are now, read past every cache. A session is null once it is no longer in the rota.
  *  `near`: the other sessions of the same days. Nothing is read of a rota that is no longer a draft. */
-export async function readDuties(workspaceId:string,was:Row[],days?:{from:string;to:string}):Promise<{workspace:Row;duties:(Row|null)[];near:Row[]}>{
-  const meta=await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never);
-  const workspace=(meta as unknown as Row).workspace as Row;
+export async function readDuties(workspaceId:string,was:Row[],days?:{from:string;to:string},light=false):Promise<{workspace:Row;duties:(Row|null)[];near:Row[]}>{
+  let workspace={id:workspaceId,revision:0,status:'draft'} as Row;
+  if(!light||!was.length&&!days)workspace=(await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never) as unknown as Row).workspace as Row;
   const wanted=new Map(was.map(s=>[String(s.id),null as Row|null])),near:Row[]=[];
   const result=()=>({workspace,duties:was.map(s=>wanted.get(String(s.id))||null),near});
   if(!workspace||workspace.status!=='draft'||!was.length&&!days)return result();
@@ -56,6 +58,8 @@ export async function readDuties(workspaceId:string,was:Row[],days?:{from:string
     try{
       for(let offset=0;;){
         const page=await get<Row>(`/api/workspaces/${encodeURIComponent(workspaceId)}/parts?part=shifts&start=${addDays(from,-1)}&end=${addDays(to,2)}&offset=${offset}`,{fresh:true});
+        // The oldest page counts: sent with it, a save is refused if anything moved in between.
+        if(light&&typeof page.revision==='number')workspace.revision=workspace.revision?Math.min(workspace.revision,page.revision):page.revision;
         take((page.items||[]) as Row[]);
         if(found()&&!days||!page.has_more||!page.limit)break;
         offset+=Number(page.limit);
@@ -85,9 +89,9 @@ export type DutyAnswer=
   |{answer:'go';workspace:Row;duties:Row[];near:Row[]}
   |{answer:'ask';workspace:Row;changed:DutyChange[];said:string}
   |{answer:'closed';said:string};
-export async function dutyNow(workspaceId:string,was:Row[],days?:{from:string;to:string},explain:(error:unknown)=>unknown=error=>error):Promise<DutyAnswer>{
+export async function dutyNow(workspaceId:string,was:Row[],days?:{from:string;to:string},explain:(error:unknown)=>unknown=error=>error,light=false):Promise<DutyAnswer>{
   let read;
-  try{read=await readDuties(workspaceId,was,days);}
+  try{read=await readDuties(workspaceId,was,days,light);}
   catch(caught){
     const error=explain(caught);
     const said=rotaClosed(error)||(error instanceof UnavailableChange?error.message:'')

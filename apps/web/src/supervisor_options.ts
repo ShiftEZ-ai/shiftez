@@ -1,10 +1,11 @@
-import {ApiError,UnavailableChange,reopenForReview,knownRevision,mayLackOwnSave,onSessionChange,onSessionReset,request,sessionKey,signingOutNow,staleSessionInputs} from './api.js';
+import {ApiError,UnavailableChange,reopenForReview,knownRevision,mayLackOwnSave,onSessionChange,onSessionReset,ownChange,request,sessionKey,signingOutNow,staleSessionInputs} from './api.js';
 import {alive,bidi,button,el,formatDutySpan,hasAccess,note,readFailed,select,type Choice,type Field} from './dom.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 import {dutyNow,isStaleDraftError} from './duty_now.js';
 import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
 import {working} from './loading.js';
+import {isClosed} from './planner_logic.js';
 import type {Row} from './types.js';
 
 export type MatchesSeat=(assignment:string,person:string)=>boolean;
@@ -22,9 +23,12 @@ const questionOf=(value:SupervisorOptionsInput)=>JSON.stringify(!value.shift?val
   participants:(value.shift.participants||[]).map(p=>p.person_id===value.trainee_person_id?{...p,supervisor_person_id:null}:p)}});
 
 /** The sessions a form rests on, and for a new one the session it is about to add. */
-export type FormDuties={opened:()=>Row[];adds?:()=>{from:string;to:string;same:(s:Row)=>boolean}|null};
+export type FormDuties={opened:()=>Row[];adds?:()=>{from:string;to:string;same:(s:Row)=>boolean}|null;
+  /** Asks the person about a session that changed and can still be edited; the form itself saves nothing more. */ask?:(now:Row,workspace:Row)=>void};
 /** How often a form follows a rota that keeps changing before it waits for the person. */
 const MOST_ROUNDS=3;
+/** News of the rota is followed at once, further news once in this time. A press or an edit never waits for it. */
+const NEWS_GAP=10_000;
 export const KEEPS_CHANGING='The rota keeps changing. Nothing of yours is saved yet.';
 /** A single pending or answered question for this form. Only an adopted account can resume its typed values. */
 export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'add'|'edit'|'move',managed:()=>boolean,ordinary=()=>false,duties:FormDuties={opened:()=>[]}){
@@ -59,7 +63,9 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   // (dutyNow). Then it takes the new version and everything typed is checked again. The server compares the version it is
   // sent once more. `seen`: the version at which each session was last found unchanged.
   const seen=new Map<string,number>();
-  let following:Promise<void>|undefined,rounds=0,waiting='',twin='',held={saving:()=>false,unconfirmed:()=>false};
+  // `news`: something was heard of this rota, and no reading since says what.
+  let news=false,byNews=false,missed=false,lastFollowed=0,newsTimer=0;
+  let following:Promise<void>|undefined,rounds=0,waiting='',twin='',asking=false,held={saving:()=>false,unconfirmed:()=>false};
   const behind=()=>pinned!==undefined&&(pinned<latest()||pinned!==opening&&duties.opened().some(s=>seen.get(String(s.id))!==pinned));
   const requireAccess=()=>{
     if(problem)throw new Error(problem);
@@ -71,32 +77,59 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     if(expected!==pinned)throw new Error('The rota changed. Check the session again.');
   };
   const tell=(name:string)=>form.dispatchEvent(new Event(name));
-  const follow=(refused=false)=>following??=(async()=>{
+  const follow=(refused=false,pressed=false)=>following??=(async()=>{
     // An own save without an answer may be what moved the rota: its receipt comes first, never a second sending.
-    if(held.unconfirmed()||mode==='add'&&mayLackOwnSave(workspace,opening)){requireReopen();await null;following=undefined;return;}
-    tell('rota-moved');
+    if(held.unconfirmed()||mode==='add'&&mayLackOwnSave(workspace,opening)){
+      await null;
+      // News that names no version may be of something else: only a version that moved ends the form.
+      if(!refused&&!behind()){news=false;await dutyNow(workspace,duties.opened(),undefined,undefined,true).catch(()=>{});}
+      if(refused||behind())requireReopen();
+      following=undefined;lastFollowed=Date.now();return;}
+    const from=pinned;let told=false;
+    // The answers on screen are the earlier version's: names, reasons and Grant skill go at once, not when the reading is back.
+    const leave=()=>{if(told)return;told=true;tell('rota-moved');queued=true;stale();queued=false;};
+    // News alone may be of something else: the page is left as it is until the version has really moved.
+    if(refused||behind())leave();
     await null;  // never over before `following` holds it
     try{
-      for(let ask=refused;valid()&&(ask||behind());ask=false){
+      for(let ask=refused;valid()&&(ask||news||behind());ask=false){
+        news=false;
         if(++rounds>MOST_ROUNDS){waiting=KEEPS_CHANGING;return;}
-        const opened=duties.opened(),adds=duties.adds?.()||undefined,now=await dutyNow(workspace,opened,adds);
+        const opened=duties.opened(),adds=duties.adds?.()||undefined;
+        // A press asks for the rota's stage too, and so does a new session, which has none of its own to compare.
+        const now=await dutyNow(workspace,opened,adds,undefined,!refused&&!pressed&&opened.length>0);
         if(!valid())return;
+        if(now.answer!=='closed'&&Number(now.workspace.revision)>(from??0))leave();
         if(now.answer==='closed'){requireReopen(now.said);return;}
         if(now.answer==='ask'){
+          const theirs=now.changed[0].now;
+          if(duties.ask&&theirs&&!theirs.locked&&!isClosed(theirs)){
+            asking=true;requireReopen('This session changed. Choose at the top what to keep, then continue.');duties.ask(theirs,now.workspace);return;}
           requireReopen(now.said?`${opened.length===1?'This session':'A session of this move'} changed: ${now.said}. Nothing of yours is saved yet. ${again}`
-            :`${opened.length===1?'This session':'A session of this move'} is no longer in the rota. Nothing of yours is saved. What you typed stays here to copy.`);return;}
+            :`${opened.length===1?'This session':'A session of this move'} is no longer in the rota. Nothing of yours is saved.${mode==='edit'?'':' What you typed stays here to copy.'}`);return;}
         pinned=Math.max(pinned??0,Number(now.workspace.revision));
         for(const s of opened)seen.set(String(s.id),pinned);
         if(adds&&now.near.some(s=>adds.same(s)))twin='The same session was added to the rota meanwhile. Save again only if you want a second one.';
       }
       waiting='';
-    }catch(error){waiting=(error as Error).message||'Couldn’t check the rota.';throw error;}
-    finally{following=undefined;if(!problem&&!waiting&&valid())recheck();tell('rota-followed');}
+    }catch(error){
+      // Nothing is known to have moved: the next news, the next answer or the save asks again.
+      if(!told){news=false;return;}
+      waiting=(error as Error).message||'Couldn’t check the rota.';throw error;}
+    finally{
+      following=undefined;lastFollowed=Date.now();
+      if(told){
+        byNews=!refused&&!pressed;
+        if(!problem&&!waiting&&valid())recheck();
+        byNews=false;tell('rota-followed');
+      }
+    }
   })();
   /** The form rests on the rota as it is now, or says why it cannot. */
   const settled=async()=>{
     requireAccess();
-    if(following||behind())await follow();
+    if(following)await following;
+    if(news||behind())await follow(false,true);
     requireAccess();
     if(waiting)throw new Error(waiting);
   };
@@ -104,9 +137,17 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   const asked=()=>{rounds=0;waiting='';};
   const moved=()=>{
     // While a save is on its way a newer version may be that very save. Its own answer says what follows.
-    if(held.saving()||!behind())return;
+    if(held.saving()||!behind()&&!news)return;
+    if(document.visibilityState==='hidden'){missed=true;return;}
+    // One at a time: a comparison on its way looks again before it ends. Between two of them the news is folded into one.
+    if(following||newsTimer)return;
+    if(lastFollowed&&Date.now()-lastFollowed<NEWS_GAP){newsTimer=window.setTimeout(()=>{newsTimer=0;moved();},NEWS_GAP);return;}
+    rounds=0;  // three rounds are for one comparison; the time between two of them is limited above
     void follow().catch(()=>{});
   };
+  /** Something was said about this rota, or may have been missed. The page keeps such news for later while somebody types
+   *  (app.ts readerBusy): a form asks for itself, with one small reading, and changes nothing on screen by it. */
+  const hear=()=>{if(valid()&&pinned!==undefined){news=true;moved();}};
   const pause=()=>{generation=-1;stale();};
   const dispose=()=>{clear();lifetime.abort();};
   signal.addEventListener('abort',onSessionReset(dispose),{once:true});
@@ -133,9 +174,19 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     queueMicrotask(refresh);
   });
   signal.addEventListener('abort',unsubscribe,{once:true});
+  window.addEventListener('live-changes',e=>{
+    const changes=(e as CustomEvent<LiveChange[]|null>).detail;
+    if(!changes||changes.some(c=>c.scope==='workspace'&&(!c.id||c.id===workspace)&&(!!c.job_id||!ownChange(c))))hear();
+  },{signal});
+  // After sleep, a hidden tab or a lost connection the news of that time never came.
+  window.addEventListener('online',hear,{signal});
+  document.addEventListener?.('visibilitychange',()=>{if(document.visibilityState!=='hidden'){if(missed)lastFollowed=0;missed=false;hear();}},{signal});
+  signal.addEventListener('abort',()=>window.clearTimeout(newsTimer),{once:true});
   window.addEventListener('rota-revision',e=>{
     const w=(e as CustomEvent).detail;
-    if(workspace===w.id&&valid())moved();
+    if(workspace!==w.id||!valid())return;
+    // The reading says itself that the rota left the draft stage: that is asked in full.
+    if(w.status&&w.status!=='draft'&&pinned!==undefined&&!held.saving())void follow(false,true).catch(()=>{});else moved();
   },{signal});
   window.addEventListener('reads-forgotten',e=>{
     const {scopes,changes,answered,steady}=(e as CustomEvent<{
@@ -208,7 +259,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     }
   };
   return {read,clear,setAside,current,unconfigured,conflict,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
-    settled,follow,behind,asked,moved,following:()=>!!following,waiting:()=>waiting,twin:()=>twin,hold:(own:typeof held)=>{held=own;},
+    settled,follow,behind,asked,moved,byNews:()=>byNews,sessions:()=>duties.opened().map(s=>String(s.id)),waiting:()=>waiting,twin:()=>twin,asking:()=>asking,hold:(own:typeof held)=>{held=own;},
     problem:()=>problem,refreshing:()=>queued&&valid()};
 }
 

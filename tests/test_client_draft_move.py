@@ -375,7 +375,7 @@ const snapshot=JSON.stringify(shifts);
 // A new session has none of its own: there the rota has left the draft stage.
 let version=5;
 const until=async met=>{for(let i=0;i<400&&!met();i++)await settle();};
-const changedWords=adding?/no longer a draft/:/changed: the location\. Nothing of yours is saved yet\. Reopen/;
+const changedWords=adding?/no longer a draft/:!moving?/This session changed\. Nothing of yours is saved yet\..*Location.*Continue/:/changed: the location\. Nothing of yours is saved yet\. Reopen/;
 const rotaNow=path=>{
   const now=structuredClone(shifts);if(changed)now[0].location_id='elsewhere';
   const head={...workspace,revision:version,status:changed&&adding?'submitted':'draft'};
@@ -440,7 +440,7 @@ if(mode==='queued'){
   // The queued command checks its body asynchronously after Undo. Wait for the form or a stray write.
   N.prototype.scrollIntoView=function(){if(form.contains(this)&&changedWords.test(this.textContent))reported.send();};
   submit(form);await settle();assert.deepEqual(writes,[]);
-  await pending.finish();await Promise.race([reported.promise,issued.promise]);
+  await pending.finish();await Promise.race([reported.promise,issued.promise,until(()=>changedWords.test(form.textContent))]);
 }else if(mode==='preview-stale'){calculate(form);await settle();}
 else{submit(form);await issued.promise;await settle();}
 if(mode==='unchanged'){
@@ -559,7 +559,8 @@ const message=moving?'Inputs changed since the impact preview. Refresh the previ
 reply.send(new Response(JSON.stringify({error:{code:'STALE_PREVIEW',message,details:null}}),
   {status:409,headers:{'content-type':'application/json'}}));await settle();
 assert.equal(form.isConnected,true);assert.equal(link.value,'s1');
-assert.equal(api.knownRevision(workspace.id),late?undefined:6);
+// The answer to who may lead names the version it was given at; it is the one the form opened with.
+assert.equal(api.knownRevision(workspace.id),!late?6:moving?undefined:4);
 assert.deepEqual(footer,['Scheduling inputs changed.']);
 assert.equal(receiptReads,0);
 assert.equal(JSON.stringify(shifts),snapshot);
@@ -578,7 +579,7 @@ if(late){
   assert.equal(form.isConnected,false);assert.deepEqual(writes,[proposed,current]);
 }else{
   const blocked=()=>{
-    assert.match(form.textContent,moving?/changed: the location.*reopen Move/i:/changed: the location.*reopen the session/i);
+    assert.match(form.textContent,moving?/changed: the location.*reopen Move/i:/This session changed\..*Location.*Continue/i);
     assert.doesNotMatch(form.textContent,/Not saved yet|Retry|Grant skill|Skill ends early|Refresh the preview|Check who can work/);
     assert.equal(link.disabled,true);assert.equal(link.value,'s1');
     assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[12]/);

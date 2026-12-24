@@ -4,6 +4,7 @@ Every save of any session gives the rota a new version. A form goes on while its
 typed stays, the check runs again on the new version, and only a new finding waits for a press. A session that changed is
 never overwritten unseen. The server compares the version it is sent in every case."""
 import json
+import re
 
 import pytest
 
@@ -32,6 +33,7 @@ globalThis.fetch=async(path,opts)=>{
   }
   if(path.endsWith('/api/planner/preview')){
     const q=JSON.parse(opts.body);previews.push(q);
+    if(rota.status!=='draft')return refusal('WORKFLOW_STATE');
     if(q.expected_revision!==rota.revision)return refusal('STALE_REVISION');
     const found=findings();
     return json({...preview,source_fingerprint:'at-'+rota.revision,validation:{valid:!found.length,error_count:found.length,findings:found}});
@@ -46,10 +48,14 @@ globalThis.fetch=async(path,opts)=>{
   }
   return elsewhere(path,opts);
 };
+const comes=[],come=()=>comes.forEach(run=>run()),listens=document.addEventListener;
+document.addEventListener=(type,run,...how)=>{if(type==='visibilitychange')comes.push(run);listens?.call(document,type,run,...how);};
 const until=async met=>{for(let i=0;i<400&&!met();i++)await settle();};
 const elsewhereSaved=(change=()=>{})=>{change(rota.shifts);rota.revision++;};
 const heard=async()=>{await api.request('/api/workspaces/w1?view=compact');await settle();};
 const quiet=async()=>{await tick(50);await tick(900);await settle();};
+// Live news of this rota as the page announces it, whatever the page does with it. It names no version.
+const news=async(changes=[{scope:'workspace',id:'w1'}])=>{window.dispatchEvent(new CustomEvent('live-changes',{detail:changes}));await settle();};
 """
 
 # One form of each kind with one value typed. `typed()` is that value, `duty` the session the form rests on.
@@ -88,9 +94,11 @@ field.focus();
 elsewhereSaved();await heard();
 assert.equal(typed(),before);assert.equal(document.activeElement,field,'the focus stays');
 assert.doesNotMatch(said(),/reopen/i);
-await quiet();
-assert.equal(previews.at(-1).expected_revision,5,'checked again at the new version');
+await tick(30000);await quiet();
+assert.equal(previews.at(-1).expected_revision,4,'news alone asks for no check');
+assert.match(said(),/The rota changed\. This is checked again when you save/,'the check they had seen is gone, and why');
 submit(form);await until(()=>!form.isConnected);
+assert.deepEqual(previews.slice(-1).map(q=>q.expected_revision),[5],'checked at the new version before the save');
 assert.deepEqual(sent(),[5]);assert.equal(writes[0].expected_fingerprint,'at-5');
 assert.equal(form.isConnected,false);
 """, supervised)
@@ -124,8 +132,9 @@ assert.equal(form.isConnected,false);
 @pytest.mark.parametrize('heard_first', [True, False])
 def test_a_new_finding_is_shown_and_waits_for_a_press(client_modules, kind, supervised, heard_first):
     form(client_modules, kind, f"const heardFirst={json.dumps(heard_first)};" + r"""
+if(adding)preview.impact={counts,changes:[{kind:'added',fields:[],before_id:null,after_id:'added',before:null,after:{...shifts[0],id:'added',participants:[]}}]};
 await quiet();
-elsewhereSaved();findings=()=>[{code:'REST',severity:'error',message:'Too little rest now.',shift_id:shifts[0].id,person_id:'p1'}];
+elsewhereSaved();findings=()=>[{code:'REST',severity:'error',message:'Too little rest now.',shift_id:adding?'added':shifts[0].id,person_id:'p1'}];
 // Heard: the press comes while the rota is being compared, before its new check could be seen.
 if(heardFirst)void api.request('/api/workspaces/w1?view=compact');
 submit(form);await shows(/Too little rest now/);
@@ -134,6 +143,65 @@ const refused=writes.length;assert.ok(refused<=1&&!sent().includes(5),'nothing i
 submit(form);await until(()=>writes.length>refused);
 assert.deepEqual(sent().slice(refused),[5]);assert.equal(writes.at(-1).expected_fingerprint,'at-5');
 """, supervised)
+
+
+STAFFING = ['COVERAGE_GAP', 'COVERAGE_TARGET', 'OPEN_EXTRA_COVER', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'LEAD_GAP', 'MAXIMUM_PARTICIPANTS',
+            'SURPLUS_COVER']
+
+
+@pytest.mark.parametrize('kind,supervised', KINDS)
+@pytest.mark.parametrize('checked', [True, False])
+def test_what_others_did_to_the_staffing_of_their_sessions_asks_for_no_second_press(client_modules, kind, supervised, checked):
+    """The check lists the findings of the whole rota. In a busy one that list differs at every save."""
+    form(client_modules, kind, f"const checked={json.dumps(checked)},codes={json.dumps(STAFFING)};" + r"""
+const theirs=(code,n)=>({code,severity:'error',message:'Another clinic, '+n,shift_id:'theirs-'+n,person_id:null,rule_id:null,detail:{required:2,available:n}});
+findings=()=>codes.map(code=>theirs(code,0));if(checked)await quiet();
+elsewhereSaved();findings=()=>codes.map(code=>theirs(code,1));
+submit(form);await until(()=>!form.isConnected);assert.deepEqual(sent(),[4,5]);
+""", supervised)
+
+
+# p1 is on the session (and is the one who moves), s2 supervises. `after` lists who is on it with the change.
+WAITS = {
+    'the session itself': {'code': 'COVERAGE_GAP', 'shift_id': 'from'},
+    'a person on it, elsewhere': {'code': 'MIN_REST', 'shift_id': 'theirs', 'person_id': 'p1'},
+    'a person who joins it, elsewhere': {'code': 'MAX_HOURS', 'shift_id': 'theirs', 'person_id': 'joins'},
+    'a person who is taken off, elsewhere': {'code': 'MAX_DUTIES', 'shift_id': 'theirs', 'person_id': 'leaves'},
+    'a person, with no session': {'code': 'QUOTA', 'person_id': 'p1'},
+    'the supervisor, elsewhere': {'code': 'SUPERVISOR_CAPACITY', 'shift_id': 'theirs', 'person_id': 's2'},
+    'somebody the supervisor supervises elsewhere': {'code': 'SUPERVISION_PAIRING', 'shift_id': 'theirs', 'person_id': 'trainee-elsewhere'},
+    'an overlap told on the other session': {'code': 'COVERAGE_GAP', 'shift_id': 'theirs', 'detail': {'overlap': {'other_shift_id': 'from'}}},
+    'the rota as a whole': {'code': 'FAIR_SHARE'},
+    'a rule without a person': {'code': 'COVERAGE_GAP', 'shift_id': 'theirs', 'rule_id': 'minimum-cover'},
+    'cover shared between sessions': {'code': 'COVERAGE_GAP', 'shift_id': 'theirs', 'detail': {'affected_shift_ids': ['theirs', 'from']}},
+    'a kind nobody knows yet': {'code': 'NEW_KIND', 'shift_id': 'theirs'},
+}
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+@pytest.mark.parametrize('severity', ['error', 'warning'])
+@pytest.mark.parametrize('what', WAITS)
+def test_a_new_finding_waits_for_a_press_unless_it_certainly_belongs_to_others(client_modules, kind, severity, what):
+    """Whatever is in doubt is shown first, a must-fix as well as an advisory one."""
+    finding = {'severity': severity, 'message': 'Newly found.', 'shift_id': None, 'person_id': None, 'rule_id': None, 'detail': {}, **WAITS[what]}
+    form(client_modules, kind, f"const finding={json.dumps(finding)};" + r"""
+const seats=(...ids)=>ids.map(id=>({...seat(id),id:'seat-'+id,person_id:id}));
+preview.impact={counts,changes:[{kind:'changed',fields:['participants'],before_id:'from',after_id:'from',
+  before:{...shifts[0],participants:seats('p1','s2','leaves')},after:{...shifts[0],participants:seats('p1','s2','joins')}}]};
+await quiet();elsewhereSaved();findings=()=>[finding];
+submit(form);await shows(/Newly found|Fewer people than the minimum/);await settle();assert.deepEqual(sent(),[4]);
+submit(form);await until(()=>!form.isConnected);assert.deepEqual(sent(),[4,5]);
+""")
+
+
+def test_the_findings_that_may_pass_are_the_servers_own_staffing_kinds():
+    """Each is worked out for one session (packages/domain/validation.py); a renamed one would silently wait or pass."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    listed = re.search(r"const OWN_STAFFING=new Set\(\[([^\]]*)\]\)", (root / 'apps/web/src/draft_impact.ts').read_text(encoding='utf-8'))
+    assert sorted(re.findall(r"'([A-Z_]+)'", listed[1])) == sorted(STAFFING)
+    server = (root / 'packages/domain/validation.py').read_text(encoding='utf-8')
+    assert [code for code in STAFFING if not re.search(rf"['\"]{code}['\"]", server)] == []
 
 
 CHANGES = {
@@ -154,7 +222,9 @@ if(heardFirst)await heard();
 submit(form);await shows(/Nothing of yours is saved yet/);
 const stopped=()=>{
   assert.equal(form.isConnected,true);assert.equal(typed(),before);
-  assert.ok(said().includes('changed: '+DUTY_FIELDS['WHICH'].said),said());
+  // Its own form asks line by line (test_client_duty_choice.py). Move, and a session closed or locked meanwhile, only stop.
+  if(kind==='shift.update'&&!['cancelled','locked'].includes('WHICH'))assert.match(said(),/This session changed\. Nothing of yours is saved yet\..*Continue/);
+  else assert.ok(said().includes('changed: '+DUTY_FIELDS['WHICH'].said),said());
   assert.match(said(),/Nothing of yours is saved yet/);
   assert.deepEqual(sent(),heardFirst?[]:[4]);
 };
@@ -182,11 +252,11 @@ change(named(form,'Move to session'),'old');await settle();submit(form);await sh
 def test_a_session_moved_far_away_is_found_and_a_removed_one_is_said_to_be_gone(client_modules, kind):
     form(client_modules, kind, r"""
 elsewhereSaved(()=>{Object.assign(duty(),{start:'2026-10-20T08:00:00Z',end:'2026-10-20T12:00:00Z'});});
-submit(form);await shows(/changed: the start and the end/);assert.doesNotMatch(said(),/no longer in the rota/);
+submit(form);await shows(moving?/changed: the start and the end/:/This session changed\..*Start.*End.*Continue/);assert.doesNotMatch(said(),/no longer in the rota/);
 """)
     form(client_modules, kind, r"""
 elsewhereSaved(all=>{all.splice(all.indexOf(duty()),1);});
-await heard();await shows(/no longer in the rota.*What you typed stays here to copy/);assert.equal(typed(),before);
+await heard();await shows(moving?/no longer in the rota.*What you typed stays here to copy/:/no longer in the rota.*Copy what you typed/);assert.equal(typed(),before);
 submit(form);await settle();assert.deepEqual(writes,[]);
 """)
 
@@ -221,9 +291,9 @@ def test_a_rota_that_keeps_changing_is_followed_three_times_then_waits_for_a_pre
 if(adding)await quiet();
 let busy=true;
 // Every reading finds one more change: the version read is out of date as soon as it is known.
-onRead=path=>{if(busy&&path.includes('view=compact'))queueMicrotask(()=>{rota.revision++;api.knowRevision('w1',rota.revision);});};
+onRead=path=>{if(busy&&path.includes('/parts?'))queueMicrotask(()=>{rota.revision++;api.knowRevision('w1',rota.revision);});};
 elsewhereSaved();api.knowRevision('w1',rota.revision);await shows(/keeps changing/);
-const asked=()=>reads.filter(p=>p.includes('view=compact')).length,tried=asked();
+const asked=()=>reads.filter(p=>p.includes('/parts?')).length,tried=asked();
 assert.equal(tried,3);
 assert.match(said(),/keeps changing/);assert.doesNotMatch(said(),/Checking again/);
 await quiet();await quiet();assert.equal(asked(),tried,'nothing more by itself');assert.deepEqual(writes,[]);
@@ -253,7 +323,7 @@ assert.deepEqual(sent(),[5]);
 def test_two_presses_while_the_rota_is_compared_send_one_save(client_modules, kind):
     form(client_modules, kind, r"""
 await quiet();const slow=hold(),serve=globalThis.fetch;
-globalThis.fetch=async(path,opts)=>{if(String(path).startsWith('/api/workspaces/w1')&&String(path).includes('view=compact'))await slow.promise;return serve(path,opts);};
+globalThis.fetch=async(path,opts)=>{if(/view=compact|\/parts\?/.test(String(path)))await slow.promise;return serve(path,opts);};
 elsewhereSaved();api.knowRevision('w1',5);await settle();
 submit(form);submit(form);await settle();assert.deepEqual(writes,[],'the save waits for the answer');
 slow.send();await until(()=>!form.isConnected);
@@ -470,3 +540,134 @@ elsewhereSaved();await heard();await shows(/The rota changed/);
 submit(form);await settle();calculate(form);await quiet();
 assert.equal(writes.length,once);assert.equal(typed(),edited);assert.equal(form.isConnected,true);
 """)
+
+
+ORDERS = {
+    # The colleague's save lands while the form's own check is on its way: the check answers for the version before it.
+    'while a check runs': r"""
+const slow=hold(),serve=globalThis.fetch;let first=true;
+globalThis.fetch=async(path,opts)=>{const reply=await serve(path,opts);if(String(path).endsWith('/preview')&&first){first=false;await slow.promise;}return reply;};
+await tick(50);await tick(900);assert.equal(previews.length,1);
+save();await news();slow.send();await settle();""",
+    'before the form asks anything': r"""
+save();await news();""",
+    'during its first reading': r"""
+const slow=hold(),serve=globalThis.fetch;let first=true;
+globalThis.fetch=async(path,opts)=>{const reply=await serve(path,opts);if(String(path).includes('/parts?')&&first){first=false;await slow.promise;}return reply;};
+await quiet();other();void news();await settle();save();await news();slow.send();await settle();""",
+    'two pieces of news at once': r"""
+await quiet();other();save();await Promise.all([news(),news()]);""",
+    'named by a check that has ended': r"""
+await quiet();save();await news([{scope:'workspace',id:'w1',job_id:'job'}]);""",
+    'with nothing named': r"""
+await quiet();save();await news(null);""",
+    'after the connection was lost': r"""
+await quiet();save();window.dispatchEvent(new Event('online'));await settle();""",
+    'in a hidden tab, which comes back': r"""
+await quiet();document.visibilityState='hidden';const asked=reads.length;save();await news();await tick(10000);
+assert.equal(reads.length,asked,'a hidden tab asks nothing');
+document.visibilityState='visible';come();await settle();""",
+}
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+@pytest.mark.parametrize('order', ORDERS)
+def test_a_colleagues_save_of_the_same_session_is_never_missed(client_modules, kind, order):
+    """While somebody types, the page puts live news aside, so nothing but the form itself will ask."""
+    form(client_modules, kind, r"""
+const save=()=>elsewhereSaved(()=>{duty().location_id='elsewhere';}),other=()=>elsewhereSaved();
+field.focus();""" + ORDERS[order] + r"""
+await shows(moving?/A session of this move changed: the location/:/This session changed\. Nothing of yours is saved yet\..*Location/);
+assert.equal(typed(),before);assert.equal(document.activeElement,field,'the focus stays where the person types');
+submit(form);await settle();assert.deepEqual(writes,[]);
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+def test_an_edit_under_way_when_the_news_comes_still_gets_its_check(client_modules, kind):
+    form(client_modules, kind, r"""
+await quiet();
+if(moving)change(field,'Another reason');
+else{picker.setDateValue(field,'2026-10-05T11:45');field.dispatchEvent(new Event('change',{bubbles:true}));}
+elsewhereSaved();await news();await quiet();
+assert.equal(previews.at(-1).expected_revision,5,'asked for by the edit, at the new version');assert.match(said(),/Not saved yet/);
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+def test_news_that_never_comes_is_caught_by_the_save(client_modules, kind):
+    form(client_modules, kind, r"""
+await quiet();elsewhereSaved(()=>{duty().location_id='elsewhere';});
+submit(form);await shows(moving?/A session of this move changed: the location/:/This session changed\..*Location/);
+assert.deepEqual(sent(),[4],'refused by the server, and not sent again');assert.equal(typed(),before);
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+def test_any_answer_that_names_a_newer_version_counts(client_modules, kind):
+    """No news at all, but the answer to who may lead was given at the next version."""
+    form(client_modules, kind, r"""
+await quiet();elsewhereSaved(()=>{duty().location_id='elsewhere';});
+const serve=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>String(path).endsWith('/lead-context')?json({workspace_revision:rota.revision,input_revision:1,context_hash:'x',segments:[],people:[]}):serve(path,opts);
+await api.request('/api/workspaces/w1/lead-context',{method:'POST',question:true,body:'{}'});
+await shows(moving?/A session of this move changed: the location/:/This session changed\..*Location/);assert.deepEqual(writes,[]);
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move', 'shift.create'])
+def test_news_costs_a_small_reading_and_changes_nothing_on_screen(client_modules, kind):
+    form(client_modules, kind, r"""
+await quiet();const screen=said(),asked=reads.length,checks=previews.length;field.focus();
+await news();
+// The sessions of its days carry the version. A new session has none of its own, so it asks for the rota's stage as well.
+const small=reads.slice(asked).map(p=>p.includes('/parts?')?'days':'stage');
+assert.deepEqual(small,adding?['stage','days']:['days']);
+assert.equal(said(),screen,'the rota had not moved');assert.equal(previews.length,checks);assert.equal(document.activeElement,field);
+await news([{scope:'workspace',id:'another'}]);await news([{scope:'people',id:null}]);
+assert.equal(reads.length,asked+small.length,'news of anything else asks nothing');
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+def test_ten_saves_of_others_are_folded_into_few_requests(client_modules, kind):
+    """One small reading at once, then every ten seconds at most. The check, by far the costliest answer, waits for the save."""
+    form(client_modules, kind, r"""
+await quiet();const asked=reads.length,checks=previews.length;let now=Date.now();Date.now=()=>now;
+for(let i=0;i<10;i++){
+  elsewhereSaved();await news();await news([{scope:'workspace',id:'w1',job_id:'check-'+i}]);
+  now+=6000;if(i%2)await tick(10000);await tick(30000);await tick(900);await settle();
+}
+await tick(10000);now+=30000;await tick(30000);await tick(900);await settle();
+const count=part=>reads.slice(asked).filter(p=>p.includes(part)).length,costly=previews.length-checks;
+const counted=JSON.stringify({days:count('/parts?'),stage:count('view=compact'),lead:count('/lead-context'),supervisors:options.length,checks:costly});
+assert.ok(count('/parts?')<=6,counted);assert.deepEqual([count('view=compact'),count('/lead-context'),costly],[0,0,0],counted);
+submit(form);await until(()=>!form.isConnected);assert.deepEqual(sent(),[14]);
+assert.deepEqual(previews.slice(checks).map(q=>q.expected_revision),[14],'one check, of the newest version, before the save');
+""")
+
+
+@pytest.mark.parametrize('typing', [True, False])
+def test_the_question_never_takes_the_focus_from_somebody_who_types(client_modules, typing):
+    form(client_modules, 'shift.update', f"const typing={json.dumps(typing)};" + r"""
+await quiet();if(typing)field.focus();else document.activeElement=document.body;
+elsewhereSaved(()=>{duty().location_id='elsewhere';});await news();await shows(/This session changed\..*Location/);
+const title=form.children[0].querySelector('h3');
+assert.equal(document.activeElement,typing?field:title);assert.equal(typed(),before);
+""")
+
+
+@pytest.mark.parametrize('kind,supervised', KINDS)
+def test_following_the_rota_adds_no_listener(client_modules, kind, supervised):
+    """A form is open for a long time and hears many saves."""
+    form(client_modules, kind, r"""
+const {getEventListeners}=await import('node:events');
+const names=['supervisors-stale','credentials-changed','supervisors-ready','participants-changed','rota-moved','rota-followed','session-stopped','input','change'];
+const heard_=['rota-revision','reads-forgotten','session-expired','rota-saved'];
+const count=()=>[...names.map(n=>getEventListeners(form,n).length),...heard_.map(n=>getEventListeners(window,n).length)];
+await quiet();const first=count();
+let now=Date.now();Date.now=()=>now;
+for(let i=0;i<12;i++){elsewhereSaved();await heard();now+=31000;await tick(30000);await quiet();}
+assert.equal(reads.filter(p=>p.includes('/parts?')).length,12,'each of them was followed');
+assert.deepEqual(count(),first);
+""", supervised)

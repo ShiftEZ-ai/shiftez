@@ -10,7 +10,7 @@ import pytest
 
 from tests.test_client_form_answers import FORM_DOM
 from tests.test_client_read_recovery import run
-from tests.test_client_supervisor_options import ACCOUNT, MOVE
+from tests.test_client_supervisor_options import ACCOUNT, MOVE, ROTA_READING
 
 SCRIPT = FORM_DOM + r"""
 globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
@@ -79,18 +79,24 @@ def test_session_editor_and_planner_saves_send_an_untouched_supervisor_back(clie
 
 
 @pytest.mark.parametrize('kind', ['shift.create', 'shift.update', 'draft.move'])
-@pytest.mark.parametrize('code', ['ordinary', 'STAFFING_SCOPE_LIMIT', 'GROUP_EDIT_AUTHORITY', 'STALE_INPUTS'])
-def test_large_draft_needs_a_current_ordinary_answer(client_modules, kind, code):
-    run(client_modules, f"const kind='{kind}',code='{code}';" + MOVE + ACCOUNT + r"""
+@pytest.mark.parametrize('code,changed', [('ordinary', False), ('STAFFING_SCOPE_LIMIT', False), ('GROUP_EDIT_AUTHORITY', False),
+                                          ('STALE_INPUTS', False), ('STALE_INPUTS', True)])
+def test_large_draft_needs_a_current_ordinary_answer(client_modules, kind, code, changed):
+    run(client_modules, f"const kind='{kind}',code='{code}',changed={json.dumps(changed)};" + MOVE + ACCOUNT + ROTA_READING + r"""
 const {shiftForm}=await mod('forms.js'),serve=globalThis.fetch,later=hold();
 const moving=kind==='draft.move',adding=kind==='shift.create',shift=shifts[0];
 if(!moving)shift.participants=[seat('p1','trainee'),seat('s1')];
 shifts.push(...Array.from({length:1001},(_,i)=>({...shifts[1],id:'other'+i,locked:true})));
-let recheck=false;
+let recheck=false,turned=false;
 globalThis.fetch=async(path,opts)=>{
+  // Rules or people changed, not the rota: its version is the same. A new session rests on none, so there the rota was submitted.
+  if(reading(path))return rotaAs(path,{revision:4,status:changed&&adding?'submitted':'draft',
+    shifts:changed&&!adding?[{...shift,location_id:'elsewhere'},...shifts.slice(1)]:shifts});
   if(!path.endsWith('supervisor-options'))return serve(path,opts);
   const q=JSON.parse(opts.body);options.push(q);
-  if(!recheck)return json(ordinaryAnswer(q));
+  // Refused once for inputs that had just changed; the next question is answered with them.
+  if(!recheck||turned)return json(ordinaryAnswer(q));
+  turned=code==='STALE_INPUTS';
   // The edit could be authorised at preparation, then refused at evaluation.
   await later.promise;
   return new Response(JSON.stringify({error:{code,message:'Check the session.',details:{recoverable:code==='STALE_INPUTS'}}}),
@@ -128,6 +134,7 @@ if(!moving){
   first.shift.participants[0].supervisor_person_id='s2';
 }
 assert.deepEqual(again,first);
+const issued0=async()=>{for(let i=0;i<400&&options.length<3;i++)await settle();await settle();};
 const blocked=()=>{
   assert.ok(form.isConnected&&link.disabled);
   assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]|Grant skill/);
@@ -135,10 +142,20 @@ const blocked=()=>{
   if(moving)assert.equal(reason.value,'Keep this note');else assert.equal(link.value,'s2');
 };
 blocked();submit(form);await settle();assert.deepEqual(writes,[]);
+if(code==='STALE_INPUTS'&&!changed){
+  // The session is as it was: the same question again, and the values go on once that is answered and checked.
+  later.send();await issued0();
+  assert.deepEqual(options.at(-1),again);assert.equal(options.length,3);assert.doesNotMatch(form.textContent,/reopen|Retry/i);
+  if(moving)assert.equal(reason.value,'Keep this note');else assert.equal(link.value,'s2');
+  submit(form);await issued.promise;
+  assert.equal(writes.length,1);assert.deepEqual(writes[0],{...previews.at(-1),expected_fingerprint:'seen'});assert.equal(previews.length,2);
+  process.exit(0);
+}
 later.send();await settle();blocked();
 assert.ok(form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit').disabled);
 if(code==='STALE_INPUTS'){
-  assert.match(form.textContent,/inputs changed.*reopen/i);assert.doesNotMatch(form.textContent,/Retry/);
+  assert.match(form.textContent,adding?/no longer a draft/:moving?/A session of this move changed: the location\..*Reopen Move/:/This session changed\..*Location/);
+  assert.doesNotMatch(form.textContent,/Retry/);
 }
 submit(form);calculate(form);await tick(900);await settle();
 blocked();assert.deepEqual(writes,[]);assert.equal(previews.length,1);assert.equal(options.length,2);

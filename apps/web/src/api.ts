@@ -414,7 +414,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
   const result=plainFindings(payload);
   if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:Date.now(),epoch});
-  noteRevision(result);
+  noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;
 }
 /* Replies kept for this tab (FE-PERF). Every read's last reply, in memory only (never the disk cache), cleared on
@@ -462,12 +462,20 @@ function keptReply<T>(path:string):Promise<T>|null{
  *  elsewhere meanwhile is refused, not overwritten. */
 const revisions=new Map<string,number>(),contents=new Map<string,number>();
 /** With each rota's revision, its content revision: what its sessions are. A check moves the revision, never the content. */
-function noteRevision(r:unknown){const w=(r as {workspace?:{id?:unknown;revision?:unknown;content_revision?:unknown}}|null)?.workspace;
+function noteRevision(r:unknown){const w=(r as {workspace?:{id?:unknown;revision?:unknown;content_revision?:unknown;status?:unknown}}|null)?.workspace;
   if(typeof w?.id==='string'&&typeof w.revision==='number'&&w.revision>=(revisions.get(w.id)??0)){
     const changed=w.revision!==revisions.get(w.id);
     revisions.set(w.id,w.revision);
     if(typeof w.content_revision==='number')contents.set(w.id,w.content_revision);
-    if(changed&&typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('rota-revision',{detail:{id:w.id,revision:w.revision}}));}}
+    if(changed&&typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('rota-revision',{detail:{id:w.id,revision:w.revision,status:w.status}}));}}
+/** Whatever was asked about one rota: the version its answer was given at counts as news of it, as a rota's own reading does. */
+function noteAnswer(path:string,body:unknown,answer:unknown){
+  const a=answer as {workspace_revision?:unknown;workspace_id?:unknown;revision?:unknown;part?:unknown}|null;
+  const revision=a?.workspace_revision??(a?.part?a.revision:undefined);if(typeof revision!=='number')return;
+  let id=a!.workspace_id??/^\/api\/workspaces\/([^/?]+)/.exec(path)?.[1];
+  if(!id&&typeof body==='string'){try{const q=JSON.parse(body);id=q.workspace_id??q.payload?.workspace_id;}catch{/* no question of ours */}}
+  if(typeof id==='string')noteRevision({workspace:{id:decodeURIComponent(id),revision}});
+}
 /** A revision another read named (a Fix list), for a page whose own copy of the rota is behind it. */
 export const knowRevision=(id:string,revision:number)=>noteRevision({workspace:{id,revision}});
 export const knownRevision=(workspaceId:unknown)=>typeof workspaceId==='string'?revisions.get(workspaceId):undefined;

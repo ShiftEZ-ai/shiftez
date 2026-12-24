@@ -14316,9 +14316,6 @@
               "fixed_or_locked",
               "unavailability",
               "higher_priority_constraints",
-              "search_plateau",
-              "search_time_limit",
-              "search_operator_stop",
               "search_ended_early",
               "tiebreak_not_configured"
             ],

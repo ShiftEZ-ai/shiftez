@@ -66,12 +66,7 @@ _ALLOWED_DETAIL_INTS = (
     'maximum', 'minimum', 'maximum_gap', 'expected_maximum', 'expected_minimum',
 )
 _UNAVAILABLE_MESSAGE = 'Unavailable during this session'
-_EARLY_STOP_MESSAGES = {
-    'search_plateau': 'Search stopped on a plateau before proving whether a more even supervision pairing was available.',
-    'search_operator_stop': 'Search was stopped before proving whether a more even supervision pairing was available.',
-    'search_time_limit': 'Search reached its time limit before proving whether a more even supervision pairing was available.',
-    'search_ended_early': 'Search ended early before proving whether a more even supervision pairing was available.',
-}
+_EARLY_STOP_MESSAGE = 'Search ended early before proving whether a more even supervision pairing was available.'
 _STRUCTURAL_MESSAGES = {
     'fixed_or_locked': 'A more even supervision pairing was unavailable under the proven priorities because fixed assignments or a locked session held the current pairings.',
     'eligibility_mismatch': 'A more even supervision pairing was unavailable under the proven priorities because supervisor eligibility limits restricted which trainees could be paired.',
@@ -157,25 +152,13 @@ def _spread_tier_status(data, objectives, *, rule_id=None, severity=None, has_st
     elif objectives and tiebreak_option is not False and has_structural_blocker:
         target_index = len(objectives) - 1
     else:
-        return 'not_configured', False, 'tiebreak_not_configured'
+        return 'not_configured', False
     if target_index is None:
-        return 'not_configured', False, 'tiebreak_not_configured'
+        return 'not_configured', False
     pending = objectives[:target_index + 1]
     incomplete = [row for row in pending
                   if not (row.get('proven_optimal') is True and row.get('search_status', 'OPTIMAL') == 'OPTIMAL')]
-    if not incomplete:
-        return 'unavailable', True, None
-    stop_reasons = {
-        reason for row in incomplete
-        for reason in ((row.get('search') or {}).get('stop_reason'), row.get('stop_reason')) if reason
-    }
-    if 'operator_stop' in stop_reasons:
-        return 'search_ended_early', False, 'search_operator_stop'
-    if any(row.get('stopped_without_improvement') for row in incomplete) or 'plateau' in stop_reasons:
-        return 'search_ended_early', False, 'search_plateau'
-    if stop_reasons & {'time_limit', 'slice_limit'} or any(row.get('search_status') in {'FEASIBLE', 'UNKNOWN'} for row in incomplete):
-        return 'search_ended_early', False, 'search_time_limit'
-    return 'search_ended_early', False, 'search_ended_early'
+    return ('unavailable', True) if not incomplete else ('search_ended_early', False)
 
 
 def _shift_supervisors(shift, coverage_rows):
@@ -336,7 +319,7 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
                 add_blocker('UNAVAILABLE', 'unavailable', _UNAVAILABLE_MESSAGE, person_id=sup_id)
 
     has_structural_blocker = any(b['category'] in _STRUCTURAL_BLOCKER_CATEGORIES for b in blockers)
-    status, spread_proven, stop_reason_code = _spread_tier_status(
+    status, spread_proven = _spread_tier_status(
         data, objectives, rule_id=rule_id, severity=severity, has_structural_blocker=has_structural_blocker,
     )
 
@@ -372,8 +355,7 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
     if status == 'not_configured':
         reason_code, message = 'tiebreak_not_configured', 'The supervision spread tie-break was not run.'
     elif status == 'search_ended_early':
-        reason_code = stop_reason_code or 'search_ended_early'
-        message = _EARLY_STOP_MESSAGES.get(reason_code, _EARLY_STOP_MESSAGES['search_ended_early'])
+        reason_code, message = 'search_ended_early', _EARLY_STOP_MESSAGE
     elif session_mode == 'single_supervisor':
         reason_code = 'single_supervisor_session'
         message = ('A more even supervision pairing was unavailable because only one supervisor is on duty for this session.'
@@ -441,12 +423,13 @@ def _spread_sort_key(row):
             str(row.get('rule_id') or ''), str(row.get('finding_code') or ''))
 
 
-def explain_supervision_spread(data, validation, objectives, *, deadline_seconds=1.5, check_stop=None):
+def explain_supervision_spread(data, validation, objectives, *, deadline_seconds=1.5, should_stop=None):
     """Explain uneven supervision pairings separately from allocation_diagnostics/warnings.
 
     Returns ``(explanations, omitted_count)`` sorted most-uneven-first and bounded to
-    ``MAX_SUPERVISION_SPREAD_EXPLANATIONS``. Respects ``check_stop`` between sessions and a
-    bounded local ``deadline_seconds`` allowance without mutating caller snapshots.
+    ``MAX_SUPERVISION_SPREAD_EXPLANATIONS``. Stops gracefully between sessions when
+    ``should_stop`` returns True or the bounded local ``deadline_seconds`` expires,
+    without raising control exceptions or mutating caller snapshots.
     """
     from .validation import effective_type_definition, finding_observations, inactive
 
@@ -529,14 +512,12 @@ def explain_supervision_spread(data, validation, objectives, *, deadline_seconds
 
     candidates.sort(key=_spread_sort_key)
     if not candidates:
-        if check_stop is not None:
-            check_stop()
         return [], 0
 
     spread_rows = []
     for cand in candidates[:MAX_SUPERVISION_SPREAD_EXPLANATIONS]:
-        if check_stop is not None:
-            check_stop()
+        if should_stop is not None and should_stop():
+            break
         if deadline is not None and time.monotonic() >= deadline:
             break
         spread_rows.append(_supervision_spread_explanation(

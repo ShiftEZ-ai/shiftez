@@ -9898,9 +9898,6 @@ class SupervisionSpreadExplanation(Schema):
         'fixed_or_locked',
         'unavailability',
         'higher_priority_constraints',
-        'search_plateau',
-        'search_time_limit',
-        'search_operator_stop',
         'search_ended_early',
         'tiebreak_not_configured',
     ] = 'higher_priority_constraints'
@@ -10120,37 +10117,6 @@ class JobResult(BaseModel):
     open_places_after: int | None = Field(default=None, ge=0)
     score_delta: float | None = None
     changes_by_cause: list[dict[str, Any]] = Field(default_factory=list)
-
-    @model_validator(mode='before')
-    @classmethod
-    def _normalize_supervision_spread_explanations(cls, value: Any) -> Any:
-        if not isinstance(value, dict) or 'supervision_spread_explanations' not in value:
-            return value
-        raw = value.get('supervision_spread_explanations')
-        if not isinstance(raw, list):
-            return {
-                **value,
-                'supervision_spread_explanations': [],
-                'supervision_spread_explanations_unavailable': True,
-            }
-        if not raw:
-            return value
-        valid: list[SupervisionSpreadExplanation] = []
-        dropped = 0
-        for item in raw:
-            try:
-                valid.append(SupervisionSpreadExplanation.model_validate(item))
-            except ValidationError:
-                dropped += 1
-        if len(valid) > MAX_SUPERVISION_SPREAD_EXPLANATIONS:
-            dropped += len(valid) - MAX_SUPERVISION_SPREAD_EXPLANATIONS
-            valid = valid[:MAX_SUPERVISION_SPREAD_EXPLANATIONS]
-        updated = {**value, 'supervision_spread_explanations': valid}
-        if dropped > 0:
-            omitted = value.get('supervision_spread_explanations_omitted', 0)
-            omitted = omitted if isinstance(omitted, int) and not isinstance(omitted, bool) and omitted >= 0 else 0
-            updated['supervision_spread_explanations_omitted'] = omitted + dropped
-        return updated
 
 
 class AutoscheduleLivePair(Schema):

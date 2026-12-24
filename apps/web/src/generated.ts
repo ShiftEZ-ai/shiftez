@@ -7527,7 +7527,7 @@ export type SupervisionSpreadExplanation = {
   "scope"?: "session" | "calendar_week";
   "session_mode"?: "single_supervisor" | "multi_supervisor" | "mixed" | null;
   "status": "unavailable" | "search_ended_early" | "not_configured";
-  "reason_code"?: "single_supervisor_session" | "eligibility_mismatch" | "capacity_limit" | "fixed_or_locked" | "unavailability" | "higher_priority_constraints" | "search_plateau" | "search_time_limit" | "search_operator_stop" | "search_ended_early" | "tiebreak_not_configured";
+  "reason_code"?: "single_supervisor_session" | "eligibility_mismatch" | "capacity_limit" | "fixed_or_locked" | "unavailability" | "higher_priority_constraints" | "search_ended_early" | "tiebreak_not_configured";
   "proven": boolean;
   "actual": Record<string, number>;
   "maximum"?: number | null;

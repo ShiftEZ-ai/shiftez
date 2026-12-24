@@ -139,24 +139,16 @@ def test_uneven_supervision_diagnostic_is_honest_about_optimality(proven, status
     assert SupervisionSpreadExplanation.model_validate(row).proven is proven
 
 
-@pytest.mark.parametrize(('objective_row', 'expected_reason', 'expected_phrase'), [
-    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
-      'stopped_without_improvement': True, 'search_status': 'FEASIBLE'},
-     'search_plateau', 'plateau'),
-    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
-      'search_status': 'FEASIBLE', 'search': {'stop_reason': 'time_limit'}},
-     'search_time_limit', 'time limit'),
-    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
-      'search_status': 'FEASIBLE', 'search': {'stop_reason': 'operator_stop'}},
-     'search_operator_stop', 'stopped'),
-    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
-      'stopped_without_improvement': True, 'search_status': 'FEASIBLE',
-      'search': {'stop_reason': 'operator_stop'}},
-     'search_operator_stop', 'stopped'),
-    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False},
-     'search_ended_early', 'ended early'),
+@pytest.mark.parametrize('objective_row', [
+    {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+     'stopped_without_improvement': True, 'search_status': 'FEASIBLE'},
+    {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+     'search_status': 'FEASIBLE', 'search': {'stop_reason': 'time_limit'}},
+    {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+     'search_status': 'FEASIBLE', 'search': {'stop_reason': 'operator_stop'}},
+    {'name': 'supervision_spread_tiebreak', 'proven_optimal': False},
 ])
-def test_uneven_supervision_diagnostic_distinguishes_early_stop_reasons(objective_row, expected_reason, expected_phrase):
+def test_uneven_supervision_diagnostic_reports_search_ended_early_for_any_incomplete_stop(objective_row):
     validation = {'findings': [{
         'code': 'SUPERVISION_LEVEL', 'shift_id': '00000000-0000-0000-0000-000000000002', 'severity': 'warning',
         'detail': {'actual': {
@@ -171,8 +163,8 @@ def test_uneven_supervision_diagnostic_distinguishes_early_stop_reasons(objectiv
     assert omitted == 0
     assert row['status'] == 'search_ended_early'
     assert row['proven'] is False
-    assert row['reason_code'] == expected_reason
-    assert expected_phrase in row['message'].lower()
+    assert row['reason_code'] == 'search_ended_early'
+    assert 'ended early' in row['message'].lower()
     assert 'unavailable' not in row['message'].lower()
     assert 'proven optimal' not in row['message'].lower()
 
@@ -745,49 +737,26 @@ def test_every_supervision_spread_reason_code_true_and_nearly_true_contrast(h):
     assert r_not_higher['reason_code'] != 'higher_priority_constraints'
     assert r_not_higher['reason_code'] == 'tiebreak_not_configured'
 
-    # 7. search_operator_stop: TRUE (both operator_stop + plateau set -> operator_stop wins!) vs NEARLY TRUE (plateau only)
-    [r_op], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
-        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    # 7. search_ended_early: TRUE (any incomplete tier) vs NEARLY TRUE (proven optimal -> higher_priority_constraints)
+    for incomplete_tier in (
         {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
          'stopped_without_improvement': True, 'search_status': 'FEASIBLE',
          'search': {'stop_reason': 'operator_stop'}},
-    ])
-    assert r_op['reason_code'] == 'search_operator_stop'
-    assert r_op['reason_code'] != 'search_plateau'
-
-    # 8. search_plateau: TRUE (plateau without operator_stop) vs NEARLY TRUE (time_limit without plateau)
-    [r_plat], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
-        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
         {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
          'stopped_without_improvement': True, 'search_status': 'FEASIBLE',
          'search': {'stop_reason': 'plateau'}},
-    ])
-    assert r_plat['reason_code'] == 'search_plateau'
-    assert r_plat['reason_code'] not in {'search_operator_stop', 'search_time_limit'}
-
-    # 9. search_time_limit: TRUE (time_limit without operator_stop/plateau) vs NEARLY TRUE (generic early stop)
-    [r_time], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
-        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
         {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
          'search_status': 'FEASIBLE', 'search': {'stop_reason': 'time_limit'}},
-    ])
-    assert r_time['reason_code'] == 'search_time_limit'
-    assert r_time['reason_code'] != 'search_plateau'
-
-    # 10. search_ended_early: TRUE (generic incomplete without plateau/time_limit/operator_stop) vs NEARLY TRUE (FEASIBLE -> time_limit)
-    [r_early], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
-        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
         {'name': 'supervision_spread_tiebreak', 'proven_optimal': False},
-    ])
-    assert r_early['reason_code'] == 'search_ended_early'
-    [r_not_early], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
-        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
-        {'name': 'supervision_spread_tiebreak', 'proven_optimal': False, 'search_status': 'FEASIBLE'},
-    ])
-    assert r_not_early['reason_code'] != 'search_ended_early'
-    assert r_not_early['reason_code'] == 'search_time_limit'
+    ):
+        [r_early], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
+            {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+            incomplete_tier,
+        ])
+        assert r_early['reason_code'] == 'search_ended_early'
+    assert r_higher['reason_code'] != 'search_ended_early'
 
-    # 11. tiebreak_not_configured: TRUE (supervision_spread_tiebreak=False) vs NEARLY TRUE (supervision_spread_tiebreak=True)
+    # 8. tiebreak_not_configured: TRUE (supervision_spread_tiebreak=False) vs NEARLY TRUE (supervision_spread_tiebreak=True)
     [r_tb_off], _ = explain_supervision_spread(
         {'policies': [], 'generation_options': {'supervision_spread_tiebreak': False}},
         {'findings': [uneven_finding]},
@@ -800,6 +769,17 @@ def test_every_supervision_spread_reason_code_true_and_nearly_true_contrast(h):
         proven,
     )
     assert r_tb_on['reason_code'] != 'tiebreak_not_configured'
+
+    # Verify the contrast suite covered EVERY reason_code in the canonical schema Literal.
+    from typing import get_args
+    from packages.contracts.schemas import SupervisionSpreadExplanation
+    schema_codes = set(get_args(SupervisionSpreadExplanation.model_fields['reason_code'].annotation))
+    tested_codes = {
+        r_single['reason_code'], r_elig['reason_code'], r_cap['reason_code'],
+        r_locked['reason_code'], r_unavail['reason_code'], r_higher['reason_code'],
+        r_early['reason_code'], r_tb_off['reason_code'],
+    }
+    assert tested_codes == schema_codes
 
 
 def test_explain_supervision_spread_respects_local_deadline_and_counts_omitted(monkeypatch):
@@ -912,30 +892,99 @@ def test_explain_supervision_spread_enforces_every_schema_bound_and_job_result_r
     })
     assert len(valid_res.supervision_spread_explanations) == 1
 
-    # Resilient read: 1 valid + 2 malformed/unknown-field items -> keeps valid, adds 2 to omitted.
-    legacy_with_leave = {
-        **row,
-        'blockers': [{'code': 'UNAVAILABLE', 'category': 'unavailable', 'message': 'Unavailable',
-                      'leave': {'kind': 'approved'}}],
-    }
-    resilient = JobResult.model_validate({
-        'status': 'candidate_feasible',
-        'supervision_spread_explanations': [
-            row,
-            {'status': 'unavailable', 'unknown_future_field': 'boom'},
-            legacy_with_leave,
-        ],
-        'supervision_spread_explanations_omitted': 3,
-    })
-    assert len(resilient.supervision_spread_explanations) == 1
-    assert resilient.supervision_spread_explanations_omitted == 5
-    assert resilient.supervision_spread_explanations_unavailable is False
 
-    # Resilient read: non-list supervision_spread_explanations -> resets to [] and marks unavailable=True.
+def test_job_result_summary_allowlists_supervision_spread_explanations_and_drops_malformed():
+    """apps/api/serialization.py is the single API boundary for stored job results:
+    unknown extra fields must be stripped and malformed stored items dropped into omitted."""
+    import json
+    from apps.api.serialization import job_result_summary
+    from packages.contracts.schemas import MAX_SUPERVISION_SPREAD_EXPLANATIONS
+
+    sup_a = '00000000-0000-0000-0040-000000000001'
+    sup_b = '00000000-0000-0000-0040-000000000002'
+    shift_id = '00000000-0000-0000-0040-000000000003'
+    valid_with_extras = {
+        'shift_id': shift_id,
+        'status': 'unavailable',
+        'reason_code': 'unavailability',
+        'proven': True,
+        'actual': {sup_a: 2, sup_b: 0},
+        'message': 'A more even supervision pairing was unavailable.',
+        'unknown_top_level': 'SECRET_TOP_LEAK',
+        'detail': {
+            'within': 'session',
+            'actual': {sup_a: 2, sup_b: 0},
+            'note': 'SECRET_DETAIL_NOTE',
+            'private_reason': 'SECRET_DETAIL_REASON',
+        },
+        'blockers': [{
+            'code': 'UNAVAILABLE',
+            'category': 'unavailable',
+            'message': 'Unavailable during this session',
+            'person_id': sup_b,
+            'leave': {'kind': 'approved', 'note': 'SECRET_LEAVE_LEAK'},
+            'extra_blocker_field': 'SECRET_BLOCKER_LEAK',
+        }],
+    }
+    malformed_items = [
+        'not-a-dict',
+        42,
+        None,
+        {'status': 'unavailable'},  # missing required proven/actual/message
+        {**valid_with_extras, 'reason_code': 'removed_legacy_code'},
+        {**valid_with_extras, 'blockers': ['not-a-blocker-dict']},
+    ]
+    stored = {
+        'status': 'candidate_feasible',
+        'supervision_spread_explanations': [valid_with_extras, *malformed_items],
+        'supervision_spread_explanations_omitted': 3,
+        'supervision_spread_explanations_unavailable': False,
+    }
+    projected = job_result_summary(stored)
+    assert projected is not None
+    assert len(projected['supervision_spread_explanations']) == 1
+    assert projected['supervision_spread_explanations_omitted'] == 3 + len(malformed_items)
+    assert projected['supervision_spread_explanations_unavailable'] is False
+
+    # Zero unknown/extra fields leaked at top-level, detail, or blocker level.
+    dumped = json.dumps(projected)
+    for forbidden in (
+        'unknown_top_level', 'SECRET_TOP_LEAK',
+        'SECRET_DETAIL_NOTE', 'private_reason', 'SECRET_DETAIL_REASON',
+        '"leave"', 'SECRET_LEAVE_LEAK', 'extra_blocker_field', 'SECRET_BLOCKER_LEAK',
+    ):
+        assert forbidden not in dumped
+    [kept] = projected['supervision_spread_explanations']
+    assert kept['shift_id'] == shift_id
+    assert kept['blockers'][0]['code'] == 'UNAVAILABLE'
+    assert 'leave' not in kept['blockers'][0]
+    assert 'note' not in kept['detail']
+
+    # Idempotent across repeated serialization passes (job_detail_result -> job_record).
+    assert job_result_summary(projected) == projected
+
+    # Non-list stored field resets to [] and marks unavailable=True without raising.
     for bad_payload in ('corrupt', {'not': 'a-list'}, 42, None):
-        recovered = JobResult.model_validate({
+        recovered = job_result_summary({
             'status': 'candidate_feasible',
             'supervision_spread_explanations': bad_payload,
+            'supervision_spread_explanations_omitted': 2,
         })
-        assert recovered.supervision_spread_explanations == []
-        assert recovered.supervision_spread_explanations_unavailable is True
+        assert recovered['supervision_spread_explanations'] == []
+        assert recovered['supervision_spread_explanations_omitted'] == 2
+        assert recovered['supervision_spread_explanations_unavailable'] is True
+
+    # Over-cap valid list truncates to MAX_SUPERVISION_SPREAD_EXPLANATIONS and counts overflow in omitted.
+    over_cap = job_result_summary({
+        'status': 'candidate_feasible',
+        'supervision_spread_explanations': [valid_with_extras] * (MAX_SUPERVISION_SPREAD_EXPLANATIONS + 7),
+        'supervision_spread_explanations_omitted': 1,
+    })
+    assert len(over_cap['supervision_spread_explanations']) == MAX_SUPERVISION_SPREAD_EXPLANATIONS
+    assert over_cap['supervision_spread_explanations_omitted'] == 8
+
+    # Legacy stored result without supervision_spread_* keys stays untouched.
+    legacy = job_result_summary({'status': 'candidate_feasible'})
+    assert 'supervision_spread_explanations' not in legacy
+    assert 'supervision_spread_explanations_omitted' not in legacy
+    assert 'supervision_spread_explanations_unavailable' not in legacy

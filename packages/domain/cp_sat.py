@@ -117,6 +117,43 @@ def _required_coverage_deficit(validation):
     return total
 
 
+def _proposal_snapshot_for_spread_diagnostics(snapshot, result, options):
+    """Build a non-mutating post-proposal snapshot for read-only supervision spread diagnostics."""
+    additions_by_shift = defaultdict(list)
+    for addition in result.get('additions') or ():
+        if isinstance(addition, dict) and addition.get('shift_id') and isinstance(addition.get('participant'), dict):
+            additions_by_shift[addition['shift_id']].append(dict(addition['participant']))
+    removed_ids = {
+        row['assignment_id'] for row in (result.get('removals') or ())
+        if isinstance(row, dict) and row.get('assignment_id')
+    }
+    removed_pairs = {
+        (row['shift_id'], row['person_id']) for row in (result.get('removals') or ())
+        if isinstance(row, dict) and not row.get('assignment_id') and row.get('shift_id') and row.get('person_id')
+    }
+    removed_shifts = {
+        row['shift_id'] for row in (result.get('removals') or ())
+        if isinstance(row, dict) and row.get('shift_id')
+    }
+    touched = set(additions_by_shift) | removed_shifts
+    shifts = []
+    for shift in snapshot.get('shifts') or ():
+        if isinstance(shift, dict) and shift.get('id') in touched:
+            sid = shift['id']
+            kept = [
+                p for p in (shift.get('participants') or ())
+                if p.get('id') not in removed_ids and (sid, p.get('person_id')) not in removed_pairs
+            ]
+            shifts.append({**shift, 'participants': [*kept, *additions_by_shift[sid]]})
+        else:
+            shifts.append(shift)
+    proposal = {**snapshot, 'shifts': shifts, 'generation_options': options.model_dump(mode='json')}
+    if proposal.get('policies'):
+        from .conditions import resolved_rule_context
+        proposal = resolved_rule_context(proposal)
+    return proposal
+
+
 def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, cancelled=None, feasibility_only=False, diagnostic_proposal=False,
              deterministic=False, _on_model=None, _on_objectives=None,
              resume_state=None, checkpoint=None, search_control=None, close_search=None,
@@ -305,6 +342,37 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             **({'search_waited_seconds': control.search_waited()} if control.search_began is not None else {}),
             'time_limit_seconds': control.search_budget if control.search_budget is not None else time_budget_seconds,
             'elapsed_seconds': time.monotonic() - control.started}
+    if (not feasibility_only
+            and result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
+            and isinstance(result.get('validation'), dict)
+            and not result.get('minimum_repair')):
+        from .solver_diagnostics import explain_supervision_spread
+        try:
+            proposal_data = _proposal_snapshot_for_spread_diagnostics(snapshot, result, options)
+            spread_explanations, spread_omitted = explain_supervision_spread(
+                proposal_data,
+                result['validation'],
+                result.get('objectives') or (),
+                deadline_seconds=1.5,
+                should_stop=lambda: bool(
+                    control.cancelled()
+                    or control.stopped
+                    or bool((control.search_control() or {}).get('stop'))
+                    or control.clock_stop_due()
+                ),
+            )
+        except Exception as exc:
+            logger.warning('Supervision spread explanations unavailable: %s', type(exc).__name__)
+            spread_explanations, spread_omitted, spread_unavailable = [], 0, True
+        else:
+            spread_unavailable = False
+        result['supervision_spread_explanations'] = spread_explanations
+        result['supervision_spread_explanations_omitted'] = spread_omitted
+        result['supervision_spread_explanations_unavailable'] = spread_unavailable
+        if control.validated_result is result:
+            control.validated_result['supervision_spread_explanations'] = spread_explanations
+            control.validated_result['supervision_spread_explanations_omitted'] = spread_omitted
+            control.validated_result['supervision_spread_explanations_unavailable'] = spread_unavailable
     if final_checkpoint is not None and result['status'] in {'candidate_feasible', 'candidate_with_gaps'}:
         checkpoint({**final_checkpoint, 'search_elapsed_seconds': control.search_spent, 'result': result})
     return result
@@ -4359,29 +4427,12 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         'status': 'candidate_with_gaps' if diagnostic_proposal or not validation_ok else 'candidate_feasible',
         'first_solution_seconds': control.first_solution_seconds}
     if not feasibility_only:
-        from .solver_diagnostics import explain_supervision_spread, explain_unmet_requirements
+        from .solver_diagnostics import explain_unmet_requirements
         result['allocation_diagnostics'] = explain_unmet_requirements(data, validation, tiers)
         control.validated_result['allocation_diagnostics'] = result['allocation_diagnostics']
         if result['allocation_diagnostics']:
             result.setdefault('warnings', []).extend(dict.fromkeys(row['message'] for row in result['allocation_diagnostics']))
             control.validated_result['warnings'] = result['warnings'].copy()
-        try:
-            spread_explanations, spread_omitted = explain_supervision_spread(
-                data, validation, tiers, check_stop=control.check,
-            )
-        except (Cancelled, TimeLimit, StopGraceExpired):
-            raise
-        except Exception as exc:
-            logger.warning('Supervision spread explanations unavailable: %s', type(exc).__name__)
-            spread_explanations, spread_omitted, spread_unavailable = [], 0, True
-        else:
-            spread_unavailable = False
-        result['supervision_spread_explanations'] = spread_explanations
-        result['supervision_spread_explanations_omitted'] = spread_omitted
-        result['supervision_spread_explanations_unavailable'] = spread_unavailable
-        control.validated_result['supervision_spread_explanations'] = spread_explanations
-        control.validated_result['supervision_spread_explanations_omitted'] = spread_omitted
-        control.validated_result['supervision_spread_explanations_unavailable'] = spread_unavailable
     if not feasibility_only:
         from .score import schedule_score
         result['objective_components'] = schedule_score(data, validation, options.model_dump(mode='json'),

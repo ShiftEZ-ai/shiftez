@@ -141,9 +141,9 @@ const job={
       },
       {
         shift_id:'s2',start:'2026-10-05T08:00:00Z',scope:'calendar_week',session_mode:'mixed',
-        status:'search_ended_early',reason_code:'search_plateau',proven:false,
+        status:'search_ended_early',reason_code:'search_ended_early',proven:false,
         actual:{supA:3,supB:1},blockers:[],
-        message:'Search stopped on a plateau before proving whether a more even supervision pairing was available.',
+        message:'Search ended early before proving whether a more even supervision pairing was available.',
       },
       {
         shift_id:'s3',assignment_type_name:'Afternoon Clinic',start:'2026-10-06T13:00:00Z',
@@ -164,7 +164,7 @@ assert.match(txt,/Pairings:/);
 assert.match(txt,/Dr\. Dana Supervisor: 2/);
 assert.match(txt,/Dr\. Omar Supervisor: 0/);
 assert.match(txt,/Blockers:/);
-assert.match(txt,/Search stopped on a plateau before proving/);
+assert.match(txt,/Search ended early before proving/);
 assert.match(txt,/The supervision spread tie-break was not run\./);
 assert.doesNotMatch(txt,/proven optimal/i);
 // Strict CSP: zero inline styles anywhere in rendered DOM.

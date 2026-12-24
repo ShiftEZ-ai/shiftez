@@ -27,6 +27,7 @@ from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
+from apps.api.services.hand_over import entry_of as handed_over_entry, handed_over_since, noted as with_hand_over
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
@@ -63,6 +64,7 @@ from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
 from .failure_logging import failure_code, job_exception_fields
+from .orderly_stop import HandedOver, OrderlyStop
 
 log = logging.getLogger("rota.worker")
 
@@ -1280,6 +1282,45 @@ def end_lease(engine, job_id, attempt):
         log.warning('job_lease_end_failed', extra={'job_id': job_id, 'error_code': failure_code(exc)})
 
 
+def hand_over_job(engine, job_id, attempt, *, deadline):
+    """Give up a job of this worker, which is being stopped, so that the next worker recovers it at once.
+
+    One short write, tried until `deadline`. The job keeps its attempt number and loses its owner, so whatever this worker
+    still writes is refused from here on, also before another one has taken the job. Its lease has ended, which every
+    version of the worker understands. All the rest is done by the next worker (recover_job). If the write fails, the job
+    waits for the end of its lease, as after a crash."""
+    def write(db):
+        job = lease_job(db, job_id)
+        if not owns_running_attempt(job, {'attempt': attempt}):
+            return False  # it has ended, was cancelled or belongs to another worker already
+        now = m.now()
+        if isinstance(job.read_metadata, Mapping):
+            job.read_metadata = with_hand_over(job, tries_base(job), worker_id=WORKER_ID, release=build()['release'], at=now)
+        job.worker_id, job.heartbeat_at = None, now - timedelta(seconds=JOB_LEASE_SECONDS + 1)
+        job.revision += 1
+        live.signal(db, live.job_topic(job.department_id, job.id), scope=live.WORKER_JOB_WAKE_SCOPE, id=job.id)
+        return True
+
+    engine = engine.execution_options(rota_defer_busy_writer=False)
+    while True:
+        try:  # the row's own lock is enough, as for a sign of life
+            if retry_write(engine, write, serialize=False, deadline=deadline):
+                log.info('job_handed_over', extra={'job_id': job_id, 'attempt': attempt})
+            return
+        except Exception as exc:
+            if isinstance(exc, DatabaseCommitUnconfirmed) or time.monotonic() + .5 >= deadline:
+                log.warning('job_hand_over_failed', extra={'job_id': job_id, 'error_code': failure_code(exc)})
+                return
+            time.sleep(.5)  # the database may be back in a moment
+
+
+def tries_base(job):
+    """The attempt after which the tries of this job are counted."""
+    if job.kind == generation_sequence.KIND:
+        return job.result['attempt_base']
+    return (job.search_control or {}).get('attempts_before_requeue', 0) if job.kind == 'generation' else 0
+
+
 MAX_ATTEMPT_HISTORY = 10
 
 
@@ -1368,14 +1409,20 @@ def recover_job(db, old):
     from apps.api.workspace_baselines import bind_generation_baseline_reference, retain_terminal_generation_manifest
 
     now = m.now()
-    expired_release = db.scalar(select(m.WorkerHeartbeat.release).where(m.WorkerHeartbeat.worker_id == old.worker_id))
-    log.warning('job_worker_lost', extra={'job_id': old.id, 'kind': old.kind, 'stage': progress_stage(old.progress),
-                                          'attempt': old.attempts, 'worker_id': old.worker_id})
+    noted = handed_over_entry(old)
+    handed = noted if noted and noted.attempt == old.attempts and old.worker_id is None else None
+    last_worker = handed.worker_id if handed else old.worker_id
+    expired_release = handed.release if handed else db.scalar(
+        select(m.WorkerHeartbeat.release).where(m.WorkerHeartbeat.worker_id == old.worker_id))
+    log.log(logging.INFO if handed else logging.WARNING, 'job_taken_over' if handed else 'job_worker_lost', extra={
+        'job_id': old.id, 'kind': old.kind, 'stage': progress_stage(old.progress), 'attempt': old.attempts, 'worker_id': last_worker})
     if old.kind == generation_sequence.KIND:
-        if old.attempts - old.result['attempt_base'] < 3:
+        base = tries_base(old)
+        if old.attempts - base - handed_over_since(noted, base) < 3:
             old.status = 'queued'
-            _record_attempt(old, release=expired_release, completed_at=now,
-                            status='lease_expired', error_code='WORKER_LEASE_EXPIRED')
+            _record_attempt(old, worker_id=last_worker, release=expired_release, completed_at=now,
+                            status='handed_over' if handed else 'lease_expired',
+                            error_code=None if handed else 'WORKER_LEASE_EXPIRED')
             generation_sequence.signal(db, old)
         else:
             generation_sequence.stop(db, old, 'failed', 'WORKER_LEASE_EXPIRED',
@@ -1395,7 +1442,7 @@ def recover_job(db, old):
         if current != old.input_snapshot.get('planner_source_fingerprint'):
             old.status, old.error_code, old.completed_at = 'failed', 'STALE_INPUTS', m.now()
             old.progress = job_progress_record(old.progress)
-            _record_attempt(old, release=expired_release)
+            _record_attempt(old, worker_id=last_worker, release=expired_release)
             old.revision += 1
             return
     # A frozen input of another shape cannot name its engine; it fails closed like a stale one.
@@ -1418,7 +1465,7 @@ def recover_job(db, old):
             return
     old.status = "queued" if attempts_left(old) else "failed"
     given_up = old.kind == 'generation' and old.status == 'failed'
-    old.error_code = 'WORKER_ATTEMPTS_USED' if given_up else 'WORKER_LEASE_EXPIRED'
+    old.error_code = None if handed else 'WORKER_ATTEMPTS_USED' if given_up else 'WORKER_LEASE_EXPIRED'
     expired_cache = native_cp_sat and resume_expired(old, resume_days(db))
     if native_cp_sat:
         saved = old.result or {}
@@ -1451,7 +1498,7 @@ def recover_job(db, old):
             controls = old.search_control or {}
             checkpoint = old.resume_checkpoint or {}
             has_hint = checkpoint.get('checkpoint_assignments') or checkpoint.get('has_solution', bool(checkpoint.get('hint')))
-            if old.status == 'queued' and not has_hint and controls.get('minutes') is not None and (
+            if old.status == 'queued' and not handed and not has_hint and controls.get('minutes') is not None and (
                     search_seconds(controls.get('spent_seconds')) >= controls['minutes'] * 60):
                 old.status, old.error_code = 'failed', 'WORKER_LEASE_EXPIRED'
             if old.status == 'failed':
@@ -1491,9 +1538,10 @@ def recover_job(db, old):
         clear_candidate_evidence(db, old)
     _record_attempt(
         old,
+        worker_id=last_worker,
         release=expired_release,
         completed_at=old.completed_at or now,
-        status='lease_expired' if old.status == 'queued' else old.status,
+        status=old.status if old.status != 'queued' else 'handed_over' if handed else 'lease_expired',
     )
     old.revision += 1
     queue_generation_outcome(db, old)
@@ -2483,8 +2531,10 @@ def overtime_limits_unchanged(prior, current):
     return not pins or required(prior) == required(current)
 
 
-def prepare_deferred_generation(engine, claim, settings):
-    """Recheck generation authority on lease, then freeze or refresh the solver inputs."""
+def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: False):
+    """Recheck generation authority on lease, then freeze or refresh the solver inputs.
+
+    It holds the job's row throughout, so `cancelled` is asked before every statement."""
     if claim['kind'] != 'generation':
         return
     prior = claim['input']
@@ -2499,10 +2549,16 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
     from packages.domain.generation_scope import has_population
+    from packages.domain.solver_control import Cancelled
     from packages.domain.solver_rules import COMPILER_VERSION, compatibility_issues
+    def go_on(_statement):
+        if cancelled():
+            raise Cancelled()
+
     with transaction(engine) as db:
+        event.listen(db, 'do_orm_execute', go_on)
         job = db.get(m.Job, claim['id'], with_for_update=True)
-        require(job is not None and job.status == 'running' and job.attempts == claim['attempt'],
+        require(owns_running_attempt(job, claim),
                 'STALE_INPUTS', 'The auto-schedule request is no longer current', 409)
         workspace = db.get(m.Workspace, job.workspace_id)
         expected_revision = prior.get('workspace', {}).get('revision')
@@ -2693,10 +2749,14 @@ def housekeeping(engine, settings):
 
 
 def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, recover_owned=False, kinds=None,
-                recovered=None):
+                recovered=None, stop=None):
     """One pass of the main loop, or with `kinds` one claim without maintenance.
 
-    `recovered` is called once this pass's claim has committed, before the claimed job runs."""
+    `recovered` is called once this pass's claim has committed, before the claimed job runs. Once `stop` is asked, no job is
+    claimed and the claimed one is handed over (OrderlyStop)."""
+    stop = stop or OrderlyStop()
+    if stop.asked.is_set():
+        return False
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     pass_engine = engine
     interactive = kinds is not None
@@ -2717,6 +2777,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         departments = set() if claim_first else housekeeping(engine, settings)
         claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
         claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
+    held = stop.hold(claim['id'], claim['attempt']) if claim else None
     if recovered is not None:
         recovered()
     # Recover a crash after final validation before TTL pruning can release its private checkpoint.
@@ -2737,14 +2798,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         _memory_probe('before_job', claim)
         log.info("job_started", extra={"job_id": claim["id"], "kind": claim["kind"], "attempt": claim["attempt"],
                                        "lane": lane})
-        stopped, finished = threading.Event(), threading.Event()
+        stopped, finished = held.stopped, threading.Event()
         progress_wake = (threading.Event()
                          if claim['kind'] == 'fill_options' and engine.dialect.name != 'postgresql' else None)
         progress = dict(progress_mapping(claim.get('progress')) or {
             "stage": progress_stage(claim.get('progress')) or "checking", "elapsed_seconds": 0})
         deferred_generation = claim['kind'] == 'generation' and claim['input'].get('_deferred_generation')
         try:
-            if prepare_deferred_generation(engine, claim, settings) and not deferred_generation:
+            if prepare_deferred_generation(engine, claim, settings, cancelled=stopped.is_set) and not deferred_generation:
                 deferred_generation = True
                 progress = dict(claim['progress'])
             if claim['kind'] == 'generation':
@@ -2788,6 +2849,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         sign_again_at = 0  # after a sign of life that could not be written (show_alive)
 
         def attempt_write(write, *args, **kwargs):
+            """Run one of this attempt's job writes, never once the job is being handed over."""
+            if held.leaving.is_set():
+                raise HandedOver()
+            return last_write(write, *args, **kwargs)
+
+        def last_write(write, *args, **kwargs):
             """Run one of this attempt's job writes, never after an unconfirmed one.
 
             A checkpoint, search close, staged candidate or receipt whose COMMIT reply was lost may be saved, so it is
@@ -2856,17 +2923,20 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                     improvement_offset + update.get('improvements_found', 0))}
                 else:
                     progress = dict(update)
-        def persist_checkpoint(wait=True):
+        def persist_checkpoint(wait=True, *, last_until=None):
+            """`last_until`: the last one before the job is handed over, and how long it may take."""
             nonlocal search_controls
-            if not checkpoint_write_lock.acquire(blocking=wait):
+            locked = (checkpoint_write_lock.acquire(blocking=wait) if last_until is None
+                      else checkpoint_write_lock.acquire(timeout=max(0, last_until - time.monotonic())))
+            if not locked:
                 return  # the heartbeat is writing one at this moment; see hand_over_places
             try:
                 snapshot = checkpoint_snapshot()
                 if snapshot is None:
                     return
                 state, write_options = snapshot
-                alive = attempt_write(retry_write, engine, lambda db: checkpoint_job(
-                    db, claim, state, **write_options), deadline=lease_deadline,
+                alive = (attempt_write if last_until is None else last_write)(retry_write, engine, lambda db: checkpoint_job(
+                    db, claim, state, **write_options), deadline=lease_deadline if last_until is None else last_until,
                     context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'checkpoint'})
                 if alive:
                     clear_checkpoint(*snapshot)
@@ -2879,6 +2949,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     stopped.set()
             finally:
                 checkpoint_write_lock.release()
+        def save_last(until):
+            """The best schedule since the last heartbeat, before an orderly stop hands the job over."""
+            try:
+                persist_checkpoint(last_until=until)
+            except Exception as exc:
+                log.warning('job_last_save_failed', extra={'job_id': claim['id'], 'error_code': failure_code(exc)})
         def hand_over_places():
             """Store the places of a finished run, small and quick: a worker killed from here on resumes from them.
 
@@ -3082,6 +3158,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         def renew(db, snapshot, current_progress):
             if unconfirmed.is_set():
                 raise DatabaseCommitUnconfirmed()
+            if held.leaving.is_set():
+                raise HandedOver()
             alive = heartbeat_job(db, claim, current_progress)
             if alive and snapshot is not None:
                 state, write_options = snapshot
@@ -3138,6 +3216,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                                "error_code": type(exc).__name__})
         monitor = threading.Thread(target=maintain_lease, daemon=True)
         monitor.start()
+        if claim['kind'] == 'generation':
+            held.save = save_last
         solver_started = solver_finished = None
         defer_finish = False
         try:
@@ -3427,8 +3507,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             superseded_validation = (claim['kind'] == 'validation' and 'source_changed' in locals()
                                      and source_changed[0])
             error = error or ('STALE_INPUTS' if superseded_validation else failure_code(exc))
-            log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
-                **job_exception_fields(exc)})
+            if not held.leaving.is_set():  # else only the end of the search
+                log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
+                    **job_exception_fields(exc)})
         finally:
             finished.set()
             if progress_wake is not None:
@@ -3479,7 +3560,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             return stored
 
         try:
-            if defer_finish or unconfirmed.is_set():
+            if defer_finish or unconfirmed.is_set() or held.leaving.is_set():
                 # An unconfirmed write was logged with its phase (write_commit_unconfirmed); lease recovery reads
                 # whatever it saved.
                 return True
@@ -3517,6 +3598,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     break
                 except GenerationFinishChanged:
                     claim.pop('_generation_finish')
+                except HandedOver:
+                    return True
                 except DatabaseCommitUnconfirmed:
                     # The staged or final result may be saved, so it is never written again here and never reported
                     # as finished. What is stored decides: a saved finish ended the lease; otherwise lease recovery
@@ -3554,6 +3637,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                            **({'result_persistence_seconds': completed - computed} if generation_timings else {})})
         finally:
             # Release both Python graphs and native CP-SAT arenas on success, failure, cancellation, or write timeout.
+            stop.drop(held)
             probe_claim = {'id': claim.get('id')}
             result = None
             progress = {}
@@ -3565,7 +3649,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             # All closures now see only the probe identity after durable finish.
             claim = probe_claim
             _release_job_memory(probe_claim)
-    if interactive:
+    if interactive or stop.asked.is_set():
         return bool(claim)
     if claim_first or check_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
@@ -3582,10 +3666,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
                 m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
     for department_id, values in pending:
-        if dispatched >= settings.worker_email_max_per_pass or time.monotonic() - started >= settings.worker_email_budget_seconds:
+        if stop.asked.is_set() or dispatched >= settings.worker_email_max_per_pass or time.monotonic() - started >= settings.worker_email_budget_seconds:
             break
         for _ in range(min(EmailSettings.model_validate(values).batch_size, settings.worker_email_max_per_pass - dispatched)):
-            if time.monotonic() - started >= settings.worker_email_budget_seconds:
+            if stop.asked.is_set() or time.monotonic() - started >= settings.worker_email_budget_seconds:
                 break
             # External I/O locks only this recipient/sender; another job is considered before the next bounded pass.
             changed = email_delivery.dispatch_one(engine, settings, department_id)
@@ -3600,12 +3684,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     return bool(departments or claim)
 
 
-def interactive_loop(engine, settings, stopped, wake, kinds=INTERACTIVE_KINDS):
+def interactive_loop(engine, settings, stopped, wake, kinds=INTERACTIVE_KINDS, stop=None):
     """Run short jobs beside the main loop. Admission bounds both short lanes together."""
     lane = 'checks' if kinds == CHECK_KINDS else 'interactive'
-    while not stopped.is_set():
+    while not stopped.is_set() and not (stop and stop.asked.is_set()):
         try:
-            worked = process_one(engine, settings=settings, kinds=kinds)
+            worked = process_one(engine, settings=settings, kinds=kinds, stop=stop)
         except (DatabaseWriteDeferred, DatabaseWriteTimeout, SQLAlchemyError) as exc:
             log.warning('interactive_pass_deferred', extra={'lane': lane, 'error_code': type(exc).__name__})
             worked = False
@@ -3783,6 +3867,7 @@ def main():
                                   name='score-check-worker', daemon=True)
     notification_stopped = threading.Event()
     job_wake = wakes = threading.Event()
+    stop = OrderlyStop(lambda job_id, attempt, deadline: hand_over_job(engine, job_id, attempt, deadline=deadline))
     short_lanes = []
     if not args.once and not args.push_only:
         # One check lane per check slot, so with three or more interactive slots checks such as two drafts' proofs
@@ -3792,9 +3877,9 @@ def main():
         lane_wakes = (job_wake, lane_wake, *check_wakes)
         wakes = SimpleNamespace(set=lambda: [wake.set() for wake in lane_wakes])
         short_lanes = [
-            threading.Thread(target=interactive_loop, args=(engine, settings, stopped, lane_wake),
+            threading.Thread(target=interactive_loop, args=(engine, settings, stopped, lane_wake, INTERACTIVE_KINDS, stop),
                              name='interactive-lane', daemon=True),
-            *(threading.Thread(target=interactive_loop, args=(engine, settings, stopped, check_wake, CHECK_KINDS),
+            *(threading.Thread(target=interactive_loop, args=(engine, settings, stopped, check_wake, CHECK_KINDS, stop),
                                name=f'check-lane-{index}', daemon=True)
               for index, check_wake in enumerate(check_wakes, 1)),
         ]
@@ -3818,9 +3903,11 @@ def main():
             if lane_thread.ident is None:
                 lane_thread.start()
 
+    # A worker without jobs of its own (--push-only) and a single pass have nothing to hand over: the signal ends them.
+    unlisten = stop.listen(wakes.set) if short_lanes else lambda: None
     try:
         delay = settings.worker_poll_seconds
-        while True:
+        while not stop.asked.is_set():
             _touch_alive_file()
             worked = False
             try:
@@ -3828,7 +3915,7 @@ def main():
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 else:
                     worked = process_one(engine, solver_workers=solver_workers, settings=settings, recover_owned=recover_owned,
-                                         recovered=recovered)
+                                         recovered=recovered, stop=stop)
                 recover_owned = False
             except DatabaseWriteDeferred:
                 queued = {'job_id': None, 'queued_seconds': 0}
@@ -3854,7 +3941,7 @@ def main():
                     'error_code': getattr(getattr(exc, 'orig', None), 'sqlstate', None) or type(exc).__name__})
                 if args.once:
                     raise
-            if args.once:
+            if args.once or stop.asked.is_set():
                 break
             # PostgreSQL NOTIFY wakes this event in the notification thread;
             # the fixed poll is only the missed-notification fallback.
@@ -3869,7 +3956,12 @@ def main():
                     job_wake.wait(delay)
                     job_wake.clear()
                 else:
-                    time.sleep(delay)
+                    stop.sleeping = True
+                    try:
+                        if not stop.asked.is_set():
+                            time.sleep(delay)
+                    finally:
+                        stop.sleeping = False
                 delay = settings.worker_poll_seconds if worked else min(delay * 2, settings.worker_idle_max_seconds)
     finally:
         notification_stopped.set()
@@ -3877,11 +3969,14 @@ def main():
             notification_thread.join(timeout=2)
         stopped.set()
         wakes.set()  # idle lanes leave their poll wait now rather than one poll later
+        stop.wait()
         if extraction.ident is not None:
             extraction.join(timeout=1)
         for lane_thread in short_lanes:
             if lane_thread.ident is not None:
                 lane_thread.join(timeout=1)
+        stop.wait()  # for a job that a lane had just claimed
+        unlisten()
 
 
 if __name__ == "__main__":

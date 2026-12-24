@@ -1,0 +1,131 @@
+"""An orderly stop of the worker (SIGTERM, as an update sends it): its jobs are handed over first, then it ends.
+
+infra/compose.yml leaves the worker 30 s after the signal (stop_grace_period); then it is killed, and the lease of a job that
+could not be handed over decides, as after a crash."""
+import logging
+import os
+import signal
+import socket
+import threading
+import time
+
+from apps.api.db import DatabaseCommitUnconfirmed
+
+log = logging.getLogger('rota.worker')
+
+SAVE_SECONDS = 4  # for the best schedule since the last heartbeat; without it the job is handed over all the same
+HAND_OVER_SECONDS = 12  # for all jobs, from the signal on
+END_SECONDS = 20  # then the process ends, whatever still runs
+
+
+class HandedOver(DatabaseCommitUnconfirmed):
+    """This attempt writes nothing any more: like after an unconfirmed write, what is stored decides."""
+
+
+class Held:
+    """A job this worker works on. `leaving`: it is being handed over, so only the hand-over still writes to it."""
+    def __init__(self, job_id, attempt):
+        self.job_id, self.attempt = job_id, attempt
+        self.stopped, self.leaving, self.handed = threading.Event(), threading.Event(), threading.Event()
+        self.save = None  # stores what was found since the last heartbeat, until the time it is given
+
+
+class OrderlyStop:
+    """`hand_over(job_id, attempt, deadline=…)` writes one hand-over."""
+    def __init__(self, hand_over=None):
+        self.asked = threading.Event()
+        self.sleeping = False  # the main thread only waits for its next pass
+        self._write, self._lock = hand_over, threading.Lock()
+        self._held, self._threads, self._deadline = set(), [], None
+
+    def hold(self, job_id, attempt):
+        held = Held(job_id, attempt)
+        with self._lock:
+            self._held.add(held)
+            if self.asked.is_set():  # claimed at the very moment of the stop
+                self._begin(held)
+        return held
+
+    def drop(self, held):
+        """The pass is over. Its data is still needed for the last save, so it waits for a hand-over that has begun."""
+        if held.leaving.is_set():
+            held.handed.wait(HAND_OVER_SECONDS)
+        with self._lock:
+            self._held.discard(held)
+        held.save = None
+
+    def ask(self):
+        """Take no new work, end every search and hand the jobs over. A second call changes nothing."""
+        with self._lock:
+            if self.asked.is_set():
+                return
+            self._deadline = time.monotonic() + HAND_OVER_SECONDS
+            self.asked.set()
+            log.info('worker_stop_requested', extra={'jobs': len(self._held)})
+            for held in self._held:
+                self._begin(held)
+
+    def _begin(self, held):
+        held.leaving.set()  # before the search ends: its end must not be stored as the job's result
+        held.stopped.set()
+        thread = threading.Thread(target=self._hand_over, args=(held,), name='job-hand-over', daemon=True)
+        self._threads.append(thread)
+        thread.start()
+
+    def _hand_over(self, held):
+        if held.save is not None:
+            # Beside the hand-over, never before it: preparing a large schedule cannot be broken off. If it comes too
+            # late, it is refused like every late write.
+            until = min(time.monotonic() + SAVE_SECONDS, self._deadline)
+            saver = threading.Thread(target=held.save, args=(until,), name='job-last-save', daemon=True)
+            saver.start()
+            saver.join(max(0, until - time.monotonic()))
+        try:
+            self._write(held.job_id, held.attempt, deadline=self._deadline)
+        finally:
+            held.handed.set()
+
+    def wait(self):
+        """Until every job is handed over or the time for it is up."""
+        with self._lock:
+            threads, until = list(self._threads), self._deadline
+        for thread in threads:
+            thread.join(max(0, until - time.monotonic()))
+
+    def listen(self, wake):
+        """Act on SIGTERM; returns what ends that. Only the main thread may do this.
+
+        Python runs a handler in the main thread, which can be inside the solver for minutes. So the signal also wakes a
+        thread of its own, which does the work. A second SIGTERM finds it done."""
+        if threading.current_thread() is not threading.main_thread():
+            return lambda: None
+        reader, writer = socket.socketpair()
+        writer.setblocking(False)
+
+        def watch():
+            while (number := reader.recv(1)) != bytes([signal.SIGTERM]):
+                if not number:
+                    reader.close()
+                    return
+            end = time.monotonic() + END_SECONDS
+            self.ask()
+            wake()
+            self.wait()
+            time.sleep(max(0, end - time.monotonic()))
+            log.warning('worker_stop_cut_short', extra={'seconds': END_SECONDS})
+            os._exit(128 + signal.SIGTERM)
+
+        def in_the_main_thread(_signal, _frame):
+            if self.sleeping:
+                self.ask()
+                raise SystemExit(0)
+
+        previous = signal.signal(signal.SIGTERM, in_the_main_thread)
+        earlier = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+        threading.Thread(target=watch, name='orderly-stop', daemon=True).start()
+
+        def end():
+            signal.set_wakeup_fd(earlier)
+            signal.signal(signal.SIGTERM, previous)
+            writer.close()
+        return end

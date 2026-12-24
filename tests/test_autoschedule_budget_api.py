@@ -16,7 +16,7 @@ from apps.api.main import create_app
 from apps.api.serialization import job_record, record
 from apps.api.snapshots import domain_snapshot
 from apps.api.workspace_baselines import verify_generation_snapshot
-from apps.worker.main import claim_job, prepare_deferred_generation, process_one
+from apps.worker.main import claim_job, claim_pending, prepare_deferred_generation, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_SEARCH_FINISHED_STAGES, ROLE_NAMES, GenerationOptions
 from .test_staff_wishes import department_settings
 
@@ -586,8 +586,7 @@ def test_worker_refuses_frozen_run_from_before_strict_lead_counts(budget_h, monk
     elif attempt == 'queued':
         assert not process_one(engine, settings=h.settings, scheduler=rejected)
     else:
-        with transaction(engine, write=True) as db:
-            assert claim_job(db, kinds={'generation'}) is None
+        assert claim_pending(engine, kinds={'generation'}) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job['id'])
         assert (row.status, row.error_code) == ('failed', 'STALE_SCHEDULER')

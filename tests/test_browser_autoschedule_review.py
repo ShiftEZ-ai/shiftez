@@ -8,7 +8,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from apps.api.db import retry_write
-from apps.worker.main import claim_job, process_one
+from apps.worker.main import claim_job, claim_pending, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS, job_stop
 from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
@@ -517,7 +517,7 @@ def test_a_run_whose_worker_was_lost_says_run_it_again_and_does(browser, cp_serv
         engine = h.app.state.engine
         claim = retry_write(engine, claim_job)
         retry_write(engine, lambda db: expire(db, claim['id'], exhausted=True))
-        assert retry_write(engine, claim_job) is None
+        assert claim_pending(engine) is None
         page.clock.fast_forward(3_500)
         failed = panel.locator('.auto-outcome.err')
         expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)

@@ -13371,7 +13371,8 @@ async function operationsPage(target:HTMLElement){
       el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
 
   // The panels below fill themselves. An answer may come before the page is on screen (a loading placeholder that showed
-  // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again.
+  // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again. One for a
+  // panel a refresh has replaced is dropped (alive()): its failure would be said over the fresh panel.
   // External monitor incidents (GET /api/system/monitor-events)
   const monitorPanel=el('section',{class:'panel'}),monitorBody=el('div'),monitorPager=el('div',{class:'dt-pager'});
   monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody);
@@ -13381,6 +13382,7 @@ async function operationsPage(target:HTMLElement){
     monitorPager.replaceChildren();
     monitorPager.remove();
     const outcome=await readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${monitorOffset}`),r=>r.incidents.length===0);
+    if(!alive(monitorPanel))return;
     if(outcome.status==='unavailable'){
       monitorBody.replaceChildren(unavailableNote('external monitor incidents',outcome.error,{retry:()=>void loadMonitors(),what:'external monitor incidents'}));
       return;
@@ -13421,6 +13423,7 @@ async function operationsPage(target:HTMLElement){
   const loadStatusFiles=async()=>{
     statusBody.replaceChildren(skeleton('line','Loading host status files…'));
     const outcome=await readOutcome(()=>get<SystemStatusFiles>('/api/system/status-files'),r=>!r.health&&r.alerts.length===0);
+    if(!alive(statusPanel))return;
     if(outcome.status==='unavailable'){
       statusBody.replaceChildren(unavailableNote('host status files',outcome.error,{retry:()=>void loadStatusFiles(),what:'host status files'}));
       return;
@@ -13456,6 +13459,7 @@ async function operationsPage(target:HTMLElement){
     const loadAuthSummary=async()=>{
       authBody.replaceChildren(skeleton('table','Loading sign-in security summary…'));
       const outcome=await readOutcome(()=>get<AuthLoginSummary>('/api/system/auth-summary'),r=>r.last_7d_total===0&&r.last_24h_total===0);
+      if(!alive(authPanel))return;
       if(outcome.status==='unavailable'){
         authBody.replaceChildren(unavailableNote('sign-in security summary',outcome.error,{retry:()=>void loadAuthSummary(),what:'sign-in security summary'}));
         return;

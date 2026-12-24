@@ -876,6 +876,7 @@ def test_release_workflow_contracts_and_security_hygiene():
         "build-and-publish",
         "dispatch-deploy",
         "record-lkgr",
+        "github-release",
     ]
 
     # 1. plan-release: red-main fail-closed gate, fetch-depth: 0, rollback provenance verify, run_dev/stg/prod outputs
@@ -1119,7 +1120,7 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         }
         return [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ctx)]
 
-    plan, build, dispatch, record = jobs
+    plan, build, dispatch, record, publish = jobs
 
     # A call from ci.yml keeps the caller's push event. It releases only main or release/*, and only the verified commit.
     from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "targets": "dev"}
@@ -1158,7 +1159,12 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
 
     # Tags and manual builds hand off but never move LKGR.
     for tag, targets in (("v0.1.3", "stg prod"), ("v0.1.3-rc.1", "stg")):
-        assert running("push", ref=f"refs/tags/{tag}", targets=targets) == [plan, build, dispatch]
+        assert running("push", ref=f"refs/tags/{tag}", targets=targets) == [plan, build, dispatch, publish]
+        # No release without a published image, but a failed hand-off does not hold it back.
+        for stop in ({"build_res": "failure"}, {"build_res": "cancelled"}, {"build_res": "skipped"}, {"mode": "rollback"}):
+            assert publish not in running("push", ref=f"refs/tags/{tag}", targets=targets, **stop), stop
+        assert publish in running("push", ref=f"refs/tags/{tag}", targets=targets, dispatch_res="failure")
+    assert publish not in running("workflow_dispatch", ref="refs/tags/v0.1.3", targets="stg")
     for ref in ("refs/heads/main", "refs/heads/release/v0.1"):
         assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
@@ -1176,6 +1182,69 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
                      {"mode": "promote_lkgr"}, {"mode": "skip_build"}, {"mode": ""}):
             assert dispatch not in running(**{**base, **stop}), (base, stop)
     assert record not in running(**from_ci, cancelled=True)
+
+
+def _run_github_release(tmp_path: Path, *, exists: bool = False, **overrides: str):
+    """Run the real release step with a stub gh; returns the process and the arguments of each gh call."""
+    (step,) = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["github-release"]["steps"]
+    case = Path(tempfile.mkdtemp(dir=tmp_path))
+    calls = case / "calls"
+    _write_executable(case / "gh", f"""#!/usr/bin/env bash
+printf '%s\\0' "$@" >> "{calls}"
+printf '\\n\\0' >> "{calls}"
+[[ "$2" != view ]] || exit {0 if exists else 1}
+""")
+    env = {**os.environ, "PATH": f"{case}{os.pathsep}{os.environ['PATH']}", "IMAGE_NAME": REPO, "TAG": "v0.1.3",
+           "DIGEST": TARGET_DIGEST, "COMMIT_SHA": COMMIT_SHA, "GH_REPO": "synthetic/repo", "GH_TOKEN": "synthetic", **overrides}
+    result = subprocess.run([BASH or "bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    recorded = calls.read_text(encoding="utf-8").split("\n\0")[:-1] if calls.exists() else []
+    return result, [call.split("\0")[:-1] for call in recorded]
+
+
+def test_github_release_job_is_the_only_one_that_may_write_contents():
+    jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    job = jobs["github-release"]
+    assert job["permissions"] == {"contents": "write"}
+    assert [name for name, other in jobs.items() if other["permissions"].get("contents") == "write"] == ["github-release"]
+    assert job["needs"] == ["plan-release", "build-and-publish"]
+    assert "github.event_name == 'push'" in job["if"] and "startsWith(github.ref, 'refs/tags/v')" in job["if"]
+    assert not [name for name, other in jobs.items() if "github-release" in other.get("needs", [])]
+    (step,) = job["steps"]
+    outputs = "needs.build-and-publish.outputs"
+    assert step["env"] == {
+        "TAG": f"${{{{ {outputs}.release_tag }}}}", "DIGEST": f"${{{{ {outputs}.digest }}}}",
+        "COMMIT_SHA": f"${{{{ {outputs}.commit_sha }}}}",
+        "GH_REPO": "${{ github.repository }}", "GH_TOKEN": "${{ github.token }}"}
+    assert "${{" not in step["run"]
+
+
+@pytest.mark.parametrize("tag,prerelease", [("v0.1.3", False), ("v0.1.3-rc.1", True), ("v0.1.3-beta", True)])
+def test_github_release_names_the_digest_and_commit_above_the_generated_notes(tmp_path, tag, prerelease):
+    result, calls = _run_github_release(tmp_path, TAG=tag)
+    assert result.returncode == 0, result.stderr
+    view, create = calls
+    assert view == ["release", "view", tag] and create[:3] == ["release", "create", tag]
+    assert {"--generate-notes", "--verify-tag"} <= set(create) and ("--prerelease" in create) == prerelease
+    assert create[create.index("--notes") + 1] == f"**Image:** `{TARGET_REF}`\n\n**Commit:** `{COMMIT_SHA}`"
+
+
+def test_github_release_leaves_an_existing_release_alone(tmp_path):
+    result, calls = _run_github_release(tmp_path, exists=True)
+    assert result.returncode == 0 and calls == [["release", "view", "v0.1.3"]]
+
+
+@pytest.mark.parametrize("name,value", [
+    ("TAG", ""), ("TAG", "main"), ("TAG", "v1 --draft"), ("DIGEST", ""), ("DIGEST", "sha256:abc"), ("COMMIT_SHA", "abc")])
+def test_github_release_refuses_unverified_values(tmp_path, name, value):
+    result, calls = _run_github_release(tmp_path, **{name: value})
+    assert result.returncode == 1 and calls == [] and "Invalid" in result.stderr
+
+
+def test_release_notes_use_the_labels_of_this_repository():
+    notes = yaml.safe_load((ROOT / ".github/release.yml").read_text(encoding="utf-8"))["changelog"]
+    assert {"kind:ci", "kind:test"} <= set(notes["exclude"]["labels"])
+    assert [label for category in notes["categories"] for label in category["labels"]] == [
+        "kind:safety", "kind:privacy", "kind:bug", "kind:gap", "kind:perf", "kind:design", "kind:data", "*"]
 
 
 PRIVATE_REPO = "synthetic-owner/synthetic-private.repo"

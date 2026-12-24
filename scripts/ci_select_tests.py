@@ -3,8 +3,8 @@
 Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
 changes, the client tests that name a changed client module, and then the browser and Python tests closest to its
 changed code until its workers are full. A change to a web file that much of the client depends on gets every browser
-test. The full-ci label, or a change to one of FULL_CI_PATHS, gives a pull request every test file. main runs everything
-after merge.
+test. The full-ci label, or a change to one of FULL_CI_PATHS, gives a pull request every test file. A draft gets
+neither, and at most DRAFT_WORKERS shards, until it is marked ready. main runs everything after merge.
 """
 import argparse
 import ast
@@ -87,6 +87,7 @@ FULL_CI_EXTRA_PATHS = (
 FULL_CI_PATHS = CRITICAL_PATHS + FULL_CI_EXTRA_PATHS
 # Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size such a pull request.
 FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
+DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
 MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
 MIN_ORG_WORKERS = 16  # The same for every browser test, whatever CI_ORG_CONCURRENCY says: more shards only queue.
@@ -487,6 +488,11 @@ def full_ci():
     return os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("FULL_CI") == "true"
 
 
+def draft_pull_request():
+    """Whether this is a draft, which never runs every test. Marking it ready starts a new run without this limit."""
+    return os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("PR_DRAFT") == "true"
+
+
 def full_ci_escalation(changed):
     """The changed paths, sorted, that make a pull request run every test file without the full-ci label."""
     return names_on(FULL_CI_PATHS, changed)
@@ -584,7 +590,8 @@ def main():
         for branch in dict.fromkeys(filter(None, options.prepare_base)):
             print(f"origin/{branch} merge base: {prepare_base(branch)}")
         return
-    labelled = options.changed is None and full_ci()
+    draft = options.changed is None and draft_pull_request()
+    labelled = options.changed is None and full_ci() and not draft
     changed = options.changed
     # Without a comparison, every line of the given files counts as changed.
     edited = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in changed or ()
@@ -596,13 +603,15 @@ def main():
         changed = list(filter(None, git("-c", "core.quotepath=false", "diff", "--name-only",
                                         "--no-renames", "-z", base, "HEAD").split("\0")))
         edited = changed_lines(base)
-    escalated = full_ci_escalation(changed or ())
+    escalated = [] if draft else full_ci_escalation(changed or ())
     if escalated:  # ci.yml sized this run as an ordinary pull request, before anyone knew what it changes.
         fixed = worker_limit(full_pr=True, most=setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT))
         target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, 0, MAX_TARGET_SECONDS, above_low=True)
     else:
         fixed = worker_limit(labelled)
         target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
+    if draft:
+        fixed = min(fixed, DRAFT_WORKERS)
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
     if fixed < 1 or target <= 0:
         raise SystemExit("The most workers and the target seconds of a shard must be positive")
@@ -614,6 +623,8 @@ def main():
     history = ci_test_history.load(ci_test_history.SEED, options.history)
     web = changes_web(selected or ())
     workers = setting("CI_PR_WEB_MAX_WORKERS", WEB_WORKERS, int, 1, MATRIX_LIMIT) if web else fixed
+    if draft:
+        workers = min(workers, fixed)
     blast = []
     if selected is None:
         repository = Repository()
@@ -623,7 +634,7 @@ def main():
         selection = select(changed, repository, history, budget=workers * target * cores, edited=edited,
                            python_budget=fixed * target * cores,
                            browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5))
-    if web:
+    if web and not draft:
         threshold = setting("CI_PR_WEB_BLAST_THRESHOLD", WEB_BLAST_THRESHOLD, float, 0, 1, above_low=True)
         full_web_workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
         blast = web_blast_radius(changed, repository, history, threshold)
@@ -633,6 +644,12 @@ def main():
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
+    if draft:
+        note = (f"Draft pull request: capped at fast selective CI (<= {DRAFT_WORKERS} shards), here "
+                f"{len(plan['tests'])} Python and {len(plan['browser'])} browser shards. "
+                "Marking it ready for review starts a new run, with full CI when the change needs it.")
+        print(note)
+        write_summary("Draft pull request", note)
     if escalated:
         shown = ", ".join(escalated[:5]) + (f" and {len(escalated) - 5} more" if len(escalated) > 5 else "")
         note = (f"Automatic full run, because this pull request changes {shown}: {len(selection)} test files across "

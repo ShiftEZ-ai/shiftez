@@ -1022,6 +1022,53 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  quality-walk:
+    name: Screen walk
+    needs: [quality-plan, quality]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *quality_checkout
+      - *quality_download_plan
+      - *quality_python
+      - *quality_uv_cache
+      - *quality_install_python
+      - *quality_node
+      - *quality_build_web
+      - *quality_playwright_version
+      - *quality_chromium_cache
+      - *quality_chromium
+      - *quality_chromium_save
+
+      - name: Open every page, form and row action of each role
+        timeout-minutes: 45
+        env:
+          QUALITY_JOB: screen-walk
+          QUALITY_RECORDS: ${{ runner.temp }}/quality-records
+          UI_COVERAGE_DIR: ${{ runner.temp }}/ui-coverage
+        run: python -m pytest tests/ui_coverage_walk.py -p scripts.ci_quality -n auto --timeout 300
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: quality-records-screen-walk
+          path: ${{ runner.temp }}/quality-records/*.jsonl
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # Names of synthetic pages and controls only, no pictures or field values.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ui-coverage
+          path: ${{ runner.temp }}/ui-coverage/*.json
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
   quality-random:
     name: Random rotas
     needs: [quality-plan, quality]
@@ -1059,7 +1106,7 @@ jobs:
 
   quality-report:
     name: Speed and scale report
-    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-random]
+    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-walk, quality-random]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04

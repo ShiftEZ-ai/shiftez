@@ -3186,8 +3186,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             message = f"Today's requirement: {message}"
         if causes and code in COVERAGE_CODES and shift and a is not None and b is not None and 'maximum' not in (extra or {}):
             explanation = causes.coverage(code, shift, a, b, extra or {}, policy)
-        elif causes and code == 'ALLOCATION_ORDER' and shift and a is not None and b is not None:
-            explanation = causes.allocation_order(shift, a, b, extra or {}, policy, *earlier_place)
+        elif causes and earlier_place:
+            explanation = causes.allocation_order(extra, *earlier_place)
         if session_cache is not None:
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None

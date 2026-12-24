@@ -22,7 +22,7 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_V
 from apps.api.services.generation_resume import checkpoint_belongs, proposal_digest, requeue_conflicted_generation
 from apps.worker import main as worker
 from apps.worker.generation_preparation import candidate_evidence_for_followup
-from apps.worker.main import claim_job, finish_job
+from apps.worker.main import claim_job, claim_pending, finish_job
 from migrations import safety
 from packages.contracts.schemas import GENERATION_SEARCH_FINISHED_STAGES
 from packages.domain.input_manifest import digest
@@ -328,7 +328,7 @@ def test_worker_completion_binds_evidence_under_its_lease(request, backend):
     h = request.getfixturevalue(backend)
     job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, claim_job)
+    claim = claim_pending(engine)
     rows = [{'shift_id': 'clinic', 'person_id': 'selected', 'exclusions': []},
             {'shift_id': 'clinic', 'person_id': 'unavailable', 'exclusions': [{'code': 'UNAVAILABLE'}]}]
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'],
@@ -511,7 +511,7 @@ def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request,
         assert db.scalars(stored).all() == clash_rows
 
     if exit_path in {'cancel_running', 'cancel_referenced', 'revoke_running', 'lease_exhausted'}:
-        claim = retry_write(engine, claim_job)
+        claim = claim_pending(engine)
         assert claim['id'] == job_id
     if exit_path.startswith('cancel'):
         if exit_path == 'cancel_referenced':
@@ -532,12 +532,12 @@ def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request,
     elif exit_path == 'lease_exhausted':
         for _ in range(2):
             retry_write(engine, lambda db: expire(db, job_id))
-            claim = retry_write(engine, claim_job)
+            claim = claim_pending(engine)
             assert claim['id'] == job_id
             with transaction(engine) as db:
                 assert db.scalars(stored).all() == clash_rows
         retry_write(engine, lambda db: expire(db, job_id))
-        assert retry_write(engine, claim_job) is None
+        assert claim_pending(engine) is None
     else:
         def fail(*args, **kwargs):
             raise RuntimeError('Synthetic solver failure')
@@ -1069,7 +1069,7 @@ def test_an_unconfirmed_staged_candidate_is_never_reported_failed_or_written_aga
 def test_scoped_candidate_writers_support_legacy_metadata_without_preparation(h):
     job_id = role_scoped_generation(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, claim_job)
+    claim = claim_pending(engine)
     assert claim['id'] == job_id and worker.prepare_deferred_generation(engine, claim, h.settings)
     with transaction(engine, write=True) as db:
         job = db.get(m.Job, job_id)
@@ -1184,7 +1184,7 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
                 recovering.append(True)
                 write(engine, lambda db: expire(db, case.job_id))
                 monkeypatch.setattr(worker, 'WORKER_ID', 'synthetic-other-worker')
-                assert write(engine, worker.claim_job) is None
+                assert worker.claim_pending(engine) is None
         return stored
 
     monkeypatch.setattr(worker, 'retry_write', interrupt)
@@ -1208,7 +1208,7 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
         if point == 'before':
             assert case.run()  # nothing was stored, so the other worker starts again
         else:
-            assert retry_write(case.engine, worker.claim_job) is None
+            assert worker.claim_pending(case.engine) is None
             assert {**case.stored().result, 'resume_available': None} == {**left.result, 'resume_available': None}
 
     if scored and point in {'between', 'lease_lost'}:

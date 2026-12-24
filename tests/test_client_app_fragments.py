@@ -19,7 +19,7 @@ def cut(source, pattern):
 def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
     names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
-             'let heldUntold')
+             'let heldUntold', 'let streamBack')
     return '\n'.join(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names) + '\n'
 
 
@@ -661,6 +661,24 @@ console.log(JSON.stringify({beforePulse,onRequests,afterFirstNav,afterSecondNav}
     }, got
 
 
+def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_modules):
+    """Two draws of one page wait for the same lists. Only the newer one may be the page being built: an older one that
+    went on took that place, and the newer page's panels, waiting to be mounted, never opened (a rule line's link)."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    build = cut(source, r'\n\s*(if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\) \{.*?buildingPage\(content\);)')
+    assert node(r"""
+let renderSerial=0,quietRenderSerial=0,deferredPlannerBar=null,answer;
+const lists=new Promise(done=>{answer=done;}),built=[],stopped=[],window={removeEventListener:(_,f)=>stopped.push(f.draw)};
+const needsDeferredCatalogues=()=>true,keepHeldCatalogues=()=>false,keepScheduleCatalogues=false,ensureCatalogues=()=>lists,
+  frameShown=false,keep=false,quiet=false;
+const draw=async()=>{const serial=++renderSerial,el=()=>serial,buildingPage=page=>built.push(page),updating=Object.assign(()=>{},{draw:serial});
+""" + build + r"""
+};
+const draws=[draw(),draw()];
+answer();await Promise.all(draws);
+console.log(JSON.stringify({built,stopped}));""") == {'built': [2], 'stopped': [1]}
+
+
 def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
     """Regression for PR 3098: while a Filter popover holds a non-own catalogue pulse on the loaded Schedule, an in-place
     Schedule redraw keeps already-hydrated catalogues without reading /api/catalogues, while navigating to another route
@@ -675,7 +693,7 @@ def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_unt
     needs_fn = cut(source, r'\n(const needsDeferredCatalogues = .*?;)\n')
     keep_fn = cut(source, r'\n(const keepHeldCatalogues = .*?;)\n')
     ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
-    draw_gate = cut(source, r'\n\s*(const keepScheduleCatalogues = .*?;\n\s*try \{\n\s*if \(denied\)\n\s*throw denied;\n\s*if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\)\n\s*await ensureCatalogues\(\);)')
+    draw_gate = cut(source, r'\n\s*(const keepScheduleCatalogues = .*?;\n\s*try \{\n\s*if \(denied\)\n\s*throw denied;\n\s*if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\) \{\n\s*await ensureCatalogues\(\);)')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
@@ -701,7 +719,7 @@ function liveNeeds(c){return paths[view].live.includes(c.scope);}
 """ + merge + defer + busy + hydrated_fn + current_fn + needs_fn + keep_fn + ensure_fn + on_pulse + r"""
 async function drawCatalogues({keep,reuseFor,serial,denied}){
 """ + draw_gate + r"""
-  }catch(e){throw e;}
+  }}catch(e){throw e;}
 }
 // 1. Non-own catalogue pulse arrives while Filter popover is open: pulse is held, catalogues marked dirty.
 await onPulse({activity:6,input_revision:2,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
@@ -1350,7 +1368,7 @@ let ownChange=()=>false,savingNow=()=>false;
 // The settle's failed redraw left "Checking the rota" in the footer (the check itself has finished).
 let footerLeft=true,dropping=true,server={activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null};
 const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [data-check-line]'&&footerLeft?{}:null,querySelectorAll:()=>[]};
-const asked=[],refreshes=[],refresh=async(_,scopes)=>{asked.push(scopes?[...scopes]:null);refreshes.push(seenActivity);redrawOwed=false;
+const asked=[],refreshes=[];let refresh=async(_,scopes)=>{asked.push(scopes?[...scopes]:null);refreshes.push(seenActivity);redrawOwed=false;
   if(dropping){refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)};}
   else{refreshFailed=false;footerLeft=false;}};
 let session=1,background=async()=>({...server}),freshBackground=path=>background(path);
@@ -1643,6 +1661,35 @@ console.log(JSON.stringify({periodic,online1,after,online2,failedOnly,checking})
     assert got['after'] == got['online1'] and got['online2'] == got['online1'], got
     assert got['failedOnly']['refreshes'] == 2, got
     assert got['checking']['refreshes'] == 2, got
+
+
+NOTHING_NEW, COLLEAGUE = '{}', '{activity:7}'
+
+
+@pytest.mark.parametrize('during,said,reads', [
+    ('', NOTHING_NEW, 1),  # the read on its way has shown the page
+    ('dropping=true;', NOTHING_NEW, 2),  # it failed as well
+    # The server had answered that read before a colleague's change, and the message comes after it.
+    ('', COLLEAGUE, 2), ('', '{input_revision:2}', 2), ('', '{availability_revision:2}', 2),
+    ('', "{activity:7,changes:[{scope:'workspace',id:'w1'}]}", 2),
+    # The read on its way was for a page the person has left since: it draws nothing.
+    ('left=true;refreshFailed=false;', NOTHING_NEW, 1),  # the page opened meanwhile was read by itself
+    ('left=true;refreshFailed=false;', COLLEAGUE, 2),
+    ('left=true;', NOTHING_NEW, 2),  # nor could that one be read
+], ids=['same', 'failed again', 'activity', 'inputs', 'availability', 'named', 'left', 'left, changed', 'left, unread'])
+def test_a_stream_that_is_back_during_a_refresh_owes_another_only_for_what_that_did_not_show(client_modules, during, said, reads):
+    """The connection returns after a failed refresh: the page is read again, and the reopened stream says its first message
+    while that read is still on its way. What has been shown by then is not read and drawn a second time; a change the read
+    cannot have seen always is."""
+    got = reconnect_pulse(client_modules, r"""
+const heldAlready=()=>false,forgetDraftFixes=nothing,paid=refresh;let answer,left=false,calls=0;
+refresh=async(...a)=>{redrawOwed=false;if(++calls===1){await new Promise(done=>{answer=done;});if(left)return;}await paid(...a);};
+flushPulse=()=>{if(polling||!burst)return;const pulse=burst;burst=null;void onPulse(pulse);};
+footerLeft=dropping=false;const first=onPulse();await settle();  // its read is on its way
+""" + during + r"""streamBack=true;void onPulse({...server,...""" + said + r"""});await settle();const before=calls;
+answer();await first;await settle();
+console.log(JSON.stringify([before,calls,streamBack]));""")
+    assert got == [1, reads, False]
 
 
 def test_fresh_background_starts_a_new_read_while_an_earlier_read_is_in_flight(client_modules):

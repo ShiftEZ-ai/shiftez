@@ -80,16 +80,19 @@ const person=named(form,'Participant');
 change(person,'p1');await settle();assert.equal(person.selectedOptions[0].label,'Synthetic p1');
 picker.setDateValue(start,'2026-10-06T08:00');start.dispatchEvent(new Event('change',{bubbles:true}));await settle();
 assert.ok(person.disabled);assert.equal(person.value,'p1');
+// Save counts although the list is on its way (#4510): it waits, and is sent once the list is there and changed nothing chosen.
 submit(form);await settle();
-assert.match(form.textContent,/Load the people list before saving/);assert.deepEqual(writes,[]);
+assert.doesNotMatch(form.textContent,/before saving/);assert.deepEqual(writes,[]);
 const events=[];
 form.addEventListener('change',()=>events.push([person.value,person.selectedOptions[0]?.label]));
 form.addEventListener('participants-changed',e=>events.push(e.detail.listSettled));
 listing.send(json({people:mode==='cleared'?[]:[{id:'p1',name:'Renamed participant',ambiguous:false}],sharing:false,has_more:false}));
 await settle();assert.equal(person.disabled,false);
 assert.deepEqual(events,[mode==='cleared'?['','Choose…']:['p1','Renamed participant'],true]);
-if(mode==='cleared')assert.match(form.textContent,/selection was cleared/);
-assert.deepEqual([previews,writes],[[],[]]);
+await until(()=>writes.length||/Nothing was saved/.test(form.textContent));
+if(mode==='cleared'){assert.match(form.textContent,/selection was cleared.*This changed while the people list loaded\. Nothing was saved/);assert.deepEqual(writes,[]);}
+else assert.deepEqual(writes.map(w=>w.payload.participants.map(p=>p.person_id)),[['p1']]);
+assert.deepEqual(previews,[]);
 """)
 
 

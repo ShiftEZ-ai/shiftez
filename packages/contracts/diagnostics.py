@@ -105,21 +105,21 @@ API_PATH_PARTS: tuple[str, ...] = tuple("""
     adjustment-effect admin agent-calls agent-consents agent-grants ai-providers all api apple-touch-icon.png
     applies apply approval audit audit.csv audit.jsonl auth auth-activity auth-config auth-summary availability
     availability-patterns baseline benchmark benchmarks branding bulk calendar calendar-feed callback calls cancel
-    capabilities card catalogue catalogues categories changes check client-telemetry closure-proposal collections
+    capabilities card catalogue catalogues categories changes check client-telemetry closure-proposal conflicts collections
     commands compare conditions config contact-types contacts content continuation-preview contracts conversions
     coverage date-sets days definitions department departments dependencies destination detail directory display
     distribution draft.eml duplicate-codes duty-staffing-proposals effect eligibilities email email-preview
     event-types events evidence exceptions expiring-credentials export exposure fairness feature-flags feedback
     fill-options fix-list generation-sequences github goals groups health history home icons identify images
     impact imports input-changes inputs integrations issues jobs lead-context leave-balance-settings
-    leave-balances leave-file leave-types live login logout manifest.webmanifest matches me metrics microsoft
+    leave-balances leave-file leave-types live login logout manifest.webmanifest matches me microsoft
     migration monitor-events monitor-integration my-leave-balances notification-preferences notifications
     observations occurrences oidc openapi.json operations operator options organisation overlaps
     overtime-eligibility parse-date parts password pending-changes people people-picker planner planning-groups
     planning-settings policies policy preview profile programme-calendar-entries promote-adjustment properties
     protections providers publication-audience publications published-impact pulse push pwa quotas reach readiness
     ready receipts reconcile-closures reconciliation reference-imports reference-preview references refresh
-    refresh-preview relax reopen replace-preview reports requests resolve resolve-operand resolve-operands
+    refresh-preview relax reopen replace-preview reports requests resolve ranked-turns resolve resolve-operand resolve-operands
     resolved restoration retirement review review-delegations review-routes rotas rotation-board rotations rows
     rule-map rules rules-explained schedule scheduling-facts score score-checks score-extraction-jobs
     score-imports score-review score-settings screenshot search selection-preview self-approval series service

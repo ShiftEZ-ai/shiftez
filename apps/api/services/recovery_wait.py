@@ -6,7 +6,7 @@ worker of an earlier version, or by an earlier attempt, is never shown."""
 from collections.abc import Mapping
 
 from pydantic import ValidationError
-from sqlalchemy import and_
+from sqlalchemy import Text, and_, cast
 
 from apps.api import models as m
 from packages.contracts.schemas import RecoveryWait
@@ -17,8 +17,9 @@ WITH_A_SCHEDULE = frozenset({'candidate_feasible', 'candidate_with_gaps'})
 
 
 def waiting_for_recovery():
-    """The jobs whose entry counts."""
-    return and_(m.Job.status == 'running', m.Job.read_metadata[KEY]['attempt'].as_integer() == m.Job.attempts)
+    """The jobs whose entry counts. Compared as text: PostgreSQL stops the whole query at a damaged number."""
+    return and_(m.Job.status == 'running',
+                cast(m.Job.read_metadata[KEY]['attempt'].as_string(), Text) == cast(m.Job.attempts, Text))
 
 
 def recovery_wait(value, *, status, attempts):

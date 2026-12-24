@@ -1,7 +1,6 @@
 """A lost job that waits for its recovery: what is stored, who reads what, and who goes first at its row (issue 4389)."""
 import json
 from datetime import datetime, timedelta
-from time import perf_counter
 
 import pytest
 from sqlalchemy import select
@@ -102,6 +101,24 @@ def test_an_entry_that_does_not_count_is_never_shown(lost, breaks, change):  # n
     assert not status(lost)['job'].get('recovery_wait') and operations(lost)[1] == []
 
 
+@pytest.mark.parametrize('attempt', ['many', '', None, [1], {'a': 1}, 1.5, 10 ** 20], ids=str)
+def test_a_damaged_attempt_never_stops_operations_or_the_page(lost, breaks, attempt):  # noqa: F811
+    """The query itself reads the attempt, so it has to stand any value there."""
+    breaks('unexpected')
+    worker.claim_pending(lost.engine)
+    with transaction(lost.owner, write=True) as db:
+        row = db.get(m.Job, lost.broken)
+        row.read_metadata = {**row.read_metadata, KEY: {**row.read_metadata[KEY], 'attempt': attempt}}
+    assert operations(lost) == (0, []) and not status(lost)['job'].get('recovery_wait')
+
+
+@pytest.mark.parametrize('metadata', [None, 'text', ['list'], 5, {KEY: 'text'}, {KEY: ['list']}, {KEY: None}], ids=str)
+def test_damaged_metadata_never_stops_operations(lost, metadata):  # noqa: F811
+    with transaction(lost.owner, write=True) as db:
+        db.execute(m.Job.__table__.update().where(m.Job.id == lost.broken).values(read_metadata=metadata))
+    assert operations(lost) == (0, [])
+
+
 @pytest.mark.parametrize('trouble', ['the write fails', 'the metadata is damaged'])
 def test_the_recovery_never_depends_on_the_note(lost, breaks, monkeypatch, trouble):  # noqa: F811
     breaks('unexpected')
@@ -124,8 +141,9 @@ def test_the_recovery_never_depends_on_the_note(lost, breaks, monkeypatch, troub
 
 @ON_POSTGRES
 @pytest.mark.parametrize('holder', ['cancel', 'another worker'])
-def test_whoever_holds_the_row_goes_first_and_nothing_of_theirs_is_lost(lost, holder):  # noqa: F811
-    """The note never waits for the row, so a person's Cancel never waits for the note."""
+def test_whoever_holds_the_row_goes_first_and_nothing_of_theirs_is_lost(lost, caplog, holder):  # noqa: F811
+    """The note never waits for the row, so a person's Cancel never waits for the note. One that waited would run out of
+    its time here, because the lock is only given back after it, and that is logged."""
     with transaction(lost.owner, write=True, serialize=False) as db:
         row = db.scalar(select(m.Job).where(m.Job.id == lost.broken).with_for_update())
         if holder == 'cancel':
@@ -134,9 +152,8 @@ def test_whoever_holds_the_row_goes_first_and_nothing_of_theirs_is_lost(lost, ho
             row.attempts += 1
         row.read_metadata = {**row.read_metadata, 'written_meanwhile': True}
         db.flush()
-        began = perf_counter()
         worker.note_recovery_wait(lost.engine, lost.broken, 1, 60, ValueError('Synthetic failure'))
-        assert perf_counter() - began < 1
+    assert not [record for record in caplog.records if record.getMessage() == 'job_recovery_note_failed']
     worker.note_recovery_wait(lost.engine, lost.broken, 1, 60, ValueError('Synthetic failure'))  # and after them it is too late
     assert KEY not in stored(lost) and stored(lost)['written_meanwhile']
 

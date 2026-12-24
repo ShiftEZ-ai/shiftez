@@ -9706,8 +9706,8 @@ RECOVERY_CAUSES = {
 
 class RecoveryWait(Schema):
     """A lost job that could not be recovered yet and is tried again (jobs.read_metadata)."""
-    attempt: int = Field(ge=1)
-    tries: int = Field(ge=1)
+    attempt: int = Field(ge=1, strict=True)
+    tries: int = Field(ge=1, strict=True)
     cause: Literal['no_answer', 'refused', 'fault']
     code: str = Field(max_length=120)
     since: AwareDatetime

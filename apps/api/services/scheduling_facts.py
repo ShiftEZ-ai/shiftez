@@ -633,11 +633,15 @@ def read_fact(db, actor, fact_id):
 def _numberless(db, actor, rows, day):
     from .duty_relative import department_rows
     own = [row for row in rows if row['status'] in ('active', 'proposed')]
-    if not rule_numbers.described([], own):
+    lacking = {said['rule_id'] for said, _ in rule_numbers.described([], own)}
+    if not lacking:
         return []
-    policies, _ = department_rows(db, actor.department_id, ('active',), facts=False)
-    return [said for said in rule_numbers.true_on(rule_numbers.described(policies, own, lambda found: seeded_rows(db, found)), day, ended=True)
-            if said['source_kind'] == 'fact']
+    # One person's part of a converted rule is an exception beside the other people's parts, so those are read as well.
+    converted = any(row['id'] in lacking and row['data']['line'].get('source_bindings') for row in own)
+    policies, facts = department_rows(db, actor.department_id, ('active',), facts=converted)
+    mine = {row['id'] for row in own}
+    found = rule_numbers.described(policies, [*own, *(row for row in facts if row['id'] not in mine)], lambda found: seeded_rows(db, found))
+    return [said for said in rule_numbers.true_on(found, day, ended=True) if said['rule_id'] in lacking]
 
 
 def read_person_facts(db, actor, person_id, on=None):

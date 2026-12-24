@@ -23,12 +23,13 @@ def _limit(entry, rule, line, key):
     return bool(slot['field']) and not slot['advisory'] and effective_severity(slot['kind'], level) == 'mandatory'
 
 
-def _last_number(rule):
-    """The first day on which no line has a number any more: '' when none ever has, None when one always has."""
+def _last_number(rule, *, amount=False):
+    """The first day on which no line has a number any more: '' when none ever has, None when one always has. `amount`: "No
+    duties" is no number then."""
     lines = [row for line in rule.get('lines') or [] for row in (line, line.get('source_default')) if row]
     last = ''
     for line in lines:
-        if any(has_value(line, key) for key in line.get('numbers') or {}):
+        if any(has_value(line, key) and not (amount and key == 'apply') for key in line.get('numbers') or {}):
             if (end := when(rule, line)[1]) is None:
                 return None
             last = max(last, str(end))
@@ -48,6 +49,11 @@ def missing_from(rule):
 def has_number(rule, day):
     """Whether a line has a number on `day` or later. An older kind of rule always has the one it is about."""
     return _entry(rule) is None or (last := _last_number(rule)) is None or last > str(day)
+
+
+def allows_exception(rule, day):
+    """Whether "no number" can be an exception to this rule: it has a number to be an exception to, not only "No duties"."""
+    return _entry(rule) is None or (last := _last_number(rule, amount=True)) is None or last > str(day)
 
 
 def rule_in_force(row):

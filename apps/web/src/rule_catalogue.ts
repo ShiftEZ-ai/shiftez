@@ -1578,7 +1578,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const other=r&&draft.lines.find(l=>l.id===r.line_id);
           relation.hidden=!r||!other;saysBox.classList.toggle('is-warn',!!r&&!!other&&!r.overrides);s.point?.(other?other.id:null);
           if(!r||!other)return;
-          relation.replaceChildren(...(relationParts(e,names,r,w,other,()=>s.openLine?s.openLine(other.id):o.navigate(`rules/${e.id}/${other.id}`),
+          // A rule that is off protects nobody, whatever its lines say.
+          relation.replaceChildren(...(relationParts(e,names,isOn(e)?r:{...r,still_binds:null},w,other,()=>s.openLine?s.openLine(other.id):o.navigate(`rules/${e.id}/${other.id}`),
             // The one fix: this line's numbers take the broader line's strengths (D8's default, chosen now).
             s.editable?()=>{for(const x of numberRead)x();
               // F-R6 (maintenance): only the settings differ, so this line takes the broader line's settings as they are, then is checked again.
@@ -1735,12 +1736,12 @@ function withInactive(f:ConditionField):ConditionField{
 }
 /** The relation row's parts (B3–B5): ✓ "Overrides line 4 for Jules Foster · Internship ≥ 1 at the same clinics", or ⚠
  *  "Does not override line 4: its minimum is Mandatory, this one Advisory. Both apply, so …" with its one fix. */
-/** Safety lines all apply, so "no minimum" on one is no exemption from the broader line the server says still binds the same
- *  people: ["The 8 hours for ","everyone"," still apply."]. null: this line has its own number, or nothing else binds. */
+/** "No minimum" on one line is no exemption where the server is certain that everyone's own number holds as well (`still_binds`):
+ *  ["The 8 hours for ","everyone"," still apply."]. null: it is not certain, so nothing is promised. */
 function stillBinds(e:RuleCatalogueEntry,names:Namer,r:Relation|undefined,w:RuleLine,other:RuleLine|undefined):[string,string,string]|null{
-  const k=r?.reason==='safety'&&other?Object.keys(w.numbers||{}).find(k=>k!=='apply'&&w.numbers[k].value==null&&other.numbers?.[k]?.value!=null):undefined;if(!k)return null;
-  const n=other!.numbers[k].value!,unit=e.measures&&other!.measure?measureWords(other!.measure,n):n===1?ONE[columnUnit(e,k)]||columnUnit(e,k):columnUnit(e,k);
-  return [`The ${n} ${unit}`.trim()+' for ',other!.where?.conditions.length?lineScopeWords(other!,names,4):treeText(other!.who,names,'everyone'),`${when(other!)} still ${n===1?'applies':'apply'}.`];
+  const k=r?.still_binds,n=k?other?.numbers[k]?.value:null;if(!k||n==null||w.numbers[k]?.value!=null)return null;
+  const unit=n===1?ONE[columnUnit(e,k)]||columnUnit(e,k):columnUnit(e,k);
+  return [`The ${n} ${unit}`.trim()+' for ',other!.where?.conditions.length?lineScopeWords(other!,names,4):'everyone',`${when(other!)} still ${n===1?'applies':'apply'}.`];
 }
 function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,other:RuleLine,open:()=>void,fix?:()=>void):Child[]{
   const subject=countWords(w.who,names,'everyone'),keys=Object.keys(w.numbers||{}).filter(k=>other.numbers?.[k]);

@@ -8,7 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_browser import browser, live_server, navigate, open_rota, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import flag, shot
-from .test_mandatory_number import NONE, NUMBER, RULE, SEEN, before, number, offer  # noqa: F401
+from .test_mandatory_number import NONE, NUMBER, RULE, SEEN, before, beside_none, number, offer  # noqa: F401
 from .test_rule_catalogue_api import approve, line, person
 from .test_rule_changes_before_publishing import approved
 
@@ -201,18 +201,24 @@ def test_a_rota_that_is_out_of_date_is_reopened_not_published(browser, live_serv
         context.close()
 
 
-def test_the_editor_says_what_still_applies_beside_no_minimum(browser, live_server, h):
+@pytest.mark.parametrize('on', [True, False], ids=['in_force', 'off'])
+def test_the_editor_says_what_still_applies_beside_no_minimum(browser, live_server, h, on):
+    """A rule that is off protects nobody, so nothing is promised there."""
     flag(h, legacy=False)
     everyone, longer = line(numbers=number('min', 8)), line(numbers=number('min', 11), who=person(h.seed['people'][0]))
-    approve(h, offer(h, [everyone, longer], catalogue_id='duty_spacing'))
+    approve(h, offer(h, [everyone, longer], catalogue_id='duty_spacing', on=on))
     context, page = sign_in(browser, live_server, 'coordinator', WIDE)
     try:
         navigate(page, f'rules/duty_spacing/{longer["id"]}')
         panel = page.locator('.rc-line-panel')
         panel.get_by_role('button', name='No minimum', exact=True).click()
-        expect(panel.locator('.rc-relation')).to_have_text('The 8 hours for everyone still apply.')
-        expect(panel).not_to_contain_text('Does not override')
-        shot(page, 'editor-still-applies', full_page=False)
+        if on:
+            expect(panel.locator('.rc-relation')).to_have_text('The 8 hours for everyone still apply.')
+            expect(panel).not_to_contain_text('Does not override')
+            shot(page, 'editor-still-applies', full_page=False)
+        else:
+            expect(panel.locator('.rc-relation')).to_contain_text('Does not override line 1')
+            expect(panel).not_to_contain_text('still apply')
     finally:
         context.close()
 
@@ -236,5 +242,31 @@ def test_the_approver_reads_hours_of_rest_that_go(browser, live_server, h):
         expect(page.locator('.rc-says')).not_to_contain_text('Does not override')
         expect(page.locator('.rc-line-panel').get_by_text(kept)).to_have_count(1)
         shot(page, 'approval-hours', full_page=False)
+    finally:
+        context.close()
+
+
+def test_nothing_is_promised_where_it_is_not_certain(browser, live_server, h):
+    """The approver reads what goes, and no number that "still applies": it is another measure, other days, or over."""
+    flag(h, legacy=False)
+    gone = {'workload': ('max', 'no limit'), 'run': ('min', 'no minimum'), 'people': ('min', 'no minimum'), 'ended': ('min', 'no minimum')}
+    for case, (key, _) in gone.items():
+        rule, everyone, own = beside_none(h, case)
+        had = {**own, 'numbers': {**own['numbers'], **number(key, 3 if case == 'workload' else 11 if key == 'min' and case != 'people' else 1)}}
+        rest = [line(numbers=number('min', 9), who=person(h.seed['people'][1]))] if case == 'ended' else []  # a number is left
+        row = approve(h, offer(h, [everyone, had, *rest], catalogue_id=rule))
+        offer(h, [everyone, own, *rest], row, catalogue_id=rule)
+    context, page = sign_in(browser, live_server, 'approver', WIDE)
+    try:
+        for case, (_, words) in gone.items():
+            navigate(page, 'rules/' + beside_none(h, case)[0])
+            expect(page.locator('.rc-prop-changed')).to_contain_text('→ ' + words)
+            expect(page.locator('.rc-prop-changed')).not_to_contain_text(re.compile('still appl'))
+            page.get_by_role('button', name='Review and approve').click()
+            expect(page.locator('.rc-gone-list li')).to_have_text(re.compile('→ ' + words + '$'))
+            expect(page.locator('.rc-effect li').first).to_be_visible()  # the review has answered
+            expect(page.locator('.rc-line-panel')).not_to_contain_text(re.compile('still appl'))
+            shot(page, 'approval-silent-' + case, full_page=False)
+            page.keyboard.press('Escape')
     finally:
         context.close()

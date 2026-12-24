@@ -7,7 +7,7 @@ from apps.api.serialization import record
 from packages.contracts.schemas import NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
 from packages.domain.duty_relative_dates import within
 from packages.domain.rule_lines import fact_policy
-from packages.domain.rule_numbers import (has_number, judgeable, lacks_number, lines_limit_nothing, missing_from, notice, over,
+from packages.domain.rule_numbers import (allows_exception, has_number, judgeable, lacks_number, lines_limit_nothing, missing_from, notice, over,
                                           rule_in_force, same_idea, source_ids, takes_limit_away)
 
 from .independence import today
@@ -79,7 +79,7 @@ def require_personal_number(db, department_id, rule):
         from .duty_relative import department_rows
         policies, _ = department_rows(db, department_id, ('active',), facts=False)
         rules = _broader(seeded_rows(db, [row for row in policies if judgeable(row)]))
-        _refuse(not any(same_idea(rule, broader) and has_number(broader, day) for broader in rules))
+        _refuse(not any(same_idea(rule, broader) and allows_exception(broader, day) for broader in rules))
 
 
 def described(policies, facts, seeded=list):
@@ -89,7 +89,7 @@ def described(policies, facts, seeded=list):
     limits = [(row, fact_policy(row)) for row in facts if judgeable(row)]
     if personal := [(said, limit) for row, limit in limits if (said := notice(row))]:
         rules = _broader(seeded([row for row in policies if judgeable(row)]))
-        parts = [(source_ids(limit), limit['definition']['rule']) for _, limit in limits if limit['status'] == 'active']
+        parts = [(source_ids(limit), rule) for _, limit in limits if (rule := rule_in_force(limit)) is not None]
         found += [(said, [rule for rule in rules if same_idea(limit['definition']['rule'], rule)]
                    + [rule for ids, rule in parts if ids & source_ids(limit)]) for said, limit in personal]
     return found
@@ -100,4 +100,4 @@ def true_on(found, first, last=None, *, ended=False):
     force then or still to come. `last`: the day after a rota's last one. `ended`: also of a rule that is over."""
     return [{key: value for key, value in said.items() if key != 'missing_from'} for said, exception_to in found
             if (ended or within(said, first, last)) and said['missing_from'] <= str(first)
-            and not any(has_number(rule, first) for rule in exception_to)]
+            and not any(allows_exception(rule, first) for rule in exception_to)]

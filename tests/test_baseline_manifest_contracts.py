@@ -25,7 +25,8 @@ from sqlalchemy import select
 from apps.api import baseline_manifest, models as m
 from apps.api.db import retry_write, transaction
 from apps.api.main import create_app
-from apps.api.workspace_baselines import latest as latest_baseline
+from apps.api.serialization import CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, candidate_evidence_count
+from apps.api.workspace_baselines import generation_result_manifest, latest as latest_baseline
 from apps.worker import main as worker
 from packages.contracts import schemas as s
 from .api_reviewed_roles import TEAM
@@ -225,6 +226,18 @@ def test_baseline_manifest_and_refresh_contracts_validate_and_reject_invalid_sha
             "baseline_dependency_count": 1,
             "baseline_dependency_counts": {"captured": 1, "live": 0, "safety_overlay": 0, "derived": 0},
         })
+
+
+@pytest.mark.parametrize("extra", [{}, {"layout": "session_blocks"}, {"layout": "session_blocks", "added_later": 1}])
+def test_job_contract_keeps_an_evidence_reference_with_keys_it_does_not_know(extra):
+    """The worker owns this reference: a new key, such as its row layout, passes through every typed job result."""
+    reference = {"version": CANDIDATE_EVIDENCE_VERSION, "count": 2, "digest": _hash("d"), **extra}
+    assert candidate_evidence_count(reference) == 2
+    stored = {"status": "candidate_feasible", CANDIDATE_EVIDENCE_REF: reference}
+    result = {**stored, "generation_manifest": {"format": 1, "result": generation_result_manifest(stored)}}
+    dumped = s.JobResult.model_validate(result).model_dump(mode="json")
+    assert dumped[CANDIDATE_EVIDENCE_REF] == reference
+    assert dumped["generation_manifest"]["result"][CANDIDATE_EVIDENCE_REF] == reference
 
 
 def test_frontend_uses_generated_baseline_contracts_without_duplicate_schemas():

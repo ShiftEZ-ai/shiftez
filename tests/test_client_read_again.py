@@ -78,7 +78,7 @@ console.log(JSON.stringify([looked,atOnce,at.length-before,again.paused()]));"""
 def test_what_ends_the_pause_in_the_app(client_modules, ends):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = node(AGAIN + read_again(source) + cut(source, r'\n(const retryRefresh = .*?\};)\n') + cut(source, r'\n(function sayFreshness\(.*?\n\})\n') + r"""
-const asked=[],transientRead=()=>true,refresh=(...a)=>asked.push(a),showStale=()=>{};
+const asked=[],transientRead=()=>true,refresh=(...a)=>{asked.push(a);return Promise.resolve();},showStale=()=>{};
 let unreadRota=null,refreshFailed=true,stale=true,me={},booting=false,redrawOwed=false,lastPoll=0;const resuming=()=>false,onPulse=()=>asked.push('pulse');
 readAgain({});const own=againAll;AGAIN_RUNS();const page=asked.splice(0).map(a=>Array.isArray(a)?[a[0],a[1].size]:a);
 readAgain({},true);AGAIN_RUNS();const all=[asked.splice(0),redrawOwed];readAgain({},true);const before=again.paused();
@@ -129,19 +129,19 @@ await go(4_900);const early=tries.length;await go(200);console.log(JSON.stringif
     assert got[5] == [5, 14.5], got  # the next one: not the hour's rest, and never sooner than five seconds after the end
 
 
-@pytest.mark.parametrize('ends', ['answers', 'fails'])
+@pytest.mark.parametrize('ends', ['answers', 'fails', 'a fault', 'refused', 'the reader is busy'])
 def test_a_change_during_a_try_is_read_once_more_and_not_at_once(client_modules, ends):
     """The shared refresh runs once more right after one it is asked for meanwhile (loading.ts flight): not after a try.
-    What changed while that try was on its way is read by the next one, in full."""
+    What changed while that try was on its way is read by the next one, in full, however the try ended."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     module = (client_modules / 'read_again.js').as_uri()
     app = (cut(source, r'\n(let againAll = [^\n]*;)\n') + cut(source, r'\n(const again = readAgainAfter\(.*?\n\}\);)\n')
-           + cut(source, r'\n(const readAgain = .*? \};)\n') + cut(source, r'\n(const againRead = .*? \};)\n')
+           + cut(source, r'\n(const readingAgain = .*?return read;\s*\};)\n') + cut(source, r'\n(const readAgain = .*? \};)\n') + cut(source, r'\n(const againRead = .*? \};)\n')
            + cut(source, r'\n(const againBack = [^\n]*;)\n'))
     got = node(SLOW + f"const {{readAgainAfter}}=await import({module!r});const ends={ends!r};" + r"""
 const asked=[],transientRead=()=>true;let me={},booting=false,redrawOwed=false,lastPoll=0,finish;const resuming=()=>false;
-const refresh=(quiet,scopes)=>{asked.push([now/1000,scopes?'page':'all']);return new Promise(done=>{finish=()=>{if(ends==='fails')readAgain({});else againRead();done();};});};
-const onPulse=async()=>{if(again.paused())throw new Error('its own try is held back');redrawOwed=false;await again.during(refresh(true));};
+const refresh=(quiet,scopes)=>{asked.push([now/1000,scopes?'page':'all']);return new Promise(done=>{finish=()=>{if(ends==='fails')readAgain({});else if(ends==='answers')againRead();done();};});};
+const onPulse=async()=>{if(again.paused())throw new Error('its own try is held back');redrawOwed=false;await readingAgain(refresh(true));};
 """ + app + r"""
 readAgain({});await go(5_000);await go(1_000);againBack();finish();await tick();  // the page's own try, from 5 to 6
 await go(4_900);const early=asked.length;await go(200);finish();await tick();await go(200);

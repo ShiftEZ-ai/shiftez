@@ -1767,7 +1767,7 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void again.during(refresh(true));return;}
+  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background('/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
@@ -2355,7 +2355,11 @@ function navigate(target:string,step=false){
 let againAll=false,againMore=false,pulseDown=false;
 const again=readAgainAfter(()=>{const all=againAll;againAll=againMore=false;
   if(!me||booting||resuming()||pulseDown)return;  // no pulse either: the first that answers reads the page
-  if(all){redrawOwed=true;lastPoll=Date.now();void onPulse();}else void again.during(refresh(true,new Set(),[]));});
+  if(all){redrawOwed=true;lastPoll=Date.now();void onPulse();}else void readingAgain(refresh(true,new Set(),[]));});
+/** A read that tries again (never a healthy page's: what changes during that one is heard as ever, onPulse). However it
+ *  ends (read, no answer, a fault, refused, put off because the reader is busy), a change heard meanwhile is read next. */
+const readingAgain=(read:Promise<void>)=>{const ended=()=>{if(againMore&&!again.paused()){againMore=false;again.later();}};
+  again.during(read).then(ended,ended);return read;};
 const readAgain=(e:unknown,all=false)=>{if(!transientRead(e))return;againAll||=all;again.failed();};
 /** The page was read. */
 const againRead=()=>{again.read();againAll=againMore;if(againMore)again.later();againMore=false;};
@@ -14680,7 +14684,7 @@ async function onPulse(given?:Row){
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
       if(readerBusy()){hold(pulse);if(savingNow())heldUntold=true;else if(!replayed||heldUntold){heldUntold=false;tell();}}
-      else{deferredPulse=null;heldUntold=false;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await again.during(refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady));
+      else{deferredPulse=null;heldUntold=false;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;const read=refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);await (again.failing()?readingAgain(read):read);
         if(refreshSkipped&&sessionKey()===account){refreshHeard||=heard;deferPulse(pulse);tell();}
         // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
         // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or

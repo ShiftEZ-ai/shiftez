@@ -24,12 +24,13 @@ def live_state(source):
 
 
 # The pause before the page is read again (read_again.ts), without its clock: `AGAIN_RUNS()` is the pause running out.
-AGAIN = 'let againOn=false;const again={failed(){againOn=true;},paused:()=>againOn,anew(){againOn=false;},read(){againOn=false;},later(){againOn=true;},during:p=>p,trying:()=>false,back(){againOn=false;return true;},shown(){}};'
+AGAIN = 'let againOn=false;const again={failed(){againOn=true;},paused:()=>againOn,anew(){againOn=false;},read(){againOn=false;},later(){againOn=true;},during:p=>p,trying:()=>false,failing:()=>againOn,back(){againOn=false;return true;},shown(){}};'
 
 
 def read_again(source):
     """What a failed read owes, and what ends it, as compiled."""
     return '\n'.join([cut(source, r'\n(let againAll = [^\n]*;)\n'), cut(source, r'\n(const readAgain = .*? \};)\n'), cut(source, r'\n(const againRead = .*? \};)\n'), cut(source, r'\n(const againAnew = [^\n]*;)\n'), cut(source, r'\n(const againBack = [^\n]*;)\n'),
+                      cut(source, r'\n(const readingAgain = .*?return read;\s*\};)\n'),
                       'const AGAIN_RUNS=' + cut(source, r'\nconst again = readAgainAfter\((\(\) => \{.*?\n\})\);\n').replace('() => {', '() => {againOn=false;', 1) + ';'])
 
 
@@ -1360,7 +1361,7 @@ let ownChange=()=>false,savingNow=()=>false;
 // The settle's failed redraw left "Checking the rota" in the footer (the check itself has finished).
 let footerLeft=true,dropping=true,server={activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null};
 const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [data-check-line]'&&footerLeft?{}:null,querySelectorAll:()=>[]};
-const asked=[],refreshes=[],refresh=async(_,scopes)=>{asked.push(scopes?[...scopes]:null);refreshes.push(seenActivity);redrawOwed=false;
+let refreshNow=null;const asked=[],refreshes=[],refresh=async(_,scopes)=>{if(refreshNow)return refreshNow(_,scopes);asked.push(scopes?[...scopes]:null);refreshes.push(seenActivity);redrawOwed=false;
   if(dropping){refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)};}
   else{refreshFailed=false;footerLeft=false;againAnew();}},booting=false;globalThis.resuming=()=>false;
 let session=1,background=async()=>({...server}),freshBackground=path=>background(path);
@@ -1634,6 +1635,27 @@ console.log(JSON.stringify({opened,paused,ranOut,back,after}));""")
     assert got['ranOut'] == [{**got['opened'], 'refreshes': 2}, True], got
     assert got['back'] == {'seenActivity': 6, 'redrawOwed': False, 'refreshes': 3, 'footerLeft': False}, got
     assert got['after'] == got['back'], got
+
+
+@pytest.mark.parametrize('ends', ['read', 'the reader is busy', 'a fault', 'refused', 'no answer in time'])
+def test_a_change_during_a_healthy_read_is_heard_as_soon_as_it_ends(client_modules, ends):
+    """The pause for a page that failed (#4473) is not there for one that did not: a colleague's change that arrives while
+    a pulse's read is on its way is kept, and read at once when that read ends, however it ends."""
+    got = reconnect_pulse(client_modules, f"const ends={ends!r};" + r"""
+globalThis.heldAlready=()=>false;globalThis.forgetDraftFixes=()=>{};let finish,caught=null;const gates=[];showConnection=(ok,e)=>{caught||=e;};
+refreshFailed=false;redrawOwed=false;footerLeft=false;dropping=false;drawFailure=null;
+const asks=[];const slow=(_,scopes)=>{asks.push(scopes?[...scopes]:null);if(asks.length>1)return Promise.resolve();
+  return new Promise(done=>{finish=()=>{const fault=(code,status)=>{refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError(code,'Synthetic failure.',status)};};
+    if(ends==='the reader is busy')redrawOwed=true;else if(ends==='a fault')fault('INTERNAL_ERROR',500);else if(ends==='refused')fault('FORBIDDEN',403);
+    else if(ends==='no answer in time')fault('READ_TIMEOUT',0);done();};});};
+refreshNow=slow;flushPulse=()=>{if(polling||!burst)return;const pulse=burst;burst=null;void onPulse(pulse);};
+const changed=(activity,id)=>({activity,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'workspace',id}]});
+void onPulse(changed(6,'w1'));await settle();gates.push(again.paused());if(!finish)throw caught;
+await onPulse(changed(7,'w2'));await settle();const during=[asks.length,again.paused()];
+finish();await settle();await settle();console.log(JSON.stringify([gates,during,asks.length,seenActivity]));""")
+    # Only a page that now has failed waits for its pause; the change is then read by that try, in full (againAll).
+    waits = ends == 'no answer in time'
+    assert got[:2] == [[False], [1, False]] and got[2] == (1 if waits else 2), got
 
 
 def test_coming_online_redraws_a_failed_refresh_or_a_check_footer_left_behind_and_nothing_else(client_modules):

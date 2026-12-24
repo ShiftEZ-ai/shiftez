@@ -21,6 +21,8 @@ export interface ReadAgain{
   during<T>(read:Promise<T>):Promise<T>;
   /** Such a read is on its way. */
   trying():boolean;
+  /** The page's last read failed, or the connection has just come back: the next read is a try. Never on a healthy page. */
+  failing():boolean;
   /** A pause is running, or a try is on its way: nothing else reads the page again meanwhile. */
   paused():boolean;
   /** From the first pause again: the person asked (Retry), or another page is on screen. */
@@ -45,8 +47,8 @@ export function readAgainAfter(run:()=>void):ReadAgain{
       if(waiting){if(due<last+AGAIN_FLOOR)after(AGAIN_FLOOR);return;}  // planned while this try was still going
       after(Math.max(AGAIN_FLOOR,AGAIN_PAUSES[Math.min(tries++,AGAIN_PAUSES.length-1)]*1000*(1-AGAIN_CHANCE+2*AGAIN_CHANCE*Math.random())));},
     read(){if(failing)last=Date.now();stop();tries=0;failing=false;},
-    during(read){const mine=visit;going++;const end=()=>{if(mine===visit)going--;};read.then(end,end);return read;},
-    trying:()=>going>0,paused:()=>waiting||going>0,later,
+    during(read){const mine=visit;going++;const end=()=>{if(mine!==visit)return;going--;last=Date.now();};read.then(end,end);return read;},
+    trying:()=>going>0,failing:()=>failing,paused:()=>waiting||going>0,later,
     anew(){stop();tries=going=0;visit++;failing=false;},
     back(){tries=0;failing=true;if(going)return false;stop();if(early()>0){later();return false;}last=Date.now();return true;},
     shown(){if(!putOff)return;tries=0;later();},

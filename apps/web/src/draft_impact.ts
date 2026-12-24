@@ -286,6 +286,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     }else if([401,403,404].includes(error.status)||error.code==='STALE_REVISION')
       form.dispatchEvent(new Event('supervisors-stale'));
   };
+  // Compared only with a check of the whole rota: a partial one (scope command_changes) says nothing about the rest of it.
+  const effectOf=(id:string,revision:number,check:Row,changes:Row[])=>changeEffect(check.scope==='command_changes'?null:ctx.issuesAt?.(id,revision),check.findings||[],changes);
   const showChange=(kind:string,changes:Row[],effect:Effect)=>[changeLines(ctx,changes,['draft.move','shift.update','shift.create'].includes(kind)),effectLines(ctx,effect)];
   // Not found also answers a saved supervisor who has left by the new day: `ended` says so, found in the values sent.
   // They can be changed only while the rota is still open to this account as it was. Anything else is a real loss.
@@ -377,7 +379,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(unchecked){unchecked=false;holdSubmit('');}
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
-      const effect=changeEffect(ctx.issuesAt?.(String(value.payload?.workspace_id),Number(value.expected_revision)),result.validation.findings,result.impact.changes);
+      const effect=effectOf(String(value.payload?.workspace_id),Number(value.expected_revision),result.validation,result.impact.changes);
       lay(false,[...twinNote(),note(draftImpactSummary(effect),effect.added.some(f=>f.severity==='error')||!effect.compared&&!result.validation.valid?'warning':'info'),
         ...showChange(value.kind,result.impact.changes,effect)]);
     }catch(error){
@@ -557,7 +559,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
           ...showChange(freshCmd.kind,preview.impact.changes,before
             // What was not in the check they saw is why this waits: it leads, whoever's session it is on.
             ?sinceSeen(preview.validation.findings||[],preview.impact.changes,(was=>(f:Row)=>!was.has(findingSignature(f)))(new Set(before.findings)))
-            :changeEffect(ctx.issuesAt?.(freshW.id,freshW.revision),preview.validation.findings||[],preview.impact.changes))]);
+            :effectOf(freshW.id,freshW.revision,preview.validation,preview.impact.changes))]);
         // What is on screen now is the check of these values at this revision: the next Save is for exactly that.
         if(!session)checkedAt=freshW.revision;
         captured=same(freshCmd);fingerprint=preview.source_fingerprint;capturedPreview=freshSnap;

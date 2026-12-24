@@ -162,6 +162,15 @@ const press=()=>save.dispatchEvent(new Event('pointerdown',{bubbles:true}));
 """
 
 
+def test_a_partial_check_never_calls_an_issue_new_or_solved(client_modules):
+    got = show(client_modules, MOVING + r"""
+const whole=globalThis.fetch;globalThis.fetch=async(path,options)=>{const r=await whole(path,options);if(!String(path).includes('/planner/preview'))return r;
+  const b=await r.json();return reply({...b,validation:{...b.validation,scope:'command_changes'}});};
+await wait(150);const got=form.textContent;
+""")
+    assert 'The rota needs a check before new and solved issues can be told apart.' in got and 'No new issues' not in got
+
+
 def test_a_reason_typed_while_the_save_is_on_its_way_is_never_replaced_by_the_one_before(client_modules):
     """The rota moved on, so the save checks again and would go on by itself. A reason typed meanwhile stops it, as any edit does."""
     got = show(client_modules, MOVING + r"""

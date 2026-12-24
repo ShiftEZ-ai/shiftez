@@ -980,6 +980,15 @@ def reads_settled(page, held=(), seconds=30):
             return
 
 
+def run_checks(page, count=7, held=()):
+    """Moves the page's clock on by `count` of its 10-second checks (7: past the check it makes once a minute), each one
+    answered before the next. One jump of over a minute runs past the page's own 60-second limit for a check that is
+    still on its way: the page then takes the connection for lost and rightly reads everything once more."""
+    for _ in range(count):
+        page.clock.run_for(10_000)
+        reads_settled(page, held)
+
+
 def wait_held(page, held, seconds=30, count=1):
     """Until a route callback has put `count` intercepted requests in `held`."""
     wait_until(page, lambda: len(held) >= count, "the request was never intercepted", seconds)
@@ -1241,8 +1250,11 @@ def auto_result(panel):
 
 
 def open_scheduling(page):
-    """The auto-schedule panel opens from the planner header and stays open while the page re-renders."""
+    """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
+    itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
+    still opens it (app.ts pressAuto, issue 4451)."""
     button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
+    button.hover()
     if button.get_attribute("aria-expanded")!="true":
         button.click()
     expect(page.locator("#auto-panel")).to_be_visible()

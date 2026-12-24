@@ -6,7 +6,7 @@ from playwright.sync_api import expect
 from apps.api.db import transaction
 from apps.api import models as m
 from .test_operations_observability import outbox, NOW
-from .test_browser import browser, clock_now, condition, holding, live_server, reads_settled, sign_in, navigate, save_dialog, wait_held
+from .test_browser import browser, clock_now, condition, holding, live_server, reads_settled, run_checks, sign_in, navigate, save_dialog, wait_held
 from .test_browser_operations_history_query import caption
 
 pytestmark = pytest.mark.browser
@@ -87,10 +87,9 @@ def test_operations_follows_the_worker_only_while_it_has_work(browser, live_serv
             page.clock.run_for(25_000)
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "system")
         expect(page.locator("#main")).to_contain_text("Nothing waiting")
+        reads_settled(page)
         idle = len(reads)
-        page.clock.run_for(65_000)
-        page.clock.run_for(500)
-        reads_settled(page)  # a read those checks asked for is counted when it ends
+        run_checks(page)  # a read one of these checks asked for is counted when it ends
         assert len(reads) == idle
     finally:
         context.close()

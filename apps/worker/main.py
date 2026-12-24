@@ -1106,7 +1106,8 @@ RECOVERY_PAUSES = 60, 300, 900  # seconds after each failed try to recover a los
 # Job id -> its failed tries and the time.monotonic() of the next one. Only this process knows it: after a restart, and in
 # another worker, the job is tried at once and has its own pauses.
 _RECOVERY_RETRIES: dict[str, tuple[int, float]] = {}
-_LEASES_TO_END: set[tuple[str, int]] = set()  # job id and attempt (end_lease)
+# Job id and attempt -> the time.monotonic() at which the lease is over by itself (end_lease).
+_LEASES_TO_END: dict[tuple[str, int], float] = {}
 # A try that fails can take a whole write budget. After this much time lost to failed ones a pass goes on to new work.
 RECOVERY_FAILED_SECONDS = 150
 
@@ -1154,7 +1155,11 @@ def check_admitted(engine):
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
     """Recover the lost jobs of this pass, then claim one queued job. Takes the writer only for one it can recover or start."""
-    for job_id, attempt in list(_LEASES_TO_END):
+    for (job_id, attempt), over in list(_LEASES_TO_END.items()):
+        if time.monotonic() >= over:
+            _LEASES_TO_END.pop((job_id, attempt), None)
+            continue
+        _touch_alive_file()
         end_lease(engine, job_id, attempt)
     with transaction(engine) as db:
         lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds)
@@ -1228,7 +1233,8 @@ def end_lease(engine, job_id, attempt):
     """Free the place of a job this worker held before it restarted, and could not recover.
 
     Its last renewal can be recent: without this it would keep its place, and wait for its next try, until the lease ran
-    out. If the write fails, each later pass tries it again. The attempt tells it from the same job taken again since."""
+    out. If the write fails, each later pass tries it again until then. The attempt tells it from the same job taken again
+    since."""
     def end(db):
         db.execute(update(m.Job).where(m.Job.id == job_id, m.Job.status == 'running', m.Job.worker_id == WORKER_ID,
                                        m.Job.attempts == attempt, expired_lease(m.now(), seconds=JOB_LEASE_SECONDS).is_not(True))
@@ -1237,9 +1243,9 @@ def end_lease(engine, job_id, attempt):
 
     try:  # the row's own lock is enough, as for a sign of life
         retry_write(engine, end, serialize=False, deadline=time.monotonic() + 10)
-        _LEASES_TO_END.discard((job_id, attempt))
+        _LEASES_TO_END.pop((job_id, attempt), None)
     except Exception as exc:
-        _LEASES_TO_END.add((job_id, attempt))
+        _LEASES_TO_END.setdefault((job_id, attempt), time.monotonic() + JOB_LEASE_SECONDS)  # renewed before now at the latest
         log.warning('job_lease_end_failed', extra={'job_id': job_id, 'error_code': failure_code(exc)})
 
 

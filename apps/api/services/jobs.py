@@ -996,8 +996,7 @@ def apply_generation(db, actor, command):
     series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]
     input_changes.record_bulk_changes(
         db,
-        updated=((shift, ('series_modified',) if shift.series_id and not shift.series_modified else (),
-                  shift.revision + 1) for shift in shifts.values()),
+        updated=((shift, ('revision',), shift.revision + 1) for shift in shifts.values()),
     )
     for chunk in chunks(plain_shift_ids):
         db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(revision=m.Shift.revision + 1)

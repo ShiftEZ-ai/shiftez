@@ -379,7 +379,7 @@ CACHES = {
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
-    "worker/main:_RECOVERY_RETRIES": platform("Worker retry times by job id"),
+    **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END", platform("Worker retry times by job id")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
     "api/db:_deadline_connection": platform("Database deadline state"),
@@ -397,6 +397,7 @@ CACHES = {
     "domain/participation:_cached_presence_intervals": scoped("assignments"),
     **_names("domain/rule_lines", "_valid _sources _expanded", scoped("policies")),
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
+    "domain/rule_damage:_judged": scoped("policies"),
     **_names("domain/time", "_parsed local_midnight _local_stamp zone_info parse_date", platform("Calendar arithmetic")),
     **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
 }

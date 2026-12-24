@@ -44,7 +44,7 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
-from . import models as m
+from . import models as m, undo_copies
 from . import auth as auth_clock, oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
@@ -2819,7 +2819,7 @@ def create_app(settings: Settings | None = None, engine=None):
                             for p in shift.get("participants", [])}}
             entries = []
             for cs in sets:
-                before = next((s for s in cs.before_snapshot.get("shifts", []) if s["id"] == shift_id), None)
+                before = next((s for s in undo_copies.content(cs.before_snapshot).get("shifts", []) if s["id"] == shift_id), None)
                 a, b = view(before), view(after)
                 if a != b:
                     changes = []

@@ -261,16 +261,40 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format),
         "Cache-Control": "private, no-store",
     })
-    detail = {"private": True} if private else {
+    detail = {
         "source": source.kind, **version, "start": first.isoformat(), "end": last.isoformat(),
         "format": value.format, "grouping": value.grouping, "row_count": len(rows), "truncated": False,
         "person_filtered": person_id is not None, "session_selection": selected is not None,
     }
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-        action="schedule.export", target_id=None if private else source.id,
-        reason="Private draft operation" if private else "Schedule download", detail=detail,
-        correlation_id=correlation_id))
+    _record_export_audit(
+        db, actor, target_id=source.id, private=private, reason="Schedule download",
+        detail=detail, correlation_id=correlation_id,
+    )
     return response
+
+
+def _record_export_audit(db, actor, *, target_id, private, reason, detail, correlation_id):
+    """Record one schedule.export audit event with safe metadata only (target omitted for private drafts)."""
+    db.add(m.AuditEvent(
+        department_id=actor.department_id,
+        actor_id=actor.identity_id,
+        action="schedule.export",
+        target_id=None if private else target_id,
+        reason="Private draft operation" if private else reason,
+        detail={"private": True} if private else detail,
+        correlation_id=correlation_id,
+    ))
+
+
+def _diagnostics_audit_filters(*, group_version_id=None, level=None, remediation_type=None, sort="priority"):
+    return {
+        key: value for key, value in (
+            ("group_version_id", group_version_id),
+            ("level", level),
+            ("remediation_type", remediation_type),
+            ("sort", sort if sort != "priority" else None),
+        ) if value
+    }
 
 
 def _diagnostics_response(causes, *, title, file_label, kind, first, last, export_format, level=None,
@@ -300,7 +324,8 @@ def _diagnostics_response(causes, *, title, file_label, kind, first, last, expor
 
 
 def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_version_id=None, level=None,
-                    remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None):
+                    remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None,
+                    correlation_id=None):
     """Export the complete reconciled Fix-list diagnostics under the exact Fix-list read authority."""
     from .rota_summary import workspace_summary
 
@@ -320,7 +345,7 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         "revision": result.get("revision"),
         "fingerprint": result.get("fingerprint"),
     }
-    return _diagnostics_response(
+    response = _diagnostics_response(
         result["causes"],
         title=f"{safe_name} — Reconciled diagnostics",
         file_label=safe_name,
@@ -334,16 +359,35 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         metadata=metadata,
         stylesheet_url=stylesheet_url,
     )
+    filters = _diagnostics_audit_filters(
+        group_version_id=group_version_id, level=level, remediation_type=remediation_type, sort=sort)
+    _record_export_audit(
+        db, actor,
+        target_id=workspace.id,
+        private=access_record(db, workspace)["visibility"] == "private",
+        reason="Diagnostics download",
+        detail={
+            "source": "draft",
+            "kind": "diagnostics",
+            "format": export_format,
+            "personal": False,
+            **({"filters": filters} if filters else {}),
+        },
+        correlation_id=correlation_id,
+    )
+    return response
 
 
 def publication_diagnostics_export(db, actor, pub, projection, *, export_format="csv", person_id=None, own_only=False,
-                                   level=None, remediation_type=None, sort="priority", stylesheet_url=None):
+                                   level=None, remediation_type=None, sort="priority", stylesheet_url=None,
+                                   correlation_id=None):
     """Export reconciled diagnostics for a publication, enforcing staff-allowlist redaction for personal reads."""
     from packages.domain.rota_summary import normalized_check, rota_summary
     from .leave_disclosure import with_leave_wording
 
     check = former_staff.checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get("people"))
-    if own_only or person_id:
+    personal = bool(own_only or person_id)
+    if personal:
         target_pid = person_id or actor.person_id
         own_shift_ids = {
             row["id"] for row in projection.get("shifts", ())
@@ -363,7 +407,7 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         file_label = f"{safe_name}-v{pub.sequence}"
         title = f"{safe_name} (v{pub.sequence}) — Reconciled diagnostics"
         metadata = {"publication_id": pub.id, "sequence": pub.sequence}
-    return _diagnostics_response(
+    response = _diagnostics_response(
         causes,
         title=title,
         file_label=file_label,
@@ -377,3 +421,20 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         metadata=metadata,
         stylesheet_url=stylesheet_url,
     )
+    filters = _diagnostics_audit_filters(level=level, remediation_type=remediation_type, sort=sort)
+    _record_export_audit(
+        db, actor,
+        target_id=pub.id,
+        private=False,
+        reason="Diagnostics download",
+        detail={
+            "source": "published",
+            "kind": "diagnostics",
+            "sequence": pub.sequence,
+            "format": export_format,
+            "personal": personal,
+            **({"filters": filters} if filters else {}),
+        },
+        correlation_id=correlation_id,
+    )
+    return response

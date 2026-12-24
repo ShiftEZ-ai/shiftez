@@ -33,7 +33,7 @@ DIAGNOSTICS_COLUMNS = (
     "Rule ID", "Rule", "Rule version", "Remediation type", "Action", "Person ID", "Person",
     "Session IDs", "Effective start", "Effective end", "Scope", "Explanation",
 )
-_UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
+UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
 
 _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
 _QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_GAP", "SUPERVISION_LEVEL"})
@@ -323,7 +323,7 @@ def finding_summary_rows(findings):
         version = finding.get("rule_version")
         version_cell = version if isinstance(version, int) and version >= 1 else ""
         remediation = str(finding.get("remediation_type") or remediation_type_for(code, detail=finding.get("detail")))
-        message = (_UNAVAILABLE_SAFE_MESSAGE
+        message = (UNAVAILABLE_SAFE_MESSAGE
                    if code == "UNAVAILABLE" else str(finding.get("message") or ""))
         rows.append((
             code,
@@ -435,7 +435,7 @@ def staff_diagnostics_causes(staff_findings, *, person_name=""):
         severity = str(finding.get("severity") or "warning")
         key = str(finding.get("finding_key") or public_finding_key(finding))
         remediation = str(finding.get("remediation_type") or remediation_type_for(code, detail=finding.get("detail")))
-        message = _UNAVAILABLE_SAFE_MESSAGE if code == "UNAVAILABLE" else str(finding.get("message") or "")
+        message = UNAVAILABLE_SAFE_MESSAGE if code == "UNAVAILABLE" else str(finding.get("message") or "")
         shift_id = finding.get("shift_id")
         rule_version = finding.get("rule_version")
         causes.append({
@@ -533,7 +533,7 @@ def reconciled_diagnostics(causes, *, level=None, remediation_type=None, sort="p
             end = str(ev.get("end") or scope_obj.get("ends_on") or "")
             scope_text = _diagnostic_scope(cause, ev)
             if code == "UNAVAILABLE":
-                explanation = _UNAVAILABLE_SAFE_MESSAGE
+                explanation = UNAVAILABLE_SAFE_MESSAGE
             else:
                 text_parts = []
                 for candidate in (ev.get("reason") or ev.get("message"), ev.get("explanation")):

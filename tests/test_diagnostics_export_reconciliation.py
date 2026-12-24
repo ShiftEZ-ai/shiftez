@@ -9,13 +9,15 @@ import subprocess
 from zipfile import ZipFile
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import event, select, text
 
 from apps.api import main as api_main
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
-from apps.api.services import rota_summary as summary_service
+from apps.api.services import rota_summary as summary_service, schedule_view
 from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.rota_summary import cause_reconciliation, matching_causes, rota_summary
@@ -23,7 +25,8 @@ from .api_reviewed_roles import TEAM
 from .conftest import TEST_PASSWORD
 from .governance_support import identity, second_department
 from .test_client_empty_state_actions import EMPTY_STATE_DOM
-from .test_organisation_isolation import second_organisation
+from .test_organisation_isolation import OTHER, second_organisation
+from .test_postgres_roles import runtime  # noqa: F401
 from .test_schedule_export import workbook_rows
 
 
@@ -475,15 +478,16 @@ def test_unavailable_diagnostics_row_blanks_rule_name_even_with_rule_id():
             "shift_ids": ["s-1"],
         }],
     }
+    assert schedule_view.UNAVAILABLE_SAFE_MESSAGE is files.UNAVAILABLE_SAFE_MESSAGE
     _, csv_rows = _parse_diagnostics_csv(files.diagnostics_csv([cause]))
     assert len(csv_rows) == 1
     assert csv_rows[0]["Rule ID"] == "rule-unavail-1"
     assert csv_rows[0]["Rule"] == ""
-    assert csv_rows[0]["Explanation"] == files._UNAVAILABLE_SAFE_MESSAGE
+    assert csv_rows[0]["Explanation"] == files.UNAVAILABLE_SAFE_MESSAGE
     _, xlsx_rows = _parse_diagnostics_xlsx(files.diagnostics_xlsx([cause]))
     assert xlsx_rows[0]["Rule ID"] == "rule-unavail-1"
     assert xlsx_rows[0]["Rule"] == ""
-    assert xlsx_rows[0]["Explanation"] == files._UNAVAILABLE_SAFE_MESSAGE
+    assert xlsx_rows[0]["Explanation"] == files.UNAVAILABLE_SAFE_MESSAGE
     html_text = files.diagnostics_html([cause], title="Diagnostics", stylesheet_url="/assets/print.css")
     assert "SECRET-PRIVATE-LEAVE" not in html_text
 
@@ -542,9 +546,12 @@ const exportBtn = host.querySelector('[data-export-diagnostics]');
 out.hasExportBtn = !!exportBtn;
 out.exportBtnHasInlineStyle = !!(exportBtn && exportBtn.attrs.style);
 out.exportBtnClass = exportBtn ? exportBtn.attrs.class : null;
+out.exportBtnHasPopup = exportBtn ? exportBtn.attrs['aria-haspopup'] : null;
 
-// Open export menu popover and click Excel (.xlsx).
+// Open export menu via shared dom.ts menu() and click Excel (.xlsx).
 exportBtn.click();
+const menuEl = document.body.all().find(n => n.attrs.role === 'menu');
+out.hasMenuRole = !!menuEl;
 const menuItems = document.body.all().filter(n => n.attrs['data-export-format']);
 out.formats = menuItems.map(n => n.attrs['data-export-format']);
 out.menuHasInlineStyle = menuItems.some(n => !!n.attrs.style);
@@ -567,7 +574,202 @@ process.exit(0);
     )
     assert out["hasExportBtn"] is True
     assert out["exportBtnHasInlineStyle"] is False
-    assert out["exportBtnClass"] == "secondary small"
+    assert out["exportBtnClass"] == "button secondary"
+    assert out["exportBtnHasPopup"] == "menu"
+    assert out["hasMenuRole"] is True
     assert out["formats"] == list(s.DIAGNOSTICS_EXPORT_FORMATS)
     assert out["menuHasInlineStyle"] is False
-    assert out["downloaded"] == ["/api/workspaces/rota-42/fix-list/export?format=xlsx&group_version_id=gv-7"]
+    assert out["downloaded"] == [
+        "/api/workspaces/rota-42/fix-list/export?format=xlsx&group_version_id=gv-7&revision=3&fingerprint=fp-42"
+    ]
+
+
+def _export_audit_events(engine):
+    with transaction(engine) as db:
+        return list(db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "schedule.export").order_by(m.AuditEvent.seq)
+        ))
+
+
+def test_diagnostics_exports_write_safe_audit_entries_and_refusals_write_none(h, monkeypatch):
+    """Every format of both diagnostics export routes writes exactly one schedule.export audit event containing safe
+    metadata only (no names or finding texts, and target omitted on private drafts). Refusals (401/403/404/409/429)
+    write zero audit entries."""
+    secret_person = "Synthetic Secret Audit Person"
+    secret_finding = "SECRET-FINDING-TEXT-NEVER-IN-AUDIT"
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, h.seed["people"][0]).display_name = secret_person
+    h.policy({
+        "kind": "block_quota", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+        "metric": "duties", "comparison": "minimum", "amount": 5,
+    }, {"person_id": h.seed["people"][0]}, severity="advisory")
+    shared = h.shift(h.workspace("Synthetic shared audit rota"), people=[h.seed["people"][0]])["workspace"]
+    pub_id = h.publish(shared)["publication_id"]
+    private = h.command("coordinator", "workspace.create", {
+        "name": "Synthetic private audit rota", "starts_on": "2026-10-11", "ends_on": "2026-10-18",
+        "purpose": "sandbox", "visibility": "private",
+    })["workspace"]
+    other_coord = identity(h, "coord_audit_other", ["coordinator"])
+    assert other_coord
+
+    # Inject a finding with a distinctive text into the shared draft check so we can assert it never reaches audit logs.
+    with transaction(h.app.state.engine, write=True) as db:
+        ws = db.get(m.Workspace, shared["id"])
+        ws.validation = {
+            **(ws.validation or {}),
+            "findings": [{
+                "code": "MAX_DUTIES", "severity": "warning", "message": secret_finding,
+                "person_id": h.seed["people"][0], "rule_id": "rule-audit-1", "shift_id": None,
+            }],
+        }
+
+    # 1. Shared draft: every format writes exactly one audit entry with safe metadata only.
+    for fmt in s.DIAGNOSTICS_EXPORT_FORMATS:
+        before = len(_export_audit_events(h.app.state.engine))
+        r = h.client("coordinator").get(
+            f"/api/workspaces/{shared['id']}/fix-list/export",
+            params={"format": fmt, "level": "must", "sort": "new"},
+        )
+        assert r.status_code == 200, (fmt, r.text)
+        events = _export_audit_events(h.app.state.engine)
+        assert len(events) == before + 1
+        ev = events[-1]
+        assert ev.action == "schedule.export"
+        assert ev.target_id == shared["id"]
+        assert ev.detail["format"] == fmt
+        assert ev.detail["personal"] is False
+        assert ev.detail["filters"] == {"level": "must", "sort": "new"}
+        blob = json.dumps({"reason": ev.reason, "detail": ev.detail})
+        assert secret_person not in blob and secret_finding not in blob
+
+    # 2. Private draft: every format writes exactly one audit entry with target omitted and private detail.
+    for fmt in s.DIAGNOSTICS_EXPORT_FORMATS:
+        before = len(_export_audit_events(h.app.state.engine))
+        r = h.client("coordinator").get(f"/api/workspaces/{private['id']}/fix-list/export", params={"format": fmt})
+        assert r.status_code == 200, (fmt, r.text)
+        events = _export_audit_events(h.app.state.engine)
+        assert len(events) == before + 1
+        ev = events[-1]
+        assert ev.action == "schedule.export"
+        assert ev.target_id is None
+        assert ev.reason == "Private draft operation"
+        assert ev.detail == {"private": True}
+
+    # 3. Published diagnostics: every format writes one audit entry for team (personal=False) and staff (personal=True).
+    for role, expected_personal in (("coordinator", False), ("staff", True)):
+        for fmt in s.DIAGNOSTICS_EXPORT_FORMATS:
+            before = len(_export_audit_events(h.app.state.engine))
+            r = h.client(role).get(f"/api/reports/{pub_id}", params={"format": f"diagnostics_{fmt}", "level": "could"})
+            assert r.status_code == 200, (role, fmt, r.text)
+            events = _export_audit_events(h.app.state.engine)
+            assert len(events) == before + 1
+            ev = events[-1]
+            assert ev.action == "schedule.export"
+            assert ev.target_id == pub_id
+            assert ev.detail["format"] == fmt
+            assert ev.detail["personal"] is expected_personal
+            assert ev.detail["filters"] == {"level": "could"}
+            blob = json.dumps({"reason": ev.reason, "detail": ev.detail})
+            assert secret_person not in blob and secret_finding not in blob
+
+    # 4. Refusals (403, 404, 409, 429) on both routes write ZERO audit entries.
+    before_refusals = len(_export_audit_events(h.app.state.engine))
+    assert h.client("staff").get(f"/api/workspaces/{shared['id']}/fix-list/export?format=csv").status_code == 403
+    assert h.client("staff").get(
+        f"/api/reports/{pub_id}", params={"format": "diagnostics_csv", "person_id": h.seed["people"][1]}
+    ).status_code == 403
+    assert h.client("coord_audit_other").get(f"/api/workspaces/{private['id']}/fix-list/export?format=csv").status_code == 404
+    assert h.client("coordinator").get("/api/workspaces/00000000-0000-0000-0000-000000000000/fix-list/export").status_code == 404
+    assert h.client("coordinator").get("/api/reports/00000000-0000-0000-0000-000000000000?format=diagnostics_csv").status_code == 404
+    assert h.client("coordinator").get(
+        f"/api/workspaces/{shared['id']}/fix-list/export", params={"format": "csv", "revision": 999999}
+    ).status_code == 409
+    assert h.client("coordinator").get(
+        f"/api/workspaces/{shared['id']}/fix-list/export", params={"format": "csv", "fingerprint": "wrong-fp"}
+    ).status_code == 409
+
+    def _rate_limited(*_args, **_kwargs):
+        raise Problem(429, "RATE_LIMITED", "Too many reports or exports in a short time")
+
+    monkeypatch.setattr(api_main, "enforce", _rate_limited)
+    assert h.client("coordinator").get(f"/api/workspaces/{shared['id']}/fix-list/export?format=csv").status_code == 429
+    assert h.client("coordinator").get(f"/api/reports/{pub_id}?format=diagnostics_csv").status_code == 429
+    assert len(_export_audit_events(h.app.state.engine)) == before_refusals
+
+
+def test_signed_out_diagnostics_exports_return_401_and_write_zero_audits(h):
+    """Unauthenticated requests to every format of both diagnostics export routes return 401 and leave zero audits."""
+    workspace = h.shift(h.workspace("Synthetic anon export rota"), people=[h.seed["people"][0]])["workspace"]
+    pub_id = h.publish(workspace)["publication_id"]
+    before = len(_export_audit_events(h.app.state.engine))
+    with TestClient(h.app, base_url=h.settings.public_origin, headers={"origin": h.settings.public_origin}) as anon:
+        for fmt in s.DIAGNOSTICS_EXPORT_FORMATS:
+            assert anon.get(f"/api/workspaces/{workspace['id']}/fix-list/export", params={"format": fmt}).status_code == 401
+            assert anon.get(f"/api/reports/{pub_id}", params={"format": f"diagnostics_{fmt}"}).status_code == 401
+    assert len(_export_audit_events(h.app.state.engine)) == before
+
+
+@pytest.mark.postgres
+def test_postgres_restricted_rls_role_blocks_cross_organisation_diagnostics_export(pg, runtime):
+    """Under PostgreSQL's production-shaped non-owner NOBYPASSRLS runtime role, another organisation cannot export
+    another tenant's rota diagnostics or read its workspace/publication rows."""
+    owner = pg.app.state.engine
+    with transaction(owner, write=True) as db:
+        other = second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
+    runtime.seed["identities"].update(other["identities"])
+    workspace = runtime.shift(runtime.workspace("Synthetic PG RLS diagnostics"), people=[runtime.seed["people"][0]])["workspace"]
+    pub_id = runtime.publish(workspace)["publication_id"]
+
+    # Own organisation coordinator exports both routes under the restricted runtime role.
+    assert runtime.client("coordinator").get(f"/api/workspaces/{workspace['id']}/fix-list/export?format=csv").status_code == 200
+    assert runtime.client("coordinator").get(f"/api/reports/{pub_id}?format=diagnostics_csv").status_code == 200
+
+    before = len(_export_audit_events(owner))
+    other_client = runtime.client(OTHER + "coordinator")
+    for fmt in s.DIAGNOSTICS_EXPORT_FORMATS:
+        assert other_client.get(f"/api/workspaces/{workspace['id']}/fix-list/export", params={"format": fmt}).status_code == 404
+        assert other_client.get(f"/api/reports/{pub_id}", params={"format": f"diagnostics_{fmt}"}).status_code == 404
+    assert len(_export_audit_events(owner)) == before
+
+    with transaction(runtime.app.state.engine) as db:
+        assert not db.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"))
+        bind_organisation(db, other["organisation_id"])
+        assert db.scalar(select(m.Workspace.id).where(
+            m.Workspace.id == workspace["id"], m.Workspace.department_id == other["department_id"])) is None
+        assert db.scalar(select(m.Publication.id).where(
+            m.Publication.id == pub_id, m.Publication.department_id == other["department_id"])) is None
+
+
+def test_diagnostics_export_statement_count_is_constant_at_60_and_500_causes(h, monkeypatch):
+    """Exporting 60 causes vs 500 causes executes the exact same number of SQL statements (zero N+1)."""
+    w60 = h.workspace("Synthetic query count 60")["id"]
+    w500 = h.workspace("Synthetic query count 500")["id"]
+    checks = {}
+    for wid, size in ((w60, 60), (w500, 500)):
+        base_check = _synthetic_check(size)
+        base_causes = rota_summary(base_check)["fix_list"]["causes"]
+        previous_ids = [c["id"] for i, c in enumerate(base_causes) if i % 5 != 0]
+        checks[wid] = {**base_check, "fix_list_state": {"previous_ids": previous_ids}, **summary_service.NO_CHECK_JOB}
+    monkeypatch.setattr(summary_service, "summary_check", lambda db, w, **_: (
+        f"synthetic-qc-{w.id}", checks[w.id], [], "2026-10-01T08:00:00+00:00"))
+
+    client = h.client("coordinator")
+    # Warm up session/rate-limit once so both measured runs start in identical state.
+    assert client.get(f"/api/workspaces/{w60}/fix-list/export?format=csv").status_code == 200
+
+    counts = {}
+    for fmt in s.DIAGNOSTICS_EXPORT_FORMATS:
+        for label, wid in ((60, w60), (500, w500)):
+            statements = []
+            record = lambda _conn, _cur, stmt, *_: statements.append(stmt)
+            event.listen(h.app.state.engine, "before_cursor_execute", record)
+            try:
+                resp = client.get(f"/api/workspaces/{wid}/fix-list/export", params={"format": fmt})
+            finally:
+                event.remove(h.app.state.engine, "before_cursor_execute", record)
+            assert resp.status_code == 200, (fmt, label, resp.text)
+            assert int(resp.headers["x-diagnostics-total-causes"]) == label
+            counts[(fmt, label)] = len(statements)
+
+    for fmt in s.DIAGNOSTICS_EXPORT_FORMATS:
+        assert counts[(fmt, 60)] == counts[(fmt, 500)] > 0, counts

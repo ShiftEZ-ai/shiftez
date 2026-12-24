@@ -21,7 +21,7 @@ from packages.domain.rule_map import (ADJUSTABLE, adjustable, adjusted_rule, adj
 from packages.domain.validation_scope import ASSIGNMENT_FIELDS
 from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
 
-from apps.api import models as m, snapshots
+from apps.api import input_changes, models as m, snapshots
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import record, job_progress_record
@@ -194,8 +194,8 @@ def _delete_draft_data(db, workspace):
     db.flush()
     shift_ids = select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)
     db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(shift_ids)))
-    db.execute(delete(m.Assignment).where(m.Assignment.shift_id.in_(shift_ids)))
-    db.execute(delete(m.Shift).where(m.Shift.workspace_id == workspace.id))
+    input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(shift_ids))
+    input_changes.bulk_delete(db, m.Shift, m.Shift.workspace_id == workspace.id)
     for cls in (m.Job, m.ChangeSet, m.WorkspaceReadProjection,
                 m.WorkspaceAccessVersion, m.WorkspaceMergeProposal, m.WorkspaceForkBase):
         if cls is m.WorkspaceMergeProposal:
@@ -340,6 +340,14 @@ def _fix_list_context_stamp(data):
     )
 
 
+def evaluate_complete(data, **options):
+    """A check of the whole rota that is to be stored: with the parts later edits reuse, and its weekly rounds proven.
+
+    A stored check without them never counts as current (rota_summary.reusable_check), so Submit would wait for
+    another one."""
+    return evaluate(data, **{'session_parts': True, '_skip_rounds': False, **options})
+
+
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
@@ -399,7 +407,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                    if _incremental is not None and not amendment_scope else None)
         checked['_supervision_commitments'] = supervision_commitments(data)
         validation_data = {**checked, '_partial': partial} if partial is not None else checked
-        result = evaluate(validation_data, session_parts=True, _skip_rounds=_skip_rounds)
+        result = evaluate_complete(validation_data, _skip_rounds=_skip_rounds)
         if not amendment_scope:
             result['score'] = schedule_score(checked, result, defaults)
             if preparation is not None:
@@ -1068,10 +1076,13 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         workspace_record['undo_change_id'] = change.id
     from .people import with_adjustment_names
     workspace_record = with_adjustment_names(db, actor, workspace_record)
+    can_redo = (workspace.status == 'draft' and workspace.archived_at is None
+                and bool(change.before_snapshot.get('_undo_of')) and change.actor_id == actor.identity_id)
     reply = {"workspace": workspace_record, "validation": result,
              "shifts": changed_rows, "removed_shift_ids": sorted(set(was) - {r['id'] for r in now}),
              'fix_list_delta': result['fix_list_delta'],
              "issues": issue_changes(issues_before, {issue_key(f): f for f in result['findings']}),
+             "can_redo": can_redo,
              "delta": delta}
     if pending_reply:
         prior_summary = result['fix_list_delta']['summary']
@@ -1081,7 +1092,9 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     summary = rota_summary(result, accepted_issues=workspace.accepted_issues or [], compact=True,
                            cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
     return {**reply, 'health': health(workspace, validation=result, summary=summary),
-            'fix_list': rota_fix_list(workspace, validation=result, summary=summary)}
+            # An edit's Fix list is `fix_list_delta`: the whole list grows with the rota (4.4 MB on a department's), and
+            # the receipt stores this reply. `/fix-list` reads the whole one; an applied auto-schedule still carries it.
+            **({'fix_list': rota_fix_list(workspace, validation=result, summary=summary)} if generation_apply else {})}
 
 
 def rota_fix_list(workspace, *, validation=None, summary=None):
@@ -1600,6 +1613,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     the patch in the command reply so the grid can update from it.
     """
     from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows, replace_session_coverage
+    from packages.domain.finding_identity import without_finding_keys
     from .issues import issue_key
 
     revision_from = int(before['workspace']['revision'])
@@ -1627,9 +1641,10 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     # stable issue key or evidence changed, so the client replaces the complete
     # finding scope and can remove resolved rows as well as add new ones.
     for key in set(old_findings) | set(new_findings):
-        if old_findings.get(key) == new_findings.get(key):
+        old, new = old_findings.get(key), new_findings.get(key)
+        if old == new or without_finding_keys(old) == without_finding_keys(new):
             continue
-        for finding in (old_findings.get(key), new_findings.get(key)):
+        for finding in (old, new):
             if not finding:
                 continue
             if finding.get('shift_id'):
@@ -2058,7 +2073,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         links.append(m.Assignment(id=command_id(db), shift_id=row.id, **fields, **provenance))
     replaced_ids = [prior.id for prior in previous.values() if prior.id not in retained_ids]
     if replaced_ids:
-        db.execute(delete(m.Assignment).where(m.Assignment.id.in_(replaced_ids)))
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.id.in_(replaced_ids))
     if batch is None:
         db.add_all(links)
         db.flush()
@@ -2096,19 +2111,19 @@ def selected_shifts(db, workspace, ids):
 
 def remove_participants(db, pairs):
     for chunk in chunks(sorted(set(pairs))):
-        db.execute(delete(m.Assignment).where(tuple_(m.Assignment.shift_id, m.Assignment.person_id).in_(chunk)))
+        input_changes.bulk_delete(db, m.Assignment, tuple_(m.Assignment.shift_id, m.Assignment.person_id).in_(chunk))
 
 
 def clear_shift_participants(db, ids):
     for chunk in chunks(sorted(set(ids))):
-        db.execute(delete(m.Assignment).where(m.Assignment.shift_id.in_(chunk)))
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(chunk))
 
 
 def remove_shifts(db, ids):
     clear_shift_participants(db, ids)
     for chunk in chunks(sorted(set(ids))):
         db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(chunk)))
-        db.execute(delete(m.Shift).where(m.Shift.id.in_(chunk)))
+        input_changes.bulk_delete(db, m.Shift, m.Shift.id.in_(chunk))
 
 
 def prime_shift_batch(db, actor, batch, references, *, saved_people=False):
@@ -2445,12 +2460,12 @@ def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
         require(policy['revision'] == value.expected_policy_revision, 'STALE_FINDING',
                 'The department rule changed since this finding was checked; refresh the rota before allowing it.', 409)
     if (value.finding_key or value.evidence_hash) and db is not None:
-        from packages.domain.rota_summary import issue_key, rota_summary, with_fix_list_context
+        from packages.domain.finding_identity import names_finding
+        from packages.domain.rota_summary import rota_summary, with_fix_list_context
         snap = domain_snapshot(db, workspace)
         current_check = evaluate(snap, _skip_rounds=True)
         if value.finding_key:
-            active_keys = {issue_key(f) for f in current_check.get('findings', [])}
-            require(value.finding_key in active_keys, 'STALE_FINDING',
+            require(any(names_finding(value.finding_key, f) for f in current_check.get('findings', [])), 'STALE_FINDING',
                     'This violation is no longer active on the current draft; refresh the rota before allowing it.', 409)
         if value.evidence_hash:
             focus = set(snap.get('focus_ids') or ())
@@ -3546,9 +3561,9 @@ def put_back(db, actor, workspace, snapshot, current):
     same = {r['id'] for r in current['shifts'] if before_shifts.get(r['id']) == r}
     changed_ids = [r['id'] for r in current['shifts'] if r['id'] not in same]
     for chunk in chunks(changed_ids):
-        db.execute(delete(m.Assignment).where(m.Assignment.shift_id.in_(chunk)))
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(chunk))
         db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(chunk)))
-        db.execute(delete(m.Shift).where(m.Shift.id.in_(chunk)))
+        input_changes.bulk_delete(db, m.Shift, m.Shift.id.in_(chunk))
     db.flush()
     prior = snapshot['workspace']
     workspace.target_overrides = prior.get('target_overrides', [])
@@ -3925,7 +3940,7 @@ def reconcile_series(db, actor, command):
     created = updated = removed = 0
     for day, row in selected.items():
         if day not in planned:
-            db.execute(delete(m.Assignment).where(m.Assignment.shift_id == row.id))
+            input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id == row.id)
             db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id == row.id))
             db.delete(row)
             removed += 1
@@ -4057,9 +4072,9 @@ def _publication_approval(db, workspace, data):
 
 
 def require_verified_rounds(data, result):
-    from packages.domain.weekly_rounds import verified_rounds
-    require(verified_rounds(data, result), 'CHECK_NOT_CURRENT',
-            'Check and resolve weekly trainee rounds before review or publication.', 409)
+    from packages.domain.weekly_rounds import strict_order_words, verified_rounds
+    if not verified_rounds(data, result):
+        raise Problem(409, 'CHECK_NOT_CURRENT', f'Check and resolve {strict_order_words(data)} before review or publication.')
 
 
 def review_gate_check(db, workspace, *, reuse=False, current_openings=False):
@@ -4260,6 +4275,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             raise
         if approval_error is not None:
             raise approval_error
+        from .approved_rules import compare, recorded, used_rules
+        rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
         from .published_changes import change_list, draft_changes, materialize_absences, on_published
@@ -4301,6 +4318,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                                     snapshot=snapshot, validation=result, fingerprint=fp)
         db.add(publication)
         db.flush()
+        from apps.api import publication_rules
+        publication_rules.keep(db, publication, acquired['_checked_rules'])
+        db.flush()
         for person_id in sorted({a["person_id"] for s in publication.snapshot["shifts"] for a in s["participants"] if a.get("person_id")}):
             db.add(m.PublicationPerson(publication_id=publication.id, person_id=person_id))
         materialized_absences = materialize_absences(db, actor, workspace, change_row, value.reason)
@@ -4336,6 +4356,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 'gap_acknowledgements': acknowledged_gaps.audit_rows(workspace),
                 'review_items': acknowledged_gaps.review_items(workspace),
                 'review_item_decisions': result.get('review_item_decisions', []),
+                'rule_changes': rule_changes,
                 "message": "Publication committed. Notifications are queued, not acknowledged."}
     workspace.revision += 1
     if workspace.status != 'draft':

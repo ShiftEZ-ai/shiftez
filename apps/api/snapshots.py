@@ -470,7 +470,9 @@ def overlap_projection_inputs(db, workspace, rows, *, window=None):
         if publication is not None:
             rows = in_force_shifts(SimpleNamespace(effective_until=publication.effective_until), rows, org.timezone)
             rows = frozen_series_states(rows, SimpleNamespace(snapshot={'shifts': publication[1] or []}))
-    data = {'organisation': {'timezone': org.timezone}, 'shifts': rows, 'focus_ids': [row['id'] for row in rows]}
+    data = {'organisation': {'timezone': org.timezone, 'input_revision': org.input_revision,
+                             'availability_revision': org.availability_revision},
+            'shifts': rows, 'focus_ids': [row['id'] for row in rows]}
     if not rows:
         return data
     # Wishes reuse this official-work context even on rota days without an own session.
@@ -1938,6 +1940,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if own_publication and not current_scheduling:
         # D53 publications predating captured defaults used all-history; never reinterpret issued evidence.
         result['fairness_default_window'] = own_publication.snapshot.get('fairness_default_window', {'period': 'all_history'})
+    kept = {}
     if own_publication and not current_scheduling:
         frozen_department = own_publication.snapshot.get('department') or {}
         calendar_id = frozen_department.get('operating_calendar_id')
@@ -1955,17 +1958,24 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                               if 'date_sets' in own_publication.snapshot
                               else date_set_data(db, department_ids, own_publication.created_at))
         result.update(scheduling_inputs(db, department_ids, own_publication.created_at))
-        result["policies"] = policies_as_of(db, result["policies"] if baseline is not None else None,
-            own_publication.created_at, department_ids=department_ids, bindings=result["source_bindings"])
-        result["exceptions"] = exceptions_as_of(db, result["exceptions"], own_publication)
+        from .publication_rules import checked_rules
+        kept = checked_rules(db, own_publication, result['source_bindings'])
+        # A publication without a row, or a part of a row this release cannot read, is read as in force at that moment.
+        if 'policies' not in kept:
+            result["policies"] = policies_as_of(db, result["policies"] if baseline is not None else None,
+                own_publication.created_at, department_ids=department_ids, bindings=result["source_bindings"])
+        if 'exceptions' not in kept:
+            result["exceptions"] = exceptions_as_of(db, result["exceptions"], own_publication)
+        result.update({key: value for key, value in kept.items() if key != 'captured'})
         if 'leadership' in own_publication.snapshot:
             evidence = own_publication.snapshot['leadership']
             require_evidence = evidence.get('workspace_id') == workspace.id and evidence.get('format') == 1
             if not require_evidence:
                 raise ValueError('Publication leadership evidence does not match this rota')
             result['type_lead_ownership'] = json_value(evidence['type_lead_ownership'])
-            result['policies'] = [p for p in result['policies'] if p['definition']['rule']['kind'] != 'team_lead_requirement'
-                                  and p['definition']['rule'].get('id') != 'team_leads'] + json_value(evidence['policies'])
+            if 'policies' not in kept:
+                result['policies'] = [p for p in result['policies'] if p['definition']['rule']['kind'] != 'team_lead_requirement'
+                                      and p['definition']['rule'].get('id') != 'team_leads'] + json_value(evidence['policies'])
 
     overridden_ids = set()
     strict_goal_ids = set()
@@ -2082,10 +2092,14 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     adjustments = [r for r in (workspace.rule_adjustments or [])
                    if keep_override_adjustments or r['policy_id'] not in overridden_ids]
     mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
+    if current_openings and not operational and workspace.status == 'approved':
+        # The publish check: what it uses is what the publication keeps.
+        from .publication_rules import checked_sources
+        result['_checked_rules'] = checked_sources(result, captured=mixed_draft)
 
     def resolve(policies, quality, context=result):
         policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
-                                  match_goal_sources=mixed_draft, strict_goal_ids=strict_goal_ids)
+                                  match_goal_sources=mixed_draft or kept.get('captured', False), strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
             policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]
@@ -2519,19 +2533,21 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     population = applied_population(db, workspace, result) if coverage_window is None else ...
     if population is not ...:
         result['applied_planning_population'] = population
-    # Balance goals read each person's history from the fairness ledger (earlier publications).
+    # Balance goals and duty alternation read each person's history from the fairness ledger (earlier publications).
     from packages.domain.fairness import balance_goals
     result["fairness_strengths"] = scoring.strengths.model_dump()
     result['generation_options'] = json_value(department_settings.get('generation_defaults') or {})
     goals = balance_goals(result) if include_fairness else []
     if fairness_goals_out is not None:
         fairness_goals_out.extend(goals)
-    if goals and include_fairness_history:
+    from packages.domain.patterns import duty_alternation_policies
+    alternations = duty_alternation_policies(result) if include_fairness and include_fairness_history else []
+    if (goals or alternations) and include_fairness_history:
         from .services.fairness import history
         if any(g['definition']['rule']['metric'] in ('overtime_duties', 'overtime_hours') for g in goals):
             result['scheduling_facts'] = _offer_history(db, result['scheduling_facts'],
                 own_publication.created_at if own_publication and not current_scheduling else None)
-        result["fairness_history"] = history(db, result, goals)
+        result["fairness_history"] = history(db, result, goals, alternations)
     if score_context:
         result["score_context"] = score_context
     if include_manifest:

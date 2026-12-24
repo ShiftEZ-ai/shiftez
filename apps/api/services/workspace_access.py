@@ -172,6 +172,18 @@ def access_record(db, workspace):
             'access_version_id': row.id, 'access_revision': row.revision}
 
 
+def open_to_planners(db, department_id, workspace_id):
+    """Whether every planner of the department may read this rota, as this transaction leaves it. Not known: no."""
+    if workspace_id in db.info.get('private_workspace_ids', ()) or db.info.get('_private_sequence_apply'):
+        return False
+    workspace = db.get(m.Workspace, workspace_id) if workspace_id else None
+    if workspace is None or workspace.department_id != department_id:
+        return False
+    access = workspace.access_version
+    return workspace.access_version_id is None or (
+        access is not None and access.workspace_id == workspace.id and access.visibility == 'shared')
+
+
 def require_visible(db, actor, workspace):
     access = access_record(db, workspace)
     require(access['visibility'] == 'shared' or workspace.created_by == actor.identity_id and actor.permits('coordinator'),

@@ -17,7 +17,8 @@ from apps.api.snapshots import scheduling_inputs
 from .common import scoped, expected, bump_inputs, history, history_version
 from .date_sets import check_policy_references
 from .person_record import require_person
-from . import independence
+from .scoring_defaults import seeded_rows
+from . import independence, rule_numbers
 
 READERS = s.PERMISSIONS["fairness.read_team"]
 FAMILIES = {"person.workload": {"workload", "target"}, "person.overtime": {"overtime_offer"},
@@ -209,6 +210,8 @@ def _references(db, actor, value, *, exception_allowed=False, stored=False):
                                    "programme_id": programme_id}})
     policy["definition"] = s.PolicyDefinition.model_validate(
         policy["definition"], context={"stored_quota": stored}).model_dump(mode="json")
+    if not value.line.source_bindings:  # one person's part of a converted rule cannot be retired: clearing it is how it ends
+        rule_numbers.require_personal_number(db, actor.department_id, {**policy['definition']['rule'], 'on': value.on})
     check_policy_references(db, actor, policy["definition"])
     require(not definition_issues(policy["definition"], stored_quota=stored), "SOLVER_RULE_INCOMPATIBLE", "Adjust the fact settings before proposing it")
     data, _, _ = people_data(db, actor, independence.today(db, actor.department_id))
@@ -224,9 +227,10 @@ def propose(db, actor, command):
     kinds, _ = _family(command)
     value = s.SchedulingFactInput.model_validate(command.payload)
     require(not s.duty_relative_dates(value.line), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
-    from .rule_catalogue import keep_overtime_pins, with_blocks
-    [line] = with_blocks(value.catalogue_id, {}, [value.line.model_dump(mode='json', exclude_unset=True)],
-                         independence.today(db, actor.department_id), value.catalogue_version)
+    from .rule_catalogue import _block_start, already_ended, keep_overtime_pins, with_blocks
+    given, today = value.line.model_dump(mode='json', exclude_unset=True), independence.today(db, actor.department_id)
+    first, _ = _block_start(None, {'id': value.catalogue_id, 'settings': {}, 'catalogue_version': value.catalogue_version}, given, today)
+    [line] = with_blocks(value.catalogue_id, {}, [given], today, value.catalogue_version, first)
     value.line = s.RuleLine.model_validate(line)
     require(value.kind in kinds, "FACT_KIND", "This command does not author that fact kind")
     require(db.scalar(select(m.CatalogueConversion.id).where(m.CatalogueConversion.department_id == actor.department_id,
@@ -267,6 +271,8 @@ def propose(db, actor, command):
     if inherited_default:
         require(value.on, "FACT_SOURCE_DEFAULT", "This fact retains an inherited rule default; change its reviewed source rule before disabling it")
         value.line.source_default = s.RuleLine.model_validate(inherited_default)
+    ended = already_ended(given, line, today)
+    require(ended is None, 'LIMIT_ALREADY_ENDED', ended or '', 422)
     require_available_proposal(db, actor, value, previous)
     _references(db, actor, value, exception_allowed=bool(previous and previous.data.get('exception_allowed')))
     data = {**(previous.data if previous else {}), **value.model_dump(mode="json", exclude={
@@ -627,6 +633,20 @@ def read_fact(db, actor, fact_id):
     return {"fact": out if actor.permits(*READERS) else own_fact(out, actor.person_id)}
 
 
+def _numberless(db, actor, rows, day):
+    from .duty_relative import department_rows
+    own = [row for row in rows if row['status'] in ('active', 'proposed')]
+    lacking = {said['rule_id'] for said, _ in rule_numbers.described([], own)}
+    if not lacking:
+        return []
+    # One person's part of a converted rule is an exception beside the other people's parts, so those are read as well.
+    converted = any(row['id'] in lacking and row['data']['line'].get('source_bindings') for row in own)
+    policies, facts = department_rows(db, actor.department_id, ('active',), facts=converted)
+    mine = {row['id'] for row in own}
+    found = rule_numbers.described(policies, [*own, *(row for row in facts if row['id'] not in mine)], lambda found: seeded_rows(db, found))
+    return [said for said in rule_numbers.true_on(found, day, ended=True) if said['rule_id'] in lacking]
+
+
 def read_person_facts(db, actor, person_id, on=None):
     """Only this department's records; effective values come from the domain's one resolver."""
     from .policies import people_data
@@ -666,7 +686,8 @@ def read_person_facts(db, actor, person_id, on=None):
     if actor.permits(*READERS):
         from packages.domain.duty_relative_dates import notices
         # One that has ended too: an older rota names it, and Open rule leads here.
-        return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed') for notice in notices(row)]}
+        return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed') for notice in notices(row)]
+                + _numberless(db, actor, rows, day)}
     return {**result, **{key: [own_fact(row, person_id) for row in result[key]] for key in ("active", "proposed", "history")},
             "effective": [own_rule(row, person_id) for row in effective if _concerns(row, person_id)]}
 

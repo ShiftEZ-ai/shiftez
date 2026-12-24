@@ -1815,17 +1815,18 @@ def quota_csv(report, publication_id, sequence):
                "assignment_type_ids", "participation", "scope", "exception_id"]
     if any('count_bucket' in row for row in report['rows']):
         columns.append('count_bucket')
+    note = [report['rules_note']] if report.get('rules_note') else []
     calculation_columns = ['default_amount', 'reference_days', 'department_days', 'calculated_amount', 'rounding', 'override_amount', 'override_reason']
     # Explicit-policy provenance, the same values the row and its finding carry; absent rows keep the legacy columns.
     explicit = any((row.get('proration') or {}).get('status') is not None for row in report['rows'])
     proration_columns = EXPLICIT_PRORATION_COLUMNS if explicit else ()
     writer.row(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns,
-                *(f'proration_{k}' for k in proration_columns)])
+                *(f'proration_{k}' for k in proration_columns), *(['rules_note'] if note else [])])
     for row in report["rows"]:
         proration = row.get('proration') or {}
         writer.row([publication_id, sequence, report["metric_version"], report["timezone"], report["basis"], report["complete"],
                     *[row.get(k, '') for k in columns], *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns],
-                    *(_csv_proration(proration, k) for k in proration_columns)])
+                    *(_csv_proration(proration, k) for k in proration_columns), *note])
     return writer.take()
 
 

@@ -41,7 +41,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 51: keep mandatory handover deficits through trials and refuse unresolved proposals.
 # 53: keep overtime candidates bound to each person's approved limits, through every approved group
 #     and conversion, and only while a live offer still holds the captured one.
-ALGORITHM_VERSION = "bounded-greedy-53"
+# 54: count prior turns from fairness_history in DutyAlternation (#4211).
+ALGORITHM_VERSION = "bounded-greedy-54"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -79,8 +80,8 @@ def assignment_fixed(shift, participant):
 
 
 def keep_assignment(data, shift, participant):
-    return assignment_fixed(shift, participant) or protects_existing(data, shift, participant) or (
-        data.get('generation_options', {}).get('mode') == 'fill_gaps')
+    return assignment_fixed(shift, participant) or protects_existing(data, shift, participant) or bool(
+        participant.get('_witness_present')) or data.get('generation_options', {}).get('mode') == 'fill_gaps'
 
 
 def companion_selectors(staffing):
@@ -100,7 +101,8 @@ def companion_pairing_required(data, shift, people, intervals, rules):
 def recorded_pair_fixed(data, shift, participant, *, named, companion, weekly):
     """Protected work keeps the whole seat. Fill-gaps can still change an ordinary pairing."""
     return (assignment_fixed(shift, participant) or protects_existing(data, shift, participant)
-            or named and (companion or weekly) and keep_assignment(data, shift, participant))
+            or named and (companion or weekly) and not participant.get('_witness_present')
+            and keep_assignment(data, shift, participant))
 
 
 def kept_order_assignments(original):
@@ -1272,7 +1274,7 @@ def _proposal_placements(snapshot, proposal):
     return kept | {(a['shift_id'], a['participant']['person_id']) for a in proposal['additions']}
 
 
-def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False):
+def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False, on_start=lambda: None):
     """Try adding work only for people below a mandatory minimum, within the diagnostic allowance."""
     validation = result.get('validation', {})
     if time_budget <= 0 or cancelled and cancelled():
@@ -1310,6 +1312,7 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
         from .cp_sat import generate as solve
     except ImportError:
         return result
+    on_start()
     repaired = solve(candidate, remaining, workers=1, diagnostic_proposal=True, deterministic=deterministic,
                      cancelled=lambda: time.monotonic() >= deadline or bool(cancelled and cancelled()))
     if (not repaired.get('additions') or repaired.get('removals') or not repaired.get('summary')
@@ -1353,9 +1356,15 @@ def requires_weekly_solver(snapshot):
     return bool(strict_rules(active_rules(snapshot)))
 
 
+def requires_strict_proof(snapshot):
+    """Strict weekly rounds or ranked fair turns: only a current whole-rota CP-SAT proof may clear them."""
+    from .ranked_turns import requires_ranked_solver
+    return requires_weekly_solver(snapshot) or requires_ranked_solver(snapshot)
+
+
 def effective_engine(snapshot, configured):
     """Select the actual engine before freezing compiler and checkpoint identity."""
-    return 'cp_sat' if configured == 'legacy' and requires_weekly_solver(snapshot) else configured
+    return 'cp_sat' if configured == 'legacy' and requires_strict_proof(snapshot) else configured
 
 
 def scheduler_version_stale(snapshot, result):
@@ -2094,7 +2103,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             active = ctx['active_tier'].get(sid, [])
             if active and pid not in active:
                 tier_miss += 1
-            turns = defaultdict(int)
+            turns = defaultdict(int, ctx['prior_turns'])
             prev_worked = {}
             earlier_today = set()
             target_unit_tier = []

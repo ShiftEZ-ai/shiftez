@@ -193,6 +193,7 @@ TABLES = {
     "programmes": Table(DEPARTMENT),
     "publication_change_lists": Table(DEPARTMENT, "changes"),
     "publication_people": Table(via("publication_id", "publications")),
+    "publication_rules": Table(DEPARTMENT, "rules"),
     "publications": Table(DEPARTMENT, "snapshot validation"),
     "push_attempts": Table(via("delivery_id", "push_deliveries")),
     "push_deliveries": Table(DEPARTMENT),
@@ -277,6 +278,7 @@ JOB_PAYLOADS = dict.fromkeys((
 # The key before ':' identifies the writer module or storage mechanism.
 FORMATS_BY_WRITER = {
     "api/serialization:CANDIDATE_EVIDENCE_VERSION": scoped("job_candidate_evidence"),
+    "api/publication_rules:FORMAT": scoped("publication_rules"),
     "api/snapshots:COVER_EVIDENCE_FORMAT": scoped("publications"),
     "api/workspace_baselines:BASELINE_WRITE_SCHEMA_VERSION": scoped("workspace_baselines"),
     "api/workspace_baselines:FULL_CAPTURE_SCHEMA_VERSION": scoped("workspace_baselines"),
@@ -344,7 +346,7 @@ CACHES = {
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
         _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
         bulk_department_people bulk_relationship_references bulk_staged_authorized condition_contexts
-        condition_viewer_facts default_rotas event_recipient_contexts read_projection_inputs read_snapshots
+        condition_viewer_facts former_staff default_rotas event_recipient_contexts read_projection_inputs read_snapshots
         write_domain_snapshots
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
@@ -370,11 +372,13 @@ CACHES = {
              scoped("departments")),
     "api/services/rule_masks:_MASKS": scoped("workspaces"),
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
+    "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
+    "worker/main:_RECOVERY_RETRIES": platform("Worker retry times by job id"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
     "api/db:_deadline_connection": platform("Database deadline state"),

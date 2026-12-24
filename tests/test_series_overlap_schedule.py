@@ -9,9 +9,10 @@ import uuid
 
 import pytest
 
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
+from tests import once_a_minute
 from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from apps.api.services import schedule_view
@@ -318,11 +319,11 @@ def department_schedule_overlaps(h, monkeypatch):
         if statement.lstrip().upper().startswith('SELECT'):
             queries.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         response = client.get('/api/schedule/sessions?start=2026-10-01&end=2026-11-01')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert response.status_code == 200, response.text
     return response.json()['shifts'], queries, windows, boundary['shift_id'], preceding['shift_id'], hydrated, sum(overlap_cpu)
 

@@ -11,7 +11,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
-from packages.contracts.schemas import GenerationOptions
+from packages.contracts.schemas import GenerationOptions, job_stop
 from .test_be18_command_latency import worker_up
 from .test_browser import browser, live_server, open_rota, sign_in, wait_run_created  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
@@ -152,7 +152,7 @@ def test_a_run_that_fails_says_so_and_keeps_the_rota(browser, cp_server, h, view
         process_one(h.app.state.engine, scheduler=_broken)
         result = panel.locator('.auto-outcome.err')
         expect(result).to_contain_text('Auto-schedule could not finish', timeout=20000)
-        expect(result).to_contain_text('The rota is unchanged.')
+        expect(result).to_contain_text(job_stop('generation', 'RuntimeError')['message'])
         expect(panel.locator('.auto-search')).to_have_count(0)
         expect(page.locator('.app-footer .asl-strip ' + STEP)).to_have_count(0)  # no Done for a run that did not finish
     finally:

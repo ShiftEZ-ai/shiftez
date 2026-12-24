@@ -407,22 +407,31 @@ def test_two_tabs_on_two_rotas_each_submit_their_own(browser, live_server, h):
         context.close()
 
 
-def test_a_submit_from_compare_your_rota_ends_in_its_dialog(browser, live_server, h, score_check_on):
-    """Compare your rota names its rota in its address: Submit there is that side's, with an older Fix list too,
-    and while another check of it still waits for the worker."""
+@pytest.mark.parametrize('chosen', ['Rota’s draft', 'the imported rota'])
+def test_a_submit_from_compare_your_rota_ends_in_its_dialog(browser, live_server, h, score_check_on, chosen):
+    """Submit on Compare your rota is for the rota chosen there (Rota's own draft at first), with an older Fix list too,
+    and while a check of Rota's draft still waits for the worker."""
     source = compared(h)
+    # The check its Auto-schedule asked for still waits for a worker (none runs here): it holds nobody up.
+    # test_score_check_benchmark has the other states: a check not started in time, and none needed.
+    waiting = [job['workspace_id'] for job in h.get('coordinator', '/api/jobs?status=queued')['jobs'] if job['kind'] == 'validation']
+    assert len(waiting) == 1 and waiting != [source['id']]
     context, page = sign_in(browser, live_server, 'coordinator', route='schedule/benchmark/compare?draft=' + source['id'])
     try:
-        press = page.get_by_role('button', name='Submit for review…', exact=True)
+        rotas = page.get_by_role('region', name=re.compile('compared with')).get_by_role('radio')
+        expect(rotas.last).to_be_checked()
+        if chosen == 'the imported rota':
+            rotas.first.check()
+        w = h.detail(source if chosen == 'the imported rota' else waiting[0])['workspace']
+        press, dialog = button_and_dialog(page, w)
         expect(press).to_be_enabled()
         one_step_behind(page)
         press.click()
-        dialog = page.get_by_role('dialog', name=re.compile(r'^Submit .* for review$'))
         expect(dialog).to_be_visible()
-        # The check its Auto-schedule asked for still waits for a worker (none runs here): it holds nobody up.
-        assert [j for j in h.get('coordinator', '/api/jobs?status=queued')['jobs'] if j['kind'] == 'validation' and j['workspace_id'] != source['id']]
         dialog.get_by_role('button', name='Submit for review', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Submitted for review', exact=True)).to_be_visible()
+        status = {ident: h.detail(ident)['workspace']['status'] for ident in (source['id'], waiting[0])}
+        assert status == {source['id']: 'draft', waiting[0]: 'draft', w['id']: 'submitted'}
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

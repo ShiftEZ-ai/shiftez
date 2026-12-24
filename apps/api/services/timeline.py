@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
@@ -18,8 +18,8 @@ from packages.domain import conditions
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
-from . import bulk_selection, leave_types, training
-from .leave_disclosure import leave_wording
+from . import bulk_selection, former_staff, leave_types, training
+from .leave_disclosure import availability_kind, leave_wording
 from .schedule_view import staff_rows, staff_safe_findings
 
 
@@ -233,8 +233,7 @@ def _stored_findings(db, actor, start, end, ids, zone):
     publications = current_publications(db, [actor.department_id], start, end, light=True)
     revisions = dict(db.execute(select(m.Workspace.id, m.Workspace.content_revision).where(
         m.Workspace.id.in_([p.workspace_id for p in publications]))).all()) if publications else {}
-    checks = dict(db.execute(select(m.Publication.id, m.Publication.validation).where(
-        m.Publication.id.in_([p.id for p in publications]))).all()) if publications else {}
+    checks = former_staff.publication_checks(db, [p.id for p in publications])
     findings = []
     for publication in publications:
         check = checks[publication.id] or {}
@@ -266,14 +265,15 @@ _STAFF_PREFILL_FIELDS = ("starts_on", "ends_on", "assignment_type_ids", "service
                          "start_time", "end_time", "rule_id")
 
 
-def _contract(model, value):
-    """The value's contract fields, or None: a row stored in another shape loses only this explanation."""
-    if isinstance(value, dict):
-        value = {key: value[key] for key in model.model_fields if key in value}
-    try:
-        return model.model_validate(value).model_dump(mode="json", exclude_unset=True)
-    except ValidationError:
-        return None
+_STAFF_CAUSE, _STAFF_HINTS = TypeAdapter(s.PublicFindingCause), TypeAdapter(s.PublicFixHints)
+
+
+def _staff_hint(hint, person_id):
+    """A hint in another shape stays as it is: the contract leaves it out and logs that."""
+    if not isinstance(hint, dict) or not isinstance(hint.get("prefill"), dict):
+        return hint
+    prefill = {key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]}
+    return {"action": hint.get("action"), "matching_series": [], "prefill": {**prefill, "person_id": person_id}}
 
 
 def staff_timeline_findings(db, actor, findings):
@@ -284,15 +284,16 @@ def staff_timeline_findings(db, actor, findings):
         shown.pop("leave", None)  # The leave item itself carries its own type here.
         if not finding["code"].startswith("QUOTA_"):
             continue
-        if cause := _contract(s.FindingCause, finding.get("cause")):
-            shown["cause"] = cause
-        hints = finding.get("fix_hints")
-        hints = [_contract(s.FindingFixHint, {"action": hint.get("action"), "matching_series": [], "prefill": {
-            **{key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]},
-            "person_id": actor.person_id}}) for hint in (hints if isinstance(hints, list) else ())
-            if isinstance(hint, dict) and isinstance(hint.get("prefill"), dict)]
-        if hints := [hint for hint in hints if hint]:
-            shown["fix_hints"] = hints
+        cause = finding.get("cause")
+        if isinstance(cause, dict):
+            cause = {key: cause[key] for key in s.FindingCause.model_fields if key in cause}
+        if cause is not None and (cause := _STAFF_CAUSE.validate_python(cause)):
+            shown["cause"] = cause.model_dump(mode="json", exclude_unset=True)
+        hints = finding.get("fix_hints") or []
+        if isinstance(hints, list):
+            hints = [_staff_hint(hint, actor.person_id) for hint in hints]
+        if hints := _STAFF_HINTS.validate_python(hints):
+            shown["fix_hints"] = [hint.model_dump(mode="json", exclude_unset=True) for hint in hints]
     return result
 
 
@@ -565,7 +566,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             wording = leave_wording(department, actor, SimpleNamespace(**row), row["leave_type_name"])
             wording.pop("note", None)
             label = "Protected time" if kind == "protected_time" else wording.pop("label")
-            append(row, kind, "availability", label, "recorded", {"availability_kind": row["kind"],
+            append(row, kind, "availability", label, "recorded", {"availability_kind": availability_kind(department, actor, row["person_id"], row["kind"]),
                 "counts_as_unavailable": row["counts_as_unavailable"], **wording})
         if "time_away" in layers:
             for row in data["availability"]:
@@ -651,7 +652,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         append(row, "pending", "requests", "Leave request" if row["kind"] == "leave" else
             row["kind"].replace("_", " ").capitalize(), "submitted",
             {"request_kind": row["kind"], "rotation_id": row.get("rotation_id"),
-             **({"availability_kind": row["details"]["availability_kind"]} if (row.get("details") or {}).get("availability_kind") else {})})
+             **({"availability_kind": availability_kind(department, actor, row["person_id"], row["details"]["availability_kind"])} if (row.get("details") or {}).get("availability_kind") else {})})
 
     density = defaultdict(Counter)
     if "duty_density" in layers:

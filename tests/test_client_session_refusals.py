@@ -29,9 +29,6 @@ const focusedError=form=>{
   assert.equal(document.activeElement.tabIndex,-1);
 };
 const buttonText=(node,label)=>node.querySelectorAll('button').find(b=>b.textContent.trim()===label);
-// Hashing a command runs off the event loop, so a busy machine can outlast settle(): wait for the outcome itself.
-const {setTimeout:pause}=await import('node:timers/promises');
-const until=async ready=>{for(let i=0;i<1000&&!ready();i++)await pause(5);await settle();};
 """
 
 

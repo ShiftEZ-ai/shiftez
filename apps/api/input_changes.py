@@ -1,5 +1,5 @@
 """Sanitized source references on the existing command audit, including bulk histories."""
-from sqlalchemy import event, select, func, column, JSON, true, inspect, case, literal
+from sqlalchemy import event, select, delete, func, column, JSON, true, inspect, case, literal
 from sqlalchemy.orm import Session
 from . import models as m
 from .errors import require
@@ -82,6 +82,29 @@ def record_bulk_changes(db, *, deleted=(), updated=()):
             continue
         metadata_only.discard((kind, row.id))
         _record_ref(refs, kind, row.id, version)
+
+
+def bulk_delete(db, model, *criteria, **execution_options):
+    """Execute a Core SQL bulk delete and record removed input refs when tracking is active."""
+    statement = delete(model).where(*criteria)
+    if execution_options:
+        statement = statement.execution_options(**execution_options)
+    if not db.info.get('_track_input_changes') or model not in KINDS:
+        return db.execute(statement)
+    columns = (model.id, model.revision, model.wish_id) if model is m.WishOverride else (model.id, model.revision)
+    result = db.execute(statement.returning(*columns))
+    refs = db.info.setdefault('_input_changes', {})
+    metadata_only = db.info.setdefault('_input_metadata_only', set())
+    kind = KINDS[model]
+    for row in sorted(result.all(), key=lambda item: item[0]):
+        if model is m.WishOverride:
+            ident, version, wish_id = row
+            refs['wishes', wish_id] = {'kind': 'wishes', 'id': wish_id, 'revision': None}
+        else:
+            ident, version = row
+        metadata_only.discard((kind, ident))
+        _record_ref(refs, kind, ident, version)
+    return result
 
 
 @event.listens_for(Session, 'before_flush')

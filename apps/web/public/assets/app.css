@@ -481,6 +481,8 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .notice:is(.read-failed,.read-unavailable,.home-offline),.notice:has(>.button,>.notice-report){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
 .notice>:is(.button,.notice-report){flex:none;max-width:100%}
 .notice:is(.read-failed,.read-unavailable,.home-offline)>span,.notice>span:has(~.button,~.notice-report){min-width:0}
+/* One failure, one box, one button: while Save says that a list did not load, the list's own box steps back. */
+form:has([data-not-loaded]) [data-list-failed]{display:none}
 .notice.read-unavailable.is-compact{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);line-height:1.45;padding:calc(var(--space-2) - var(--space-px)) var(--space-2-5);margin-bottom:var(--space-2);gap:var(--space-1-5) var(--space-2-5)}
 .ag-what small.ag-leave.unknown{color:var(--warn-text)}
 .empty-state{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3-5);text-align:left;padding:var(--space-4) var(--space-4-5);border:1px dashed var(--line-2);background:var(--subtle);border-radius:var(--r-lg)}
@@ -549,7 +551,7 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 /* The long wait reviewed: nothing is drawn over a skeleton; past 15 s one quiet line in flow at its top,
    "Still loading · 0:18", its clock ticking. It takes its room from the skeleton's rows (clipped), never from below.
    Also above a page that stays while it is read again (:where: the start-up screen's own rule below stays the stronger). */
-.loading>.sk-slow,:where(#main>div)>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
+.loading>.sk-slow,:where(#main,#main>div)>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
 .loading:not(.sk-boot):has(>.sk-slow){overflow:hidden}
 /* Boot loading lives in @layer components after .loading>.sk-slow so its padding and negative margin win without shifting the centred heading or bar. */
 .loading.sk-boot{width:160px;padding:var(--space-1) 0 0}

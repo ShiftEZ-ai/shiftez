@@ -1,7 +1,7 @@
-import {holdAfterPress,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
+import {settlesItself,holdAfterPress,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {checkSchedule,mayLackOwnSave,UNCONFIRMED_MESSAGE,abortSlot,get,latestSignal,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
+import {checkSchedule,neverSent,maybeSavedKind,mayLackOwnSave,SAVED_WITHOUT_EDITS,UNCONFIRMED_MESSAGE,abortSlot,get,latestSignal,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
@@ -137,9 +137,11 @@ const unseenHarm=({kind,payload}:Command):string=>
   :kind==='shift.copy'?'The rota changed before this copy was checked, so nothing was saved. Another planner may have made the same copy. Close this and look at the rota first. Copy again only if these sessions are missing.'
   :kind==='series.reconcile'&&payload?.replace_modified?'The rota changed before this update was checked, so nothing was saved. Another planner may have changed these sessions, and this update would replace that. See below what would change now, and save again only if you still want it.'
   :'';
+const NOT_SENT='Your sign-in was renewed before this change was sent, so nothing was saved. Save again to send it.';
 const NOT_DRAFT=`This rota is no longer a draft, so nothing was saved. ${checkSchedule}`;
+const draftEnded=(error:unknown)=>error instanceof ApiError&&error.status===409&&error.code==='WORKFLOW_STATE';
 /** A refusal that no change of the values can answer: the rota has left the draft stage, or this account may not edit it. */
-const rotaClosed=(error:unknown)=>!(error instanceof ApiError)?'':error.status===409&&error.code==='WORKFLOW_STATE'?NOT_DRAFT
+const rotaClosed=(error:unknown)=>!(error instanceof ApiError)?'':draftEnded(error)?NOT_DRAFT
   :error.status===403&&error.code==='FORBIDDEN'?`Your access to this rota has changed. ${checkSchedule}`:'';
 
 /** The server executes the same mutation inside a rolled-back savepoint.
@@ -150,7 +152,7 @@ const rotaClosed=(error:unknown)=>!(error instanceof ApiError)?'':error.status==
  *  out and saves (the session editor, after PERSON_UNAVAILABLE). */
 export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
   supervisorProblem?:(seats:MatchesSeat)=>string|undefined,endedSupervisor?:()=>(()=>string)|undefined){
-  refreshAfterDraftSave(form,ctx);
+  refreshAfterDraftSave(form,ctx);settlesItself.add(form);
   const previewSlot=`planner-preview:${++previewSlotSequence}`;
   const reconcileSlot=`${previewSlot}:reconcile`;
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
@@ -280,6 +282,11 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   const noteOutcome=(error:unknown,body:string)=>{
     if(error instanceof UnconfirmedSave)unanswered={save:error,body};
   };
+  /** A save whose session was renewed meanwhile. Once sent, its answer was discarded with the session it belonged to, which
+   *  says nothing about the save itself. Still waiting behind another one, it was never sent: nothing was saved, unless an
+   *  earlier one from here has no answer yet. */
+  const afterRenewal=(error:unknown)=>!(error instanceof ApiError&&error.code==='SESSION_CHANGED')?error
+    :neverSent(error)&&!maybeSavedKind(unanswered?.save)?new Error(NOT_SENT):new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);
   /** Edited since an unanswered save: its receipt says whether that one went through. Then nothing more is saved from here.
    *  The same values again need no question: they carry the same key, and the server answers them with that save. No receipt
    *  proves nothing, since the save may still be running. */
@@ -288,7 +295,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     const saved=await held.save.checkReceipt(()=>form.isConnected&&held===unanswered).catch(()=>undefined);
     if(!saved)return;
     void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
-    stopForReopen('Your earlier save went through after all, so nothing was saved again. What you changed since is not in it. Close this and open it again if you still need that.');
+    stopForReopen(SAVED_WITHOUT_EDITS);
     throw new Error('');
   };
   /** The rota as it is now, or a form that is held because it can no longer be edited. */
@@ -373,6 +380,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         if(session)session.requireReopen(error.message);else stopForReopen(error.message);
         return;
       }
+      if(session&&draftEnded(error)){session.requireReopen(NOT_DRAFT);return;}
       // Busy, timeout, 5xx or network preview failures never block Save and never look like a failed save.
       if(transientPreview(error)){
         const warn=note(previewUnavailableWords((error as Error).message),'warning');
@@ -500,7 +508,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
         throw new Error('');
       }
-      return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint)).catch(error=>{noteOutcome(error,JSON.stringify(freshCmd));throw error;});
+      return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint)).catch(error=>{noteOutcome(error,JSON.stringify(freshCmd));throw afterRenewal(error);});
     }catch(reconcileError){
       if(reconcileError instanceof Error&&reconcileError.message==='')throw reconcileError;
       const closed=reconcileError instanceof UnavailableChange?reconcileError.message:rotaClosed(reconcileError);
@@ -568,8 +576,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}
         if(!session){
           noteOutcome(error,now);
-          // Its answer was discarded with the session it belonged to. That says nothing about the save itself.
-          if(error instanceof ApiError&&error.code==='SESSION_CHANGED')throw new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);
+          const renewed=afterRenewal(error);if(renewed!==error)throw renewed;
         }
         if(error instanceof UnconfirmedSave){
           if(session&&submitted===edits){
@@ -586,6 +593,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         }
         const closed=session?'':error instanceof UnavailableChange?error.message:rotaClosed(error);
         if(closed){stopForReopen(closed);throw new Error('');}
+        // No change of the values makes it a draft again: the session form and Move hold Save too, until they are reopened.
+        if(session&&draftEnded(error))session.requireReopen(NOT_DRAFT);
         // A fingerprint can fail before the revision check. It describes only the proposal sent.
         if(session&&staleSessionInputs(error,saveFingerprint)&&!unchanged?.())
           throw new Error(session.problem()||'The earlier changes were not saved.');

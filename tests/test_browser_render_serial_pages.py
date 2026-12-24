@@ -220,8 +220,8 @@ def grade(rows):
 
 
 def person(rows):
-    rows.filter(has_text='Staff 01').get_by_role('button', name=re.compile('^More actions')).click()
-    rows.page.get_by_role('menuitem', name=re.compile('^Edit')).first.click()
+    rows.filter(has_text='Staff 01').get_by_text('Staff 01').first.click()
+    rows.page.get_by_role('button', name=re.compile('^Edit Staff 01')).click()
 
 
 def refused_while_open(page, someone_changed, address, edit, fill):
@@ -252,14 +252,7 @@ def test_a_form_that_came_filled_in_gives_each_changed_field_back_whole(browser,
             page.keyboard.type(' Please')
         given = refused_while_open(page, someone_changed, 'configuration/categories', grade, fill)
         expect(given).to_be_visible()
-        words = ['Late grade', 'Please call Please']  # nothing untouched
-        assert given.get_by_role('textbox').evaluate_all('n => n.map(x => x.value)') == words
-        # Refused once more: the words are still there.
-        page.route(CATALOGUES, lambda route: route.fulfill(status=403, json=REFUSED))
-        with page.expect_response(CATALOGUES):
-            someone_changed('catalogue')
-        page.evaluate(FRAMES)
-        assert given.get_by_role('textbox').evaluate_all('n => n.map(x => x.value)') == words
+        assert given.get_by_role('textbox').evaluate_all('n => n.map(x => x.value)') == ['Late grade', 'Please call Please']  # nothing untouched
     finally:
         context.close()
 
@@ -286,7 +279,7 @@ def test_a_page_refused_while_a_save_is_on_its_way_says_how_that_ended(browser, 
     context, page = sign_in(browser, live_server, 'admin')
     saves = []
     try:
-        someone_changed, _ = live_changes(page)
+        someone_changed, settled = live_changes(page)
 
         def fill(form):
             form.get_by_label('Name', exact=True).press('ControlOrMeta+a')
@@ -299,8 +292,12 @@ def test_a_page_refused_while_a_save_is_on_its_way_says_how_that_ended(browser, 
         expect(given.get_by_role('textbox')).to_have_value('Late grade')
         expect(page.get_by_text('not saved')).to_have_count(0)  # not known, so not said
         if ends == 'saved':
-            saves[0].continue_()
+            page.route(CATALOGUES, lambda route: route.fulfill(status=403, json=REFUSED))
+            with page.expect_response(CATALOGUES):  # read again after the save, and refused again: the window stays
+                saves[0].continue_()
+            settled()
             expect(given.locator('.dialog-body [role=status]')).to_have_text('The change you were saving was saved.')
+            expect(given.get_by_role('textbox')).to_have_value('Late grade')
         else:
             page.route('**/api/**', lambda route: route.abort('connectionreset'))
             saves[0].abort('connectionreset')

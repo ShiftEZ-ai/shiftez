@@ -2302,7 +2302,7 @@ def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_mod
     got = node(r"""
 const kept=({view='people',shown=view,tab='',shownTab=tab,hash='#'+view,drawn=hash,waited=true,changedPage=shown!==view,earlier=false,keep=false,homeNow=null,sub=false,nodes=['list']}={})=>{
   const routeParts=tab?[tab]:[],renderedHash=drawn,location={hash},schedSubPage=()=>sub;
-  const main={childNodes:nodes,getAttribute:k=>k==='data-loaded-view'?shown:shownTab},document={querySelector:()=>main};
+  const main={childNodes:nodes,getAttribute:k=>k==='data-loaded-view'?shown:shownTab},document={querySelector:sel=>sel==='dialog[data-typed]'?null:main};
   """ + rule + r"""
   return previous.length>0;
 };

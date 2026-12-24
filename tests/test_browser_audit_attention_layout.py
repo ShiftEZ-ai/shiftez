@@ -282,7 +282,8 @@ def test_two_lines_side_by_side_and_the_numbers_of_a_safety_line_stay_readable(b
     who = lambda field, value: {'conditions': [{'field': field, 'values': [value]}]}  # noqa: E731
     week = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
     tag = tag_people(h, 'exceptional_trainee', [h.seed['people'][0]])
-    v2_rule(h, 'workload_limit', [line({'max': {'value': 4, 'level': 'mandatory'}}, who=who('category_ids', h.seed['category']), **week),
+    v2_rule(h, 'workload_limit', [line({'max': {'value': 6, 'level': 'mandatory'}}, **week),  # replaced for everyone: the longest sentence
+                                  line({'max': {'value': 4, 'level': 'mandatory'}}, who=who('category_ids', h.seed['category']), **week),
                                   line({'max': {'value': 5, 'level': 'mandatory'}}, who=who('person_ids', tag), **week)])
     staffing = v2_rule(h, 'people_per_session', [line({'min': {'value': 3, 'level': 'mandatory'}}, where=who('service_ids', h.seed['services'][0]))])
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
@@ -293,6 +294,10 @@ def test_two_lines_side_by_side_and_the_numbers_of_a_safety_line_stay_readable(b
         expect(cards).to_have_count(2)
         assert_line_facts_are_separate(page)
         assert min(cards.evaluate_all('nodes => nodes.map(n => n.getBoundingClientRect().width)')) >= 160
+        expect(page.locator('.rt-issues')).to_contain_text('applies to no one today')
+        # The sentence wraps, so the actions stay in view beside it.
+        assert page.locator('.rt-scroll').evaluate('pane => pane.scrollWidth <= pane.clientWidth + 1')
+        expect(page.locator('.rt-issue').first.get_by_role('button', name='Keep', exact=False).first).to_be_in_viewport(ratio=1)
         navigate(page, 'rules/people_per_session/' + staffing['definition']['rule']['lines'][0]['id'])
         minimum = page.locator('.rc-line-panel').get_by_label('Minimum', exact=True)
         expect(minimum).to_have_value('3')

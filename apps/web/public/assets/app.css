@@ -5055,7 +5055,8 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rt-issues [data-col=issue-recommendation]{min-width:180px}
 .rt-issues td{vertical-align:top;overflow-wrap:normal}
 .rt-issues td:not(.dt-wrap){white-space:nowrap}
-.rt-issues td:is([data-col=issue-rule],[data-col=issue-what],[data-col=issue-recommendation]){white-space:normal}
+/* As strong as the shared rule that keeps a cell on one line, or a sentence takes the room of the lines and the actions. */
+.rt-table.rt-issues td:is([data-col=issue-rule],[data-col=issue-what],[data-col=issue-recommendation]){white-space:normal}
 .rt-issues .rt-rule-link{white-space:normal;text-align:left;overflow-wrap:break-word}
 .rt-issues td.dt-wrap[data-col=issue-rule]{width:180px;max-width:240px}
 .rt-issues td.dt-wrap[data-col=issue-what]{width:280px;max-width:340px}

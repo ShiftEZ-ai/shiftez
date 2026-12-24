@@ -4660,7 +4660,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     # Beside heartbeat_at, the second sign that the worker of this run lives. The page watches whether
                     # either changes and never compares them with a clock (web run_watch.ts).
                     from .services.generation_resume import attempts_left
-                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job))
+                    from .services.recovery_wait import KEY as RECOVERY_WAIT, for_the_run
+                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job),
+                                 recovery_wait=for_the_run(projection.get(RECOVERY_WAIT), status=job.status, attempts=job.attempts,
+                                                           result_status=(projection['result'] or {}).get('status')))
             value['delta'] = complete_validation_delta(db, job, workspace, actor=actor)
             value = disclose_leave(db, actor, json_value(value))
             # Asked often while a job runs, and until its first result it names nobody.

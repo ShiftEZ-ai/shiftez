@@ -1452,6 +1452,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     weekly_supervision_uppers = defaultdict(lambda: defaultdict(int))
     weekly_supervision_worked = defaultdict(lambda: defaultdict(list))
     weekly_supervision_seen = set()
+    first_trainee_sessions = {}
 
     def conditional_credit(people, others, minimum):
         enough = model.new_bool_var('credit_companions')
@@ -1920,6 +1921,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if not supervisors:
                         continue
                     minimum = rule['minimum']
+                    if not feasibility_only and sid in editable and minimum >= 2:
+                        first_trainee_sessions.setdefault(
+                            sid, {'eligible': defaultdict(list), 'barred': set(), 'companion_ge_two': False}
+                        )['companion_ge_two'] = True
                     credits = []
                     for supervisor in sorted(supervisors):
                         active = choices[sid, supervisor]
@@ -2278,6 +2283,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             breach = model.new_bool_var('advisory_session_spread_breach')
                             model.add_max_equality(breach, breach_flags)
                             penalise(breach, spread, subject=sid)
+                if (not feasibility_only and sid in editable
+                        and supervisors and trainees
+                        and any(pairs_by_trainee.get((sid, tid)) for tid in trainees)):
+                    ft_session = first_trainee_sessions.setdefault(
+                        sid, {'eligible': defaultdict(list), 'barred': set(), 'companion_ge_two': False})
+                    for supervisor in supervisors:
+                        limits = limits_by_supervisor[supervisor]
+                        for pid in trainees:
+                            if supervisor not in pairs_by_trainee.get((sid, pid), {}):
+                                continue
+                            if supervision_opportunity(data, limits, pid, a, b) is None:
+                                ft_session['barred'].add((supervisor, pid))
+                            elif pid not in ft_session['eligible'][supervisor]:
+                                ft_session['eligible'][supervisor].append(pid)
                 if (not feasibility_only and options.supervision_spread_tiebreak and sid in editable
                         and supervisors and trainees
                         and any(pairs_by_trainee.get((sid, tid)) for tid in trainees)):
@@ -2393,6 +2412,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     rota_uppers[sup] += weekly_supervision_uppers[week_key][sup]
                     rota_worked[sup].extend(weekly_supervision_worked[week_key][sup])
             _add_period_supervision_spread(rota_loads, rota_uppers, rota_worked, 'rota_supervision_spread_tiebreak')
+
+    first_trainee_sessions = {
+        sid: {
+            sup: [pid for pid in pids if (sup, pid) not in session['barred']]
+            for sup, pids in session['eligible'].items()
+        }
+        for sid, session in first_trainee_sessions.items()
+        if options.supervision_spread_tiebreak or session['companion_ge_two']
+    }
+    first_trainee_sessions = {
+        sid: {sup: pids for sup, pids in eligible.items() if pids}
+        for sid, eligible in first_trainee_sessions.items()
+        if sum(bool(pids) for pids in eligible.values()) >= 2
+    }
 
     weekly_policies = [p for p in data['policies'] if p['definition']['rule']['kind'] == 'spread_evenly'
                        and p['definition']['rule'].get('within') == 'calendar_week'
@@ -2688,6 +2721,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     if ranked_stages:
         result['optimality_boundary'] += (' Ranked fair turns fill each tier, then the fewest turns, after cover,'
                                           " first places and requested work, keeping each duty's places and links.")
+    if first_trainee_sessions:
+        result['optimality_boundary'] += (' First-trainee supervision priority balances pairings of placed trainees'
+                                          ' on multi-supervisor sessions without changing attendance or earlier priorities.')
     objective_order = [name for name, _, _ in tier_list]
     objectives = [penalties for _, penalties, _ in tier_list]
     if diagnostic_proposal:
@@ -2886,6 +2922,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'by_shift': by_shift,
         'decisions': decisions,
         'counted_shifts': counted_shifts,
+        'first_trainee_sessions': first_trainee_sessions,
         'objectives': objectives,
         'objective_order': objective_order,
         'components': components,
@@ -3327,7 +3364,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, rule_check_gaps, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, order_inputs=None, ranked_constants=None,
+            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, first_trainee_sessions=None,
+            order_inputs=None, ranked_constants=None,
             ranked_eligible=(), record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None):
     from .cp_sat_score import SCORE_SCALE
@@ -4127,6 +4165,71 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     # Source tiers prove the amount of requested work before redistribution.
     # They are not bounds on, or measures of, the final selected destinations.
     tiers = [outcome[tier] for tier in sorted(outcome)]
+    searched_stages = len(tiers)
+    if (values is not None and not feasibility_only and not coverage_gate_blocked
+            and compiled_score_complete and first_trainee_sessions):
+        from .supervision_first_trainee import (
+            FIRST_TRAINEE_GRACE_SECONDS, FIRST_TRAINEE_SECONDS,
+            eval_linear_expr, prioritise_first_trainee,
+        )
+        ft_protected = [
+            cp_model.LinearExpr.sum(objectives[t])
+            for t in range(len(objectives))
+            if objectives[t]
+            and not (quantity_fixed and t in source_tiers)
+            and not (ranked_fixed and t in volume_tiers)
+        ]
+        ft_budget_ref = control.search_budget if control.search_budget is not None else time_budget_seconds
+        ft_slice = min(
+            max(available_search(), min(FIRST_TRAINEE_GRACE_SECONDS, ft_budget_ref / 10)),
+            FIRST_TRAINEE_SECONDS,
+        )
+
+        def solve_first_trainee(candidate):
+            control.poll()
+            if not control.search_open() or ft_slice <= 0:
+                return None
+            ft_solver = new_solver()
+            set_solve_budget(ft_solver, ft_slice)
+            control.stage('improving')
+            ft_status = control.solve(ft_solver, candidate, 'first_trainee')
+            if deterministic:
+                spent[0] += control.last_solve_deterministic_time
+            control.poll()
+            if control.stopped:
+                return 'UNKNOWN', None
+            ft_sol = (list(ft_solver.response_proto.solution)
+                      if ft_status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None)
+            return ft_solver.status_name(ft_status), ft_sol
+
+        ft_solution, ft_row = prioritise_first_trainee(
+            first_trainee_sessions,
+            {sid: {pid for pid in by_shift[sid] if values[sid, pid]} for sid in first_trainee_sessions},
+            pairings,
+            choices,
+            overtime_choices=overtime_choices,
+            lead_vars=lead_vars,
+            model=model,
+            solution=incumbent,
+            protected=ft_protected,
+            solve=solve_first_trainee,
+            may_search=control.search_open() and ft_slice > 0,
+        )
+        if ft_solution is not None:
+            values, pairs, overtime_values, lead_values = keep_incumbent(ft_solution)
+            for t, row in outcome.items():
+                if quantity_fixed and t in source_tiers:
+                    continue
+                if ranked_fixed and t in volume_tiers:
+                    continue
+                now = eval_linear_expr(cp_model.LinearExpr.sum(objectives[t]), incumbent)
+                if now != row['value']:
+                    row.update(value=now, proven_optimal=False)
+        if ft_row is not None:
+            tiers.append({'tier': len(names), **ft_row})
+            if not ft_row['proven_optimal'] and control.stop_reason in (None, 'optimal'):
+                control.mark_stop('time_limit')
+        solve_first_trainee = ft_protected = None
     desired_row = next((row for row in tiers if row['name'] == 'desired_coverage'), None)
     if values is not None and desired_row and desired_row['value']:
         reason = ('This shortfall is proven unavoidable at the preceding priorities under the hard constraints.'
@@ -4336,7 +4439,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                if f['severity'] == 'error' and f.get('shift_id') not in context_ids]
     validation_ok = validation['valid'] or not blocking_validation
     result['optimality_proven'] = (not diagnostic_proposal and not feasibility_only and not locked_staffing
-                                   and compiled_score_complete and validation_ok and len(tiers) == objective_count and all(t['proven_optimal'] for t in tiers))
+                                   and compiled_score_complete and validation_ok and searched_stages == objective_count and all(t['proven_optimal'] for t in tiers))
     if _proposal_has_unexpected_errors(data, validation_observations, kept_finding, locked_supervision_keys,
                                        diagnostic_proposal):
         return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],

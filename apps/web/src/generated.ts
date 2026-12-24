@@ -703,6 +703,7 @@ export type BaselineRefreshPreview = {
   "local_adjustments"?: Array<Record<string, unknown>>;
   "target_overrides"?: Array<Record<string, unknown>>;
   "manifest"?: WorkspaceBaselineManifest | null;
+  "manifest_state"?: string | null;
 };
 
 export type BaselineRuleChange = {
@@ -3001,6 +3002,7 @@ export type GenerationBaselineReference = {
   "created_at"?: string | null;
   "included_sources"?: Array<string>;
   "manifest"?: WorkspaceBaselineManifest | null;
+  "manifest_state"?: string | null;
 };
 
 export type GenerationContinuation = {
@@ -8326,6 +8328,7 @@ export type WorkspaceBaselineDependenciesPage = {
   "offset": number;
   "has_more": boolean;
   "manifest"?: WorkspaceBaselineManifest | null;
+  "manifest_state"?: string | null;
 };
 
 export type WorkspaceBaselineManifest = {

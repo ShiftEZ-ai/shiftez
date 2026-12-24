@@ -360,6 +360,7 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
         "unknown_sources": ["future_source", "future_omitted"],
         "unknown_omitted_sources": ["future_omitted"],
         "conflicts": ["future_source"],
+        "manifest_state": "future_state",
     }
     with monkeypatch.context() as patch:
         patch.setattr(workspace_baselines, "refresh_preview", lambda *_a, **_kw: unknown_preview)
@@ -372,6 +373,12 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
     assert parsed_unknown_preview.unknown_sources == ["future_source", "future_omitted"]
     assert parsed_unknown_preview.unknown_omitted_sources == ["future_omitted"]
     assert parsed_unknown_preview.conflicts == ["future_source"]
+    assert parsed_unknown_preview.manifest_state == "future_state"
+    assert "manifest_state" not in preview_data.model_dump(mode="json")
+    assert s.WorkspaceBaselineDependenciesPage.model_validate(
+        {**deps_reply.json(), "manifest_state": "future_state"}
+    ).manifest_state == "future_state"
+    assert "manifest_state" not in deps_page.model_dump(mode="json")
 
     # 3. Jobs endpoints and JobResult.generation_manifest return HTTP 200 with unknown hashes/counts preserved.
     job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
@@ -407,6 +414,7 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
                 "hash": "legacy-baseline-hash",
                 "snapshot_hash": "legacy-snapshot-hash",
                 "included_sources": ["duties", "future_source"],
+                "manifest_state": "future_state",
                 "manifest": {
                     "id": deps_page.manifest.id,
                     "baseline_id": deps_page.manifest.baseline_id,
@@ -435,6 +443,7 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
         },
     })
     dumped_future = stored_future_job.model_dump(mode="json")
+    assert dumped_future["generation_manifest"]["baseline"]["manifest_state"] == "future_state"
     assert dumped_future["generation_manifest"]["baseline"]["manifest"]["manifest_hash"] == "legacy-hash-v0"
     assert dumped_future["generation_manifest"]["baseline"]["manifest"]["future_mode_count"] == 3
     assert dumped_future["generation_manifest"]["generation"]["baseline_manifest_hash"] == "legacy-hash-v0"

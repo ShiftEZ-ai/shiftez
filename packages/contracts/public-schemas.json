@@ -10995,6 +10995,18 @@
               }
             ],
             "default": null
+          },
+          "manifest_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest State"
           }
         },
         "title": "GenerationBaselineReference",
@@ -34601,6 +34613,18 @@
           }
         ],
         "default": null
+      },
+      "manifest_state": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest State"
       }
     },
     "required": [
@@ -35846,6 +35870,18 @@
           }
         ],
         "default": null
+      },
+      "manifest_state": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest State"
       }
     },
     "required": [
@@ -36192,6 +36228,18 @@
               }
             ],
             "default": null
+          },
+          "manifest_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest State"
           }
         },
         "title": "GenerationBaselineReference",

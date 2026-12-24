@@ -6368,6 +6368,7 @@ class WorkspaceBaselineDependenciesPage(Schema):
     offset: int = Field(ge=0)
     has_more: bool
     manifest: WorkspaceBaselineManifest | None = None
+    manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineRuleChange(Schema):
@@ -6428,6 +6429,7 @@ class BaselineRefreshPreview(Schema):
     local_adjustments: list[dict[str, Any]] = Field(default_factory=list)
     target_overrides: list[dict[str, Any]] = Field(default_factory=list)
     manifest: WorkspaceBaselineManifest | None = None
+    manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class GenerationBaselineDependencyCounts(BaseModel):
@@ -6457,6 +6459,7 @@ class GenerationBaselineReference(BaseModel):
     created_at: str | None = None
     included_sources: list[str] = Field(default_factory=list)
     manifest: WorkspaceBaselineManifest | None = Field(default=None, exclude_if=lambda value: value is None)
+    manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class GenerationManifestSourcesSummary(BaseModel):

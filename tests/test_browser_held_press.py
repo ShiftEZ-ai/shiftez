@@ -788,6 +788,8 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
             held.hold(DAYS)
             reconnect(page)
             page.evaluate('() => {frames_.updates.length = 0}')  # what the closed stream had said
+            # The last read has only just failed: the next one comes five seconds after it at the earliest (read_again.ts).
+            wait_until(page, lambda: held[DAYS] or page.clock.run_for(500), 'the page never read the week again')
             wait_held(page, held[DAYS])
             wait_until(page, lambda: streams or page.clock.run_for(500), 'the page never opened its stream again')
             wait_until(page, lambda: page.evaluate('() => frames_.updates.length'), 'the stream said nothing')

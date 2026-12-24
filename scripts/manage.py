@@ -21,7 +21,7 @@ from alembic.script.revision import ResolutionError
 from pydantic import ValidationError
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from apps.api.settings import (Settings, new_department_display_settings, new_department_session_limits,
                                new_department_timezone, refuse_test_flags, secret_from_env)
 from apps.api.db import make_engine, transaction
@@ -29,7 +29,7 @@ from apps.api.errors import Problem
 from apps.api.auth import PASSWORDS
 from apps.api import models as m
 from apps.api.serialization import record
-from packages.contracts.schemas import AccountInvite, Decision, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_LABELS, TypeDefinition
+from packages.contracts.schemas import AccountInvite, Decision, DUTY_RELATIVE_FIX, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_LABELS, TypeDefinition
 from migrations import safety
 from migrations.source_safety import assigned, preflight_analyzer, scan_cache
 from migrations.sql_safety import CURRENT_SCHEMA, duplicate_precheck_tokens
@@ -176,6 +176,63 @@ def check_migrations(url, confirmed=()):
             return _check_pending_migrations(db, script, confirmed)
     finally:
         engine.dispose()
+
+
+def check_rule_dates(url):
+    """Name every stored rule line whose date is relative to the duty, with what it does now. Reads only, on the schema
+    before or after an upgrade. The output names real rules: keep it on the host."""
+    from apps.api.services.duty_relative import stored
+    parsed = make_url(url)
+    sqlite = parsed.get_backend_name() == 'sqlite'
+    engine = create_engine(_sqlite_migration_inspection_url(parsed), hide_parameters=True) if sqlite else make_engine(url)
+    O, D, W = m.Organisation, m.Department, m.Workspace
+    effects = {'never': 'never applies', 'never_met': 'can never be met', 'every_date': 'applies on every date', 'no_effect': 'its date has no effect'}
+    found = checked = 0
+
+    def reading():
+        db.exec_driver_sql('PRAGMA query_only=ON' if sqlite else 'SET TRANSACTION READ ONLY')
+        if not sqlite:  # a read that row security would shorten fails, so a rule is never left out in silence
+            db.exec_driver_sql('SET LOCAL row_security = off')
+        return db
+
+    try:
+        with engine.connect() as db:
+            with db.begin():
+                schema = inspect(reading())
+                organisations = db.execute(select(O.id, O.name).order_by(O.name, O.id)).all() if O.__tablename__ in schema.get_table_names() else []
+                fact_columns = {column['name'] for column in schema.get_columns(m.SchedulingFact.__tablename__)} if organisations else set()
+            for organisation in organisations:
+                with db.begin():
+                    departments = {row.id: row.name for row in reading().execute(
+                        select(D.id, D.name).where(D.organisation_id == organisation.id))}
+                    rows = stored(db, list(departments), fact_columns=fact_columns)
+                    checked += sum(db.scalar(select(func.count()).select_from(cls).where(
+                        cls.department_id.in_(departments), cls.status.in_(('active', 'proposed')))) for cls in (m.Policy, m.SchedulingFact))
+                    rotas = {row["workspace_id"] for row in rows} - {None}
+                    rotas = {row.id: row.name for row in db.execute(select(W.id, W.name).where(W.id.in_(rotas)))} if rotas else {}
+                    for row in rows:
+                        found += 1
+                        line = 'the whole rule' if row['line'] is None else f"line {row['line'] + 1}"
+                        print(' | '.join((
+                            organisation.name, departments[row['department_id']], f"{row['name']} ({row['rule_id']})", line,
+                            'active' if row['status'] == 'active' else 'waiting for approval',
+                            'mandatory' if row['mandatory'] else 'advisory', effects[row['effect']],
+                            f"from {row['starts_on'] or 'any date'} until {row['ends_on'] or 'no end'}",
+                            *([f"only in the rota {rotas.get(row['workspace_id'], 'that no longer exists')} ({row['workspace_id']})"]
+                              if row['workspace_id'] else []))))
+    except DBAPIError as error:
+        if getattr(error.orig, 'sqlstate', None) != '42501':
+            raise
+        raise SystemExit('Not checked: this database role may not read every rule of every organisation. '
+                         'Run the command as the role that runs the migrations.') from None
+    finally:
+        engine.dispose()
+    if not organisations:
+        raise SystemExit('Not checked: this database holds no organisation. Is it the right one?')
+    looked = (f"{len(organisations)} organisation{'' if len(organisations) == 1 else 's'} and "
+              f"{checked} rule{'' if checked == 1 else 's'} checked, personal limits included.")
+    print(f"{found} rule line{'' if found == 1 else 's'} with a date relative to the duty: {looked} Nothing was changed. {DUTY_RELATIVE_FIX}"
+          if found else f'None found: {looked}')
 
 
 def _check_pending_migrations(db, script, confirmed):
@@ -539,7 +596,8 @@ def init_institution(settings, args, invite, confirmed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
-                        "reissue-first-admin", "grant-operator", "init-production-seed", "rebuild-fairness"])
+                        "reissue-first-admin", "grant-operator", "init-production-seed", "rebuild-fairness",
+                        "check-rule-dates"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
@@ -603,6 +661,9 @@ def main():
         return
     if os.getenv("ROTA_ENV") == "production" and not args.database_url.startswith("postgresql+psycopg://"):
         parser.error("Production migration/bootstrap requires an explicit PostgreSQL psycopg URL")
+    if args.action == "check-rule-dates":
+        check_rule_dates(args.database_url)
+        return
     if args.action == "reissue-first-admin":
         if args.output is None:
             parser.error("First administrator recovery requires --output and --reason")

@@ -86,9 +86,10 @@ _KEY = ".view-legend:not([hidden])"
 # - a key refits its "+N" in a frame after its width changes (dom.ts legend, loading.ts observeSize): until then the
 #   width it was fitted to (data-lg-width) is not its width now. 1 px either way is the same width (a key at a
 #   fractional position); a key with no recorded width (NaN) is never fitted.
+KEY_FITTED = "k => Math.abs(parseFloat(k.dataset.lgWidth) - k.clientWidth) <= 1"
 _PENDING = """(area, keys, shown) => {
+  const fitted = """ + KEY_FITTED + """;
   const tag = n => n.outerHTML.slice(0, n.outerHTML.indexOf('>') + 1).slice(0, 160);
-  const fitted = k => Math.abs(parseFloat(k.dataset.lgWidth) - k.clientWidth) <= 1;
   const width = k => Number.isFinite(parseFloat(k.dataset.lgWidth)) ? `fitted to ${k.dataset.lgWidth} px` : 'no recorded width';
   return [
     ...(area.closest('#main:not([data-loaded-view])') ? ['#main has no data-loaded-view: its render or redraw is under way'] : []),
@@ -145,12 +146,14 @@ _FIND = """([selector, index], {shown, pending}, explain) => {
 # The key a read found, read now in that key's place. A live Schedule redraw can replace the whole view after the key
 # was found (CI run 46806040402: an update held under View settings, replayed by the 10-second check): the key in its
 # place is then, as dom.ts legend() defines it (D-057), the key of the same label at the same position under the same
-# data-redraw-key. A key that left the page with no key in its place is gone: no wait, the guard fails.
+# data-redraw-key. A docked session is redrawn on its own, under the same data-session-dock (app.ts sessionDock). A key
+# that left the page with no key in its place is gone: no wait, the guard fails.
 _IN_PLACE = """([found, index], {shown, pending, row}, explain) => {
   const was = found[index];
   const same = `.view-legend[aria-label="${CSS.escape(was.getAttribute('aria-label') || '')}"]`;
-  const host = was.isConnected ? null : was.closest('[data-redraw-key]');
-  const k = was.isConnected ? was : host && document.querySelector(`[data-redraw-key="${CSS.escape(host.dataset.redrawKey)}"]`)
+  const host = was.isConnected ? null : was.closest('[data-redraw-key], [data-session-dock]');
+  const by = host?.hasAttribute('data-redraw-key') ? 'data-redraw-key' : 'data-session-dock';
+  const k = was.isConnected ? was : host && document.querySelector(`[${by}="${CSS.escape(host.getAttribute(by))}"]`)
       ?.querySelectorAll(same)[[...host.querySelectorAll(same)].indexOf(was)];
   if (!k) return explain ? [] : {data: {gone: true}};
   const waiting = pending(k, [k], shown);

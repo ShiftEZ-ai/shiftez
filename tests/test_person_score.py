@@ -187,6 +187,128 @@ def test_score_reports_issued_penalties_and_legacy_completeness(h, monkeypatch):
     assert not legacy['contributions_complete'] and legacy['rule_weights'] == []
 
 
+COLLEAGUES = ('Peerless Wombat', 'Thirdly Numbat')
+
+
+def named_people(h):
+    """The staff reader and two colleagues, each with a name found nowhere else."""
+    people = h.seed['people']
+    with transaction(h.app.state.engine, write=True) as db:
+        for pid, name in zip(people, ('Readerly Quokka', *COLLEAGUES)):
+            db.get(m.Person, pid).display_name = name
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    return people
+
+
+def own_answer(h, me, colleagues):
+    response = h.client('staff').get(f'/api/people/{me}/score?open_limit=20')
+    assert response.status_code == 200, response.text
+    assert not [value for value in (*COLLEAGUES, *colleagues) if value in response.text]
+    return response.json()['published']
+
+
+def publish_named_check(h, me, colleagues):
+    """A published rota whose own check has a lead turn and a pairing finding for `me`."""
+    from tests.test_manual_supervision_staffing import propose
+    propose(h, 'fair_share', [{'where': None, 'who': None, 'numbers': {'apply': {'value': None, 'level': 'medium'}},
+        'settings': {'balance_goal': {'metric': 'lead_turns', 'period': 'rota', 'aim': 'least_used_lead'}}}])
+    h.policy({'kind': 'balance_goal', 'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 5, 'period': 'rota',
+              'partners': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': colleagues}]}},
+             scope={'person_ids': [me]}, severity='advisory')
+    one = {'value': 1, 'level': 'mandatory'}
+    propose(h, 'team_leads', [{'numbers': {'min': one, 'max': one},
+        'where': {'conditions': [{'field': 'assignment_type_ids', 'values': [h.seed['type']]}]},
+        'who': {'conditions': [{'field': 'person_ids', 'values': [me, *colleagues]}]}}])
+    workspace = h.workspace()
+    for day in ('05', '06', '07'):
+        start, end = (f'2026-10-{day}T{hour}:00:00+02:00' for hour in ('08', '12'))
+        workspace = h.shift(workspace, start, end, people=[
+            {'person_id': pid, 'start': start, 'end': end, 'team_lead': pid == me} for pid in (me, *colleagues)])['workspace']
+    h.publish(workspace)
+
+
+def test_staff_view_of_an_issued_check(h):
+    me, *colleagues = named_people(h)
+    publish_named_check(h, me, colleagues)
+    with transaction(h.app.state.engine) as db:
+        stored = db.scalars(select(m.Publication)).one().validation
+    named = ('LEAD_TURNS_PREFERENCE', 'BALANCE_PAIR')
+    issued = [row['message'] for row in stored['findings'] if row['code'] in named]
+    assert {row['code'] for row in stored['findings']} >= set(named) and all(COLLEAGUES[0] in message for message in issued)
+
+    mine = own_answer(h, me, colleagues)
+    assert {row['code'] for row in mine['findings']} == {'BALANCE_GOAL'}
+    assert any('Readerly Quokka has 3 lead turns' in row['message'] for row in mine['findings'])
+    assert mine['contributions'] and mine['person_score']['issues'] and mine['contributions_complete']
+    planner = h.get('coordinator', f'/api/people/{me}/score')['published']
+    assert [row['message'] for row in planner['findings'] if row['code'] in named] == issued
+
+
+@pytest.mark.parametrize('field', ['contributions', 'why'])  # `why`: checks issued before every line was kept
+def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypatch, field):
+    from apps.api.services import person_score, schedule_view, swaps
+    me, *colleagues = named_people(h)
+    workspace = h.shift(h.workspace(), people=[me])['workspace']
+    shift_id = h.detail(workspace)['shifts'][0]['id']
+    h.publish(workspace)
+    fixed = {'UNAVAILABLE', 'TIME_OVERLAP', 'LEAD_NOT_QUALIFIED'}
+    worded = set(schedule_view._STAFF_WORDS)
+    useful = schedule_view._STAFF_SAFE_SHIFT_CODES - fixed - worded
+    kinds = sorted({*swaps.AUDIENCE_WORDS, *useful, *fixed, 'BALANCE_PAIR', 'A_KIND_ADDED_LATER', *worded})
+    quoted = f'Raw text about {COLLEAGUES[0]} {colleagues[0]}'
+    base = {'severity': 'warning', 'rule_id': None, 'start': None, 'end': None,
+            'detail': {'skipped_candidates': [{'person_id': colleagues[0], 'display_name': COLLEAGUES[0]}]}}
+    rows = [{**base, 'code': code, 'person_id': pid, 'shift_id': sid,
+             'message': f'Own {code}' if code in useful and pid == me else quoted}
+            for code in kinds for pid, sid in ((me, shift_id), (me, None), (None, shift_id), (colleagues[0], shift_id))
+            if not (pid == me and sid is None and code in fixed)]
+    line = {'component': 'rules', 'points': 1.0, 'rule_id': None, 'shift_id': None, 'person_id': me, 'text': 'Own score line'}
+    lines = [line, {**line, 'component': 'gate', 'text': quoted},
+             {**line, 'person_id': None, 'shift_id': shift_id, 'text': quoted}]
+    read = person_score.normalized_check
+
+    def stored(value):
+        check = read(value)
+        score = {key: value for key, value in check['score'].items() if key != 'contributions'}
+        return {**check, 'findings': rows, 'score': {**score, field: lines, 'people': {
+            me: {'score': 50.0, 'issues': [*({'points': 1.0, 'text': row['text']} for row in lines[:2]), {'points': 1.0, 'text': []}, 1]}}}}
+    monkeypatch.setattr(person_score, 'normalized_check', stored)
+
+    mine = own_answer(h, me, colleagues)
+    shown = {(row['code'], row['shift_id']): row['message'] for row in mine['findings']}
+    assert {code for code, sid in shown if sid} == useful | fixed | worded
+    assert {code for code, sid in shown if not sid} == schedule_view._STAFF_SAFE_PERIOD_CODES
+    assert all(message == f'Own {code}' for (code, _), message in shown.items() if code in useful)
+    assert all(message == schedule_view._STAFF_WORDS[code][0] for (code, _), message in shown.items() if code in worded)
+    own_lines = ['Own score line', schedule_view.STAFF_SHARED_LINE, schedule_view.STAFF_SHARED_LINE]
+    assert [(row['text'], row['points']) for row in mine['contributions']] == [(text, 1.0) for text in own_lines]
+    assert [row['text'] for row in mine['person_score']['issues']] == own_lines
+    assert mine['contributions_complete'] is (field == 'contributions')
+
+    identity(h, 'programme_lead', ['programme_lead'])
+    for role in ('admin', 'coordinator', 'approver', 'auditor', 'programme_lead'):
+        team = h.get(role, f'/api/people/{me}/score')['published']
+        assert [row['message'] for row in team['findings']] == [
+            row['message'] for row in rows if row['person_id'] in (me, None)]
+        assert [row['text'] for row in team['contributions']] == [row['text'] for row in lines]
+        assert len(team['person_score']['issues']) == 4 and team['contributions_complete'] is (field == 'contributions')
+
+
+def test_staff_view_of_an_open_place_leaves_the_supervision_plan_to_planners(h):
+    me, *colleagues = named_people(h)
+    h.command('coordinator', 'membership.create', {'person_id': me,
+        'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Supervised open place', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'target': 2}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': 2, 'require_pairing': True}}})['record']
+    h.publish(h.shift(h.workspace(), typ=typ['id'], people=[colleagues[0]])['workspace'])
+    [place] = own_answer(h, me, colleagues)['open_places']
+    [planned] = h.get('coordinator', f'/api/people/{me}/score?open_limit=20')['published']['open_places']
+    assert planned['supervision']['choices'][0]['display_name'] == COLLEAGUES[0]
+    assert place == {**planned, 'supervision': None}
+
+
 def test_staff_unlinked_draft_cross_department_and_stale_check(h):
     pid = h.seed['people'][0]
     workspace = h.shift(h.workspace(), people=[pid])['workspace']

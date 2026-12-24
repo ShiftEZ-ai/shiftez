@@ -26,7 +26,11 @@
     whole.scrollIntoView({block: 'center', inline: 'center'});
     const box = whole.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
     if (box.width <= 1 || box.height <= 1) continue;
-    const mine = (px, py) => { const hit = document.elementFromPoint(px, py); return !!hit && (el.contains(hit) || !!label?.contains(hit)); };
+    // A card's own button lies behind its words, and a tap on the words is a press of it (table_view.ts, opener): the card
+    // is the target, except for the controls it holds.
+    const card = el.matches('.dt-card.dt-open > .dt-card-open') ? el.parentElement : null;
+    const onWords = hit => { const inner = hit.closest('button,a,input,select,label,summary,details,.dt-edit,.dt-editor'); return card.contains(hit) && !card.contains(inner); };
+    const mine = (px, py) => { const hit = document.elementFromPoint(px, py); return !!hit && (el.contains(hit) || !!label?.contains(hit) || !!card && onWords(hit)); };
     if (!mine(x, y)) continue;  // covered, or scrolled under something: not what a tap reaches now
     const short = [[-REACH, 0], [REACH, 0], [0, -REACH], [0, REACH]].some(([dx, dy]) => {
       const px = x + dx, py = y + dy;

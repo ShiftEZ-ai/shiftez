@@ -108,6 +108,23 @@ def registered(page):
     return {route.replace("/", "-").replace("_", "-"): route for route in routes}, tables["aliases"]
 
 
+def person_tabs(page):
+    """Every tab of a person's page, as {tab: the first role that has it}, asked of the page's own list of tabs."""
+    found = page.evaluate(f"""(async load => {{
+        const [profile, dom] = await Promise.all(['person_profile.js', 'dom.js'].map(load));
+        const tabs = role => profile.personSections({{me: {{roles: [role]}}, catalogues: {{_versions: {{}}}},
+            permits: (...keys) => keys.some(key => dom.hasAccess([role], key))}}, {{id: 'one'}}, true).map(([key]) => key);
+        return {list(ROLE_NAMES)}.map(role => [role, tabs(role)]);
+    }})({IMPORT_BUNDLE})""")
+    tabs = dict(found)
+    first = {}
+    for role in dict.fromkeys(["coordinator", "admin", "auditor", *ROLE_NAMES]):  # an operator does not open People
+        for tab in tabs[role]:
+            first.setdefault(tab, role)
+    assert first, "A person's page has no tabs"
+    return first
+
+
 def uncovered(routes, aliases):
     """Words of the app's route vocabulary that no captured address holds: a page kind this module does not know yet."""
     words = {word for route in routes for word in route.split("/")}
@@ -128,6 +145,9 @@ def screens(page, records):
     only = {"states": ("populated",)}
     return found + [
         Screen("people-person", f"/#people?open={records['person']}", ".person-panel", **only),
+        *(Screen(f"people-person-{tab}", f"/#people?open={records['person']}&tab={tab}",
+                 f".person-panel [role=tab][aria-selected=true][id$='-{tab}-tab']", role, **only)
+          for tab, role in person_tabs(page).items()),
         Screen("programmes-programme", f"/#programmes/programmes?open={records['programme']}", "dialog[open]", "admin", **only),
         Screen("requests-decide", f"/#requests?open={records['request']}", ".request-panel button:text-is('Approve')",
                "approver", **only),
@@ -214,26 +234,33 @@ def _public(text):
     return re.sub(r"(/(?:invite|reset|account-links)/)[^\s\"'?]+", r"\1…", text)
 
 
+def sign_in_all(browser, origin):
+    """One sign-in per role, all before the first picture. The Operations page counts sign-ins, so one made later, for
+    the first screen that needs its role, would change that page with the screens captured before it."""
+    sessions = {GUEST: None}
+    for role in ROLE_NAMES:
+        visitor = new_context(browser)
+        try:
+            reply = visitor.request.post(origin + "/auth/login", data={"username": role, "password": TEST_PASSWORD},
+                                         headers={"origin": origin})
+            assert reply.ok, f"Sign-in for {role} failed (HTTP {reply.status})"
+            sessions[role] = visitor.storage_state()
+        finally:
+            visitor.close()
+    return sessions
+
+
 class Studio:
     """Opens screens for each role on one running app and writes what it saw to `out`."""
 
-    def __init__(self, browser, origin, out):
+    def __init__(self, browser, origin, out, sessions):
         self.browser, self.origin, self.out = browser, origin, Path(out)
         self.axe = AXE.read_text(encoding="utf-8")
-        self.sessions = {GUEST: None}
+        self.sessions = sessions  # from sign_in_all
         self.askers = {}  # one open page per role and viewport, which only asks who may open an address
         self.out.mkdir(parents=True, exist_ok=True)
 
     def context(self, role, viewport):
-        if role not in self.sessions:
-            visitor = new_context(self.browser)
-            try:
-                reply = visitor.request.post(self.origin + "/auth/login", data={"username": role, "password": TEST_PASSWORD},
-                                             headers={"origin": self.origin})
-                assert reply.ok, f"Sign-in for {role} failed (HTTP {reply.status})"
-                self.sessions[role] = visitor.storage_state()
-            finally:
-                visitor.close()
         context = new_context(self.browser, VIEWPORTS[viewport], phone_notice=True, color_scheme=THEMES[0],
                               reduced_motion="reduce", has_touch=viewport == "phone", storage_state=self.sessions[role])
         context.clock.set_fixed_time(NOW)  # timers still run; "now" on the page never moves

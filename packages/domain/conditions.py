@@ -12,11 +12,115 @@ import json
 import re
 from functools import lru_cache
 from itertools import combinations, product
+from weakref import ref
 from packages.contracts.condition_limits import check_count_bucket_budget
 from packages.contracts.rule_catalogue import PRIMITIVE_CONDITION_FIELDS
 from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELD_DEFINITIONS, GENERATION_SCOPE_FIELDS,
                                         SCOPE_FIELDS, SESSION_SCOPE_FIELDS)
-from .time import aware, local_midnight
+from .time import aware, local_midnight, parse_date, zone_info
+
+
+_ALL_WEEKDAYS = frozenset(range(7))
+_KNOWN_SCOPE_KEYS = frozenset({
+    'rotation_type_id', 'person_id', 'person_ids', 'category_id', 'category_ids',
+    'service_id', 'service_ids', 'location_id', 'programme_id', 'assignment_type_id',
+    'tags', 'capability_ids', 'weekdays', 'start_time', 'end_time', 'conditions',
+})
+_SNAPSHOT_FACT_KEYS = (
+    'organisation', 'workspace', 'people', 'memberships', 'grants', 'rotations',
+    'programme_memberships', 'eligibilities', 'availability', 'categories', 'capabilities',
+    'programmes', 'cohorts', 'rotation_types',
+    'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
+    '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
+    'generation_role_bindings', '_safety_person_tags', '_project_clinic_skills',
+)
+_FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
+
+
+def _fact_token(data):
+    """Identity-and-size token of immutable snapshot facts; invalidates when any fact is replaced or resized."""
+    return tuple(
+        (id(v), len(v)) if isinstance(v, (list, dict, set, tuple)) else id(v)
+        for v in (data.get(k) for k in _SNAPSHOT_FACT_KEYS)
+    )
+
+
+class EvaluationSnapshot(dict):
+    """The working copy one validation.evaluate() call owns. Its facts are fixed for that call, so their token and
+    the session answers below are worked out once and end with it. A copy ({**data}) is a plain dict without them."""
+    __slots__ = ('fact_token', 'session_selectors', 'scope_answers', 'session_kinds', 'safety_view')
+
+    def __init__(self, facts):
+        super().__init__(facts)
+        self.fact_token = _fact_token(self)
+        self.session_selectors, self.scope_answers, self.session_kinds = {}, {}, {}
+        self.safety_view = None
+
+    def __reduce_ex__(self, protocol):
+        return dict, (dict(self),)  # copy, deepcopy and pickle also give a plain dict
+
+    def view(self, **private):
+        """The same facts beside other private keys, so the answers stay shared."""
+        if not _FACT_KEY_SET.isdisjoint(private):
+            raise ValueError('A view keeps the facts of its evaluation')
+        view = EvaluationSnapshot({**self, **private})
+        view.session_selectors, view.scope_answers, view.session_kinds = (
+            self.session_selectors, self.scope_answers, self.session_kinds)
+        return view
+
+
+def bound_fact_cache(cache, data):
+    """Return *cache* only when bound to *data*'s immutable facts; never reuse across modified copies."""
+    if cache is None:
+        return None
+    tok = data.fact_token if type(data) is EvaluationSnapshot else _fact_token(data)
+    owner = cache.get('__fact_owner__')
+    if owner is None:
+        if not cache:
+            cache['__fact_owner__'] = tok
+            return cache
+        return None
+    return cache if owner == tok else None
+
+
+def is_universal_scope(scope) -> bool:
+    """True iff this scope places zero restrictions on person, session, clock, or conditions (matches any a < b)."""
+    if not scope:
+        return True
+    for k, v in scope.items():
+        if k not in _KNOWN_SCOPE_KEYS:
+            return False
+        if k == 'weekdays':
+            if v is not None and (len(v) != 7 or set(v) != _ALL_WEEKDAYS):
+                return False
+        elif k == 'start_time':
+            if v is not None and v != '00:00':
+                return False
+        elif k == 'end_time':
+            if v is not None and v != '24:00':
+                return False
+        elif k == 'conditions':
+            if v is not None:
+                return False
+        elif v:
+            return False
+    return True
+
+
+def freeze_key(value):
+    """Fast structural immutable key for dicts/lists/primitives without json.dumps overhead."""
+    t = type(value)
+    if t is str or t is int or t is float or value is None:
+        return value
+    if t is bool:
+        return ('bool', value)
+    if t is dict:
+        return ('dict', tuple(sorted((k, freeze_key(v)) for k, v in value.items())))
+    if t is list or t is tuple:
+        return ('seq', tuple(freeze_key(v) for v in value))
+    if t is set or t is frozenset:
+        return ('set', tuple(sorted((freeze_key(v) for v in value), key=repr)))
+    return ('other', str(value))
 
 
 COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
@@ -39,11 +143,10 @@ class EvaluationContext:
     _resolved: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
-        from zoneinfo import ZoneInfo
         from . import time
         if self.week_start not in range(7):
             raise ValueError('The department week start must be between Monday (0) and Sunday (6)')
-        zone = ZoneInfo(self.timezone)
+        zone = zone_info(self.timezone)
         if self.today is None:
             self.today = time.now().astimezone(zone).date()
         if self.as_of is None:
@@ -82,15 +185,14 @@ def _date_range(token, n, unit, context):
 
 
 def _date_value(value, context):
-    from zoneinfo import ZoneInfo
     if isinstance(value, datetime):
-        return aware(value).astimezone(ZoneInfo(context.timezone)).date()
+        return aware(value).astimezone(zone_info(context.timezone)).date()
     if isinstance(value, date):
         return value
     if isinstance(value, str):
         if 'T' in value or ' ' in value:
-            return aware(value).astimezone(ZoneInfo(context.timezone)).date()
-        return date.fromisoformat(value)
+            return aware(value).astimezone(zone_info(context.timezone)).date()
+        return parse_date(value)
     raise ValueError('Choose an ISO date or a relative date')
 
 
@@ -252,6 +354,8 @@ def parse_date_short_form(text, context):
 
 PERSON_FIELDS = GENERATION_SCOPE_FIELDS
 SESSION_FIELDS = SESSION_SCOPE_FIELDS
+# Session lines answered by the duty's setup alone, never by its date or its people.
+SESSION_SETUP_FIELDS = frozenset({'service_ids', 'location_ids', 'assignment_type_ids'})
 # Legacy flat scope fields that name people; everything else in a scope describes sessions or times.
 PERSON_SCOPE_KEYS = frozenset({'person_id', 'person_ids', 'category_id', 'category_ids', 'programme_id',
                                'rotation_type_id', 'tags', 'capability_ids'})
@@ -338,7 +442,10 @@ def safety_scope_inputs(data, selector):
     current = data.get('_current_safety_scope_inputs')
     if not current or not selector.get('_current_safety_scope'):
         return data
-    cache = data.get('_person_dates_cache')
+    owned = type(data) is EvaluationSnapshot
+    if owned and data.safety_view is not None:
+        return data.safety_view
+    cache = data.get('_person_dates_cache') if not owned else None
     if cache is not None:
         held = cache.get('_current_safety_scope_view')
         if held is not None and held[0] is data:
@@ -346,7 +453,9 @@ def safety_scope_inputs(data, selector):
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
                                    '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
-    if cache is not None:
+    if owned:
+        view = data.safety_view = EvaluationSnapshot(view)  # Its own facts, so its own answers.
+    elif cache is not None:
         cache['_current_safety_scope_view'] = data, view
     return view
 
@@ -904,19 +1013,30 @@ def has_dated_person_lines(tree):
                               for c in tree['conditions'])
 
 
+_VAL_MOD = None
+
+
+def _val():
+    global _VAL_MOD
+    if _VAL_MOD is None:
+        from . import validation as mod
+        _VAL_MOD = mod
+    return _VAL_MOD
+
+
 def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=None):
     """Values throughout [a, b); quota attribution may bind placement to the duty's start instant."""
-    from datetime import timedelta
-    from .validation import ancestor_ids, capabilities_for, categories_for, person_rows, valid_dates
+    v = _val()
+    ancestor_ids, capabilities_for, categories_for, person_rows, valid_dates = (
+        v.ancestor_ids, v.capabilities_for, v.categories_for, v.person_rows, v.valid_dates)
     zone = data['organisation']['timezone']
     rotation_a, rotation_b = (rotation_at, rotation_at + timedelta(microseconds=1)) if rotation_at is not None else (a, b)
 
     def date_sets(set_ids=None, entry_names=None):
         if shift is None:
             return None
-        from zoneinfo import ZoneInfo
         from .date_sets import matching_date_sets
-        day = aware(shift.get('start') or a).astimezone(ZoneInfo(zone)).date()
+        day = aware(shift.get('start') or a).astimezone(zone_info(zone)).date()
         return matching_date_sets(data, day, set_ids, entry_names)
 
     def dated(name, key, definitions):
@@ -931,13 +1051,12 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
 
     def holds(field, values=()):
         if field == COUNT_BUCKET:
-            return {value for value in values if (lambda pair: pair[1] in bucket_keys(pair[0], holds))(_bucket_descriptor(value))}
+            return {value for value in values if (lambda pair: pair[1] in bucket_keys(pair[0], itself()))(_bucket_descriptor(value))}
         if field in SESSION_FIELDS:
             if shift is None:
                 return None
             if field == 'date':
-                from zoneinfo import ZoneInfo
-                return aware(shift.get('start') or a).astimezone(ZoneInfo(zone)).date()
+                return aware(shift.get('start') or a).astimezone(zone_info(zone)).date()
             if field == 'date_set_ids':
                 return date_sets(values or None)
             if shift.get('_date_projection'):
@@ -996,6 +1115,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
             return {r['cohort_id'] for r in person_rows(data, 'rotations', person_id)
                     if current_rotation(r)}
         return set()
+    itself = ref(holds)  # Weak: a reader that held itself would keep the whole snapshot until a cycle collection.
     holds.locations = data.get('locations', {})
     holds.date_sets = date_sets
     holds.bucket_cache = data.get('_bucket_keys_cache')
@@ -1005,12 +1125,11 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
 
 
 def _rule_context(data, shift, start):
-    from zoneinfo import ZoneInfo
     organisation = data['organisation']
     zone, week_start = organisation['timezone'], organisation.get('week_start')
     if week_start is None:
         raise ValueError('Duty-relative dates require the configured department week start')
-    day = aware(shift.get('start') or start).astimezone(ZoneInfo(zone)).date() if shift is not None else None
+    day = aware(shift.get('start') or start).astimezone(zone_info(zone)).date() if shift is not None else None
     cache = data.setdefault('_condition_contexts', {})
     key = (zone, week_start, day)
     if key not in cache:
@@ -1047,7 +1166,7 @@ def source_index(policies, cache=None):
     entry = cache.get(id(policies)) if cache is not None else None
     if entry is None or entry[0] is not policies or entry[2] != len(policies):
         from .rule_lines import source_lines
-        lines, seen, by_id, by_owner = {}, set(), {}, {}
+        lines, seen, by_id, by_owner = {}, {}, {}, {}
         versioned = None
         for p in policies:  # a reader holding stored catalogue rules (not yet read as copies) still finds their lines
             by_id.setdefault(p['id'], []).append(p)
@@ -1063,7 +1182,7 @@ def source_index(policies, cache=None):
             sources = source_lines(p)
             if id(sources) not in seen:
                 lines.update({key: {**source, 'key': key} for key, source in sources.items()})
-                seen.add(id(sources))
+                seen[id(sources)] = sources  # kept, or the next rule's lines could get this address and be skipped
         entry = (policies, lines, len(policies), {}, {}, {}, {}, by_id, by_owner)
         if cache is not None:
             cache[id(policies)] = entry
@@ -1127,19 +1246,18 @@ def bind_level_window(scope, start, end):
 
 
 def _source_points(sources, a, b, zone, cache=None):
-    from datetime import date
     if cache is not None and sources:
         key = ('source_points', id(sources), zone)
         known = cache.get(key)
         if known is None or known[0] is not sources:
-            points = tuple(sorted({local_midnight(date.fromisoformat(str(source[f])), zone)
+            points = tuple(sorted({local_midnight(str(source[f]), zone)
                                    for source in sources for f in ('starts_on', 'ends_on') if source.get(f)}))
             cache[key] = (sources, points)
         else:
             points = known[1]
         return set(points[bisect_right(points, a):bisect_left(points, b)])
     return {t for source in sources for f in ('starts_on', 'ends_on') if source.get(f)
-            if a < (t := local_midnight(date.fromisoformat(str(source[f])), zone)) < b}
+            if a < (t := local_midnight(str(source[f]), zone)) < b}
 
 
 def selector_sources(policies, tree, cache=None):
@@ -1216,8 +1334,6 @@ def selector_scopes(policies, scopes, cache=None):
 
 
 def _inherited_level(data, value, person, a, b, *, shift=None):
-    from datetime import date
-    from zoneinfo import ZoneInfo
     from .recurrence import usual_assignee_ids
     from .rule_lines import LEVELS
     from .validation import valid_dates
@@ -1234,7 +1350,8 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
     context_shift = None if block else shift
     context = (context_shift['assignment_type_id'], tuple(sorted(context_shift.get('service_ids') or [])),
                context_shift.get('location_id'), usual_assignee_ids(context_shift)) if context_shift is not None else None
-    duty_day = aware(context_shift.get('start') or a).astimezone(ZoneInfo(zone)).date() if context_shift is not None else None
+    tz = zone_info(zone)
+    duty_day = aware(context_shift.get('start') or a).astimezone(tz).date() if context_shift is not None else None
     cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b))
     if cache_key in cache:
         return wanted == cache[cache_key]
@@ -1250,13 +1367,13 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
             points = dates[('points', person)]
         else:
             points = _change_points(data, person)
-        boundaries = {local_midnight(date.fromisoformat(str(s[f])), zone) for s in sources
+        boundaries = {local_midnight(str(s[f]), zone) for s in sources
                       for f in ('starts_on', 'ends_on') if s.get(f)}
         timeline = timelines[timeline_key] = (tuple(sorted(set(points) | boundaries)), {})
     def at(lo, hi, duty=context_shift):
         duty_context = (duty['assignment_type_id'], tuple(sorted(duty.get('service_ids') or [])),
                         duty.get('location_id'), usual_assignee_ids(duty)) if duty is not None else None
-        day = aware(duty.get('start') or lo).astimezone(ZoneInfo(zone)).date() if duty is not None else None
+        day = aware(duty.get('start') or lo).astimezone(tz).date() if duty is not None else None
         interval = (duty_context, day, bisect_right(timeline[0], lo), bisect_left(timeline[0], hi))
         if interval in timeline[1]:
             return timeline[1][interval]
@@ -1271,7 +1388,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
     # resolved level encountered while its original subject scope applies. Its contribution scope is unchanged.
     if block:
         data = {**data, '_bucket_keys_cache': None}
-        a, b = (local_midnight(date.fromisoformat(str(day)), zone) for day in block)
+        a, b = (local_midnight(str(day), zone) for day in block)
         points = sorted(set(change_points(data, person, a, b)) | _source_points([mine, *sources], a, b, zone))
         department = next(p['department_id'] for p in data['policies'] if p['id'] == mine['policy_id'])
         scopes = [mine['definition']['scope'], *(s['definition']['scope'] for s in sources)]
@@ -1390,6 +1507,22 @@ def eligible_supervisors(data, rule, shift, supervisors):
 
 def scope_applies(data, scope, person_id, shift, a, b):
     """An obligation applies if its complete scope holds at any moment (None shift: person-side reach)."""
+    if not scope and a is not None and b is not None:
+        return a < b
+    line_cache = data.get('_line_index_cache')
+    if line_cache is not None and a is not None and b is not None:
+        univ = line_cache.get('universal_scopes')
+        if univ is None:
+            univ = line_cache['universal_scopes'] = {}
+        entry = univ.get(id(scope))
+        if entry is None or entry[0] is not scope:
+            u = is_universal_scope(scope)
+            if len(univ) < MAX_CONDITION_MEMO:
+                univ[id(scope)] = (scope, u)
+        else:
+            u = entry[1]
+        if u:
+            return a < b
     return any(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b))
 
 
@@ -1483,7 +1616,8 @@ def _tree_fields_in(tree, allowed):
 
 
 def _scope_meta(scope, rotation_mode, cache):
-    from .validation import category_scope_ids, every_day_all_day
+    v = _val()
+    category_scope_ids, every_day_all_day = v.category_scope_ids, v.every_day_all_day
     meta_cache = cache.setdefault('scope_meta', {}) if cache is not None else None
     key = (id(scope), rotation_mode)
     if meta_cache is not None:
@@ -1503,15 +1637,80 @@ def _scope_meta(scope, rotation_mode, cache):
     return entry
 
 
+_SCOPE_CACHE_LIMIT = 65_536
+_CLOCK_KEYS = ('weekdays', 'start_time', 'end_time')
+
+
+def _reads_only_setup(tree):
+    """Without a person, whether the tree can only look at the duty's clinics, place and type (person lines count as met)."""
+    return not tree or all(_reads_only_setup(c) if 'conditions' in c else
+                           c['field'] != COUNT_BUCKET and not _has_relative(c.get('value'))
+                           and (c['field'] not in SESSION_FIELDS or c['field'] in SESSION_SETUP_FIELDS)
+                           for c in tree.get('conditions') or ())
+
+
+def _session_answer(data, scope, shift, a, b):
+    """What a scope says about part of a session and no person: True, False, or None when only the full check knows.
+
+    Dates, date sets and usual people come from the session itself, so only a clock makes the answer differ between
+    parts of one session. The rest of a clock scope is still asked once: when that fails, no part can match.
+    Scopes that read setup alone share one answer between sessions with the same setup.
+    """
+    entry = data.scope_answers.get(id(scope))
+    if entry is None:
+        if len(data.scope_answers) >= _SCOPE_CACHE_LIMIT:
+            return None
+        every_day_all_day = _val().every_day_all_day
+        any_time = {k: v for k, v in scope.items() if k not in _CLOCK_KEYS}
+        clock = {k: scope[k] for k in _CLOCK_KEYS if k in scope}
+        timed = clock.get('weekdays', _ALL_WEEKDAYS) is None or not every_day_all_day(clock)
+        entry = data.scope_answers[id(scope)] = (  # Holds the scope, so its id cannot be reused meanwhile.
+            scope, any_time, timed, every_day_all_day(any_time), _reads_only_setup(scope_tree(scope)), {})
+    _, any_time, timed, enrolment_free, setup_only, answers = entry
+    if not enrolment_free:
+        return None
+    kind = data.session_kinds.get(id(shift))
+    if kind is None:
+        if not shift.get('start') or shift.get('_date_projection') or len(data.session_kinds) >= _SCOPE_CACHE_LIMIT:
+            return None
+        kind = data.session_kinds[id(shift)] = (
+            shift, (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')))
+    key = kind[1] if setup_only else id(shift)
+    answer = answers.get(key)
+    if answer is None:
+        answer = answers[key] = all(matched for _, _, matched in scope_segments(data, any_time, None, shift, a, b))
+    return None if answer and timed else answer
+
+
 def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None):
     """Counting, qualification and relaxation require the scope throughout the window.
 
     Quota contributions alone bind rotation/cohort placement to the duty start via rotation_at.
     """
-    cache = data.get('_scope_matches_cache')
+    if not scope and a is not None and b is not None:
+        return a < b
+    line_cache = data.get('_line_index_cache')
+    if line_cache is not None and a is not None and b is not None:
+        univ = line_cache.get('universal_scopes')
+        if univ is None:
+            univ = line_cache['universal_scopes'] = {}
+        uentry = univ.get(id(scope))
+        if uentry is None or uentry[0] is not scope:
+            u = is_universal_scope(scope)
+            if len(univ) < MAX_CONDITION_MEMO:
+                univ[id(scope)] = (scope, u)
+        else:
+            u = uentry[1]
+        if u:
+            return a < b
+    if (person_id is None and shift is not None and rotation_at is None and type(data) is EvaluationSnapshot
+            and a is not None and b is not None and a < b):
+        answer = _session_answer(data, scope, shift, a, b)
+        if answer is not None:
+            return answer
+    cache = bound_fact_cache(data.get('_scope_matches_cache'), data)
     if (cache is not None and rotation_at is not None and person_id is not None
             and a is not None and b is not None and a < b and rotation_at == a):
-        line_cache = data.get('_line_index_cache')
         _, _, _, _, dated_scope, _, pure_person = _scope_meta(scope, True, line_cache)
         if pure_person and safety_scope_inputs(data, scope) is data:
             if not dated_scope:
@@ -1520,30 +1719,32 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
                 if hit is not None and hit[0] is scope:
                     return hit[1]
                 result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
-                if len(cache) < 65_536:
+                if len(cache) < _SCOPE_CACHE_LIMIT:
                     cache[pkey] = scope, result
                 return result
-            dates_cache = data.get('_person_dates_cache')
-            if dates_cache is not None:
-                dkey = ('points', person_id)
-                if dkey not in dates_cache:
-                    dates_cache[dkey] = _change_points(data, person_id)
-                points = dates_cache[dkey]
-                idx_a = bisect_right(points, a)
-                if idx_a == bisect_left(points, b):
-                    pkey = ('pure_interval', id(scope), person_id, idx_a)
-                    hit = cache.get(pkey)
-                    if hit is not None and hit[0] is scope:
-                        return hit[1]
-                    result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
-                    if len(cache) < 65_536:
-                        cache[pkey] = scope, result
-                    return result
-    key = id(scope), person_id, id(shift), a, b, rotation_at
+            dkey = ('points', person_id)
+            points = cache.get(dkey)
+            if points is None:
+                points = _change_points(data, person_id)
+                if len(cache) < _SCOPE_CACHE_LIMIT:
+                    cache[dkey] = points
+            idx_a = bisect_right(points, a)
+            if idx_a == bisect_left(points, b):
+                pkey = ('pure_interval', id(scope), person_id, idx_a)
+                hit = cache.get(pkey)
+                if hit is not None and hit[0] is scope:
+                    return hit[1]
+                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
+                if len(cache) < _SCOPE_CACHE_LIMIT:
+                    cache[pkey] = scope, result
+                return result
+    ancestors = (tuple(_val().ancestor_ids(data, shift['location_id']))
+                 if shift is not None and shift.get('location_id') and data.get('locations') else ())
+    key = id(scope), person_id, id(shift), ancestors, a, b, rotation_at
     if cache is not None and key in cache:
         return cache[key][2]
     result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
-    if cache is not None and len(cache) < 65_536:
+    if cache is not None and len(cache) < _SCOPE_CACHE_LIMIT:
         # Keep identity-keyed inputs alive; this cache belongs to one immutable evaluation only.
         cache[key] = scope, shift, result
     return result
@@ -1554,8 +1755,11 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
 
     Reach readers may add transitive rule boundaries without preparing the same scope again per segment.
     """
-    from .validation import (categories_for, category_scope_ids, every_day_all_day, person_scope_ids,
-                             scope_intervals, scope_intervals_exist, session_matches)
+    v = _val()
+    categories_for, category_scope_ids, every_day_all_day, person_scope_ids = (
+        v.categories_for, v.category_scope_ids, v.every_day_all_day, v.person_scope_ids)
+    scope_intervals, scope_intervals_exist, session_matches = (
+        v.scope_intervals, v.scope_intervals_exist, v.session_matches)
     data = safety_scope_inputs(data, scope)
     _, tree, clocks, clock_filtered, dated_scope, raw_conditions, _ = _scope_meta(
         scope, rotation_at is not None, data.get('_line_index_cache'))
@@ -1613,11 +1817,10 @@ def change_points(data, person_id, a, b):
 
 
 def _change_points(data, person_id):
-    from datetime import date
-    from .validation import person_rows
+    person_rows = _val().person_rows
     zone = data['organisation']['timezone']
     def dates(rows):
-        return {local_midnight(date.fromisoformat(str(r[f])), zone) for r in rows
+        return {local_midnight(str(r[f]), zone) for r in rows
                 for f in ('starts_on', 'ends_on') if r.get(f)}
     rows, definitions = [], []
     for name, fields in (('memberships', (('category_id', 'categories'),)),
@@ -1746,10 +1949,10 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
     points = {point for item in scopes for point in _condition_points(data, item.get('conditions'), person_id, a, b)}
     points |= _date_predicate_points(date_conditions, a, b, zone)
     if date_selections:
-        from zoneinfo import ZoneInfo
         from .date_sets import resolve_date_sets
-        last = (b - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date()
-        first = a.astimezone(ZoneInfo(zone)).date()
+        tz = zone_info(zone)
+        last = (b - timedelta(microseconds=1)).astimezone(tz).date()
+        first = a.astimezone(tz).date()
         for set_ids, names in sorted(date_selections):
             for occurrence in resolve_date_sets(data, first, last, set_ids or None, names):
                 days = [date.fromisoformat(occurrence['first_day'])]

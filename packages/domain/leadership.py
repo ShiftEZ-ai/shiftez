@@ -208,9 +208,10 @@ def requirements(data, shift, a, b):
     start, end = aware(shift['start']), aware(shift['end'])
     key = shift['id'], start, end, id(shift['type_snapshot'])
     if key not in cache:
-        cache[key] = _requirements(data, shift, start, end)
+        # The snapshot stays alive with its address.
+        cache[key] = shift['type_snapshot'], _requirements(data, shift, start, end)
     return [{**r, 'start': max(a, r['start']), 'end': min(b, r['end'])}
-            for r in cache[key] if a < r['end'] and r['start'] < b]
+            for r in cache[key][1] if a < r['end'] and r['start'] < b]
 
 
 def _requirements(data, shift, a, b):
@@ -560,6 +561,17 @@ def selection_tier_label(data, conditions):
     return ' · '.join(parts) if parts else None
 
 
+def selected_tier_reason(tier, label, higher):
+    """(reason code, words) for someone chosen from a priority tier. `higher`: (tier, label, why nobody in it was
+    chosen) for each tier above, so a lower tier is never described as the highest eligible one."""
+    def name(number, words):
+        return f"tier {number}" + (f" ({words})" if words else '')
+    if not higher:
+        return 'highest_eligible_seniority_tier', f"Selected from the top priority {name(tier, label)}"
+    passed = '; '.join(f"{name(number, words)}: {why}" for number, words, why in higher)
+    return 'lower_seniority_tier', f"Selected from priority {name(tier, label)}. Not selected from {passed}"
+
+
 def order_exclusion_detail(data, requirement, groups, pid):
     """Return matched seniority tier/tag and higher-tier blocker person(s) for an excluded lead."""
     order = requirement.get('selection_order') or ()
@@ -725,14 +737,22 @@ def counts(data, shift, a, b, *, available=None, scheduled=None):
     return lead
 
 
+def tier_skip_words(rows):
+    """Why nobody in a higher tier was chosen: each first reason with how many people it covers."""
+    from collections import Counter
+    if not rows:
+        return 'no qualified candidate'
+    counts = Counter(row['reasons'][0]['message'] for row in rows)
+    return ', '.join(f"{message} ({n})" for message, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
 def lead_decision_rationale(data, shifts=None, focus=None):
     """Structured rationale per team-lead-governed session: why selected leads won and why others were skipped."""
-    from collections import defaultdict
     from .candidate_evidence import candidate_evidence
     from .conditions import active_rules, reported_rule_id
     from .generation import allocation_strengths, lead_preference_rules, lead_priority, least_used_lead_goals
     from .recurrence import inactive
-    from .validation import effective_type_definition, rule_coverage_people
+    from .validation import rule_coverage_people
 
     raw_policies = data.get('policies', ())
     expanded = (active_rules(raw_policies, context=dict(data))
@@ -746,44 +766,9 @@ def lead_decision_rationale(data, shifts=None, focus=None):
     lead_pref_rules = lead_preference_rules(work)
     strengths = allocation_strengths(work)
     lead_goals = least_used_lead_goals(work)
-    zone = work['organisation']['timezone']
-    from .patterns import day_of as _day_of
-    from .allocation_score import _sequence_start_date
-
-    # Precompute chronological prior lead turns per person for each least_used_lead goal.
-    prior_turns_by_shift = {}
-    if lead_goals:
-        goal_totals = {id(policy): {pid: int(row.get('value', 0)) for pid, row in hist.items()}
-                       for policy, hist in lead_goals}
-        ordered_all = sorted(live_shifts, key=lambda s: (aware(s['start']), s['id']))
-        from itertools import groupby
-        for day, day_group in groupby(ordered_all, key=lambda s: _day_of(s['start'], zone)):
-            day_group = list(day_group)
-            day_led = defaultdict(set)
-            for shift in day_group:
-                sid = shift['id']
-                snapshot_counts = {}
-                for policy, _ in lead_goals:
-                    seq_start = _sequence_start_date(policy['definition']['rule'])
-                    if seq_start is not None and day < seq_start:
-                        continue
-                    for pid in work.get('people', ()):
-                        snapshot_counts.setdefault(pid, goal_totals[id(policy)].get(pid, 0))
-                prior_turns_by_shift[sid] = snapshot_counts
-                for p in shift.get('participants', ()):
-                    if p.get('team_lead'):
-                        pid = p['person_id']
-                        for policy, _ in lead_goals:
-                            seq_start = _sequence_start_date(policy['definition']['rule'])
-                            if seq_start is not None and day < seq_start:
-                                continue
-                            if policy['definition']['rule'].get('alternation_unit', 'session') == 'day':
-                                day_led[id(policy)].add(pid)
-                            else:
-                                goal_totals[id(policy)][pid] = goal_totals[id(policy)].get(pid, 0) + 1
-            for policy_key, pids in day_led.items():
-                for pid in pids:
-                    goal_totals[policy_key][pid] = goal_totals[policy_key].get(pid, 0) + 1
+    from .allocation_score import prior_lead_turns
+    from .fairness import goal_applies
+    prior_turns_by_shift = prior_lead_turns({**work, 'shifts': live_shifts}, lead_goals)
 
     people_map = work.get('people') or {}
     policy_names = {p['id']: p['name'] for p in expanded}
@@ -805,7 +790,18 @@ def lead_decision_rationale(data, shifts=None, focus=None):
         selected_leads = [p for p in shift.get('participants', ()) if p.get('team_lead')]
         selected_ids = {p['person_id'] for p in selected_leads}
         rule_ids = sorted({src.get('rule_id') for src in lead.get('sources', ()) if src.get('rule_id')})
-        prior_map = prior_turns_by_shift.get(sid, {})
+        goal_turns = prior_turns_by_shift.get(sid, ())
+
+        def turn_counts(pid):
+            """This person's prior turns under each fewest-turns goal that governs them here."""
+            return {id(policy): {'rule_id': reported_rule_id(policy), 'rule_name': policy.get('name'),
+                                 'turns': counts.get(pid, 0)}
+                    for policy, counts in goal_turns if goal_applies(work, policy, pid, shift, start, end)}
+
+        def tiers_above(pid, tier):
+            order = next((req.get('selection_order') or () for req, groups in orders
+                          if any(pid in group for group in groups)), orders[0][0].get('selection_order') or ())
+            return [(number, selection_tier_label(work, order[number - 1])) for number in range(1, min(tier, len(order) + 1))]
 
         def tier_info_for(pid):
             for req, groups in orders:
@@ -825,18 +821,26 @@ def lead_decision_rationale(data, shifts=None, focus=None):
                         return idx + 1, selection_tier_label(work, conds)
             return None, None
 
+        # Only attendees who could hold the lead place are comparable: a trainee's zero turns decide nothing.
+        attendee_turns = {pid: turn_counts(pid) for pid in attendees
+                          if pid in selected_ids or fills_lead_place(work, shift, attendees[pid])}
         selected_rows = []
         for p in sorted(selected_leads, key=lambda row: row['person_id']):
             pid = p['person_id']
             tier_num, tier_label = tier_info_for(pid)
             prio = float(lead_priority(work, lead_pref_rules, shift, pid, strengths=strengths)) if lead_pref_rules else 0.0
-            turns = prior_map.get(pid)
+            turns = attendee_turns[pid]
+            # The goal that separated this lead from another attendee, with that goal's own count.
+            deciding = next((row for goal, row in turns.items()
+                             if (others := [mine[goal]['turns'] for other, mine in attendee_turns.items()
+                                            if other != pid and goal in mine])
+                             and row['turns'] <= min(others) and row['turns'] < max(others)), None)
+            counted = deciding or next(iter(turns.values()), None)
             if orders and tier_num is not None:
-                reason = 'highest_eligible_seniority_tier'
-                msg = f"Matched highest eligible seniority tier {tier_num}" + (f" ({tier_label})" if tier_label else '')
-            elif turns is not None and any(prior_map.get(other, 0) > turns for other in attendees if other != pid):
+                reason = msg = None  # Named below, once everyone in the tiers above has a reason.
+            elif deciding is not None:
                 reason = 'fewest_rotation_turns'
-                msg = f"Fewest prior lead turns ({turns})"
+                msg = f"Fewest prior lead turns under {deciding['rule_name'] or 'rule'} ({deciding['turns']})"
             elif prio > 0:
                 reason = 'higher_lead_priority'
                 msg = f"Higher lead priority ({prio:g})"
@@ -852,7 +856,8 @@ def lead_decision_rationale(data, shifts=None, focus=None):
                 'matched_tier': tier_num,
                 'matched_tier_label': tier_label,
                 'lead_priority': prio,
-                'prior_turns': turns,
+                'prior_turns': counted['turns'] if counted else None,
+                'turn_counts': list(turns.values()),
                 'reason': reason,
                 'message': msg,
             })
@@ -868,6 +873,8 @@ def lead_decision_rationale(data, shifts=None, focus=None):
 
         for pid in sorted(candidate_ids):
             tier_num, tier_label = tier_info_for(pid)
+            turns = turn_counts(pid)
+            counted = next(iter(turns.values()), None)
             reasons = []
             if pid in attendees:
                 participant = attendees[pid]
@@ -892,10 +899,18 @@ def lead_decision_rationale(data, shifts=None, focus=None):
                     if sel_prios and own_prio < max(sel_prios):
                         reasons.append({'code': 'LEAD_PRIORITY', 'category': 'higher_lead_priority_present',
                                         'message': 'Selected lead had higher configured lead priority'})
-                    elif pid in prior_map and any(row['prior_turns'] is not None and prior_map[pid] > row['prior_turns']
-                                                  for row in selected_rows):
+                    elif (behind := next(((row, chosen) for goal, row in turns.items()
+                                          for chosen in (attendee_turns[sel['person_id']].get(goal) for sel in selected_rows)
+                                          if chosen and row['turns'] > chosen['turns']), None)):
+                        counted, chosen = behind
                         reasons.append({'code': 'ROTATION_TURNS', 'category': 'more_rotation_turns',
-                                        'message': f"Had more prior lead turns ({prior_map[pid]}) than selected lead"})
+                                        'rule_id': counted['rule_id'],
+                                        'message': f"Had more prior lead turns ({counted['turns']}) than the selected lead "
+                                                   f"({chosen['turns']}) under {counted['rule_name'] or 'rule'}"})
+                    elif orders and tier_num is not None and any((row['matched_tier'] or tier_num) > tier_num
+                                                                 for row in selected_rows):
+                        reasons.append({'code': 'HIGHER_TIER_NOT_SELECTED', 'category': 'other_candidate_selected',
+                                        'message': 'eligible in a higher tier than the selected lead, but not selected'})
                     else:
                         reasons.append({'code': 'LEAD_SLOT_FILLED', 'category': 'other_candidate_selected',
                                         'message': 'Another equally eligible candidate was selected'})
@@ -922,9 +937,21 @@ def lead_decision_rationale(data, shifts=None, focus=None):
                 'display_name': people_map.get(pid, {}).get('display_name', pid),
                 'matched_tier': tier_num,
                 'matched_tier_label': tier_label,
-                'prior_turns': prior_map.get(pid),
+                'prior_turns': counted['turns'] if counted else None,
+                'turn_counts': list(turns.values()),
                 'reasons': reasons,
             })
+
+        for row in selected_rows:
+            if row['reason'] is not None:
+                continue
+            tiers = tiers_above(row['person_id'], row['matched_tier'])
+            row['reason'], row['message'] = selected_tier_reason(row['matched_tier'], row['matched_tier_label'], [
+                (number, label, tier_skip_words(
+                    [r for r in skipped_rows if r['matched_tier'] == number]
+                    + [{'reasons': [{'message': 'also leading this session'}]}
+                       for r in selected_rows if r is not row and r['matched_tier'] == number]))
+                for number, label in tiers])
 
         decisions.append({
             'shift_id': sid,

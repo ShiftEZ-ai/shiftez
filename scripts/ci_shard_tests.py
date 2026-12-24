@@ -7,17 +7,26 @@ A plan names whole files, or single test functions as file::test. A parametrised
 named file::test@2/3: this module, loaded as a pytest plugin, keeps every third of its cases in node id order.
 
 With CI_FAILED_NODEIDS set, the plugin also lists each failed test in that file, for the red main guard to retry.
+
+A shard that reaches its time limit names the tests that still run, prints their stacks and stops everything it started,
+so that the job ends by itself: GitHub discards the log of a job that it has to kill.
 """
 import argparse
 import ast
-from collections import defaultdict
+from collections import defaultdict, namedtuple
+from contextlib import suppress
+import faulthandler
+from functools import partial
 import heapq
 import json
 import math
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX_LIMIT = 256  # GitHub rejects a matrix with more jobs.
@@ -30,6 +39,15 @@ NO_TESTS_COLLECTED = 5
 # and a browser test 195s, in nine main runs (December 2026); the same test can take twice its usual time on a slow
 # runner. pytest-timeout lets a test's own @pytest.mark.timeout replace this.
 TEST_TIMEOUT_SECONDS = {"tests": 600, "browser": 400}
+# A test that runs this long prints every thread's stack once and goes on: pytest never stops, fails or repeats it for
+# this. It names a test stuck in native code, which no test timeout can end.
+STACK_DUMP_SECONDS = 180
+# Wall time for all pytest runs of a shard together, or less with CI_SHARD_LIMIT_SECONDS. The 30-minute job also needs time
+# to set up, stop the tests and upload its records.
+SHARD_LIMIT_SECONDS = 24 * 60
+STOP_SECONDS = 15  # What tests get to end after SIGTERM, before SIGKILL.
+KILL_SECONDS = 5  # What the system gets to end them after that.
+TIMED_OUT = 124  # As timeout(1) reports it. Pytest never uses this code.
 # Starlette marks its TestClient __test__ = False, so importing it adds nothing to what a file collects.
 NOT_COLLECTED = {(module, "TestClient") for module in ("fastapi.testclient", "starlette.testclient")}
 MARKER_AUDIT_TEST = "tests/test_postgres_markers.py"
@@ -46,6 +64,20 @@ def is_browser(path):
 def percentile_75(values, default=5.0):
     values = sorted(values)
     return values[math.ceil(0.75 * len(values)) - 1] if values else default
+
+
+def durations(history):
+    """The seconds a plan expects a test file to take at a depth. Without a record it is a typical file of its kind, and a
+    record without unit times counts in full, so that a new test never looks free."""
+    records = history["files"]
+    defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
+                                        if is_browser(path) == browser]) for browser in (False, True)}
+
+    def seconds(path, depth="full"):
+        record = records.get(path, {})
+        full = record.get("seconds", defaults[is_browser(path)])
+        return record.get("unit", full) if depth == "unit" else full
+    return seconds
 
 
 def item_names(source):
@@ -200,9 +232,7 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
 def plan_shards(selection, history, needs, *, max_workers, target, cores, read=None):
     """Plan both buckets. selection maps each test file to "full" or "unit"; needs(path) gives (postgres, web)."""
     read = read or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
-    records = history["files"]
-    defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
-                                        if is_browser(path) == browser]) for browser in (False, True)}
+    records, expected = history["files"], durations(history)
     limit = target * cores / 2
     units = {"tests": [], "browser": []}
     for path, depth in sorted(selection.items()):
@@ -210,9 +240,8 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
         browser = is_browser(path)
         postgres, web = needs(path)
         flags = {"depth": depth, "postgres": postgres and depth == "full", "web": web or browser}
-        seconds = record.get("seconds", defaults[browser])
+        seconds = expected(path, depth)
         if depth == "unit":
-            seconds = record.get("unit", seconds)
             pieces = [{"args": [path], "seconds": seconds, "longest": seconds}]
         else:
             source = read(path) if seconds > limit else ""
@@ -244,6 +273,34 @@ def parse_slices(arguments):
     return list(dict.fromkeys(names)), slices
 
 
+running = None  # The file that names the test this process runs.
+
+
+def pytest_configure(config):
+    """Say which test runs here, and write every thread's stack to a file on SIGUSR1, even from native code."""
+    global running
+    if not os.environ.get("CI_RUNNING_TESTS"):
+        return
+    file = Path(os.environ["CI_RUNNING_TESTS"]) / str(os.getpid())
+    # A file each, because processes that write to the log together mix up their lines. It stays open for the handler.
+    faulthandler.register(signal.SIGUSR1, file=os.open(f"{file}.stacks", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644))
+    file.write_text("", encoding="utf-8")
+    if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None):
+        running = file  # The xdist controller only hears of its workers' tests.
+
+
+def pytest_runtest_logstart(nodeid):
+    if running:
+        with suppress(OSError):
+            running.write_text(nodeid, encoding="utf-8")
+
+
+def pytest_runtest_logfinish():
+    if running:
+        with suppress(OSError):
+            running.write_text("", encoding="utf-8")
+
+
 def pytest_collection_modifyitems(config, items):
     slices = json.loads(os.environ.get("CI_TEST_SLICES") or "{}")
     if not slices:
@@ -267,30 +324,155 @@ def pytest_runtest_logreport(report):
             file.write(f"{report.nodeid}\n")
 
 
-def commands(shard, bucket, record=False, list_failures=False):
+def commands(shard, bucket, record=False):
     """The pytest runs for one shard, as (arguments, slices, uses PostgreSQL)."""
     runs = []
     for depth, marks in (("full", MARKS[bucket]), ("unit", f"unit and {MARKS[bucket]}")):
         if shard[depth]:
             parallel = ["-n", "auto", "--dist", "worksteal"] if shard[f"{depth}_seconds"] >= SERIAL_SECONDS else []
             names, slices = parse_slices(shard[depth])
-            plugins = [*(["-p", "scripts.ci_shard_tests"] if slices or list_failures else []),
-                       *(["-p", "scripts.ci_test_history"] if record else [])]
-            runs.append((["-m", "pytest", *parallel, *plugins, "-m", marks, *names], slices,
+            plugins = ["-p", "scripts.ci_shard_tests", *(["-p", "scripts.ci_test_history"] if record else [])]
+            runs.append((["-m", "pytest", "-o", f"faulthandler_timeout={STACK_DUMP_SECONDS}", *parallel, *plugins,
+                          "-m", marks, *names], slices,
                          depth == "full" and shard["postgres"]))
     return runs
 
 
-def run_shard(plan, bucket, number, call=subprocess.call):
+def shard_limit():
+    text = (os.environ.get("CI_SHARD_LIMIT_SECONDS") or "").strip()
+    try:
+        value = float(text) if text else SHARD_LIMIT_SECONDS
+        if 1 <= value <= SHARD_LIMIT_SECONDS:
+            return value
+    except ValueError:
+        pass
+    print(f"::warning::CI_SHARD_LIMIT_SECONDS must be from 1 to {SHARD_LIMIT_SECONDS}; using {SHARD_LIMIT_SECONDS}",
+          flush=True)
+    return SHARD_LIMIT_SECONDS
+
+
+Process = namedtuple("Process", "parent group session start")
+
+
+def process_table():
+    """Every living process by its id. Its start time tells it from a later process with the same id."""
+    table = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with suppress(OSError, ValueError, IndexError):  # It ended meanwhile.
+            state, *fields = stat.read_text(errors="replace").rpartition(")")[2].split()
+            if state != "Z":
+                table[int(stat.parent.name)] = Process(*map(int, fields[:3]), int(fields[18]))
+    return table
+
+
+def family(leader, known=()):
+    """The living processes of a session, those known before, and all their descendants, by process id.
+
+    A browser runs in a session of its own, so its parents are what ties it to the tests."""
+    table, children = process_table(), defaultdict(list)
+    for pid, process in table.items():
+        children[process.parent].append(pid)
+    spared, pid = {0, 1}, os.getpid()  # Never this process, those that started it, or its process group.
+    while pid not in spared:
+        spared.add(pid)
+        pid = table[pid].parent if pid in table else 0
+    known = dict(known)
+    pending = [pid for pid, process in table.items() if process.session == leader
+               or pid in known and known[pid].start == process.start]
+    found = {}
+    while pending:
+        pid = pending.pop()
+        if pid not in found and pid not in spared and table[pid].group != os.getpgrp():
+            found[pid] = table[pid]
+            pending += children[pid]
+    return found
+
+
+def send(pid, start, number):
+    """Signal a process unless it has ended, even when another one has its id by now."""
+    with suppress(OSError):  # Also when it has just ended, or belongs to someone else.
+        handle = os.pidfd_open(pid)
+        try:
+            # The handle stays with one process, so what is checked here is what gets the signal.
+            fields = Path(f"/proc/{pid}/stat").read_text(errors="replace").rpartition(")")[2].split()
+            if int(fields[19]) == start:
+                signal.pidfd_send_signal(handle, number)
+        finally:
+            os.close(handle)
+
+
+def stop(process, grace):
+    """End a process that leads its own session, and everything it started. Never raises for what it cannot stop."""
+    found = family(process.pid)
+    for number, seconds in ((signal.SIGTERM, grace), (signal.SIGKILL, KILL_SECONDS)):
+        # Until wait() below collects the leader, no other process or group can get its id.
+        grouped = False
+        if process.returncode is None and process.pid != os.getpgrp():
+            with suppress(OSError):
+                os.killpg(process.pid, number)
+                grouped = True
+        for pid, member in found.items():
+            if not grouped or member.group != process.pid:
+                send(pid, member.start, number)
+        deadline = time.monotonic() + seconds
+        while (found := family(process.pid, found)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(KILL_SECONDS)
+    if found:
+        print(f"::warning::Processes that could not be stopped: {sorted(found)}", flush=True)
+
+
+def report_running(process, directory):
+    """Name the tests that still run and print their stacks, or those of every pytest process when none runs."""
+    alive = family(process.pid)
+    tests = {file: file.read_text(encoding="utf-8") for file in sorted(Path(directory).iterdir())
+             if file.name.isdigit() and int(file.name) in alive}
+    tests = {file: name for file, name in tests.items() if name} or tests
+    for file in tests:
+        send(int(file.name), alive[int(file.name)].start, signal.SIGUSR1)
+    time.sleep(1)  # Writing the stacks takes a moment.
+    for file, name in tests.items():
+        stacks = Path(f"{file}.stacks").read_text(encoding="utf-8", errors="replace")
+        print(f"\nProcess {file.name}, {name or 'no test'}:\n{stacks}", flush=True)
+    names = ", ".join(filter(None, tests.values())).replace("%", "%25")
+    print(f"\n::error::The shard reached its time limit. Still running: "
+          f"{names or 'no test (pytest was starting, collecting or ending)'}", flush=True)
+
+
+def run_limited(arguments, env, cwd, deadline):
+    """The exit code of a pytest run, or TIMED_OUT when it has to be stopped at the deadline, however it then ends."""
+    if time.monotonic() >= deadline:
+        print("::error::The shard reached its time limit before all its tests had started", flush=True)
+        return TIMED_OUT
+    with tempfile.TemporaryDirectory(prefix="ci-running-", ignore_cleanup_errors=True) as directory:
+        process = subprocess.Popen(arguments, env={**env, "CI_RUNNING_TESTS": directory}, cwd=cwd, start_new_session=True)
+        grace = min(STOP_SECONDS, 5)  # A cancelled job is killed soon after its first signal.
+        try:
+            return process.wait(max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            grace = STOP_SECONDS
+            try:
+                report_running(process, directory)
+            except Exception as error:  # Whatever goes wrong here, the shard still has to end by itself.
+                print(f"::error::The shard reached its time limit. Its tests are unknown: {type(error).__name__}", flush=True)
+            return TIMED_OUT
+        finally:
+            if process.returncode is None:
+                stop(process, grace)
+
+
+def run_shard(plan, bucket, number, call=None):
     shards = plan[bucket]
     if number > len(shards):
         print(f"{bucket} shard {number} is empty", flush=True)
         return 0
     shard = shards[number - 1]
+    call = call or partial(run_limited, deadline=time.monotonic() + shard_limit())
     changed = plan.get("changed")
     status = 0
     failures = os.environ.get("CI_FAILED_NODEIDS")
-    for arguments, slices, postgres in commands(shard, bucket, bool(os.environ.get("CI_HISTORY_DIR")), bool(failures)):
+    for arguments, slices, postgres in commands(shard, bucket, bool(os.environ.get("CI_HISTORY_DIR"))):
         environment = {**os.environ, "CI_TEST_SLICES": json.dumps(slices)}
         if not postgres:
             # Without the service, setting the URL would only make xdist seed a database template.
@@ -305,6 +487,9 @@ def run_shard(plan, bucket, number, call=subprocess.call):
         code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
         # A file whose tests are all benchmarks collects nothing here. A missing test name is a different code.
         status = status or (0 if code == NO_TESTS_COLLECTED else code)
+        if code == TIMED_OUT:
+            status = TIMED_OUT
+            break
     if failures and status not in (0, 1):
         # Pytest stopped early, so the list is incomplete. An empty one says the shard failed outside a test.
         Path(failures).write_text("", encoding="utf-8")
@@ -317,4 +502,5 @@ if __name__ == "__main__":
     parser.add_argument("--bucket", choices=sorted(MARKS), required=True)
     parser.add_argument("--shard", type=int, required=True)
     options = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))  # So that the tests are stopped as well.
     raise SystemExit(run_shard(json.loads(options.plan.read_text(encoding="utf-8")), options.bucket, options.shard))

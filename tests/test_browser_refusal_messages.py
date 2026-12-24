@@ -13,6 +13,7 @@ pytestmark = pytest.mark.browser
 
 COMMANDS = re.compile(r'.*/api/commands$')
 PREVIEW_WORDS = 'Inputs changed since the impact preview. Refresh the preview before applying this change.'
+TWICE_REFUSED = 'The rota changed again while retrying, so nothing was saved. Look at the impact above, then save again.'
 
 
 def refuse(kind, code, message):
@@ -35,8 +36,14 @@ def test_a_stale_preview_in_the_impact_dialog_is_said_by_the_dialog_only(browser
         dialog.get_by_role('button', name='Calculate impact', exact=True).click()
         expect(dialog.get_by_text('Not saved yet.', exact=False)).to_be_visible(timeout=20000)
         page.route(COMMANDS, refuse('shift.action', 'STALE_PREVIEW', PREVIEW_WORDS))
+        sent = []
+        page.on('request', lambda r: sent.append(1) if r.url.endswith('/api/commands') and r.post_data_json['kind'] == 'shift.action' else None)
         dialog.get_by_role('button', name='Apply previewed draft change', exact=True).click()
-        expect(dialog).to_contain_text(PREVIEW_WORDS)  # the server's words, on the form, which stays open
+        # Refused, checked again with the same impact, refused once more: then the form says so, once, and stays open.
+        said = dialog.get_by_role('alert')
+        expect(said).to_have_text(TWICE_REFUSED)
+        expect(said).to_have_count(1)
+        assert len(sent) == 2
         expect(page.locator('#toast-tray .toast.error')).to_have_count(0)  # never a second message beside it
     finally:
         page.unroute_all(behavior='ignoreErrors')

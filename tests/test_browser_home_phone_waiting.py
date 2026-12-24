@@ -13,7 +13,7 @@ from packages.domain.time import now as clock_now
 from playwright.sync_api import expect
 from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, expect_loaded, new_context, open_app, wait_held, wait_until, decide  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, expect_loaded, new_context, open_app, wait_held, wait_until, decide, pause_clock  # noqa: F401
 from .test_browser_home import populated, local_today, PHONE, DESKTOP
 
 pytestmark = pytest.mark.browser
@@ -178,7 +178,7 @@ def test_a_slow_home_card_says_still_loading_and_retries_alone(browser, live_ser
         # c6d9edec1), so its reads would not reach the server at all. Reloaded here, Home's opening reads every card.
         page.reload()
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'requests')
-        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+        pause_clock(page)
         page.route('**/api/schedule/sessions?**', lambda route: held.append(route))
         # The other cards' reads answer first, so the paused clock then settles them (their 400 ms minimum).
         answered = set()

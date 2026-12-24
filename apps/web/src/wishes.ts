@@ -2,7 +2,7 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
-import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
+import {keptListFailed,withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -129,7 +129,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
       shut.size?note(closedWords([...shut].join(', '),'the days with a lock')):'',grid,list.root);
   };
   // A month or person change that fails says so instead of leaving the old month on screen.
-  const redraw=()=>void draw().catch(e=>{section.querySelector(':scope>.read-failed')?.remove();section.prepend(readFailed('the wishes',e,redraw));});
+  const redraw=()=>void draw().catch(e=>{section.querySelector(':scope>[data-unread]')?.remove();const at=el('div',{'data-unread':''});section.prepend(at);keptListFailed(at,'the wishes',e,redraw,{part:section,again:redraw});});
   await draw();
   return section;
 }
@@ -223,7 +223,7 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
       if(!fresh||dateValue(first.input)!==a||dateValue(last.input)!==b||chosenPerson()!==pid)return;
       if(fresh.status==='unavailable'){rangeOutcome={status:'unavailable',error:fresh.error};showBudget();paintClosed();return;}
       const info:RangeInfo={person:pid,start:a,end,usage:fresh.data.usage,settled:fresh.data.settled||[]};
-      rangeOutcome={status:fresh.status,data:info};data.usage=fresh.data.usage;showBudget();paintClosed();};
+      rangeOutcome={status:fresh.status,data:info};showBudget();paintClosed();};
     first.input.addEventListener('change',()=>{const a=dateValue(first.input),b=dateValue(last.input);if(a&&(!b||b<a))setDateValue(last.input,a);showBudget();void reread();});
     last.input.addEventListener('change',()=>void reread());
     who?.input.addEventListener('change',()=>{showBudget();void reread();});

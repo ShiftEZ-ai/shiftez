@@ -1,9 +1,11 @@
 from collections.abc import Mapping
 from datetime import date, datetime
 from copy import deepcopy
+import json
 import logging
 import math
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
@@ -22,6 +24,10 @@ from packages.domain.input_manifest import digest
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
                  'stale_since', 'stale_shift_ids')
+# What the page draws of a score (score.ts: the pill and "Why this score"). The rest, every lost point and rule weight,
+# grows with the rota; it stays on the rota's own check.
+SCORE_SUMMARY = ('score', 'uncapped_score', 'blocking_count', 'publishable', 'gate', 'components', 'why')
+SCORE_SUMMARY_PEOPLE = 5  # "People most affected", as many as the page lists
 JOB_SUMMARY_FIELDS = ('required_places', 'filled_places', 'open_places_count',
                       'open_extra_cover_places_count', 'open_extra_cover_session_count')
 CATALOGUE_CONVERSION_DETAIL_FIELDS = ('plan', 'proof', 'manifest')
@@ -84,6 +90,16 @@ def projection_json_value(value):
     return jsonable_encoder(value)
 
 
+def fast_json_response(value, *, headers=None):
+    """Serialize already-projected dicts/lists directly without a full-tree copy."""
+    try:
+        body = json.dumps(value, default=json_default, ensure_ascii=False,
+                          allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except TypeError:
+        return JSONResponse(projection_json_value(value), headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
 def generation_options_record(options):
     if not isinstance(options, Mapping):
         return None
@@ -103,11 +119,24 @@ def generation_defaults_record(options):
     return value
 
 
+def score_summary(score):
+    if not isinstance(score, dict):
+        return score
+    affected = sorted((row for row in (score.get('people') or {}).items() if row[1].get('issues')), key=lambda row: row[1]['score'])
+    return {**{k: score[k] for k in SCORE_SUMMARY if k in score}, 'people': dict(affected[:SCORE_SUMMARY_PEOPLE])}
+
+
 def compact_reply(result):
     """A command reply (and its stored receipt) carries the rota check once, as a summary: at department scale the
     full findings are about 0.5 MB and were sent twice per edit. The full check stays on the rota (GET the workspace)."""
+    # An edit's delta replaces the findings and coverage the page holds; the score they lead to must come with them.
+    scored = isinstance(result.get('delta'), dict)
+
     def summary(check):
-        return {k: check[k] for k in CHECK_SUMMARY if k in check} if isinstance(check, dict) else check
+        if not isinstance(check, dict):
+            return check
+        kept = {k: check[k] for k in CHECK_SUMMARY if k in check}
+        return {**kept, 'score': score_summary(check['score'])} if scored and 'score' in check else kept
     workspace = result.get('workspace')
     if isinstance(workspace, dict) and 'validation' in workspace:
         workspace = {k: v for k, v in workspace.items() if k != 'validation'} if 'validation' in result else {
@@ -140,6 +169,8 @@ _RECORD_EXCLUSIONS = {
 
 
 _PUBLIC_SEARCH_CONTROL = ('minutes', 'stop', 'requeued_at', 'attempts_before_requeue')
+_RECORD_PLAN = {}
+_SHIFT_LINK_PLAN = {}
 
 
 def _record_fields(mapper, exclude):
@@ -148,12 +179,57 @@ def _record_fields(mapper, exclude):
     return [field for field in mapper.column_attrs if field.key not in exclude]
 
 
+def _record_plan(cls, exclude):
+    key = (cls, exclude)
+    plan = _RECORD_PLAN.get(key)
+    if plan is None:
+        from sqlalchemy import Boolean, Date, DateTime, Float, Integer, String, Text
+        mapper = inspect(cls)
+        table = mapper.local_table.name
+        # Preserve mapper.column_attrs order so record() and SQL projections emit identical key order.
+        specs = []
+        for field in _record_fields(mapper, exclude):
+            col_type = field.columns[0].type
+            if isinstance(col_type, DateTime):
+                kind = 1
+            elif isinstance(col_type, Date):
+                kind = 2
+            elif isinstance(col_type, (String, Text, Integer, Float, Boolean)):
+                kind = 0
+            else:
+                kind = 3
+            specs.append((field.key, kind))
+        plan = (table, tuple(specs))
+        _RECORD_PLAN[key] = plan
+    return plan
+
+
 def record(row, exclude=(), *, replaced=()):
     """`replaced` fields keep their place as None, unread and unconverted; the caller sets each before use."""
-    mapper = inspect(row).mapper
-    value = {field.key: None if field.key in replaced else json_value(getattr(row, field.key))
-             for field in _record_fields(mapper, exclude)}
-    return _finish_record(mapper.local_table.name, value, row)
+    table, specs = _record_plan(type(row), exclude if type(exclude) is tuple else tuple(exclude))
+    value = {}
+    skip = set(replaced) if replaced else None
+    for key, kind in specs:
+        if skip is not None and key in skip:
+            value[key] = None
+            continue
+        item = getattr(row, key)
+        if kind == 0:
+            value[key] = item
+        elif kind == 1:
+            if item is None:
+                value[key] = None
+            elif type(item) is datetime:
+                value[key] = aware(item).isoformat()
+            else:
+                value[key] = json_value(item)
+        elif kind == 2:
+            value[key] = (None if item is None
+                          else item.isoformat() if type(item) is date else json_value(item))
+        else:
+            value[key] = (item if type(item) in PLAIN else {} if item == {} else [] if item == []
+                          else json_value(item))
+    return _finish_record(table, value, row)
 
 
 def offline_duties_ttl_hours(display):
@@ -166,6 +242,12 @@ def offline_duties_ttl_hours(display):
 def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
+    # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.
+    if table == 'jobs' and isinstance(value.get('read_metadata'), dict):
+        value['read_metadata'] = {key: part for key, part in value['read_metadata'].items()
+                                  if key not in {'_trace', 'phase_timings'}}
+    if table == 'outbox' and isinstance(value.get('payload'), dict):
+        value['payload'] = {key: part for key, part in value['payload'].items() if key != '_trace'}
     if table == 'jobs' and value.get('search_control') is not None:
         # The requeue marks let the planner time a continued run's new queue wait and count its restarts per phase.
         control = value['search_control']
@@ -248,23 +330,40 @@ def shift_link_rows(db, ids, *, include_participants, execution_options=None):
             yield shift_id, service_id, None
         return
 
-    fields = _record_fields(inspect(Assignment), ())
-    keys = [field.key for field in fields]
-    dates = [field.key for field in fields if isinstance(field.columns[0].type, (Date, DateTime))]
-    shift_index = keys.index('shift_id')
-    assignments = select(*(getattr(Assignment, key) for key in keys), null()).where(participant_links)
+    plan = _SHIFT_LINK_PLAN.get('assignment')
+    if plan is None:
+        fields = _record_fields(inspect(Assignment), ())
+        keys = tuple(field.key for field in fields)
+        dt_pairs = tuple((i, field.key) for i, field in enumerate(fields)
+                         if isinstance(field.columns[0].type, DateTime))
+        date_pairs = tuple((i, field.key) for i, field in enumerate(fields)
+                           if isinstance(field.columns[0].type, Date)
+                           and not isinstance(field.columns[0].type, DateTime))
+        shift_index = keys.index('shift_id')
+        assign_cols = tuple(getattr(Assignment, key) for key in keys)
+        service_cols = tuple(ShiftService.shift_id if key == 'shift_id' else null() for key in keys)
+        plan = (keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols)
+        _SHIFT_LINK_PLAN['assignment'] = plan
+    keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols = plan
+    assignments = select(*assign_cols, null()).where(participant_links)
     # Keep the assignment columns first in the UNION so results use their SQLAlchemy types.
-    services = select(*(ShiftService.shift_id if key == 'shift_id' else null() for key in keys),
-                      ShiftService.service_id).where(links)
-    for row in db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))):
+    services = select(*service_cols, ShiftService.service_id).where(links)
+    rows = db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))).all()
+    for row in rows:
         shift_id, service_id = row[shift_index], row[-1]
         if service_id is not None:
             yield shift_id, service_id, None
             continue
         value = dict(zip(keys, row))
-        for key in dates:
-            if (item := value[key]) is not None:
-                value[key] = json_default(item)
+        for idx, key in dt_pairs:
+            if (item := row[idx]) is not None:
+                if type(item) is datetime:
+                    value[key] = aware(item).isoformat()
+                else:
+                    value[key] = json_value(item)
+        for idx, key in date_pairs:
+            if (item := row[idx]) is not None:
+                value[key] = item.isoformat() if type(item) is date else json_value(item)
         yield shift_id, None, value
 
 
@@ -573,6 +672,24 @@ def _public_quota_proof(item):
     return {k: v for k, v in item.items() if k not in private}
 
 
+RANKED_PAGE = 50
+
+
+def bounded_ranked(report):
+    """A ranked turn report as read or sent with a bounded first page."""
+    if not isinstance(report, dict) or not isinstance(report.get('rows'), list):
+        return report
+    rows = report['rows']
+    return {**report, 'rows': rows[:RANKED_PAGE], 'row_count': report.get('row_count', len(rows))}
+
+
+def bounded_ranked_check(check):
+    if isinstance(check, dict) and isinstance(check.get('ranked_turns'), dict):
+        return {**check, 'ranked_turns': bounded_ranked(check['ranked_turns'])}
+    return check
+
+
+
 def job_result_summary(result):
     result = public_generation_result(result)
     if result is None:
@@ -603,6 +720,10 @@ def job_result_summary(result):
     validation = value.get('validation')
     if isinstance(validation, dict) and 'score' in validation:
         value['validation'] = {**validation, 'score': None if validation.get('scope') else normalized_score(validation['score'])}
+    if isinstance(value.get('validation'), dict):
+        value['validation'] = bounded_ranked_check(value['validation'])
+    if isinstance(value.get('reconciliation'), dict):
+        value['reconciliation'] = bounded_ranked_check(value['reconciliation'])
     if (count := candidate_evidence_count(result.get(CANDIDATE_EVIDENCE_REF))) is not None:
         value['candidate_evidence_count'] = count
     elif 'candidate_evidence' in result:
@@ -620,37 +741,40 @@ def job_result_summary(result):
     return value
 
 
-def scoped_generation_manifest(result, manifest_summary):
+def scoped_generation_manifest(result, visible):
     """Keep generation provenance private while exposing only caller-visible totals.
 
     The worker and the immutable job snapshot retain the whole manifest. Public job
     responses must not copy department-wide totals into a planner's response when
-    the caller can see only part of the baseline evidence.
+    the caller can see only part of the baseline evidence. `visible` is baseline_manifest.visible_run_manifest; without
+    it nothing was read, and the answer says neither totals nor a state.
     """
     if not isinstance(result, dict) or not isinstance(result.get('generation_manifest'), dict):
         return result
     manifest = deepcopy(result['generation_manifest'])
     baseline = manifest.get('baseline')
     generation = manifest.get('generation')
+    state, manifest_summary = (visible['state'], visible['summary']) if visible else (None, None)
+    if manifest_summary is not None:
+        saved = baseline.get('manifest') if isinstance(baseline, dict) else None
+        hashes = {saved.get('manifest_hash') if isinstance(saved, dict) else saved,
+                  generation.get('baseline_manifest_hash') if isinstance(generation, dict) else None}
+        if not hashes <= {None, manifest_summary['manifest_hash']}:
+            state, manifest_summary = 'damaged', None
     if isinstance(baseline, dict):
         if manifest_summary is None:
             baseline.pop('manifest', None)
         else:
             baseline['manifest'] = deepcopy(manifest_summary)
+        if state is not None:
+            baseline['manifest_state'] = state
     if isinstance(generation, dict):
         if manifest_summary is None:
             for key in ('baseline_manifest_hash', 'baseline_dependency_count', 'baseline_dependency_counts'):
                 generation.pop(key, None)
         else:
-            generation.update(
-                baseline_manifest_hash=manifest_summary.get('manifest_hash'),
-                baseline_dependency_count=manifest_summary.get('dependency_count'),
-                baseline_dependency_counts={
-                    'captured': manifest_summary.get('captured_count', 0),
-                    'live': manifest_summary.get('live_count', 0),
-                    'safety_overlay': manifest_summary.get('safety_overlay_count', 0),
-                    'derived': manifest_summary.get('derived_count', 0),
-                })
+            from .baseline_manifest import generation_manifest_fields
+            generation.update(generation_manifest_fields(manifest_summary))
     return {**result, 'generation_manifest': manifest}
 
 
@@ -1014,7 +1138,8 @@ def without_round_evidence(check):
     if not isinstance(check, dict):
         return check
     value = {key: item for key, item in check.items()
-             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending')}
+             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending', 'ranked_turns', 'rejected_turns',
+                            '_ranked_pending')}
     for key in ('validation', 'original_validation', 'reconciliation'):
         if key in value:
             value[key] = without_round_evidence(value[key])
@@ -1060,10 +1185,33 @@ def refresh_job_result_projection(job):
     return job_result_projection(job.kind, result, retained_evidence=retained)
 
 
+# Result keys written after a run completes: application state, its receipts and resume bookkeeping. Everything else is
+# the immutable reviewed result (changes, links, validation, status, proofs, history, evidence and diagnostics).
+PROPOSAL_RECEIPT_KEYS = frozenset({'reconciliation', 'applied', 'applied_content_revision', 'resume_available',
+                                   GENERATION_RECOVERY_MARKER, 'generation_manifest'})
+PROPOSAL_DIGEST = 'proposal_digest'
+PROPOSAL_DIGEST_VERSION = 2
+PROPOSAL_KINDS = ('generation', 'feasibility')
+
+
+def proposal_content_digest(result):
+    """The versioned digest of a stored run result as reviewed, never of a later receipt.
+
+    Candidate rows stored outside the result are bound by their reference's own digest, so the projection written
+    with the rows in hand and Apply reading only the stored result digest the same content.
+    """
+    if not isinstance(result, dict):
+        return None
+    external = CANDIDATE_EVIDENCE_REF in result
+    content = {key: value for key, value in result.items()
+               if key not in PROPOSAL_RECEIPT_KEYS and not (external and key == 'candidate_evidence')}
+    return {'version': PROPOSAL_DIGEST_VERSION, 'digest': digest(content)}
+
+
 def job_result_projection(kind, result, *, retained_evidence=None):
-    if kind == 'generation':
-        result = public_generation_result(result)
-    elif not valid_result_shape(result):
+    source = result
+    result = public_generation_result(result) if kind == 'generation' else result
+    if kind != 'generation' and not valid_result_shape(result):
         return None
     if result is None:
         return None
@@ -1099,6 +1247,8 @@ def job_result_projection(kind, result, *, retained_evidence=None):
                 and isinstance(retained_evidence.get('candidate_evidence'), dict)):
             stats['candidate_evidence'] = retained_evidence['candidate_evidence']
     projection = {'result': job_detail_result(kind, result), 'evidence': stats}
+    if kind in PROPOSAL_KINDS:
+        projection[PROPOSAL_DIGEST] = proposal_content_digest(source)
     if kind == 'validation' and 'input_manifest' in result:
         projection['input_manifest'] = result['input_manifest']
     return projection
@@ -1212,14 +1362,22 @@ def progress_mapping(progress, *, live=False):
     return progress
 
 
+VALIDATION_PRIORITY_KEY = 'validation_priority'
+INTERNAL_PROGRESS_KEYS = frozenset({VALIDATION_PRIORITY_KEY})
+
+
 def job_progress_record(progress, *, include_events=False, focus_ids=()):
     progress = progress_mapping(progress)
-    if progress is None or not include_events:
-        return (progress if progress is None else
-                {key: value for key, value in progress.items() if key not in {'events', 'solution', 'precheck_issues'}})
+    if progress is None:
+        return None
+    public = {key: value for key, value in progress.items() if key not in INTERNAL_PROGRESS_KEYS}
+    if not public and any(key in INTERNAL_PROGRESS_KEYS for key in progress):
+        return None
+    if not include_events:
+        return {key: value for key, value in public.items() if key not in {'events', 'solution', 'precheck_issues'}}
     # Older running jobs may still hold organisation-wide published context.
     focus = set(focus_ids) if job_ids(focus_ids) else set()
-    value = dict(progress)
+    value = dict(public)
     if 'precheck_issues' in value:
         value['precheck_issues'] = _public_precheck_issues(value['precheck_issues'], focus=focus)
     if 'events' in value:
@@ -1234,7 +1392,7 @@ def job_progress_record(progress, *, include_events=False, focus_ids=()):
 def job_record(row, *, expired=False, include_result=True, include_events=False, include_progress_solution=True,
                input_snapshot=None, result_metadata=..., result_summary=...,
                input_fingerprint=..., include_error_detail=False,
-               generation_manifest_summary=None):
+               visible_manifest=None):
     snapshot = row.input_snapshot if input_snapshot is None else input_snapshot
     if isinstance(snapshot, Mapping) and unfrozen_generation_request(snapshot):
         input_fingerprint = None
@@ -1262,7 +1420,7 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
     if row.kind == 'generation':
         from .services.generation_resume import generation_search_receipt
         result = public_generation_result(result)
-        result = scoped_generation_manifest(result, generation_manifest_summary)
+        result = scoped_generation_manifest(result, visible_manifest)
         control = row.search_control if isinstance(row.search_control, Mapping) else {}
         current, continuation = generation_search_receipt(snapshot, result, control.get('spent_seconds'))
         if continuation is not None:
@@ -1271,23 +1429,22 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
                 result = {**result, 'continuation': continuation, 'search_elapsed_seconds': current}
     error_detail = job_error_detail(result) if include_error_detail else None
     if include_result:
-        value['result'] = job_result_summary(result)
+        result = value['result'] = job_result_summary(result)
     else:
         result = value['result'] = job_result_metadata(result)
-        result = scoped_generation_manifest(result, generation_manifest_summary)
-        value['result'] = result
-        manifest = (result or {}).get('generation_manifest')
-        if isinstance(manifest, dict) and row.kind == 'generation':
-            owner = manifest.get('job')
-            if not isinstance(owner, Mapping) or owner.get('id') != row.id or owner.get('run_id') != row.id:
-                result.pop('generation_manifest')
-                if result == {'status': None}:
-                    result = value['result'] = None
-                manifest = None
-            elif row.status in {'queued', 'running'} or row.status == 'cancelled' and owner.get('status') != 'cancelled':
-                result['generation_manifest'] = {**manifest, 'job': {**owner, 'status': row.status,
-                    'started_at': row.started_at.isoformat() if row.started_at else None,
-                    'completed_at': row.completed_at.isoformat() if row.completed_at else None}}
+    manifest = (result or {}).get('generation_manifest')
+    if isinstance(manifest, dict) and row.kind == 'generation':
+        owner = manifest.get('job')
+        if not isinstance(owner, Mapping) or owner.get('id') != row.id or owner.get('run_id') != row.id:
+            result.pop('generation_manifest')
+            if not include_result and result == {'status': None}:
+                result = value['result'] = None
+            manifest = None
+        elif row.status in {'queued', 'running'} or row.status == 'cancelled' and owner.get('status') != 'cancelled':
+            result['generation_manifest'] = {**manifest, 'job': {**owner, 'status': row.status,
+                'started_at': row.started_at.isoformat() if row.started_at else None,
+                'completed_at': row.completed_at.isoformat() if row.completed_at else None}}
+    if not include_result:
         retained = manifest.get('result') if isinstance(manifest, dict) else None
         if isinstance(retained, dict):
             if (count := candidate_evidence_count(retained.get(CANDIDATE_EVIDENCE_REF))) is not None:

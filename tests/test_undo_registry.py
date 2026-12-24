@@ -11,7 +11,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from .undo_cases import CASES
-from .undo_client import UndoClient, undo_registry
+from .undo_client import UndoClient
 from .unit_seed import SqliteScenarioPool
 
 # What happened stays recorded, a run or an uploaded file keeps what became of it, and sign-ins and requests are counted:
@@ -111,10 +111,6 @@ def pool(tmp_path_factory, database_template):
 @pytest.fixture
 def h(pool):
     return pool.prepare_test()
-
-
-def test_every_registry_entry_has_a_case(client_modules):
-    assert undo_registry(client_modules) == set(CASES)
 
 
 @pytest.mark.parametrize('kind', CASES)

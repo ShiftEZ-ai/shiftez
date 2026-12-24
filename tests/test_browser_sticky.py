@@ -673,22 +673,25 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
         context.close()
 
 
-@pytest.mark.parametrize('start,write,expected,end_axis', [
-    ([0, 100], "g.scrollTo({left:40, top:0, behavior:'instant'})", [40, 0], None),
-    ([0, 100], "g.scrollTo({left:40, behavior:'instant'})", [40, 100], None),
-    ([100, 0], """let reads = 0, conversions = 0;
+# Each move: where the grid stands, the move, where it must end, and the axis whose `scrollend` is awaited.
+AT_ONCE = {
+    'explicit-top': ([0, 100], "g.scrollTo({left:40, top:0, behavior:'instant'})", [40, 0], None),
+    'omitted-top': ([0, 100], "g.scrollTo({left:40, behavior:'instant'})", [40, 100], None),
+    'explicit-left': ([100, 0], """let reads = 0, conversions = 0;
       const options = {top:40, behavior:'instant', get left() {
         if (this !== options) throw Error('wrong getter receiver');
         reads++; return {valueOf() { conversions++; return 0; }};
       }};
       g.scroll(options);
       if (reads !== 1 || conversions !== 1) throw Error('expected one getter and one conversion');""", [0, 40], None),
-    ([100, 0], "g.scroll({left:undefined, top:40, behavior:'instant'})", [100, 40], None),
-    ([100, 100], "g.scrollTop = 0", [100, 0], None),
-    ([100, 100], "g.scrollLeft = 0", [0, 100], None),
-    ([0, 100], "g.scrollBy({left:40, top:0, behavior:'instant'})", [40, 100], None),
-    ([0, 100], "g.scrollTo('40', null)", [40, 0], None),
-    ([100, 100], """const error = Error('coordinate conversion'), bad = {valueOf() { throw error; }};
+    'undefined-left': ([100, 0], "g.scroll({left:undefined, top:40, behavior:'instant'})", [100, 40], None),
+    'scrollTop': ([100, 100], "g.scrollTop = 0", [100, 0], None),
+    'scrollLeft': ([100, 100], "g.scrollLeft = 0", [0, 100], None),
+    'relative-zero': ([0, 100], "g.scrollBy({left:40, top:0, behavior:'instant'})", [40, 100], None),
+    'numeric-overload': ([0, 100], "g.scrollTo('40', null)", [40, 0], None),
+}
+REFUSED = {
+    'failed-conversion': ([100, 100], """const error = Error('coordinate conversion'), bad = {valueOf() { throw error; }};
       const fails = async call => {
         try { await call(); } catch (e) { if (e === error) return; throw e; }
         throw Error('native scroll accepted the invalid coordinate');
@@ -697,16 +700,20 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
         fails(() => g.scroll({left:0, get top() { throw error; }})),
         fails(() => g.scrollTo({left:0, top:bad, behavior:'smooth'}))]);""",
      [100, 100], None),
-    ([0, 100], "g.scrollTo({left:40, behavior:'smooth'})", [40, 100], 0),
-    ([0, 100], "g.scrollTo({left:40, top:0, behavior:'smooth'})", [40, 0], 0),
-    ([100, 0], "g.scroll({left:undefined, top:40, behavior:'smooth'})", [100, 40], 1),
-    ([0, 100], "g.scrollBy({left:40, top:0, behavior:'smooth'})", [40, 100], 0),
-    ([0, 100], "g.style.scrollBehavior = 'smooth'; g.scrollLeft = 40", [40, 100], 0),
-    ([0, 100], "g.scrollTo({left:0, behavior:'smooth'})", [0, 100], None),
-], ids=['explicit-top', 'omitted-top', 'explicit-left', 'undefined-left', 'scrollTop', 'scrollLeft',
-        'relative-zero', 'numeric-overload', 'failed-conversion', 'smooth-omitted-top', 'smooth-explicit-top',
-        'smooth-undefined-left', 'smooth-relative-zero', 'smooth-scrollLeft', 'smooth-no-op'])
-def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_server, h, start, write, expected, end_axis):
+}
+SMOOTH = {
+    'smooth-omitted-top': ([0, 100], "g.scrollTo({left:40, behavior:'smooth'})", [40, 100], 0),
+    'smooth-explicit-top': ([0, 100], "g.scrollTo({left:40, top:0, behavior:'smooth'})", [40, 0], 0),
+    'smooth-undefined-left': ([100, 0], "g.scroll({left:undefined, top:40, behavior:'smooth'})", [100, 40], 1),
+    'smooth-relative-zero': ([0, 100], "g.scrollBy({left:40, top:0, behavior:'smooth'})", [40, 100], 0),
+    'smooth-scrollLeft': ([0, 100], "g.style.scrollBehavior = 'smooth'; g.scrollLeft = 40", [40, 100], 0),
+    'smooth-no-op': ([0, 100], "g.scrollTo({left:0, behavior:'smooth'})", [0, 100], None),
+}
+
+
+@pytest.mark.parametrize('moves', [AT_ONCE, REFUSED, SMOOTH], ids=['at-once', 'refused', 'smooth'])
+def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_server, h, moves):
+    """Every move of a group on one open rota: each starts at its own place on a freshly drawn grid."""
     w = busy_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, route=f"planner/{w['id']}")
     try:
@@ -714,39 +721,42 @@ def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_serve
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
         give_week_grid_two_scroll_axes(grid)
-        page.wait_for_function(PUT_BACK_DONE)
-        grid.evaluate("(g, [left, top]) => g.scrollTo({left, top, behavior:'instant'})", start)
-        move_during_fit(grid, start, """async (g, endAxis) => {
-          const offset = () => [g.scrollLeft, g.scrollTop], range = () => [g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight];
-          const child = g.firstElementChild, before = offset(), full = range();
-          child.style.setProperty('display', 'none');
-          const short = offset(), shortRange = range();
-          child.style.removeProperty('display');
-          const from = offset(), regrown = range();
-          if (endAxis !== null) g.addEventListener('scrollend', e => {
-            if (e.isTrusted && e.target === g) window.fitScrollEnd = offset()[endAxis];
-          });
-          """ + write + """;
-          return {before, full, short, shortRange, from, regrown};
-        }""", end_axis)
-        search = page.get_by_role('searchbox').first
-        search.fill('Extended')
-        page.wait_for_function('() => window.fitMove')
-        move = page.evaluate('window.fitMove')
-        assert move.get('before') == start and move['full'] == move['regrown'] and min(move['full']) > 100, move
-        assert move['short'] == move['shortRange'] == move['from'] == [0, 0], move
-        placement = 'g => [g.scrollLeft, g.scrollTop, Math.min(g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight) > 100]'
-        if end_axis is not None:
-            page.wait_for_function('at => window.fitScrollEnd === at', arg=expected[end_axis])
-            page.wait_for_function("([left, top]) => { const g = document.querySelector('.planner-main .wk-scroller');"
-                                   " return g?.scrollLeft === left && g.scrollTop === top; }", arg=expected)
-        page.wait_for_function(PUT_BACK_DONE)
-        assert grid.evaluate(placement) == [*expected, True]
-        old = grid.element_handle()
-        search.fill('')
-        page.wait_for_function('old => !old.isConnected', arg=old)
-        page.wait_for_function(PUT_BACK_DONE)
-        assert grid.evaluate(placement) == [*expected, True]
+        for name, (start, write, expected, end_axis) in moves.items():
+            print('move:', name)  # shown with a failure, a wait's too
+            page.evaluate('() => { delete window.fitMove; delete window.fitScrollEnd; }')
+            page.wait_for_function(PUT_BACK_DONE)
+            grid.evaluate("(g, [left, top]) => g.scrollTo({left, top, behavior:'instant'})", start)
+            move_during_fit(grid, start, """async (g, endAxis) => {
+              const offset = () => [g.scrollLeft, g.scrollTop], range = () => [g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight];
+              const child = g.firstElementChild, before = offset(), full = range();
+              child.style.setProperty('display', 'none');
+              const short = offset(), shortRange = range();
+              child.style.removeProperty('display');
+              const from = offset(), regrown = range();
+              if (endAxis !== null) g.addEventListener('scrollend', e => {
+                if (e.isTrusted && e.target === g) window.fitScrollEnd = offset()[endAxis];
+              });
+              """ + write + """;
+              return {before, full, short, shortRange, from, regrown};
+            }""", end_axis)
+            search = page.get_by_role('searchbox').first
+            search.fill('Extended')
+            page.wait_for_function('() => window.fitMove')
+            move = page.evaluate('window.fitMove')
+            assert move.get('before') == start and move['full'] == move['regrown'] and min(move['full']) > 100, move
+            assert move['short'] == move['shortRange'] == move['from'] == [0, 0], move
+            placement = 'g => [g.scrollLeft, g.scrollTop, Math.min(g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight) > 100]'
+            if end_axis is not None:
+                page.wait_for_function('at => window.fitScrollEnd === at', arg=expected[end_axis])
+                page.wait_for_function("([left, top]) => { const g = document.querySelector('.planner-main .wk-scroller');"
+                                       " return g?.scrollLeft === left && g.scrollTop === top; }", arg=expected)
+            page.wait_for_function(PUT_BACK_DONE)
+            assert grid.evaluate(placement) == [*expected, True]
+            old = grid.element_handle()
+            search.fill('')
+            page.wait_for_function('old => !old.isConnected', arg=old)
+            page.wait_for_function(PUT_BACK_DONE)
+            assert grid.evaluate(placement) == [*expected, True]
     finally:
         context.close()
 
@@ -1103,16 +1113,26 @@ def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_ser
         context.close()
 
 
-@pytest.mark.parametrize('role', ['admin', 'coordinator'])
-def test_no_sticky_block_lets_content_through(browser, live_server, h, role):
-    w = busy_draft(h)
-    context, page = sign_in(browser, live_server, role, route=f"planner/{w['id']}" if role == 'coordinator' else None)
-    guard = Sticky(page, role)
+def test_no_sticky_block_lets_content_through(browser, live_server, h):
+    """Every page, tab and first opened item of an administrator, who holds the coordinator's pages and more."""
+    busy_draft(h)
+    context, page = sign_in(browser, live_server, 'admin')
+    guard = Sticky(page, 'admin')
     try:
-        if role == 'coordinator':
-            schedule(page, guard, w, open_first=False)
         for address in surfaces(page):
             crawl(page, guard, address)
+    finally:
+        context.close()
+    guard.done()
+
+
+def test_no_sticky_block_lets_an_open_draft_through(browser, live_server, h):
+    """What only a coordinator with a draft open has: its layouts, the session editor and a form step by step."""
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
+    guard = Sticky(page, 'coordinator')
+    try:
+        schedule(page, guard, w, open_first=False)
     finally:
         context.close()
     guard.done()

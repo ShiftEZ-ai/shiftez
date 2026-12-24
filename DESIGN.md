@@ -239,7 +239,7 @@ can act on its next step and never repeats a Needs you row; a credentialer gets 
 is not a coordinator **Decided requests**. Needs you holds only what this person may act
 on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column then holds **My next duties**
 (staff on a phone: **Coming up**, after a hero card for the next duty: when, the place, the duty, who they are with, then Offer swap, Add to calendar and Can’t make it; the colleagues come from one read of that duty's day, which fails and retries on its own line; Add to calendar is drawn once its place is known, on the card, or beside Coming up when the duties could not be read, so it never moves under a tap), **My requests** (own,
-waiting), **Away today** (a dot per kind, "N people", or "Nobody"; the reason only as Department settings allow) and **Notices**. Every card loads, fails and retries alone; a planner's footer
+not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind, "N people", or "Nobody"; the reason only as Department settings allow) and **Notices**. Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
 With nothing else for the side column, Notices joins the main column, so no column stands empty.
 On a desktop staff Home's **Coming up** is a calendar across the page (`home_weeks.ts`), so the same duties are never listed twice: four whole weeks from the organisation's first weekday, their own duties and time
@@ -356,6 +356,10 @@ and a desktop window narrowed below it gets the same rule at once.
   acknowledged gaps: only causes that are not safety kinds, one reason each, press twice; the approver accepts or
   rejects each item (a reject with its reason) and may add an optional note, never a fixed one (a self-approval still
   gives its reason). On these surfaces its words replace blocking, warning, issue, task and finding.
+  A long list opens on `FIX_LIST_PAGE_SIZE` rows, then says "50 of N" (and "M safety rules not shown" when any safety
+  causes sit beyond the page) with **Show 50 more** and **Show all N**; safety causes always come first and it never
+  cuts rows in silence. Keyboard presses on **Show 50 more** or **Show all N** move focus into the first newly revealed
+  row while mouse clicks never jump scroll, and live redraws keep focus, scroll position, Filter, Group, Sort and open rows.
 - **Fix list beside the Planner** (the approved Fix list mockup): on a desktop the Fix list is the Planner's docked side
   panel (`dockPanel` key `fix-list`), opened by the footer's health, Rota tools, Home, the run card and a must-fix marker's
   **Fix** (the same item). Must fix is open, Could improve collapsed (Show), grouped by what to do when the server
@@ -413,6 +417,11 @@ and a desktop window narrowed below it gets the same rule at once.
   that affects them with its winning line and a source chip (person, rank or programme, tag or skill, everyone); a
   safety kind lists every matching line; outranked lines expand under the winner; the view has an "as of" date. It is
   a view of Rules, never a second store (issue 378).
+- **Ranked fair turns** (issue 3851) are switched off in this version (`CANDIDATE_TIER_WRITES` in
+  `packages/contracts/schemas.py`, a release constant, not a setting): neither rule editor offers them, and a rule stored
+  earlier reads in plain words, says what it blocks and offers no change. Known limit: on a department-sized rota (150
+  people, 532 sessions, 60 s of search) the order is not proven in time and the run ends without a proposal, so the
+  switch stays off until such a run works.
 - Screens show the work, not the configuration. Secondary settings live behind icon
   buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
@@ -523,13 +532,21 @@ and a desktop window narrowed below it gets the same rule at once.
   Retry inside the message. One builder: `readFailed()` in `dom.ts` (`tests/test_web_ssot_guards.py` keeps it so).
 - Ctrl/⌘ K opens the command menu from anywhere (each typed word matches a word start, in any order); `?` lists
   keyboard shortcuts. Alt M (`MESSAGES_KEY`) goes to the newest message's Undo (else its Dismiss) from anywhere;
-  a message stays while focus or the pointer is in it, and Esc, Undo or Dismiss hand focus back to the control it came
+  why a press on Submit for review… or Publish… opened no dialog never fades: it stays until the next press, until its
+  reason is gone or until the person leaves the rota; a message stays while focus or the pointer is in it, and Esc, Undo or Dismiss hand focus back to the control it came
   from, as does an Undo that turns its message into a saving note. Not F6 (the browser's move to its address bar).
-- A failed refresh (server error or offline) never presents saved data as current: a page showing data keeps its header,
-  toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
-  `showStale`); a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
+- **What stays on screen.** One rule for every page (`app.ts` `drawPage`), and for a list read again in place (`dom.ts` `keptListFailed`):
+  - The same person, roles, department and address: the page stays. Another week, view, version or record is never shown under the old one.
+  - Read again: it stays until the new one is ready, not to be used while the person waits for it (`sameShown`; the Schedule's grid: `keep`).
+  - Failed (a server error, no answer, or an unreadable one): it stays with its time, "Couldn’t refresh · showing data from HH:MM"; after a 503 or no answer it is read again by itself, after 5, 10, 20, 40, then every 60 seconds, a little sooner or later in each tab (`read_again.ts`); at once and from the start after Retry, when the server or the connection is back, or when a hidden tab is looked at, which asks nothing meanwhile.
+  - Refused (403, 404), or another person, role or department: everything of it goes at once, with its panels, counts and kept copies; what was typed is given back alone. Only what was refused goes: a card, a panel or the shared lists beside a page's own read go alone, and if it is not certain whose read it was, the page goes.
+- The failed notice (`showStale`) is one banner above the page's header and toolbar with Retry inside it; it names the day when that is not today, and adds the server's
+  message when it is a sentence for people, never a bare status phrase such as "Service unavailable". On the Schedule the footer and an open session's panel say "May be out
+  of date" too, "Ready" becomes "Was ready" and "All clear" "Was clear", and Submit, Approve and Publish wait for a read. A page that showed nothing shows `readFailed()`
+  (above): "Couldn’t load <page>." with Retry, plus Report this problem on a 5xx or lost connection. In a tab still
   running an older bundle than the pulse's `build`, that failure reloads once onto the new one ("Updated to the latest
-  version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. An
+  version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. A
+  reload waits for a save of the person's own; one that was refused or not confirmed keeps the page and its reason. An
   error message, an error notice or an uncaught error there (a bug or server fault) takes the same one step
   (`stale_bundle.ts` `updateAfter`, once per bundle).
 - Feedback (`feedback.ts`): one dialog from the account menu, the footer, Ctrl Shift F, Ctrl K
@@ -592,12 +609,39 @@ and a desktop window narrowed below it gets the same rule at once.
   column heads stay in sight; its group heads stick under the day header at one height (the tallest), so one stuck
   over another never shows the other beneath it. `tests/test_browser_sticky.py` sweeps every screen for it, and the
   Schedule's Week, Month and People with each docked panel open (Fix list, rules, session).
+- **A press always ends in what it asked for, or in words.** A live update never costs it: a list forgotten while a press
+  reads it is read again (`readFixList`). While a button is held down (mouse, finger or Space) its part of the page waits:
+  a background redraw, a docked panel drawn again, the Auto-schedule panel's reads and the messages move or replace
+  nothing under it until it is let go (`dom.ts` `redrawAfterPress`, `whenPressEnds`), so the press reaches the very button
+  pressed. New code that redraws buttons on its own (a poll, a live update) waits the same way, through the same
+  functions. Each part of the page has one such wait, with one end: the release, a cancelled touch, the browser's own menu
+  or a drag, the window or tab left, a dialog opened, the button gone, a sign-out or changed access, or five seconds after
+  the wait began, however many presses follow each other. Only its newest redraw is drawn. Until it is drawn the part
+  counts as out of date (`behind`) and never passes for current: Submit, Approve and Publish are closed at once, beside
+  any other reason they have (`addStepHold`, reason `redraw`), and from 0.3 s on the footer says "Updating…" and the checks' counts are
+  dimmed. A dialog, menu or field that the press opened puts the redraw off until it is closed, and no longer. What cannot wait keeps
+  the press: the top bar and footer are drawn again at once and it acts on the same button for the same thing
+  (`keepPresses`, whose key names it), and a message a dialog takes along acts by its own button. A message that lands on
+  a held button lets its release through. One that has to stop (the rota moved on, its check is running) says so and what to
+  do; only a page left, a sign-out or a withdrawn role ends it quietly.
+- **On a phone a message never keeps a control out of reach.** What it lies over (the page, a sheet) gets room at its end
+  while it shows (`dom.ts` `makeRoom`), so the last control scrolls clear of it. Nothing on the screen moves when a message
+  arrives or leaves: a sheet keeps its height, and the room goes only once the person has scrolled up. In a form the room
+  lies above its buttons, which stay at the bottom edge. Inbox messages share one place: the newest says "· 2 more".
+  `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
-  shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
-  in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
+  shown a state stays at least 400 ms; content fades in as one block, never pops.
+  What a page says never waits for an animation, as a busy browser may stay on its first frame. So no entrance starts
+  invisible: content in its place starts pale (opacity .4; in Auto-schedule's live view .6 and nearly in place) and what
+  floats over other content only moves. In the live view what left is gone at once, and names, counts, the step and the
+  time bar show their new value at once. Paper shows every animation finished, and the start screen without its wait. Two
+  movements still start elsewhere (#4232): a chip that flies in the live grid, from its old cell, and the phone menu, from
+  outside the screen. Waits are aria-busy and said once in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
+  a page that stays while the person waits for it to be read again (**What stays on screen**, above) has the **Still loading
+  line** over it past 15 s (`loading.ts` `stillLoading`);
   a background redraw keeps the page on screen and usable and swaps it quietly: never a placeholder over content already
   shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`; the Schedule's grid and
   Auto-schedule panel: `app.ts` `plannerScroll`, `autoPanelScroll`). A skeleton in the page's own layout
@@ -612,8 +656,8 @@ and a desktop window narrowed below it gets the same rule at once.
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
   call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
   generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
-  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). The screen fades in after
-  300 ms (a quick start never shows it) and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
+  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). For the first
+  300 ms only the background shows (a quick start never flashes the screen; a timer, no fade), then it stands there and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
   all, standing still, the line a full bar. Nothing else shows while it waits; past 15 s the Still loading line sits
   under the bar and moves nothing. The same 15 s applies before the app's code has run
   (`startup.ts`), so a module that never answers ends in the timeout with Retry (a reload); a module that fails, or a failed
@@ -622,7 +666,9 @@ and a desktop window narrowed below it gets the same rule at once.
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
   cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and one the server
-  refused before it ran says "The check didn’t run." with no elapsed time, and a
+  refused before it ran says "The check didn’t run." with no elapsed time. A stopped run or check says what happened,
+  whether anything changed and what to do next, by its stored code: run it again, do something first, or report it. The
+  contract's `JOB_STOPS` is the one source (`job_stops.ts`), and a button that is the next step is not repeated in words. A
   cancelled check keeps the last results marked "Not checked" (grey). A check that ends while its results wait for an open
   form stops its clock at once ("Check finished · awaiting results", counts marked as the last check's; "Newer rota
   information to load" when rules, people or availability moved on from what is drawn). Offline says "Offline · retrying" and "Not
@@ -749,8 +795,8 @@ and a desktop window narrowed below it gets the same rule at once.
     record ids (`Column.ids`, e.g. Requests' Person) and the contract names its field (`TABLE_CONDITION_DEFINITIONS`).
   - **Saved views** store each operand as chosen; the saved-view menu marks a view with relative values with a clock
     and today's range or "per viewer".
-  - Phone: the picker is the bottom sheet (48px rows, Relative first, Clear / Done). Popovers and pickers fade/slide in
-    120ms; reduced motion turns it off. Keys: ↑ ↓ Enter in lists and menus, Esc closes only what is open, Backspace in an
+  - Phone: the picker is the bottom sheet (48px rows, Relative first, Clear / Done). Popovers and pickers slide in,
+    120ms, never see-through; reduced motion turns it off. Keys: ↑ ↓ Enter in lists and menus, Esc closes only what is open, Backspace in an
     empty search takes back the last value chosen.
   The first row reads "Where"; later
   rows choose And / Or, one joiner per level — the second row's choice sets the level (as in Notion); choosing the
@@ -804,7 +850,7 @@ and a desktop window narrowed below it gets the same rule at once.
   strength, days, hours and dates. Settings a line sets for itself show in its panel ("Settings for this line", each
   with the rule's value, Edit… and "Use the rule's"); the rule's Settings say when they are only defaults. The reach
   popover names the rota and week it counts; a line whose numbers or settings changed shows a fresh preview, never the
-  old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "None" shows only where a number is set or inherited.
+  old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "No limit" ("No minimum", "No target") shows only where a number is set or inherited, and is the one wording for a number a line removes.
   A condition setting the contract limits offers only those fields (Companion cover's Who triggers cover: rank, role, tag); named trigger people show only where a rule keeps them, and Keep with conditions replaces them.
 - Collections share one toolbar (`collectionToolbar` in `table_view.ts`), always in this
   order: Saved view (a dropdown named after the view shown: views, New view, Update, Duplicate,
@@ -1223,6 +1269,8 @@ and a desktop window narrowed below it gets the same rule at once.
   new mandatory conflicts and incomplete or failed checks stay visible beside the affected action.
 - Displayed dates stay whole. Ranges may wrap between dates, never between a date's day, month and year; narrow tables
   scroll within their own viewport, and pinned names must not cover other columns or their controls.
+- A table heading keeps whole words. Free text columns give way first, then the table scrolls inside its box; a column
+  narrowed by hand ends its heading in an ellipsis. The layout crawl reports a heading that breaks inside a word.
 
 ## Changes to a published rota (approved mockups)
 

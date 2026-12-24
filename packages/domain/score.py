@@ -9,18 +9,17 @@ instances that caused it, so the "why" points add up to 100 - score. Any mandato
 score at 59 and marks the rota not publishable.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from math import floor, fsum
 import time
-from zoneinfo import ZoneInfo
 
 from .recurrence import inactive
-from .conditions import active_rules, counting_key, counting_views
+from .conditions import active_rules, bound_fact_cache, counting_key, counting_views
 from .fairness import goal_reports, quota_goal_reports, report_weights, share_value, unit_for_amount
 from .patterns import SHAPE_KINDS, wish_outcomes
 from .quotas import quota_identity, quota_row_deficit
 from .score_normalization import SCORE_SCALE, rule_normalization, rule_loss, coverage_satisfaction, reduced_component_weights, goal_cost
-from .time import aware, duration_hours
+from .time import aware, duration_hours, zone_info
 from .validation import finding_observations, index_person_rows, named_people, policy_applies, session_scope
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
@@ -206,14 +205,17 @@ def legacy_lead_cap(data, policy):
                 Scope().model_dump(mode='json'), Scope(assignment_type_id=tid).model_dump(mode='json')))
 
 
+WITNESS_MARKS = ('_witness_fixed', '_witness_present')  # a proof holds the whole seat, or only that the person is there
+
+
 def saved_booking(seat):
     """A solver witness freezes its search only. Preserve the actual fixed flag."""
-    return {k: v for k, v in seat.items() if k != '_witness_fixed'} if seat.get('_witness_fixed') else seat
+    return {k: v for k, v in seat.items() if k not in WITNESS_MARKS} if any(map(seat.get, WITNESS_MARKS)) else seat
 
 
 def saved_roster(data):
     """Discard search-only freezes without changing the pass audience or the solver's rows."""
-    if any(p.get('_witness_fixed') for s in data['shifts'] for p in s['participants']):
+    if any(p.get(mark) for s in data['shifts'] for p in s['participants'] for mark in WITNESS_MARKS):
         return {**data, 'shifts': [{**s, 'participants': [saved_booking(p) for p in s['participants']]}
                                   for s in data['shifts']]}
     return data
@@ -256,7 +258,8 @@ def saved_rota_score(data, validation, options, *, applied=True):
                           allocation_round_source=saved_round_source(data, options))
 
 
-def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None):
+def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None,
+                   _wish_outcomes=None):
     """`options`: generation options (scoring settings, balance measure). `baseline`: the assignments before a
     change, {(shift, person): flags(participant)} (or bare pairs); stability is scored only when there is one.
     Run objectives use launch reservations. A standalone saved rota supplies its own bookings."""
@@ -266,7 +269,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
     check = data.get('_check_budget', lambda: None)
     check()
     settings = settings_of(options)
-    zone = ZoneInfo(data['organisation']['timezone'])
+    zone = zone_info(data['organisation']['timezone'])
     focus = set(data['focus_ids'])
     shifts = {s['id']: s for s in data['shifts'] if not inactive(s) and s['id'] in focus}
     if not shifts:
@@ -282,6 +285,9 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
     people = data['people']
     # Templates and overrides read as the checks read them: one copy per per-person line, overridden people left out.
     rules = data['_active_policies'] if '_active_policies' in data else active_rules(data['policies'], context=data)
+    _categories = bound_fact_cache(data.get('_categories_cache'), data) if '_active_policies' in data else None
+    _capabilities = bound_fact_cache(data.get('_capabilities_cache'), data) if '_active_policies' in data else None
+    _scope_matches = bound_fact_cache(data.get('_scope_matches_cache'), data) if '_active_policies' in data else None
     data = {**data, 'policies': rules, '_person_rows': data.get('_person_rows') or index_person_rows(data),
             '_score_options': options or {},
             '_policy_applies_cache': data.get('_policy_applies_cache', {}),
@@ -289,12 +295,15 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
             '_allocation_match_cache': data.get('_allocation_match_cache', {}),
             '_scope_interval_cache': data.get('_scope_interval_cache', {}),
             '_restriction_index_cache': data.get('_restriction_index_cache', {}),
-            '_categories_cache': {}, '_capabilities_cache': {}, '_scope_matches_cache': {},
-            '_restriction_interval_cache': {},
+            '_categories_cache': {} if _categories is None else _categories,
+            '_capabilities_cache': {} if _capabilities is None else _capabilities,
+            '_scope_matches_cache': {} if _scope_matches is None else _scope_matches,
+            '_restriction_interval_cache': data.get('_restriction_interval_cache', {}),
             '_line_index_cache': data.get('_line_index_cache', {}),
             '_person_dates_cache': data.get('_person_dates_cache', {})}
-    from .date_sets import prepare_date_sets
-    data['_date_set_cache'] = prepare_date_sets(data)
+    if data.get('_date_set_cache') is None:
+        from .date_sets import prepare_date_sets
+        data['_date_set_cache'] = prepare_date_sets(data)
     policies = {p['id']: p for p in reversed(rules)}  # by id: a rule's first copy (its name and default)
     counted = data['_counted_policies'] if '_counted_policies' in data else counting_views(data, rules)
     copies = {rule_copy_key(p): p for p in counted}
@@ -378,9 +387,11 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                     items[rule_copy_key(policy), sid] = [weight, 0.0, f"{policy['name']} · {when(shift)}", None, sid, policy['id'], policy_provenance(policy)]
             continue
         if rule['kind'] == 'spread_evenly':
+            named = named_people(policy['definition']['scope'])
             for sid, shift in shifts.items():
-                if any(policy_applies(data, policy, pid, shift, aware(p['start']), aware(p['end']))
-                       for pid, rows in assigned.items() for s, p in rows if s['id'] == sid):
+                if any((named is None or p['person_id'] in named)
+                       and policy_applies(data, policy, p['person_id'], shift, aware(p['start']), aware(p['end']))
+                       for p in shift['participants']):
                     items[rule_copy_key(policy), sid] = [weight, 0.0, f"{policy['name']} · {when(shift)}", None,
                                                          sid, policy['id'], policy_provenance(policy)]
             continue
@@ -511,6 +522,8 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                          f"{who(pid)}: {label}", policy['id'] if policy else None,
                          policy_provenance(policy)])
     outcomes = wish_outcomes(data)
+    if _wish_outcomes is not None:
+        _wish_outcomes.update(outcomes)
     for wish in data.get('wishes') or []:
         if wish['id'] in outcomes and wish.get('weight'):
             honoured, n = outcomes[wish['id']]
@@ -520,8 +533,9 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
     for policy in counted:
         check()
         if policy['definition']['rule']['kind'] in SHAPE_KINDS and policy['definition']['severity'] == 'advisory':
+            named = named_people(policy['definition']['scope'])
             for pid, rows in assigned.items():
-                if any(policy_applies(data, policy, pid, s, aware(p['start']), aware(p['end'])) for s, p in rows):
+                if (named is None or pid in named) and any(policy_applies(data, policy, pid, s, aware(p['start']), aware(p['end'])) for s, p in rows):
                     shapes[rule_copy_key(policy), pid] = [strength(policy, settings), 0.0, f"{who(pid)} · {policy['name']}", policy['id'], policy_provenance(policy)]
     counts = defaultdict(int)
     for f in validation.get('findings', []):
@@ -614,6 +628,12 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
         if pid:
             own_rules[pid][0] += w
             own_rules[pid][1] += w * c
+    baseline_counts = Counter(pid for sid, pid in baseline if sid in shifts) if 'stability' in present else None
+    why_by_person = defaultdict(list)
+    for w in why:
+        wpid = w['person_id']
+        if wpid is not None and len(why_by_person[wpid]) < 3:
+            why_by_person[wpid].append({'points': w['points'], 'text': w['text']})
     per_person = {}
     for pid in sorted(set(assigned) | (set(own_rules) | set(sat) if assigned else set()) | set(changes)):
         parts = {}
@@ -624,12 +644,12 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
         if 'preferences' in present and pid in sat:
             parts['preferences'] = sat[pid]
         if 'stability' in present:
-            own = sum(1 for key in baseline if key[1] == pid and key[0] in shifts)
+            own = baseline_counts[pid]
             parts['stability'] = 1 - min(1.0, changes[pid] / max(1, own))
         weight = sum(weights[c] for c in parts)
         per_person[pid] = {'score': round(100 * sum(weights[c] * v for c, v in parts.items()) / weight, 1) if weight else 100.0,
                            **{c: round(v, 3) for c, v in parts.items()},
-                           'issues': [{'points': w['points'], 'text': w['text']} for w in why if w['person_id'] == pid][:3]}
+                           'issues': list(why_by_person.get(pid, ()))}
     return {'version': VERSION, 'score': shown, 'raw': round(raw, 1), 'uncapped_score': round(raw, 1),
             'blocking_count': len(errors), 'capped': bool(errors and raw > CAP), 'publishable': not errors,
             'gate': {'code': first['code'], 'message': first['message']} if first else None,
@@ -711,15 +731,19 @@ def score_review_lines(data, validation, options=None, scored=None):
                 if quota.get('slot') != template.get('slot') or quota.get('person_id') is None:
                     continue
                 row['people'].add(quota['person_id'])
+    by_rule_line_slot = defaultdict(list)
+    for contribution in scored.get('contributions', []):
+        rid, source_id = contribution.get('rule_id'), contribution.get('rule_source_id')
+        line, slot = contribution.get('line'), contribution.get('slot')
+        if rid is not None:
+            by_rule_line_slot[rid, line, slot].append(contribution)
+        if source_id is not None and source_id != rid:
+            by_rule_line_slot[source_id, line, slot].append(contribution)
     for value in groups.values():
         policy = value['policy']
         template = policy.get('template_line') or {}
         level = policy['definition'].get('strength', 'medium')
-        for contribution in scored.get('contributions', []):
-            if policy['id'] not in {contribution.get('rule_id'), contribution.get('rule_source_id')}:
-                continue
-            if contribution.get('line') != template.get('line') or contribution.get('slot') != template.get('slot'):
-                continue
+        for contribution in by_rule_line_slot.get((policy['id'], template.get('line'), template.get('slot')), ()):
             if contribution.get('line_id') not in (None, template.get('id')):
                 continue
             if contribution.get('rule_strength', level) != level:
@@ -765,31 +789,62 @@ def score_effect(with_score, without_score):
             'uncapped_score_without': without_score['uncapped_score']}
 
 
+def _trial_supervision_commitments(base_commitments, shift, pid, on, added_participant):
+    """Update one person's commitments for one session without mutating or rescanning the full schedule."""
+    if inactive(shift):
+        return base_commitments
+    sid = shift['id']
+    updated = defaultdict(list, base_commitments)
+    if on:
+        updated[pid] = [row for row in base_commitments.get(pid, ()) if row[0] != sid]
+    else:
+        updated[pid] = [*base_commitments.get(pid, ()),
+                        (sid, aware(added_participant['start']), aware(added_participant['end']))]
+    return updated
+
+
 def placement_effects(data, validation, shift_id, person_ids, options=None, *, base_score=None, baseline=None, proposals=None):
     """The score with each person on one session versus without them. Revalidate each actual trial: coverage,
     rules, shapes and goals depend on the assignment. One baseline plus one shared scoring pass per candidate;
     the caller bounds the work. No stability baseline is invented for saved rotas."""
     from .validation import evaluate, prepare_assignment_trials, supervision_commitments
     # Retained assignments keep their times/segments throughout these add/remove trials.
-    data = {**prepare_assignment_trials(data), '_participation_cache': {}, '_assignment_presence_cache': {}}
-    shift = next(s for s in data['shifts'] if s['id'] == shift_id)
-    base = base_score if base_score is not None else schedule_score(data, validation, options, baseline=baseline, limit=0)
-    granted = wish_outcomes(data)
+    data = {**prepare_assignment_trials(data), '_participation_cache': {}, '_assignment_presence_cache': {},
+            '_categories_cache': {}, '_capabilities_cache': {}, '_scope_matches_cache': {},
+            '_restriction_interval_cache': {}}
+    shift_idx, shift = next((i, s) for i, s in enumerate(data['shifts']) if s['id'] == shift_id)
+    base_commitments = (data['_supervision_commitments'] if '_supervision_commitments' in data
+                        else supervision_commitments(data))
+    granted_out = {}
+    if base_score is None:
+        base = schedule_score(data, validation, options, baseline=baseline, limit=0, _wish_outcomes=granted_out)
+        granted = granted_out if granted_out or not data.get('wishes') else wish_outcomes(data)
+    else:
+        base = base_score
+        granted = wish_outcomes(data)
     wishes = defaultdict(list)
     for wish in data.get('wishes') or []:
         wishes[wish['person_id']].append(wish)
+    has_wishes = bool(wishes)
     out = {}
     session_cache, trial_cache = {}, {}
     for pid in dict.fromkeys(person_ids):
         on = any(p['person_id'] == pid for p in shift['participants'])
-        people = ([p for p in shift['participants'] if p['person_id'] != pid] if on else shift['participants'] + [
-            {'id': 'why-' + pid, 'shift_id': shift_id, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
-             'participation': 'staff', 'overtime': False, **((proposals or {}).get(pid) or {})}])
-        trial = {**data, 'shifts': [dict(s, participants=people) if s['id'] == shift_id else s for s in data['shifts']]}
-        trial['_supervision_commitments'] = supervision_commitments(trial)
+        added = None if on else {
+            'id': 'why-' + pid, 'shift_id': shift_id, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+            'participation': 'staff', 'overtime': False, **((proposals or {}).get(pid) or {})}
+        people = ([p for p in shift['participants'] if p['person_id'] != pid] if on
+                  else shift['participants'] + [added])
+        trial_shifts = list(data['shifts'])
+        trial_shifts[shift_idx] = {**shift, 'participants': people}
+        trial = {**data, 'shifts': trial_shifts,
+                 '_supervision_commitments': _trial_supervision_commitments(base_commitments, shift, pid, on, added),
+                 '_reuse_supervision_commitments': True}
+        moved_out = {}
         after = schedule_score(trial, evaluate(trial, session_cache=session_cache, trial_cache=trial_cache,
-                                             explain_findings=False), options, baseline=baseline, limit=0)
-        moved = wish_outcomes(trial)
+                                               explain_findings=False), options, baseline=baseline, limit=0,
+                               _wish_outcomes=moved_out if has_wishes else None)
+        moved = moved_out if not has_wishes or moved_out else wish_outcomes(trial)
         out[pid] = {**(score_effect(base, after) if on else score_effect(after, base)),
                     'wishes': [{'text': wish_words(w, data), 'granted': (moved[w['id']][0] < granted[w['id']][0]) == on}
                                for w in wishes[pid] if w['id'] in granted and moved.get(w['id'], (None,))[0] != granted[w['id']][0]]}

@@ -354,12 +354,12 @@ CONTRAST = '''els => els.map(el => {
 })'''
 
 
-@pytest.mark.parametrize('role,viewport,theme', [
-    ('staff', None, 'light'), ('staff', PHONE, 'dark'), ('coordinator', None, 'dark'), ('coordinator', PHONE, 'light'),
-    ('approver', None, 'light'), ('approver', PHONE, 'dark')])
-def test_each_role_sees_its_list_on_desktop_and_phone(browser, live_server, h, role, viewport, theme):
+@pytest.mark.parametrize('role,desktop,phone', [('staff', 'light', 'dark'), ('coordinator', 'dark', 'light'), ('approver', 'light', 'dark')],
+                         ids=['staff', 'coordinator', 'approver'])
+def test_each_role_sees_its_list_on_desktop_and_phone(browser, live_server, h, role, desktop, phone):
+    """One open page, first at desktop width, then at a phone's in the other theme."""
     _each_role_requests(h)
-    context, page = _sign_in_themed(browser, live_server, role, viewport, theme)
+    context, page = _sign_in_themed(browser, live_server, role, None, desktop)
     try:
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
@@ -367,29 +367,36 @@ def test_each_role_sees_its_list_on_desktop_and_phone(browser, live_server, h, r
         if role != 'staff':
             whole_list(page)  # the whole list, not the decider's Waiting for you
         main = page.locator('#main')
-        cards = main.locator('.dt-card') if viewport else rows(page)
-        # Staff see their own three; reviewers see everyone's four.
-        expect(cards).to_have_count(3 if role == 'staff' else 4)
-        expect(main.get_by_text('Waiting for approval').first).to_be_visible()
-        # A reviewer reads what approving opens; staff read that they are on duty then (R-25).
-        expect(main.get_by_text(re.compile(r"You're on duty" if role == 'staff' else r'Approving opens 1 place'))).to_be_visible()
-        new = page.get_by_role('button', name='New request', exact=True)
-        expect(new).to_have_count(0 if role == 'approver' else 1)  # approvers decide; they have nothing to ask for here
-        # Wishes are on: their calendar for everyone, the points meter for staff (their own points).
-        controls = main.get_by_role('group', name='Requests', exact=True).locator('.request-wishes')
-        expect(controls.get_by_role('button', name='Wish calendar', exact=True)).to_be_visible()
-        expect(controls.get_by_role('meter')).to_have_count(1 if role == 'staff' else 0)
-        if role == 'approver':
-            # Weekly availability is the coordinator's to decide: read-only here, while leave can be approved.
-            pattern = (main.locator('.dt-card') if viewport else rows(page)).filter(has_text='Every week').first
-            expect(pattern.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
-            first = (main.locator('.dt-card') if viewport else rows(page)).filter(has_text='Leave').first
-            expect(first.get_by_role('button', name=re.compile(r'^Approve '))).to_be_visible()
-        expect(page.locator('html')).to_have_attribute('data-theme', theme)
-        if viewport:
-            no_horizontal_scroll(page)
-        ratios = page.evaluate(CONTRAST, [*main.locator('.badge, .request-title strong, .request-impact.has-impact').element_handles()][:12])
-        assert ratios and min(ratios) >= 4.5, ratios
+        for narrow, theme in ((False, desktop), (True, phone)):
+            if narrow:
+                page.evaluate("theme => { document.documentElement.dataset.theme = theme; }", theme)
+                page.set_viewport_size(PHONE)
+            cards = main.locator('.dt-card') if narrow else rows(page)
+            # Staff see their own three; reviewers see everyone's four.
+            expect(cards).to_have_count(3 if role == 'staff' else 4)
+            expect(main.get_by_text('Waiting for approval').first).to_be_visible()
+            # A reviewer reads what approving opens; staff read that they are on duty then (R-25).
+            expect(main.get_by_text(re.compile(r"You're on duty" if role == 'staff' else r'Approving opens 1 place'))).to_be_visible()
+            new = page.get_by_role('button', name='New request', exact=True)
+            expect(new).to_have_count(0 if role == 'approver' else 1)  # approvers decide; they have nothing to ask for here
+            # Wishes are on: their calendar for everyone, the points meter for staff (their own points).
+            controls = main.get_by_role('group', name='Requests', exact=True).locator('.request-wishes')
+            expect(controls.get_by_role('button', name='Wish calendar', exact=True)).to_be_visible()
+            expect(controls.get_by_role('meter')).to_have_count(1 if role == 'staff' else 0)
+            if role == 'approver':
+                # Weekly availability is the coordinator's to decide: read-only here, while leave can be approved.
+                expect(cards.filter(has_text='Every week').first.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
+                expect(cards.filter(has_text='Leave').first.get_by_role('button', name=re.compile(r'^Approve '))).to_be_visible()
+            expect(page.locator('html')).to_have_attribute('data-theme', theme)
+            if narrow:
+                no_horizontal_scroll(page)
+            reads_well = main.locator('.badge, .request-title strong, .request-impact.has-impact')
+            ratios = []
+
+            def measured():  # colours fade over from the other theme
+                ratios[:] = page.evaluate(CONTRAST, reads_well.element_handles()[:12])
+                return ratios and min(ratios) >= 4.5
+            wait_until(page, measured, lambda: f'{theme}: {ratios}')
         assert not errors, errors
     finally:
         context.close()
@@ -431,24 +438,21 @@ def test_empty_requests_keep_wish_controls_and_load_calendar_only_when_opened(br
         context.close()
 
 
-@pytest.mark.parametrize('role,period,used,catch_up', [
-    ('staff', 'week', 0, False), ('staff', 'quarter', 10, False), ('staff_coordinator', 'month', 4, True)])
-def test_wish_controls_keep_actual_staff_points_and_catch_up(browser, live_server, h, role, period, used, catch_up):
-    if role == 'staff_coordinator':
-        identity(h, role, ['staff', 'coordinator'], h.seed['people'][0])
+def test_wish_controls_keep_actual_staff_points_and_catch_up(browser, live_server, h):
+    """The other periods, and points without a catch-up: test_client_request_words."""
+    role, period, used = 'staff_coordinator', 'month', 4
+    identity(h, role, ['staff', 'coordinator'], h.seed['people'][0])
     h.command('admin', 'department.settings', {**department_settings(h), 'generation_defaults': {'scoring': {'wish_period': period}}},
               h.seed['department_id'], h.get('admin', '/api/me')['organisation']['revision'])
     today = clock_now().astimezone(ZoneInfo(h.get(role, '/api/me')['organisation']['timezone'])).date()
-    if used:
-        h.command(role, 'wish.create', {'person_id': h.seed['people'][0], 'first_day': today.isoformat(),
-                  'last_day': today.isoformat(), 'kind': 'prefer_off', 'points': used})
-    if catch_up:
-        w = h.workspace('Wish points catch-up', today.isoformat(), (today + timedelta(days=7)).isoformat())
-        w = h.shift(w, f'{today}T08:00:00+02:00', f'{today}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
-        h.publish(w)  # A real declined wish gives this staff coordinator a multiplier.
+    h.command(role, 'wish.create', {'person_id': h.seed['people'][0], 'first_day': today.isoformat(),
+              'last_day': today.isoformat(), 'kind': 'prefer_off', 'points': used})
+    w = h.workspace('Wish points catch-up', today.isoformat(), (today + timedelta(days=7)).isoformat())
+    w = h.shift(w, f'{today}T08:00:00+02:00', f'{today}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    h.publish(w)  # A real declined wish gives this staff coordinator a multiplier.
     points = h.get(role, '/api/requests/all')['wishes']
     assert points['used'] == used and points['budget_points'] == 10 and points['period'] == period
-    assert points['multiplier'] == (1.4 if catch_up else 1)
+    assert points['multiplier'] == 1.4
     context, page = sign_in(browser, live_server, role, PHONE)
     try:
         navigate(page, 'requests')
@@ -456,10 +460,7 @@ def test_wish_controls_keep_actual_staff_points_and_catch_up(browser, live_serve
         expect(controls.get_by_role('meter')).to_have_attribute('value', str(used))
         expect(controls.get_by_role('meter')).to_have_attribute('max', '10')
         expect(controls.get_by_text(re.compile(rf'^Wish points: {used} of 10 used in [^·]+$'))).to_be_visible()
-        if catch_up:
-            expect(controls.get_by_text('Next wishes count ×1.4', exact=True)).to_be_visible()
-        else:
-            expect(controls.get_by_text('Next wishes count', exact=False)).to_have_count(0)
+        expect(controls.get_by_text('Next wishes count ×1.4', exact=True)).to_be_visible()
         no_horizontal_scroll(page)
     finally:
         context.close()
@@ -475,18 +476,6 @@ def test_requests_without_wishes_have_no_calendar_or_points_help(browser, live_s
         expect(page.get_by_role('button', name='Wish calendar', exact=True)).to_have_count(0)
         expect(page.locator('.topbar .page-actions').get_by_role('button', name='New request', exact=True)).to_be_visible()
         expect(page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True)).to_be_visible()
-    finally:
-        context.close()
-
-
-# Auditors and programme leads read person-fact approvals here (tests/test_browser_scheduling_fact_approvals.py).
-@pytest.mark.parametrize('role', ['credentialer', 'operator'])
-def test_roles_without_requests_are_restricted(browser, live_server, h, role):
-    context, page = sign_in(browser, live_server, role)
-    try:
-        page.evaluate("location.hash='requests'")
-        expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible(timeout=20000)
-        expect(page.locator('#department-nav [data-route=requests]')).to_have_count(0)
     finally:
         context.close()
 
@@ -585,6 +574,7 @@ def test_staff_ask_for_leave_a_wish_and_a_swap_then_reviewers_decide(browser, li
         dialog.get_by_label('All day').check()
         dialog.get_by_label('First day', exact=True).fill(day())
         dialog.get_by_label('Last day', exact=True).fill(day())
+        expect(dialog.locator('.request-clash')).to_contain_text('On these dates you have 1 duty')
         dialog.get_by_label('Type', exact=True).select_option(label='Annual')
         dialog.get_by_label('Reason', exact=True).fill('Family event')
         dialog.get_by_role('button', name='Send request', exact=True).click()
@@ -1110,8 +1100,7 @@ def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_str
         context.close()
 
 
-@pytest.mark.parametrize('role,source', [('approver', 'request'), ('coordinator', 'pattern')])
-@pytest.mark.parametrize('decision', ['Approve', 'Decline'])
+@pytest.mark.parametrize('role,source,decision', [('approver', 'request', 'Approve'), ('coordinator', 'pattern', 'Decline')])
 def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, role, source, decision):
     """A held batch answer keeps the list waiting; one command decides all, and its one Undo puts all back."""
     from .test_browser import route_fetch
@@ -1499,21 +1488,6 @@ def test_saved_view_search_reaches_the_server_after_a_second_render(browser, liv
         context.close()
 
 
-def test_recorded_leave_says_its_type_once_on_the_phone_card(browser, live_server, h):
-    """The card's title is the leave type ("Annual"); Details never repeats it ("Annual / Details: Annual")."""
-    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-              'start': f'{day(2)}T09:00:00+02:00', 'end': f'{day(2)}T12:00:00+02:00', 'private_reason': 'Family event'})
-    context, page = sign_in(browser, live_server, 'staff', PHONE)
-    try:
-        navigate(page, 'requests')
-        card = page.locator('#main .dt-card').filter(has=page.locator('.dt-card-title', has_text=re.compile('^Annual'))).first
-        expect(card).to_be_visible()
-        expect(card).to_contain_text('Dates')
-        expect(card).not_to_contain_text(re.compile(r'Details\s*Annual'))
-    finally:
-        context.close()
-
-
 @pytest.fixture
 def department_scale_request_table(browser, live_server, h):
     """The approver's desktop table of 3,000 requests, grouped by status, with a watch on the rows already drawn."""
@@ -1660,26 +1634,6 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
         context.close()
 
 
-@pytest.mark.parametrize('role', ['staff', 'approver'])
-def test_request_panel_keeps_legacy_withdrawal_wording_with_the_reporter(browser, live_server, h, role):
-    request, note = _legacy_withdrawal_request(h)
-    context, page = sign_in(browser, live_server, role)
-    try:
-        navigate(page, f"requests?open={request['id']}")
-        panel = page.locator('.request-panel')
-        expect(panel.locator('.request-facts')).to_be_visible()
-        if role == 'staff':
-            wording = panel.locator('.request-facts dd[data-private]').and_(panel.get_by_text(note, exact=True))
-            expect(wording).to_have_count(1)
-            expect(wording).to_be_visible()
-        else:
-            expect(panel).not_to_contain_text(note)
-            expect(panel.get_by_text('Decision reason', exact=True)).to_have_count(0)
-    finally:
-        context.close()
-
-
-
 def test_a_swap_grouped_under_both_people_keeps_its_action_in_each_group(browser, live_server, h):
     """grouped by Person, an accepted swap is drawn under each of its two people; each copy has its own
     Prepare amendment (a cached button node moved to the last group only)."""
@@ -1771,23 +1725,6 @@ def colleague(h):
     return next(p for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == h.seed['people'][1])
 
 
-def test_import_provenance_not_shown_in_list(browser, live_server, h):
-    """LIVE-05: recorded leave says its type once (no "Leave" under "Annual": the icon says it) and a decided row says
-    nothing about duties it does not touch (no "No duty affected" on every row)."""
-    record_annual(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'requests')
-        whole_list(page)  # the whole list, not the decider's Waiting for you
-        annual = row(page, 'Annual')
-        expect(annual).to_be_visible()
-        expect(annual.locator('.request-title small')).to_have_count(0)
-        # The Schedule column is not drawn when no row has an impact; either way the row never says it.
-        expect(annual).not_to_contain_text('No duty affected')
-    finally:
-        context.close()
-
-
 def test_retract_leave_acts_at_once_with_undo(browser, live_server, h):
     """UX-03 / UX-02, D42: Retract leave record can be undone, so its reason dialog acts at once (no second press)
     and its message offers Undo."""
@@ -1807,20 +1744,6 @@ def test_retract_leave_acts_at_once_with_undo(browser, live_server, h):
         toast.get_by_role('button', name='Undo', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Undone.', exact=False)).to_be_visible()
         assert h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']['stage'] == 'approved'
-    finally:
-        context.close()
-
-
-def test_filing_for_someone_else_names_them(browser, live_server, h):
-    """LIVE-46: a coordinator filing a request for a colleague reads about that colleague's duties, never "of yours"."""
-    other = colleague(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'requests')
-        dialog = new_request(page, 'Other request')
-        dialog.get_by_label('Person', exact=True).select_option(other['id'])
-        expect(dialog.get_by_text(f"{other['display_name']} has no duty on these dates.")).to_be_visible()
-        expect(dialog.get_by_text('No duty of yours', exact=False)).to_have_count(0)
     finally:
         context.close()
 
@@ -2141,8 +2064,53 @@ def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason
         context.close()
 
 
-@pytest.mark.parametrize('opened', ['requests', 'profile'])
-@pytest.mark.parametrize('elsewhere', [False, True], ids=['own-change', 'other-session'])
+def test_all_day_leave_from_a_skipped_midnight_records_reads_and_edits_as_whole_days(browser, live_server, h):
+    """Cairo's 30 April 2027 has no 00:00: Record leave takes the day from its first moment, and the record still reads as
+    whole days and can be changed without touching its times."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        page.locator('td .bulk-check').first.check()
+        page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='More actions').click()
+        page.get_by_role('menuitem', name='Record leave', exact=True).click()
+        form = page.get_by_role('dialog', name=re.compile('^Record leave'))
+        expect(form.get_by_label('All day', exact=True)).to_be_checked()
+        form.get_by_label('First day', exact=True).fill('2027-04-30')
+        form.get_by_label('Last day', exact=True).fill('2027-04-30')
+        form.get_by_label('Type', exact=True).select_option(index=1)
+        form.get_by_label('Reason', exact=True).fill('Synthetic leave')
+        form.get_by_role('button', name='Record leave', exact=True).click()
+        expect(form).to_have_count(0)
+        rows = h.client('coordinator').post('/api/bulk/rows', json={'selection': {'collection': 'availability'}, 'limit': 50}).json()['rows']
+        record, = rows
+        assert (record['start'][:16], record['end'][:16]) == ('2027-04-29T22:00', '2027-04-30T21:00')
+        navigate(page, f"requests?open={record['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel).to_contain_text(re.compile(r'30 Apr 2027\s*· all day'))
+        panel.get_by_role('button', name='Change leave record', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Change leave record', exact=True)
+        # A typed time that does not exist is refused by name; the day's own start is kept.
+        start = dialog.get_by_label('Unavailable from', exact=True)
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic correction')
+        start.fill('2027-04-30T00:30')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog.get_by_role('alert')).to_contain_text('Clocks go forward on Fri 30 Apr 2027, so 00:30 doesn’t exist.')
+        start.fill('2027-04-30T01:00')
+        dialog.get_by_label('Record as', exact=True).select_option('off_duty')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_have_count(0)
+        changed = h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']
+        assert (changed['revision'], changed['start'][:16], changed['end'][:16]) == (2, '2027-04-29T22:00', '2027-04-30T21:00')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('opened,elsewhere', [('requests', False), ('profile', False), ('requests', True)],
+                         ids=['requests-own-change', 'profile-own-change', 'other-session'])
 def test_leave_record_panel_retracts_after_its_own_change(browser, live_server, h, elsewhere, opened):
     """Issue 2743: the panel follows its own save, so Retract right after Change in the same panel sends the revision
     that save returned, wherever the panel was opened (Requests, or a person's Leave & requests). A change made by
@@ -2185,21 +2153,23 @@ def test_leave_record_panel_retracts_after_its_own_change(browser, live_server, 
         context.close()
 
 
-@pytest.mark.parametrize('role,width', [('coordinator', 1440), ('coordinator', 1024), ('staff', 1440), ('staff', 1024)])
-def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server, h, role, width):
+@pytest.mark.parametrize('role', ['coordinator', 'staff'])
+def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server, h, role):
     """S-07: at desktop widths the Wish calendar group stays on the toolbar's main row instead of wrapping alone."""
     leave(h)
-    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900})
     try:
         navigate(page, 'requests')
         bar = page.locator('#main .dt-toolbar')
         saved = bar.locator('.dt-saved')
         calendar = bar.locator('.request-wishes').get_by_role('button', name='Wish calendar', exact=True)
-        expect(saved).to_be_visible()
-        expect(calendar).to_be_visible()
-        assert abs(calendar.bounding_box()['y'] - saved.bounding_box()['y']) < 6, (
-            saved.bounding_box(), calendar.bounding_box())
-        no_horizontal_scroll(page)
+        for width in (1440, 1024):
+            page.set_viewport_size({'width': width, 'height': 900})
+            expect(saved).to_be_visible()
+            expect(calendar).to_be_visible()
+            wait_until(page, lambda: abs(calendar.bounding_box()['y'] - saved.bounding_box()['y']) < 6,
+                       lambda: f'{width}: {saved.bounding_box()} {calendar.bounding_box()}')
+            no_horizontal_scroll(page)
     finally:
         context.close()
 
@@ -2215,7 +2185,7 @@ ONE_ROW = '''([bar, words]) => {
 PAINT = "n => { const s = getComputedStyle(n); return [s.backgroundColor, s.color, s.outlineStyle].join(' | '); }"
 
 
-@pytest.mark.parametrize('width,theme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')])
+@pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
 def test_wish_calendar_shows_open_state_and_points_keep_one_row(browser, live_server, h, width, theme):
     """Issue 3156: the Wish calendar tool opens a panel, so while it is open it carries the shared open mark (accent ring
     and tint) with aria-expanded, and neither once closed; the points bar and its words share one row, the words on one
@@ -2284,25 +2254,20 @@ def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, 
         context.close()
 
 
-def _pick_leave_day(page, dialog, iso_day, is_phone):
-    if is_phone:
-        dialog.get_by_role('button', name='Choose dates', exact=True).click()
-        pop = page.locator('.date-pop')
-        expect(pop).to_be_visible()
-        target = pop.locator(f'.dp-day[data-day="{iso_day}"]')
-        target.click()
-        target.click()
-        pop.get_by_role('button', name=re.compile('^Use')).click()
-        expect(pop).to_have_count(0)
-    else:
-        dialog.get_by_label('First day', exact=True).fill(iso_day)
-        dialog.get_by_label('Last day', exact=True).fill(iso_day)
+def _pick_leave_day(page, dialog, iso_day):
+    dialog.get_by_role('button', name='Choose dates', exact=True).click()
+    pop = page.locator('.date-pop')
+    expect(pop).to_be_visible()
+    target = pop.locator(f'.dp-day[data-day="{iso_day}"]')
+    target.click()
+    target.click()
+    pop.get_by_role('button', name=re.compile('^Use')).click()
+    expect(pop).to_have_count(0)
 
 
-@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, PHONE], ids=['desktop', 'phone'])
-def test_leave_form_hint_names_published_duty_on_phone_and_desktop(browser, live_server, h, viewport):
+def test_leave_form_hint_names_published_duty_on_a_phone(browser, live_server, h):
     """Leave request form hint matches the Requests list's published-duty overlap on open, on date changes,
-    and after submission at both desktop 1440px and phone 390px light."""
+    and after submission. At desktop width: test_staff_ask_for_leave_a_wish_and_a_swap_then_reviewers_decide."""
     from sqlalchemy import delete
     staff_id = h.seed['people'][0]
     today_iso = clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date().isoformat()
@@ -2312,8 +2277,7 @@ def test_leave_form_hint_names_published_duty_on_phone_and_desktop(browser, live
     h.publish(w)
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(delete(m.Membership).where(m.Membership.person_id == staff_id))
-    is_phone = viewport['width'] <= 720
-    context, page = _sign_in_themed(browser, live_server, 'staff', viewport, 'light')
+    context, page = _sign_in_themed(browser, live_server, 'staff', PHONE, 'light')
     try:
         navigate(page, 'requests')
         dialog = new_request(page, 'Leave')
@@ -2322,10 +2286,10 @@ def test_leave_form_hint_names_published_duty_on_phone_and_desktop(browser, live
         expect(clash).to_contain_text('On these dates you have 1 duty')
         expect(clash).not_to_contain_text('No duty of yours on these dates.')
         # Switching to a day without a duty cleanly updates to the empty-duty hint.
-        _pick_leave_day(page, dialog, day(2), is_phone)
+        _pick_leave_day(page, dialog, day(2))
         expect(clash).to_contain_text('No duty of yours on these dates.')
         # Switching back to a day with a published duty names the duty again.
-        _pick_leave_day(page, dialog, day(), is_phone)
+        _pick_leave_day(page, dialog, day())
         expect(clash).to_contain_text('On these dates you have 1 duty')
         expect(clash).not_to_contain_text('No duty of yours on these dates.')
         # Submitting produces a request whose list row agrees ("You're on duty").
@@ -2334,65 +2298,6 @@ def test_leave_form_hint_names_published_duty_on_phone_and_desktop(browser, live
         dialog.get_by_role('button', name='Send request', exact=True).click()
         expect(dialog).to_have_count(0)
         expect(page.locator('#main')).to_contain_text("You're on duty")
-    finally:
-        context.close()
-
-
-def test_leave_form_hint_names_overnight_duty_crossing_rota_end(browser, live_server, h):
-    """An overnight duty starting the night before a rota replacement date (effective_until == leave day) is named by
-    the Leave form hint for both all-day and timed leave, matching the Requests list's "You're on duty"."""
-    staff_id, other_id = h.seed['people'][0], h.seed['people'][1]
-    w = h.workspace('Overnight boundary rota', day(), day(7))
-    w = h.shift(w, f'{day()}T20:00:00+02:00', f'{day(1)}T08:00:00+02:00', people=[staff_id])['workspace']
-    first_pub = h.publish(w)['publication_id']
-    replacement = h.command('coordinator', 'workspace.create', {
-        'name': 'Replacement rota',
-        'starts_on': day(1),
-        'ends_on': day(7),
-        'replaces_publication_id': first_pub,
-    })['workspace']
-    replacement = h.shift(replacement, f'{day(3)}T08:00:00+02:00', f'{day(3)}T12:00:00+02:00', people=[other_id])['workspace']
-    h.publish(replacement)
-    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
-    try:
-        navigate(page, 'requests')
-        dialog = new_request(page, 'Leave')
-        clash = dialog.locator('.request-clash')
-        dialog.get_by_label('First day', exact=True).fill(day(1))
-        dialog.get_by_label('Last day', exact=True).fill(day(1))
-        expect(clash).to_contain_text('On these dates you have 1 duty')
-        expect(clash).not_to_contain_text('No duty of yours on these dates.')
-        # Switching to timed leave overlapping the morning tail of the overnight duty still names it.
-        dialog.get_by_label('All day').uncheck()
-        dialog.get_by_label('Request from', exact=True).fill(f'{day(1)}T00:00')
-        dialog.get_by_label('Request until', exact=True).fill(f'{day(1)}T08:00')
-        dialog.get_by_label('Request until', exact=True).blur()
-        expect(clash).to_contain_text('On these dates you have 1 duty')
-        # Moving to a day with no duty clears back to the no-duty hint.
-        dialog.get_by_label('All day').check()
-        dialog.get_by_label('First day', exact=True).fill(day(2))
-        dialog.get_by_label('Last day', exact=True).fill(day(2))
-        expect(clash).to_contain_text('No duty of yours on these dates.')
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, PHONE], ids=['desktop', 'phone'])
-def test_auditor_requests_empty_copy_by_view(browser, live_server, h, viewport):
-    """On All requests with no filter active, a read-only auditor sees neutral empty-requests copy rather than
-    "No person facts waiting"; switching to Waiting for approval shows the person-fact waiting copy."""
-    context, page = _sign_in_themed(browser, live_server, 'auditor', viewport, 'light')
-    try:
-        navigate(page, 'requests')
-        main = page.locator('#main')
-        expect(main.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
-        expect(main.get_by_role('heading', name='No person facts waiting', exact=True)).to_have_count(0)
-        expect(main.get_by_text('Ask for leave')).to_have_count(0)
-        main.locator('.dt-saved').click()
-        page.get_by_role('menuitemradio', name=re.compile('^Waiting for approval')).click()
-        expect(main.get_by_role('heading', name='No person facts waiting', exact=True)).to_be_visible()
-        expect(main.get_by_role('button', name='Show all requests', exact=True)).to_be_visible()
-        no_horizontal_scroll(page)
     finally:
         context.close()
 

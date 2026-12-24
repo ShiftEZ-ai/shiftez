@@ -1,17 +1,22 @@
 """CI shards run every planned test exactly once, in balanced time."""
 from collections import Counter, defaultdict
 import json
+import os
 from pathlib import Path
+import re
+import signal
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
-from scripts import ci_test_history
+from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser, item_names, matrix, pack,
-    plan_shards, run_order, run_shard, shard_bucket, split_file,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
+    item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -243,6 +248,175 @@ def test_a_hung_test_fails_alone_and_a_marker_extends_its_own_limit(tmp_path, mo
     assert sorted(output) == ["FAILED test_hang.py::test_hangs", "PASSED test_hang.py::test_after", "PASSED test_hang.py::test_long"]
 
 
+@pytest.mark.parametrize("parallel", [[], ["-n", "2"]])
+def test_a_stalled_test_shows_its_stack_and_still_passes(tmp_path, monkeypatch, parallel):
+    (tmp_path / "test_stall.py").write_text(
+        "import threading\ndef test_stalls(): threading.Event().wait(2.5)\ndef test_quick(): pass\n", encoding="utf-8")
+    monkeypatch.setattr("scripts.ci_shard_tests.STACK_DUMP_SECONDS", 1)
+    shard = {"full": ["test_stall.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+    (arguments, _, _), = commands(shard, "tests")
+    result = subprocess.run([sys.executable, *arguments, *parallel, "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
+                            cwd=tmp_path, capture_output=True, text=True, env={"PYTHONPATH": str(ROOT)}, timeout=100)
+    assert result.returncode == 0 and "2 passed" in result.stdout, result.stdout + result.stderr
+    assert result.stderr.count("Timeout (") == 1 and "in test_stalls" in result.stderr
+
+
+@pytest.mark.parametrize("bucket", ["tests", "browser"])
+def test_every_shard_run_dumps_stacks_before_its_test_timeout(bucket):
+    shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3, "postgres": False}
+    for arguments, _, _ in commands(shard, bucket):
+        assert arguments[arguments.index("-o") + 1] == f"faulthandler_timeout={STACK_DUMP_SECONDS}"
+    assert 0 < STACK_DUMP_SECONDS < TEST_TIMEOUT_SECONDS[bucket]
+
+
+def living(*pids):
+    """Those of these processes that still run. A zombie has ended."""
+    states = {pid: Path(f"/proc/{pid}/stat") for pid in pids}
+    return [pid for pid, stat in states.items() if stat.exists() and stat.read_text().rpartition(")")[2].split()[0] != "Z"]
+
+
+# Prints its process id and ignores SIGTERM.
+STUBBORN = ("import os, signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(os.getpid(), flush=True)\n"
+            "while True: signal.pause()")
+
+
+def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tmp_path, monkeypatch, capfd):
+    pids, failures, history = tmp_path / "pids", tmp_path / "failed.txt", tmp_path / "history"
+    (tmp_path / "test_stuck.py").write_text(
+        "import os, re, subprocess, sys\nimport pytest\n"
+        "@pytest.mark.parametrize('case', range(4))\ndef test_quick(case): pass\n"
+        "@pytest.mark.parametrize('case', ['native'])\ndef test_stuck(case):\n"
+        f"    file = open({str(pids)!r}, 'a')\n    print(os.getpid(), file=file, flush=True)\n"
+        f"    subprocess.Popen([sys.executable, '-c', {STUBBORN!r}], stdout=file, start_new_session=True)\n"
+        "    re.match('(a+)+$', 'a' * 99 + 'b')\n", encoding="utf-8")  # Holds the interpreter lock for ages.
+    for name in ("PYTEST_TIMEOUT", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
+    monkeypatch.setenv("CI_FAILED_NODEIDS", str(failures))
+    monkeypatch.setenv("CI_HISTORY_DIR", str(history))
+    monkeypatch.setenv("CI_SHARD_LIMIT_SECONDS", "15")
+    monkeypatch.setattr(ci_shard_tests, "STACK_DUMP_SECONDS", 1)
+    monkeypatch.setattr(ci_shard_tests, "STOP_SECONDS", 1)
+    path = str(tmp_path / "test_stuck.py")
+    shard = {"full": [path], "unit": [path], "full_seconds": 60, "unit_seconds": 1, "postgres": False}
+    assert run_shard({"tests": [shard]}, "tests", 1) == ci_shard_tests.TIMED_OUT
+    output, errors = capfd.readouterr()
+    # The directory before the file name depends on where pytest finds its root.
+    assert re.search(r"Still running: (\S+/)?test_stuck\.py::test_stuck\[native\]\n$", output), output
+    assert "Timeout (" in errors and "in test_stuck" in errors  # After STACK_DUMP_SECONDS.
+    assert output.count("in test_stuck") == 1  # At the limit.
+    assert output.count("tests shard 1/1") == 1  # Nothing starts after the limit.
+    worker, detached = map(int, pids.read_text(encoding="utf-8").split())
+    assert living(worker, detached) == []
+    rows = [json.loads(line) for file in history.glob("*.jsonl") for line in file.read_text(encoding="utf-8").splitlines()]
+    assert sum(row[0] == "time" and row[2] == "test_quick" and row[-1] for row in rows) == 4
+    assert failures.read_text(encoding="utf-8") == ""  # The list is incomplete.
+
+
+def test_stopping_a_run_kills_what_ignores_sigterm_in_any_session():
+    code = ("import signal, subprocess, sys\nfor detached in (False, True):\n"
+            f"    subprocess.Popen([sys.executable, '-c', {STUBBORN!r}], start_new_session=detached)\nsignal.pause()")
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+        children = [int(process.stdout.readline()) for _ in range(2)]
+        ci_shard_tests.stop(process, 0.5)
+    assert process.returncode == -signal.SIGTERM and living(process.pid, *children) == []
+
+
+@pytest.fixture
+def stubborn():
+    """A process that only SIGKILL ends."""
+    with subprocess.Popen([sys.executable, "-c", STUBBORN], stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+        assert int(process.stdout.readline()) == process.pid
+        yield process
+        process.kill()
+
+
+def test_a_process_that_took_over_an_id_is_never_signalled(stubborn):
+    now = ci_shard_tests.process_table()[stubborn.pid]
+    earlier = now._replace(start=now.start - 1)
+    assert stubborn.pid in ci_shard_tests.family(-1, {stubborn.pid: now})
+    assert ci_shard_tests.family(-1, {stubborn.pid: earlier}) == {}
+    ci_shard_tests.send(stubborn.pid, earlier.start, signal.SIGKILL)
+    assert living(stubborn.pid) == [stubborn.pid] and stubborn.poll() is None
+    ci_shard_tests.send(stubborn.pid, now.start, signal.SIGKILL)
+    assert stubborn.wait(60) == -signal.SIGKILL
+
+
+def test_stopping_never_reaches_this_process_its_parents_or_its_group(stubborn):
+    table = ci_shard_tests.process_table()
+    own = {pid: table[pid] for pid in (1, os.getppid(), os.getpid()) if pid in table}
+    found = ci_shard_tests.family(os.getsid(0), {**own, stubborn.pid: table[stubborn.pid]})
+    assert stubborn.pid in found and not own.keys() & found.keys()
+    assert os.getpgrp() not in {process.group for process in found.values()}
+
+
+@pytest.mark.parametrize("error", [PermissionError, ProcessLookupError, OSError])
+def test_a_shard_that_cannot_stop_its_tests_still_ends_as_timed_out(tmp_path, monkeypatch, capsys, error):
+    def refuse(*_):
+        raise error
+
+    started, popen = [], subprocess.Popen
+    with monkeypatch.context() as patch:
+        patch.setattr(ci_shard_tests.subprocess, "Popen", lambda *args, **options: started.append(popen(*args, **options)) or started[0])
+        patch.setattr(ci_shard_tests.os, "killpg", refuse)
+        patch.setattr(ci_shard_tests.signal, "pidfd_send_signal", refuse)
+        patch.setattr(ci_shard_tests, "STOP_SECONDS", 0.1)
+        patch.setattr(ci_shard_tests, "KILL_SECONDS", 0.1)
+        patch.setenv("CI_SHARD_LIMIT_SECONDS", "1")
+        patch.setattr(ci_shard_tests, "commands", lambda *_: [(["-c", "import signal; signal.pause()"], {}, False)])
+        status = run_shard({"tests": [{}]}, "tests", 1)
+    process, = started
+    process.kill()
+    process.wait()
+    assert status == ci_shard_tests.TIMED_OUT
+    assert f"could not be stopped: [{process.pid}]" in capsys.readouterr().out
+
+
+def test_a_failed_report_never_hides_the_time_limit(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ci_shard_tests, "report_running", lambda *_: 1 / 0)
+    code = "import signal; signal.pause()"
+    status = ci_shard_tests.run_limited([sys.executable, "-c", code], {}, tmp_path, time.monotonic() + 1)
+    assert status == ci_shard_tests.TIMED_OUT
+    assert "Its tests are unknown: ZeroDivisionError" in capsys.readouterr().out
+
+
+def test_a_run_that_ends_well_after_its_limit_is_still_not_green(tmp_path, capsys):
+    # Whether or not it already handles SIGTERM when the limit comes, its own exit code never counts.
+    code = "import signal, sys; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); signal.pause()"
+    for limit, message in ((1, "Still running: no test"), (0, "before all its tests had started")):
+        status = ci_shard_tests.run_limited([sys.executable, "-c", code], {}, tmp_path, time.monotonic() + limit)
+        assert status == ci_shard_tests.TIMED_OUT
+        assert message in capsys.readouterr().out
+
+
+def test_both_runs_of_a_shard_share_one_limit(monkeypatch):
+    shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 1, "unit_seconds": 1, "postgres": False}
+    monkeypatch.delenv("CI_FAILED_NODEIDS", raising=False)
+    for codes in ([0, 0], [1, ci_shard_tests.TIMED_OUT], [ci_shard_tests.TIMED_OUT]):
+        left, deadlines = list(codes), []
+        monkeypatch.setattr(ci_shard_tests, "run_limited",
+                            lambda arguments, env, cwd, deadline: deadlines.append(deadline) or left.pop(0))
+        assert run_shard({"tests": [shard]}, "tests", 1) == codes[-1]
+        assert left == [] and len(set(deadlines)) == 1
+
+
+@pytest.mark.parametrize("text, expected", [(None, 1440), ("", 1440), ("200", 200), ("1", 1), ("1440", 1440), *(
+    (bad, None) for bad in ("soon", "nan", "inf", "-inf", "-5", "0", "1e-320", "0.99", "1441", "1e999"))])
+def test_a_shard_limit_that_makes_no_sense_falls_back_to_24_minutes(monkeypatch, capsys, text, expected):
+    monkeypatch.delenv("CI_SHARD_LIMIT_SECONDS", raising=False)
+    if text is not None:
+        monkeypatch.setenv("CI_SHARD_LIMIT_SECONDS", text)
+    assert ci_shard_tests.shard_limit() == (expected or 1440)
+    assert ("::warning::" in capsys.readouterr().out) is (expected is None)
+
+
+def test_the_shard_limit_leaves_the_job_time_to_end_by_itself():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    for bucket in ("tests", "browser"):
+        # Five minutes to set up and to upload the records.
+        assert ci_shard_tests.SHARD_LIMIT_SECONDS + ci_shard_tests.STOP_SECONDS <= (jobs[bucket]["timeout-minutes"] - 5) * 60
+
+
 def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
     shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 1, "unit_seconds": 1,
              "postgres": False, "web": False}
@@ -321,14 +495,16 @@ def test_a_run_that_stopped_early_lists_no_failures(tmp_path, monkeypatch, code,
     assert failures.read_text(encoding="utf-8") == kept
 
 
-def test_the_failure_list_is_off_unless_asked_for(monkeypatch):
-    # Pull requests leave CI_FAILED_NODEIDS empty, so pytest does not even load the plugin.
+def test_the_failure_list_is_off_unless_asked_for(tmp_path, monkeypatch):
+    # Pull requests leave CI_FAILED_NODEIDS empty.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     monkeypatch.setenv("CI_FAILED_NODEIDS", "")
     monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
     shard = {"full": ["tests/test_a.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
-    calls = []
-    assert run_shard({"tests": [shard]}, "tests", 1, call=lambda arguments, **options: calls.append(arguments) or 1) == 1
-    assert "-p" not in calls[0]
+    assert run_shard({"tests": [shard]}, "tests", 1, call=lambda *args, **options: 2) == 2
+    ci_shard_tests.pytest_runtest_logreport(SimpleNamespace(failed=True, nodeid="tests/test_a.py::test_x"))
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_case_slices_run_every_case_once(tmp_path):
@@ -395,13 +571,122 @@ def test_merging_drops_cache_files_from_the_history_and_from_old_records(tmp_pat
 
 
 def test_one_slow_run_moves_an_unchanged_test_only_half_way(tmp_path):
-    row = ["time", "tests/test_a.py", "test_x", 30, "", False, True]
+    row = ["time", "tests/test_a.py", "test_x", 18, "", False, True]
     (tmp_path / "1.jsonl").write_text(json.dumps(row), encoding="utf-8")
     old = {"files": {"tests/test_a.py": {"seconds": 15, "items": {"test_x": 10, "test_y": 5}, "signature": "same"}}, "sources": {}}
     merged = lambda signature: ci_test_history.merge(old, tmp_path, lambda path: signature, lambda path: True)["files"]["tests/test_a.py"]
-    assert merged("same")["items"] == {"test_x": 20, "test_y": 5} and merged("same")["seconds"] == 25
+    assert merged("same")["items"] == {"test_x": 14, "test_y": 5} and merged("same")["seconds"] == 19
     # An edited test is a different test.
-    assert merged("edited")["items"] == {"test_x": 30}
+    assert merged("edited")["items"] == {"test_x": 18}
+
+
+def merge_rows(tmp_path, rows, record=None, signature="same"):
+    """The merged record of tests/test_a.py after one run with these (test, seconds, layer, failed) rows."""
+    (tmp_path / "1.jsonl").write_text("\n".join(json.dumps(["time", "tests/test_a.py", *row, True]) for row in rows),
+                                      encoding="utf-8")
+    old = {"files": {"tests/test_a.py": record} if record else {}, "sources": {}}
+    merged = ci_test_history.merge(old, tmp_path, lambda path: signature, lambda path: True)
+    cache = tmp_path / "history.json"
+    cache.write_text(json.dumps(merged), encoding="utf-8")
+    assert ci_test_history.load(cache) == merged  # Planning reads the record back whole.
+    return merged["files"]["tests/test_a.py"]
+
+
+@pytest.mark.parametrize("signature", ["same", "edited"])
+def test_a_failed_test_keeps_its_earlier_duration(tmp_path, signature):
+    old = {"seconds": 15, "unit": 10, "items": {"test_x": 10, "test_y": 5}, "signature": "same", "web": False}
+    # One failed case of a parametrised test is enough: the time of the others is not the test's time either.
+    rows = [["test_x", 600, "unit", True], ["test_x", 1, "unit", False], ["test_y", 5, "", False]]
+    merged = merge_rows(tmp_path, rows, old, signature)
+    assert merged["items"] == {"test_x": 10, "test_y": 5} and (merged["seconds"], merged["unit"]) == (15, 10)
+    assert merged["web"] is True  # The web build may have been missing.
+
+
+def test_a_failure_without_an_earlier_duration_never_makes_a_file_look_free(tmp_path):
+    rows = [["test_x", 600, "unit", True]]
+    new = merge_rows(tmp_path, rows)
+    assert new["items"] == {} and new["seconds"] == 5 and "unit" not in new and new["web"] is True  # A typical file.
+    known = merge_rows(tmp_path, rows, {"seconds": 30, "unit": 12})  # The seed lists no tests of a short file.
+    assert known["items"] == {} and (known["seconds"], known["unit"]) == (30, 12)
+    # The next run that passes measures the test in full.
+    assert merge_rows(tmp_path, [["test_x", 9, "unit", False]], known)["seconds"] == 9
+    planned = plan({"tests/test_a.py": "full"}, {"tests/test_a.py": new}, sources={"tests/test_a.py": "def test_x(): pass"})
+    assert [shard["full"] for shard in planned["tests"]] == [["tests/test_a.py"]]
+
+
+@pytest.mark.parametrize("measured, expected", [(100, 15), (20, 15), (12, 11), (4, 7)])
+def test_one_run_raises_a_duration_by_half_at_most(tmp_path, measured, expected):
+    old = {"seconds": 10, "items": {"test_x": 10}, "signature": "same"}
+    assert merge_rows(tmp_path, [["test_x", measured, "", False]], old)["items"] == {"test_x": expected}
+
+
+@pytest.mark.parametrize("before, after, runs", [(10, 20, 4), (10, 30, 5), (0.01, 5, 6)])
+def test_a_test_that_became_slower_gets_its_new_duration_within_a_few_runs(tmp_path, before, after, runs):
+    record = {"seconds": before, "items": {"test_x": before}, "signature": "same"}
+    for _ in range(runs):
+        record = merge_rows(tmp_path, [["test_x", after, "", False]], record)
+    assert record["items"] == {"test_x": pytest.approx(after, rel=0.1)}
+
+
+def test_a_new_test_records_its_full_duration(tmp_path):
+    old = {"seconds": 1, "items": {"test_x": 1}, "signature": "same"}
+    assert merge_rows(tmp_path, [["test_new", 300, "", False]], old)["items"] == {"test_x": 1, "test_new": 300}
+    assert merge_rows(tmp_path, [["test_new", 300, "", False]])["seconds"] == 300
+
+
+DAMAGED = ["bad", None, True, False, float("nan"), float("inf"), float("-inf"), -100, 10**400, [], {}]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("damaged", DAMAGED, ids=lambda value: str(value)[:9])
+def test_a_damaged_duration_is_ignored_and_the_earlier_one_kept(tmp_path, damaged, failed):
+    old = {"seconds": 15, "unit": 10, "items": {"test_x": 10, "test_y": 5}, "signature": "same", "web": False}
+    # The other rows of the same test are only part of its time, so they do not count either.
+    rows = [["test_x", damaged, "unit", failed], ["test_x", 1, "unit", False], ["test_y", 7, "", False]]
+    merged = merge_rows(tmp_path, rows, old)
+    assert merged["items"] == {"test_x": 10, "test_y": 6} and (merged["seconds"], merged["unit"]) == (16, 10)
+    assert merged["web"] is failed
+    new = merge_rows(tmp_path, rows)
+    assert new["items"] == {"test_y": 7} and new["seconds"] == 7 and "unit" not in new
+    (tmp_path / "1.jsonl").rename(tmp_path / "tests-1-9.jsonl")
+    assert "| tests | 1 | 1.00x |" in ci_test_history.skew_summary(tmp_path)
+
+
+@pytest.mark.parametrize("damaged", DAMAGED, ids=lambda value: str(value)[:9])
+def test_a_damaged_earlier_duration_never_spreads(tmp_path, damaged):
+    rows = [["test_x", 4, "unit", False], ["test_y", 600, "", True]]
+    old = {"seconds": 9, "unit": damaged, "items": {"test_x": damaged, "test_y": 5}, "signature": "same"}
+    assert merge_rows(tmp_path, rows, old)["items"] == {"test_x": 4, "test_y": 5}
+    # A file whose own time is damaged has no history, and neither has one that did not run.
+    assert merge_rows(tmp_path, rows, {**old, "seconds": damaged})["items"] == {"test_x": 4}
+    others = {"files": {"tests/test_b.py": {"seconds": damaged}, "tests/test_c.py": {"seconds": 3}}, "sources": {}}
+    merged = ci_test_history.merge(others, tmp_path, lambda path: "same", lambda path: True)
+    assert sorted(merged["files"]) == ["tests/test_a.py", "tests/test_c.py"]
+
+
+def test_a_very_short_test_never_becomes_free(tmp_path):
+    record = {"seconds": 0.001, "unit": 0.001, "items": {"test_x": 0.001}, "signature": "same"}
+    for _ in range(5):
+        record = merge_rows(tmp_path, [["test_x", 0.002, "unit", False]], record)
+        assert record["items"] == {"test_x": 0.01} and (record["seconds"], record["unit"]) == (0.01, 0.01)
+    assert merge_rows(tmp_path, [["test_x", 0, "", False]])["items"] == {"test_x": 0}
+
+
+def test_the_summary_still_names_a_test_stopped_by_its_time_limit(tmp_path):
+    limit = TEST_TIMEOUT_SECONDS["tests"]
+    for shard, name, seconds, failed in ((1, "test_hangs", limit, True), (2, "test_x", 60, False), (3, "test_y", 60, False)):
+        row = ["time", "tests/test_a.py", name, seconds, "", failed, True]
+        (tmp_path / f"tests-{shard}-9.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    merged = ci_test_history.merge({"files": {}, "sources": {}}, tmp_path, lambda path: "new", lambda path: True)
+    assert "test_hangs" not in merged["files"]["tests/test_a.py"]["items"]
+    summary = ci_test_history.skew_summary(tmp_path)
+    assert f"straggler tests-1, {limit}s" in summary and f"`tests/test_a.py::test_hangs`, {limit}s" in summary
+
+
+def test_the_committed_seed_has_no_damaged_records(capsys):
+    seed = json.loads(ci_test_history.SEED.read_text(encoding="utf-8"))
+    assert ci_test_history.load(ci_test_history.SEED)["files"] == seed["files"]
+    assert capsys.readouterr().err == ""
 
 
 def test_a_damaged_history_cache_falls_back_to_the_seed(tmp_path):

@@ -822,7 +822,10 @@ def test_greedy_required_cover_repair_finishes_after_placement_budget_at_scale(h
     regular = sorted(set(data['people']) - set(reserved))
     data['planning_population'] = {s['id']: regular for s in data['shifts']}
     data['availability'] = [a for a in data['availability'] if a['person_id'] not in reserved]
-    data['policies'] = [p for p in data['policies'] if p['id'] != info['policies']['prefer_seed']]
+    # Both speak about one reserved person each. The one repair that fills every place may need exactly that person, and the
+    # random order of their IDs would decide whether it costs an advisory rule.
+    own = {info['policies'][key] for key in ('prefer_seed', 'soft_day')}
+    data['policies'] = [p for p in data['policies'] if p['id'] not in own]
     data['policies'].append(policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
                                    {'person_ids': reserved}))
     duty = h.configure('assignment_types', {'name': 'Synthetic required cover', 'starts_on': '2020-01-01',

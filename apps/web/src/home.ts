@@ -1,5 +1,5 @@
 import {brand} from './brand.js';
-import {skeleton,swap,SLOW_AFTER} from './loading.js';
+import {skeleton,swapWhen,sizeMounted,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
@@ -20,7 +20,7 @@ import {todayView} from './home_today.js';
 import {personLink,personRef,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
-import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
+import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
@@ -30,9 +30,11 @@ import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
-import {menu,opens,type MenuItem} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,opens,type MenuItem,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
+import {whenPressEnds} from './dom.js';  // a button held down keeps its place
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
+import {about,ruleProblemWords,rulesOf,type RuleNotice,runsOut,whatToDo} from './rule_notices.js';
 
 /** What Home needs from the app shell (state that lives in app.ts). */
 export interface HomeHooks {
@@ -50,6 +52,8 @@ export interface HomeHooks {
   /** Drawn for a phone: the employee Home, whatever else the account does; Needs you keeps
    *  what is answered or decided in Requests, a person's own duty and a draft's health (its Fix list opens on a phone too, D10). */
   phone:boolean;
+  /** Opens a rule that does not do what it says (rule_notices.ts). */
+  openNotice?:(n:RuleNotice,all?:RuleNotice[])=>void;
   /** A draft's Fix list: the Planner's panel on a desktop, the page on a phone (FIXLIST-UX). */
   fixList?:(rota:string)=>void;
   reviewCount:(count:number)=>void;
@@ -74,13 +78,21 @@ type Need={tone:BadgeTone;count:number;title:string;context:string;renderContext
 type NeedItem={context:string;renderContext?:()=>Child[];action:string;go:()=>void};
 const joinNodes=(parts:(Child|Child[]|null|undefined|false)[]):Child[]=>parts.filter((p):p is Child|Child[]=>p!==null&&p!==undefined&&p!==false&&p!=='').flatMap((p,i)=>[...(i?[' · ']:[]),...(Array.isArray(p)?p:[p])]);
 
+/** What a card draws moves what is below it: now, or once no button of the page is held down. */
+const whenFree=(run:()=>void)=>{const main=document.querySelector('#main');if(main)whenPressEnds(main,run);else run();};
+const unpressed=()=>new Promise<void>(whenFree);
+/** One more read or drawing of `host`. What it gives says whether it is still the newest: what waited for a button or a menu
+ *  never comes over something newer, a refusal above all. */
+const turns=new WeakMap<HTMLElement,number>();
+const turn=(host:HTMLElement)=>{const mine=(turns.get(host)||0)+1;turns.set(host,mine);return ()=>turns.get(host)===mine;};
 /** Whatever arrives while Home is still off-screen is kept; a visible skeleton settles first (loading.ts); content already
  *  read stays under an open menu, then gives way in place. `now`: a refused read's content never waits, menu or not. */
-const put=(host:HTMLElement,content:Node[],now=false)=>!host.isConnected?host.replaceChildren(...content)
-  :host.querySelector(':scope>.loading')?swap(host,...content):now?redraw(host,content):menuClosed(host).then(()=>redraw(host,content));
+const put=(host:HTMLElement,content:Node[],now=false)=>{const newest=turn(host);
+  return !host.isConnected?host.replaceChildren(...content):host.querySelector(':scope>.loading')?swapWhen(host,()=>now?null:unpressed(),...content)
+    :now?redraw(host,content):menuClosed(host).then(unpressed).then(()=>{if(newest())redraw(host,content);});};
 const menuClosed=async(host:HTMLElement)=>{while(host.isConnected&&host.querySelector('.is-open'))await new Promise(done=>setTimeout(done,250));};
 /** New content for a card on screen: the reader's place and focus stay. */
-const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));closeOrphanPopover();};
+const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));sizeMounted();closeOrphanPopover();};
 
 // ---- A background redraw (a live update): Home stays on screen and only what differs changes ----
 
@@ -93,7 +105,7 @@ const waiting=(node:HTMLElement,answer:Promise<unknown>)=>{node.dataset.waiting=
 /** A place kept for a card drawn only once there is something to say. `answer`: that card, or nothing. */
 function slot(part:string,answer:Promise<HTMLElement|null>){
   const node=el('div',{class:'home-slot','data-part':part});
-  waiting(node,answer.then(card=>holdPlace(()=>{const old=node.nextElementSibling;if(old&&partOf(old)===part)old.remove();if(card)node.replaceWith(card);}),()=>{}));
+  waiting(node,answer.then(async card=>{if(card)await unpressed();holdPlace(()=>{const old=node.nextElementSibling;if(old&&partOf(old)===part)old.remove();if(card)node.replaceWith(card);});},()=>{}));
   return node;
 }
 const PARTS=['setup-card','ov-recent','home-offline','home-grid','home-main','home-side','home-hero','home-today','home-rota'];
@@ -172,11 +184,11 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   const showToday=glance||phone&&can(CAPABILITY.COORDINATOR);
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
-  const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(button('New rota',()=>workspaceForm(ctx),'primary'),'plus')
+  const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(formButton('New rota',()=>workspaceForm(ctx),'primary'),'plus')
     :canCreateRequest(ctx)&&hooks.allowed('requests')?(phone||phoneQuery.matches
       // A phone: one icon in the title row, in reading order before the bell, instead of a row of its own.
-      ?iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'})
-      :withIcon(button('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
+      ?opensForm(iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'}))
+      :withIcon(formButton('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
   const head=sectionHead('Home','',...(primary?[primary]:[]));target.append(head);
   // A rota cannot be planned before duty types and places exist: say what is missing instead of offering New rota (H-20).
   // Duty types and locations are boot lists: no deferred list is read for this (S7).
@@ -215,7 +227,8 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
   if(!phone)main.append(slot('ov-recent',reading.then(data=>data instanceof Error||!data.recent_changes.length?null:recentChanges(data.recent_changes,hooks,zone,ctx))));
   const mine=slot('home-requests',reading.then(data=>{if(data instanceof Error)return null;
-    const open=data.my_requests.filter(r=>r.stage==='waiting'||r.stage==='reply');
+    // Not finished until it is decided: a swap both confirmed waits for approval too.
+    const open=data.my_requests.filter(r=>['waiting','reply','accepted'].includes(r.stage));
     return open.length?myRequests(ctx,open,data.my_requests.length):null;}));
 
   // The rota months stand beside the day: the side column always has its card, whoever is away (or nobody).
@@ -270,7 +283,7 @@ export function setupCard(ctx:Context,counts:Record<string,number>,rotas:number|
   const asked=next.id==='hours'&&needs.has('no_hours');
   if(asked&&next.count>0&&done===steps.length-1)return null;
   // The first rota opens its form here too (on a phone the top bar has no New rota).
-  const action=next.id==='rota'?button('New rota',()=>void workspaceForm(ctx),'secondary')
+  const action=next.id==='rota'?formButton('New rota',()=>void workspaceForm(ctx),'secondary')
     :asked?button('Continue setup',()=>ctx.navigate('configuration/setup'),'secondary')
     :button(next.goLabel,next.go,'secondary');
   (bar.firstChild as HTMLElement).style.setProperty('width',Math.round(done/steps.length*100)+'%');
@@ -279,12 +292,12 @@ export function setupCard(ctx:Context,counts:Record<string,number>,rotas:number|
 
 /** A Home card: heading, a right-hand part (`aside`, filled by the loader when it depends on the data) and a body that
  *  loads alone — skeleton, then content, or the error with Retry. */
-function card(cls:string,title:string,load:(aside:HTMLElement)=>Promise<Node[]>,aside:Child='',rendered?:(body:HTMLElement)=>void){
+function card(cls:string,title:string,load:(aside:HTMLElement,newest:()=>boolean)=>Promise<Node[]>,aside:Child='',rendered?:(body:HTMLElement)=>void){
   const id=`home-${cls}-title`,right=el('span',{class:'home-aside'},aside),body=el('div',{class:'home-body'}),heading=el('h2',{id,tabindex:-1},title);
   const node=el('section',{class:`panel home-card home-${cls}`,'aria-labelledby':id},el('div',{class:'home-head'},heading,right),body);
   // A Retry keeps the reader's place (H-12): the heading once the card loaded, the new Retry if it failed again.
-  const run=(retried=false)=>{body.replaceChildren(skeleton('lines',`Loading ${title.toLowerCase()}…`));
-    waiting(node,load(right).then(async content=>{recovered(cls);await put(body,content);if(content.every(n=>n.parentNode===body))rendered?.(body);if(retried)heading.focus();},(e:Error)=>{if(sessionChanged(e))return;
+  const run=(retried=false)=>{const newest=turn(node);body.replaceChildren(skeleton('lines',`Loading ${title.toLowerCase()}…`));
+    waiting(node,load(right,newest).then(async content=>{if(!newest())return;recovered(cls);await put(body,content);if(content.every(n=>n.parentNode===body))rendered?.(body);if(retried)heading.focus();},(e:Error)=>{if(sessionChanged(e)||!newest())return;
       node.hidden=false;const again=loadFailed(title,e,retry,cls);void put(body,[again],refused(e));if(retried)again.querySelector('button')?.focus();}));};
   const retry=()=>run(true);
   run();
@@ -311,7 +324,7 @@ let offlineError:Error|null=null;  // a second failure that came before Home's g
 // Home's own page: app.ts attaches it to #main only after its skeleton settles, so lookups never go through the document.
 let homeRoot:HTMLElement|null=null;
 /** A read that failed loaded again: once none is left failing, the page-wide line goes too. */
-function recovered(key:string){offline.delete(key);notes.delete(key);if(!offline.size)homeRoot?.querySelector('.home-offline')?.remove();}
+function recovered(key:string){offline.delete(key);notes.delete(key);whenFree(()=>{if(!offline.size)homeRoot?.querySelector('.home-offline')?.remove();});}
 function showOffline(e:Error){
   const grid=homeRoot?.querySelector<HTMLElement>('.home-grid, .home-main');if(offline.size<2)return;
   if(!grid){offlineError=e;return;}
@@ -320,7 +333,7 @@ function showOffline(e:Error){
   // A lost connection has nothing to report; a server fault keeps "Report this problem".
   const lost=e instanceof ApiError&&e.status===0,line=note(lost?'Can’t reach the server.':couldntLoad('parts of Home'),'error',lost?undefined:e);line.classList.add('home-offline');
   line.firstChild!.after(' ',button('Retry',()=>{line.remove();const all=[...offline.values()];offline.clear();all.forEach(run=>run());},'secondary small'));
-  grid.before(line);
+  whenFree(()=>{if(offline.size&&!homeRoot?.querySelector('.home-offline'))grid.before(line);});
 }
 
 // ---- Needs you ----
@@ -478,6 +491,10 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         row={tone:'duty-violet',title:s(n,'Rule exception','Rule exceptions'),action:'Review',go:linked(i,'rules'),
           context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval',
           renderContext:e?()=>joinNodes([e.person_id?personRef(e.person_id,label('people',e.person_id),ctx.navigate):null,label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:'']):undefined};break;}
+      // Beside "Ready to submit", and in place of "All clear": a rule in force that does not do what it says.
+      case 'rule_problems':{const all=(i.sample||[]) as unknown as RuleNotice[],list=rulesOf(all);
+        row={tone:'warn',title:ruleProblemWords(all),action:list[0]?.opens===false?'':list[0]&&runsOut(list[0])?'Review':'Open rule',go:()=>hooks.openNotice?.(list[0],about(all,list[0])),context:list.length>1?'':list[0]?[list[0].name,whatToDo(list[0])].filter(Boolean).join(' · '):''};
+        if(list.length>1)row.items=list.map(x=>({action:x.opens===false?'':runsOut(x)?'Review':'Open rule',context:[x.name||'Personal limit',whatToDo(x)].filter(Boolean).join(' · '),go:()=>hooks.openNotice?.(x,about(all,x))}));break;}
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
@@ -500,7 +517,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
   const node=el('section',{class:'panel home-card home-needs','aria-labelledby':'home-needs-title'},el('div',{class:'home-head'},heading,el('span',{class:'home-aside home-links'},extra||'')),body);
   // away: items a phone leaves to a desktop; they still count, so a phone never says All clear while one waits.
   let rows:Need[]|null=null,acks:Need[]=[],away:Need[]=[];
-  const draw=()=>{if(!rows)return;const all=[...acks,...rows];
+  const draw=()=>{const newest=turn(body);whenFree(()=>{if(newest())paint();});},paint=()=>{if(!rows)return;const all=[...acks,...rows];
     // D-021 (ruling 10 Nov, reverses H-05): the rows and "N items need a desktop" are on the card; the footer never
     // repeats their count, nor All clear (ME-17).
     // maintenance: it names them ("1 item needs a desktop: Rule change"), so a phone never hides what waits behind a count.
@@ -511,7 +528,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       return needRow((b=>{b.dataset.lgSelf='';return b;})(needCount(n.count,n.tone)),
         needText(n.title,n.renderContext?n.renderContext():n.context,{id,cls:'truncate',tip:n.context}),
         n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},...(x.renderContext?x.renderContext():[x.context])),
-          button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`})))):button(n.action,n.go,'secondary small',n.action==='Review'
+          x.action?button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`}):''))):!n.action?'':button(n.action,n.go,'secondary small',n.action==='Review'
           ? {'aria-label':[n.action,n.title,n.context].filter(Boolean).join(', ')} : {'aria-describedby':id}),
         {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?document.createTextNode(''):el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),...(elsewhere?[elsewhere]:[])]);};
   // A delegation boundary can change Needs you without a write or a live notification.
@@ -521,7 +538,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
   const take=(data:HomeData|Error,retried=false)=>{
     clearTimeout(reviewTimer);
     if(lifetime.aborted||!alive(node))return;
-    if(data instanceof Error){if(sessionChanged(data))return;status('What needs you is unavailable');
+    if(data instanceof Error){if(sessionChanged(data))return;if(refused(data))rows=null;status('What needs you is unavailable');
       const again=()=>read(true);
       const failed=loadFailed('what needs you',data,again,'needs');
       void put(body,[failed],refused(data));if(retried)failed.querySelector('button')?.focus();return;}
@@ -558,7 +575,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   const node=card('rota','Rota',async()=>{
     rotas=(await get<{workspaces:Row[]}>('/api/home/rotas?'+new URLSearchParams({start:first,end:after,limit:'100'}))).workspaces;
     return draw(rotas);
-  },'',body=>{if(rotas&&drawnKey!==reviewKey)body.replaceChildren(...draw(rotas));});
+  },'',body=>{if(rotas&&drawnKey!==reviewKey){body.replaceChildren(...draw(rotas));sizeMounted();}});
   const openMonth=(id:string,month:string,proposal='')=>()=>{ctx.setWorkspace(id);
     ctx.navigate(`schedule/month/${month}?edit=${encodeURIComponent(id)}${proposal}`);};
   function draw(rotas:Row[]){
@@ -684,7 +701,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
     if(key===reviewKey)return;
     reviewKey=key;reviewIds=new Set(ids);reviewRows=rows;
     const body=node.querySelector('.home-body');
-    if(rotas&&body?.querySelector('.home-months,.home-none'))body.replaceChildren(...draw(rotas));
+    if(rotas&&body?.querySelector('.home-months,.home-none')){body.replaceChildren(...draw(rotas));sizeMounted();}
   }};
 }
 
@@ -721,7 +738,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
   // Staff: it is drawn once its place is known (the hero, or here when that read fails), so it never moves under a tap;
   // a subscription already open keeps its button through a refresh.
   const subscribe=calendarButton(hooks.subscription,true);subscribe.hidden=staff&&!hooks.subscription.panel;
-  const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
+  const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async(_,newest)=>{
     const account=ctx.me,generation=offlineDutiesGeneration(),weeks=wide?readWeeks(ctx,today):null;weeks?.catch(()=>{/* said below */});
     const {duties,pairs}=await upcoming(ctx,wide?1:DUTY_LIST_LIMIT+(staff?1:0),async path=>{
       try{return await hooks.readDutyCalendar(path);}
@@ -737,7 +754,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
     const who=hero&&next?colleaguesLine(ctx,next):null;if(hooks.shown)await who?.read;
     // That read failed after the page had changed around it: the names shown for this same duty stay, with the failure under them.
     if(who?.line.querySelector('.read-failed'))who.line.prepend(...[...hero!.querySelector(`.home-hero-with[data-duty="${CSS.escape(String(next.shift_id))}"]`)?.children||[]].filter(n=>!n.matches('.notice,.loading')));
-    if(hero){await menuClosed(hero);if(!alive(list))return [];if(!next){hero.hidden=true;hero.dataset.none='';}else delete hero.dataset.none;}
+    if(hero){await menuClosed(hero);await unpressed();if(!alive(list)||!newest())return [];if(!next){hero.hidden=true;hero.dataset.none='';}else delete hero.dataset.none;}
     if(hero&&next){holdPlace(()=>keepFocus(hero,()=>drawHero(ctx,hooks,hero,next,who!.line,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next))));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);
@@ -1089,7 +1106,7 @@ function myRequests(ctx:Context,waiting:Row[],shown:number){
   return el('section',{class:'panel home-card home-requests','aria-labelledby':'home-requests-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-requests-title'},'My requests'),
       el('span',{class:'home-aside home-links'},el('span',{class:'home-waiting'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`),link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
-    el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(requestTitle(r),requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)),
+    el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(ownRequestTitle(r,ctx),requestWhen(r,zone),{cls:'muted'}),r.stage==='accepted'?statusBadge('waiting',requestStageWord({...r,stage:'waiting'})):statusBadge(r.stage,requestStageWord(r,ctx)),
       // A "Can't make it" waiting for cover is withdrawn here too (B6).
       isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh(),zone):null))));
 }

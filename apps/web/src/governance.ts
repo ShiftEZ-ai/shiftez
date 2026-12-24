@@ -1,11 +1,11 @@
 import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
-import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
+import {couldntLoad,formButton} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
 import {closePicker} from './picker.js';
 import {observeSize,working} from './loading.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
-import {get,command,instant,sessionChanged} from './api.js';
+import {get,command,instant,sessionChanged,ApiError,stepSaveBlock} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
 import {dataTable,renderPager,type RowAction} from './table_view.js';
@@ -221,7 +221,7 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
   const readOnly=reviewRoutesReadOnly(ctx,!!o.phone);
   // Header first (it moves into the top bar), then the footer status describing the active Review routes collection.
   target.append(sectionHead('Effective review routes','',
-    permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?button('Propose review route',()=>routeForm(ctx),'primary'):null,
+    permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?formButton('Propose review route',()=>routeForm(ctx),'primary'):null,
     readOnly?viewOnlyBadge():null));
   target.append(footerStatus(el('span',{class:'muted'},reviewRoutesFooterText(data.routes,data.total))));
   for(const route of data.routes){
@@ -388,7 +388,10 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
       // Items decided one by one (R5): the summary names and enables the button; the decision is pressed twice.
       if(decided?.gaps){
         queueMicrotask(()=>{const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');if(b)armed(b,'Confirm decision?');});}
-      return async()=>{const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
+      return async()=>{
+        const blocked=stepSaveBlock(String(w.id));
+        if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
+        const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
         // An approved swap amendment may publish itself (Department settings); otherwise publishing is a separate step.
         // Said before the page reads again (SW3-B-03): the approval is saved whatever that read does.
         notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');

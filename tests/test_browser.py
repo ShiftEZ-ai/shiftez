@@ -300,6 +300,7 @@ class Clocked:
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
         _track_requests(context)
+        _await_first_route(context)
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
@@ -311,10 +312,48 @@ _OPEN_REQUESTS=weakref.WeakKeyDictionary()
 
 
 def _track_requests(context):
+    """Playwright says when a request is answered, fails or is cancelled by its page, but never that its page went away
+    (a reload, another document, a closed page): those requests leave here with their page."""
     open_requests=_OPEN_REQUESTS[context]=set()
     context.on("request",lambda request:request.resource_type!="eventsource" and open_requests.add(request))
     context.on("requestfinished",lambda request:open_requests.discard(request))
     context.on("requestfailed",lambda request:open_requests.discard(request))
+    def follow(page):
+        sent,document=weakref.WeakSet(),None
+        def answered(response):
+            nonlocal document
+            if response.request.is_navigation_request() and response.frame==page.main_frame:document=response.request
+        def navigated(frame):  # also a new #address or history entry, which keeps the document and its requests
+            nonlocal document
+            if document and frame==page.main_frame and frame.url.split("#")[0]==document.url.split("#")[0]:
+                open_requests.difference_update(set(sent)-{document})
+                document=None
+        page.on("request",sent.add)
+        page.on("response",answered)
+        page.on("framenavigated",navigated)
+        page.on("close",lambda _:open_requests.difference_update(set(sent)))
+    context.on("page",follow)
+
+
+def _await_first_route(context):
+    """The first route of a page or context returns before an open page knows of it: a request sent in those
+    milliseconds passes the route unseen (no "request" event either). One answer from the page closes that gap. A later
+    route, or a page opened after a context's route, has none."""
+    def asking(owner,pages):
+        route=owner.route
+        def ask_first(*args,**options):
+            first=not any(x._impl_obj._routes for x in {owner,context})
+            result=route(*args,**options)
+            if first:
+                for page in pages():
+                    try:
+                        page.evaluate("1")
+                    except PlaywrightError:
+                        pass  # The page has gone, or is on its way to a new document, which starts with the route.
+            return result
+        owner.route=ask_first
+    asking(context,lambda:context.pages)
+    context.on("page",lambda page:asking(page,lambda:[page]))
 
 
 def bundle_file(name):
@@ -546,10 +585,12 @@ class _Loose(dict):
 def fix_list_reply(route,body):
     """A faked Fix list answered per view as the server does: lean through the server's own projection
     (rota_summary.lean_fix_list, so a field it drops is dropped here too), detail (the one cause asked for), else the
-    full object."""
+    full object. `revision=None` in `body`: the rota's own, read from the server's list."""
     from urllib.parse import parse_qs,urlsplit
     from apps.api.services.rota_summary import lean_fix_list
     q=parse_qs(urlsplit(route.request.url).query);view=(q.get('view') or ['full'])[0]
+    if body.get('revision') is None:
+        body={**body,'revision':route_fetch(route,url=route.request.url.split('?')[0]+'?view=lean').json()['revision']}
     if view=='detail':
         found=[c for c in body['causes'] if c['id']==(q.get('cause_id') or [''])[0]]
         if not found:
@@ -935,6 +976,35 @@ def wait_until(page, done, failure, seconds=30):
     assert done(), failure() if callable(failure) else failure
 
 
+def pause_clock(page, ahead_ms=1000):
+    """Stop the page clock, then jump it `ahead_ms` on (a timer due by then fires once): what `clock.pause_at` does with a
+    moment that far ahead, except that the moment can never have passed already, however slow the machine is. The page's
+    time stands still from before the pause until it is made (its timers run on), so no real time comes in between."""
+    now=page.evaluate("new Date().toISOString()")
+    page.clock.set_fixed_time(now)
+    page.clock.pause_at(now)
+    page.clock.set_system_time(now)  # moves with the paused clock again
+    page.clock.fast_forward(ahead_ms)
+
+
+def step_clock(page):
+    """Moves a paused page clock on by 10 ms, but never while an answer is on its way: however slow the server is, the
+    page's own time stands still until the page has what it asked for."""
+    if not _OPEN_REQUESTS[page.context]:
+        page.clock.run_for(10)
+
+
+def reads_settled_in_press(page):
+    """reads_settled() while a button is held down and the page's clock is paused (pause_clock): the clock moves by two
+    frames at a time, and only while no answer is on its way, so a slow server never makes the press outlast its limit."""
+    waiting=_OPEN_REQUESTS[page.context]
+    while True:
+        wait_until(page,lambda:not waiting,lambda:f"requests still open: {sorted(r.url for r in waiting)}")
+        page.clock.run_for(40)
+        if not waiting:
+            return
+
+
 def reads_settled(page, held=(), seconds=30):
     """Until every request the page's context sent has its reply (all but the `held` routes' or requests), and two
     frames later none has started: the state `networkidle` stood for, without its fixed 500 ms of quiet (which in-page
@@ -948,6 +1018,15 @@ def reads_settled(page, held=(), seconds=30):
         page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         if not waiting():
             return
+
+
+def run_checks(page, count=7, held=()):
+    """Moves the page's clock on by `count` of its 10-second checks (7: past the check it makes once a minute), each one
+    answered before the next. One jump of over a minute runs past the page's own 60-second limit for a check that is
+    still on its way: the page then takes the connection for lost and rightly reads everything once more."""
+    for _ in range(count):
+        page.clock.run_for(10_000)
+        reads_settled(page, held)
 
 
 def wait_held(page, held, seconds=30, count=1):
@@ -1211,8 +1290,11 @@ def auto_result(panel):
 
 
 def open_scheduling(page):
-    """The auto-schedule panel opens from the planner header and stays open while the page re-renders."""
+    """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
+    itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
+    still opens it (app.ts pressAuto, issue 4451)."""
     button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
+    button.hover()
     if button.get_attribute("aria-expanded")!="true":
         button.click()
     expect(page.locator("#auto-panel")).to_be_visible()

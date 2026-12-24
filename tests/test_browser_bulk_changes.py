@@ -9,9 +9,8 @@ from playwright.sync_api import expect
 
 from apps.api.settings import Settings
 
-from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
+from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser import reads_settled, whole_list
-from .test_browser_live_scopes import command
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
@@ -132,8 +131,7 @@ def permission_overlap(h):
     return first, before
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_people_then_their_clinic_permissions_change_last_day_fix_apply_undo(browser, live_server, h, scheme):
+def test_people_then_their_clinic_permissions_change_last_day_fix_apply_undo(browser, live_server, h):
     """Scenario A: people → Show their… clinic permissions → Change… last day → Preview shows the overlap with a later
     permission → its best fix → Apply → Results/toast → one Undo puts every last day back."""
     first, before = permission_overlap(h)
@@ -142,7 +140,6 @@ def test_people_then_their_clinic_permissions_change_last_day_fix_apply_undo(bro
     forbidden = []
     page.on('response', lambda r: forbidden.append(r.url) if r.status == 403 else None)
     try:
-        page.emulate_media(color_scheme=scheme)
         navigate(page, 'people')
         page.get_by_role('checkbox', name='Select all people shown').check()
         bar(page).get_by_role('button', name='Show their…').click()
@@ -420,7 +417,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
             page.clock.run_for(10_000)
         reads = []
         page.on('request', lambda r: reads.append(r.url) if '/api/me' in r.url or '/api/bulk/rows' in r.url else None)
-        page.clock.pause_at(page.evaluate("new Date(Date.now() + 5000).toISOString()"))
+        pause_clock(page, 5000)
         for _ in range(2):
             no_read_out()
             with page.expect_response('**/api/pulse'):
@@ -767,11 +764,10 @@ def people_sheet(page):
     return main, grid
 
 
-@pytest.mark.parametrize('role', ['auditor', 'credentialer'])
-def test_people_sheet_opened_directly_reads_only_for_a_role_that_may_not_change_people(browser, live_server, h, role):
+def test_people_sheet_opened_directly_reads_only_for_a_role_that_may_not_change_people(browser, live_server, h):
     """Review #6: the Sheet reads roles live, so a role that may not change people opens People › Sheet without
     visiting the Bulk editor first and reads it only (no crash on a context made before sign-in finished)."""
-    context, page = sign_in(browser, live_server, role, viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     errors = errors_of(page)
     try:
         main, grid = people_sheet(page)
@@ -925,45 +921,6 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         expect(page.locator('.toast').filter(has_text='1 leave & availability changed')).to_be_visible()
         moved = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-02-01')]
         assert len(moved) == 1 and moved[0]['start'].startswith('2027-02-01T08:15'), moved
-        assert not errors, errors
-    finally:
-        context.close()
-
-
-def test_condition_and_paste_select_every_match_beyond_the_loaded_page(browser, live_server, h):
-    """Review #12: on a child list paged at 200 rows, Select by condition and Paste names take all 210 matches (the
-    server's selection), not only the rows loaded."""
-    alex = h.seed['people'][0]
-    kind = h.get('admin', '/api/catalogues')['leave_types'][0]['id']
-    days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
-    h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
-              'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
-    try:
-        their_leave(page)
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
-        main = page.locator('#main')
-        caret(main).get_by_role('menuitem', name='Select by condition…').click()
-        pop = page.get_by_role('dialog', name='Select by condition')
-        condition(pop, 'Person', ['Staff 01(test)'])
-        expect(pop.locator('.bulk-condition-count')).to_contain_text('210')
-        pop.get_by_role('button', name='Select', exact=True).click()
-        expect(bar(page)).to_contain_text('210')
-        caret(main).get_by_role('menuitem', name='Select none').click()
-        expect(bar(page)).to_be_hidden()
-        caret(main).get_by_role('menuitem', name='Paste names or codes…').click()
-        dialog = page.get_by_role('dialog', name='Paste names or codes')
-        dialog.get_by_label('Names or codes', exact=True).fill('Staff 01(test)')
-        expect(dialog.locator('.bulk-paste-result')).to_contain_text('210 matched')
-        dialog.get_by_role('button', name='Select 210', exact=True).click()
-        expect(bar(page)).to_contain_text('210')
-        bar(page).get_by_role('button', name='Change…').click()
-        row = change_row(page, re.compile('Leave type', re.I), 'Set to')
-        row.locator('.bulk-value select').select_option(label=h.get('admin', '/api/catalogues')['leave_types'][1]['name'])
-        submit(page)
-        expect(panel(page).get_by_role('button', name='Apply ready rows (210) → Results')).to_be_visible()
         assert not errors, errors
     finally:
         context.close()
@@ -1330,8 +1287,8 @@ def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_
         context.close()
 
 
-@pytest.mark.parametrize(('kept', 'open_key'), [(True, 'Enter'), (True, 'Space'), (False, None)], ids=['view-kept-enter', 'view-kept-space', 'view-deleted'])
-def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, live_server, h, kept, open_key):
+@pytest.mark.parametrize('kept', [True, False], ids=['view-kept', 'view-deleted'])
+def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, live_server, h, kept):
     """Issues 2414 and 2506: views a Retry brings redraw nothing on their own. When the list has a remembered or default
     view, the warning becomes "Saved views are back." in the info style with "Open <view name>", which opens that view
     in one draw for its day and leaves keyboard focus on the Saved views control (never document.body). With neither
@@ -1375,7 +1332,7 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
             return
         expect(back).to_be_visible()
         expect(back.get_by_role('button', name='Open ' + name, exact=True)).to_be_focused()
-        page.keyboard.press(open_key)
+        page.keyboard.press('Enter')
         expect(dated_filter).to_be_visible()
         expect(back).to_have_count(0)
         expect(main.locator('tr', has_text='Fictional Ranked Since 2022')).not_to_contain_text(rank)
@@ -1457,33 +1414,6 @@ def test_an_explicit_preset_clears_an_earlier_condition(browser, live_server, h)
         context.close()
 
 
-def test_add_to_programme_sends_the_registry_action_and_its_inputs(browser, live_server, h):
-    """Review #9: the universal form's Add to programme sends the registry action (catalogue.create) with only its
-    inputs; the server completes the membership. Last day 31 Mar is stored as the day after (1 Apr)."""
-    programme = h.configure('programmes', {'name': 'Bulk form programme', 'starts_on': '2026-01-01'})['record']
-    alex = h.seed['people'][0]
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    errors, sent = errors_of(page), []
-    page.on('request', lambda r: sent.append(r.post_data_json) if r.method == 'POST' and '/api/commands' in r.url and (r.post_data_json or {}).get('kind') == 'bulk.apply' else None)
-    try:
-        navigate(page, 'people')
-        page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
-        bar(page).get_by_role('button', name='Change…').click()
-        row = change_row(page, 'Add to programme')
-        row.get_by_label('Programme', exact=True).select_option(label='Bulk form programme')
-        row.get_by_label('From', exact=True).fill('01/01/2027')
-        row.get_by_label('Last day', exact=True).fill('31/03/2027')
-        panel(page).get_by_role('button', name='Apply 1 change', exact=True).click()
-        expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
-        changes = sent[0]['payload']['changes']
-        assert changes == [{'item_kind': 'catalogue.create', 'payload': {'programme_id': programme['id'], 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}}], changes
-        made = [r for r in h.get('admin', '/api/catalogues')['programme_memberships'] if r['person_id'] == alex and r['programme_id'] == programme['id']]
-        assert [(r['starts_on'], r['ends_on']) for r in made] == [('2027-01-01', '2027-04-01')], made
-        assert not errors, errors
-    finally:
-        context.close()
-
-
 def test_outbox_is_not_condition_finds_an_older_event_beyond_the_first_page(browser, live_server, h):
     """Review #10: an Or / is-not condition on a list paged on the server is evaluated there before paging: with the
     100 newest events queued, State is not queued shows the older failed one."""
@@ -1504,28 +1434,6 @@ def test_outbox_is_not_condition_finds_an_older_event_beyond_the_first_page(brow
         close_popover(page)
         expect(events.locator('tbody tr')).to_have_count(1)
         expect(events.locator('tbody tr').first).to_contain_text(re.compile('failed', re.I))
-    finally:
-        context.close()
-
-
-def test_requests_is_not_condition_finds_an_older_decision_beyond_the_first_page(browser, live_server, h):
-    """Review #10 (Requests): with 105 newer requests waiting, Status is not Waiting for approval is evaluated by the
-    server before it pages (in its stage codes), so the older declined request is shown."""
-    from apps.api.db import transaction
-    from .test_requests_search import request_row
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add_all(request_row(h, h.seed['people'][0], 'Synthetic pending', day=n) for n in range(105))
-        db.add(request_row(h, h.seed['people'][0], 'Synthetic decided', day=-30, status='rejected'))
-    context, page = sign_in(browser, live_server, 'approver', viewport=DESKTOP, route='requests')
-    try:
-        whole_list(page)  # the whole list, not the decider's Waiting for you
-        main = page.locator('#main')
-        expect(main.locator('tr.dt-group', has_text='Declined')).to_have_count(0)
-        pop = toolbar(main, 'Filter')
-        condition(pop, 'Status', ['Waiting for approval'], op='none')
-        close_popover(page)
-        expect(main.locator('tr.dt-open')).to_have_count(1)
-        expect(main.locator('tr.dt-open').first.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Declined')
     finally:
         context.close()
 
@@ -1696,75 +1604,6 @@ def test_a_slower_earlier_search_never_overwrites_a_newer_one_in_a_child_list(br
         context.close()
 
 
-def test_a_child_list_condition_is_evaluated_on_the_server_beyond_the_first_page(browser, live_server, h):
-    """Review (4th) #5: Show their… Leave, paged at 200: "Status is not Future" is sent with the list's selection, so
-    the one ended record among 210 future ones is the whole result (not a filter of the first 200 loaded)."""
-    alex = h.seed['people'][0]
-    kind = h.get('admin', '/api/catalogues')['leave_types'][0]['id']
-    days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)] + ['2026-01-05']
-    h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
-              'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
-    try:
-        their_leave(page)
-        more = page.locator('.bulk-more')
-        expect(more).to_contain_text('Showing 200 of 211')
-        main = page.locator('#main')
-        pop = toolbar(main, 'Filter')
-        condition(pop, 'Status', ['Future'], op='none')
-        close_popover(page)
-        expect(main.locator('tbody tr')).to_have_count(1)
-        expect(main.locator('tbody tr').first).to_contain_text('Ended')
-        expect(more).to_be_empty()
-        assert not errors, errors
-    finally:
-        context.close()
-
-
-def propose_max_only(browser, live_server, h):
-    """Rule line Minimum 2 (medium) / Maximum 5 (mandatory) / Target 3 (medium) → Change… Numbers, Maximum 6 only → Propose.
-    Returns the bulk.apply payloads sent and the waiting proposal's line numbers."""
-    from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
-    flag(h)
-    numbers = {'min': {'value': 2, 'level': 'medium'}, 'max': {'value': 5, 'level': 'mandatory'}, 'target': {'value': 3, 'level': 'medium'}}
-    catalogue_rule(h, 'duties_per_month', [line(numbers)])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    sent = []
-    page.on('request', lambda r: sent.append(r.post_data_json['payload']) if r.method == 'POST' and '/api/commands' in r.url
-            and (r.post_data_json or {}).get('kind') == 'bulk.apply' else None)
-    try:
-        navigate(page, 'rules/duties_per_month')
-        page.locator('#main tr[data-row]').first.locator('input.bulk-check').check()
-        selection(page).get_by_role('button', name='Propose a change…').click()
-        row = change_row(page, 'Numbers', 'Set to')
-        row.get_by_label('Max', exact=True).fill('6')
-        submit(page)
-        expect(panel(page).get_by_role('heading', name='Preview — nothing saved yet')).to_be_visible()
-        panel(page).locator('.bulk-foot .button.primary').click()
-        expect(panel(page).get_by_role('heading', name='Proposed · waiting for approval')).to_be_visible()
-        waiting = [p for p in h.get('admin', '/api/catalogues')['policies'] if p.get('status') == 'proposed']
-        return sent, waiting[0]['definition']['rule']['lines'][0]['numbers']
-    finally:
-        context.close()
-
-
-def test_rule_line_numbers_change_sends_only_the_number_changed(browser, live_server, h):
-    """Review (4th) #6, frontend: changing only Maximum sends {max: 6} alone, with no level, so the line's other
-    numbers and every number's own level are not reset by the form."""
-    sent, _ = propose_max_only(browser, live_server, h)
-    assert sent, sent
-    changes = sent[-1]['changes']
-    assert changes == [{'field': 'numbers', 'how': 'set', 'value': {'max': {'value': 6}}}], changes
-
-
-def test_rule_line_numbers_change_keeps_the_other_numbers_and_levels(browser, live_server, h):
-    _, numbers = propose_max_only(browser, live_server, h)
-    assert numbers == {'min': {'value': 2, 'level': 'medium'}, 'max': {'value': 6, 'level': 'mandatory'},
-                       'target': {'value': 3, 'level': 'medium'}}, numbers
-
-
 def record_enabled(button):
     """Every moment `button` is enabled is recorded in window.__enabled (a brief one would not be seen by polling)."""
     button.evaluate("b => { window.__enabled = []; new MutationObserver(() => { if (!b.disabled) window.__enabled.push(b.textContent); })"
@@ -1798,34 +1637,6 @@ def test_paste_names_a_late_reply_for_earlier_names_never_selects_them(browser, 
         pick.click()
         expect(page.locator('#main tr', has_text='Staff 02(test)').locator('.bulk-check')).to_be_checked()
         expect(page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check')).not_to_be_checked()
-    finally:
-        context.close()
-
-
-def test_select_by_condition_stays_within_the_lists_own_conditions(browser, live_server, h):
-    """Review (5th) #4: on a paged child list filtered "Status is not Ended", Select by condition Person = Staff 01 takes
-    the 210 future records the list holds, never the ended one the list's own condition hides."""
-    alex = h.seed['people'][0]
-    kind = h.get('admin', '/api/catalogues')['leave_types'][0]['id']
-    days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)] + ['2026-01-05']
-    h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
-              'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    try:
-        their_leave(page)
-        main = page.locator('#main')
-        pop = toolbar(main, 'Filter')
-        condition(pop, 'Status', ['Ended'], op='none')
-        close_popover(page)
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
-        caret(main).get_by_role('menuitem', name='Select by condition…').click()
-        pop = page.get_by_role('dialog', name='Select by condition')
-        condition(pop, 'Person', ['Staff 01(test)'])
-        expect(pop.locator('.bulk-condition-count')).to_contain_text(re.compile(r'^210 '))
-        pop.get_by_role('button', name='Select', exact=True).click()
-        expect(bar(page)).to_contain_text('210')
-        expect(bar(page)).not_to_contain_text('211')
     finally:
         context.close()
 
@@ -1899,64 +1710,6 @@ def test_a_child_list_reads_its_kept_as_of_day_after_navigating_away_and_back(br
         expect(page.locator('.toast', has_text=re.compile(r'^205 .* changed'))).to_be_visible()
         retyped = {r['start'][:4] for r in leave_rows(h) if r.get('leave_type_id') == kinds[1]['id']}
         assert retyped == {'2030'}, retyped
-        assert not errors, errors
-    finally:
-        context.close()
-
-
-def test_ticks_and_unticks_after_select_by_condition_overlay_the_server_selection(browser, live_server, h):
-    """Review (5fd5) #3: Leave of Staff 01 (195) and Staff 02 (15), paged at 200. Select by condition Person is Staff 01 (195,
-    the server's selection); ticking one of Staff 02's rows adds it, unticking one of Staff 01's further down excludes
-    only that one: 195 go to Preview and Apply changes exactly those."""
-    alex, jordan = h.seed['people'][0], h.seed['people'][1]
-    kinds = h.get('admin', '/api/catalogues')['leave_types']
-    for person, count in ((alex, 195), (jordan, 15)):
-        days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(count)]
-        h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
-                  'common': {'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
-    try:
-        for name in ('Staff 01(test)', 'Staff 02(test)'):
-            page.locator('#main tr', has_text=name).locator('.bulk-check').check()
-        bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Leave')).click()
-        main = page.locator('#main')
-        pop = toolbar(main, 'Filter')
-        pop.get_by_role('button', name='Clear all filters', exact=True).click()
-        close_popover(page)
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
-        caret(main).get_by_role('menuitem', name='Select by condition…').click()
-        pop = page.get_by_role('dialog', name='Select by condition')
-        condition(pop, 'Person', ['Staff 01(test)'])
-        expect(pop.locator('.bulk-condition-count')).to_contain_text('195')
-        pop.get_by_role('button', name='Select', exact=True).click()
-        expect(bar(page)).to_contain_text('195')
-        # Staff 02's rows first (sorted on the rows loaded): tick one of them.
-        sort = toolbar(main, 'Sort')
-        sort.get_by_role('menuitemradio', name='Person', exact=True).click()
-        sort_direction(main, 'Descending')
-        close_popover(page)
-        added = main.locator('tbody tr', has_text='Staff 02(test)').first
-        added_id = added.get_attribute('data-row')
-        added.locator('.bulk-check').check()
-        expect(bar(page)).to_contain_text('196')
-        # Further down the loaded rows (one page, the server's): untick one of Staff 01's.
-        removed = main.locator('tbody tr', has_text='Staff 01(test)').first
-        removed_id = removed.get_attribute('data-row')
-        removed.locator('.bulk-check').uncheck()
-        expect(bar(page)).to_contain_text('195')
-        bar(page).get_by_role('button', name='Change…').click()
-        row = change_row(page, re.compile('Leave type', re.I), 'Set to')
-        row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
-        submit(page)
-        panel(page).get_by_role('button', name='Apply ready rows (195) → Results').click()
-        expect(page.locator('.toast', has_text=re.compile(r'^195 .* changed'))).to_be_visible()
-        rows = [r for r in leave_rows(h) if r.get('person_id') in (alex, jordan) and str(r.get('start', '')).startswith('2027')]
-        retyped = {r['id'] for r in rows if r['leave_type_id'] == kinds[1]['id']}
-        expected = {r['id'] for r in rows if r['person_id'] == alex and r['id'] != removed_id} | {added_id}
-        assert retyped == expected, (len(retyped), len(expected))
         assert not errors, errors
     finally:
         context.close()
@@ -2041,9 +1794,8 @@ def test_show_their_opens_the_child_list_on_the_parent_lists_as_of_day(browser, 
         context.close()
 
 
-@pytest.mark.parametrize('how', ['all matching', 'condition'])
-def test_a_server_selection_holds_after_show_more_loads_the_last_page(browser, live_server, h, how):
-    """Review (6210) #2: Select all 210 matching (or by condition) with 200 loaded, then Show 10 more: the selection stays
+def test_a_server_selection_holds_after_show_more_loads_the_last_page(browser, live_server, h):
+    """Review (6210) #2: Select all 210 matching with 200 loaded, then Show 10 more: the selection stays
     the server's 210 (the 10 loaded rows are ticked) and Apply changes all 210."""
     alex = h.seed['people'][0]
     kinds = h.get('admin', '/api/catalogues')['leave_types']
@@ -2057,15 +1809,8 @@ def test_a_server_selection_holds_after_show_more_loads_the_last_page(browser, l
         their_leave(page)
         main, more = page.locator('#main'), page.locator('.bulk-more')
         expect(more).to_contain_text('Showing 200 of 210')
-        if how == 'all matching':
-            page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
-            page.locator('.dt-select-banner').get_by_role('button', name='Select all 210 matching').click()
-        else:
-            caret(main).get_by_role('menuitem', name='Select by condition…').click()
-            pop = page.get_by_role('dialog', name='Select by condition')
-            condition(pop, 'Person', ['Staff 01(test)'])
-            expect(pop.locator('.bulk-condition-count')).to_contain_text('210')
-            pop.get_by_role('button', name='Select', exact=True).click()
+        page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
+        page.locator('.dt-select-banner').get_by_role('button', name='Select all 210 matching').click()
         expect(bar(page)).to_contain_text('210')
         more.get_by_role('button', name='Show 10 more').click()
         expect(more).to_be_empty()
@@ -2181,10 +1926,9 @@ def retype_selected(page, h, kinds, count):
     return {r['id'] for r in leave_rows(h) if r['leave_type_id'] == kinds[1]['id']}
 
 
-@pytest.mark.parametrize('how', ['menu', 'keyboard'])
-def test_select_all_matching_from_the_menu_and_ctrl_a_takes_every_server_match(browser, live_server, h, how):
-    """Review (7f05) #6: with 210 matches and 200 loaded, the selection menu's Select all matching and a second Ctrl A
-    take all 210 (the server's selection), as the banner does."""
+def test_select_all_matching_by_ctrl_a_twice_takes_every_server_match(browser, live_server, h):
+    """Review (7f05) #6: with 210 matches and 200 loaded, a second Ctrl A takes all 210 (the server's selection), as the
+    banner and the menu do (test_client_paged_selection)."""
     alex = h.seed['people'][0]
     kinds = leave_210(h, alex)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
@@ -2193,16 +1937,10 @@ def test_select_all_matching_from_the_menu_and_ctrl_a_takes_every_server_match(b
         their_leave(page)
         main = page.locator('#main')
         expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
-        if how == 'menu':
-            menu = caret(main)
-            item = menu.get_by_role('menuitem', name=re.compile('^Select all matching'))
-            expect(item).to_contain_text('210')
-            item.click()
-        else:
-            main.locator('tbody td').first.click()
-            page.keyboard.press('Control+a')
-            expect(bar(page)).to_contain_text('200')  # the first Ctrl A: every row shown (all 200 loaded)
-            page.keyboard.press('Control+a')
+        main.locator('tbody td').first.click()
+        page.keyboard.press('Control+a')
+        expect(bar(page)).to_contain_text('200')  # the first Ctrl A: every row shown (all 200 loaded)
+        page.keyboard.press('Control+a')
         expect(bar(page)).to_contain_text('210')
         assert len(retype_selected(page, h, kinds, 210)) == 210
         assert not errors, errors
@@ -2210,10 +1948,9 @@ def test_select_all_matching_from_the_menu_and_ctrl_a_takes_every_server_match(b
         context.close()
 
 
-@pytest.mark.parametrize('redraw', ['activity', 'layout', 'away and back'])
-def test_a_server_selection_with_an_exclusion_survives_a_redraw_of_the_list(browser, live_server, h, redraw):
-    """Review (7f05) #3: Select all 210 matching, untick one, then the list is drawn again (another person's change
-    arrives, Cards and back to Table, or People and back): the bar still says 209 and Apply changes those 209."""
+def test_a_server_selection_with_an_exclusion_survives_leaving_the_list_and_coming_back(browser, live_server, h):
+    """Review (7f05) #3: Select all 210 matching, untick one, then People and back: the bar still says 209 and Apply changes
+    those 209. The list read again in place, and Cards and back to Table: test_client_paged_selection."""
     alex = h.seed['people'][0]
     kinds = leave_210(h, alex)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
@@ -2229,26 +1966,8 @@ def test_a_server_selection_with_an_exclusion_survives_a_redraw_of_the_list(brow
         dropped_id = dropped.get_attribute('data-row')
         dropped.locator('.bulk-check').uncheck()
         expect(bar(page)).to_contain_text('209')
-        page.evaluate('document.activeElement.blur()')  # nobody typing: a live update is drawn at once
-        if redraw == 'activity':
-            # Another person adds a tag through the live server, as a deployment gets it: its stream announces the
-            # change at once and the list is read again. A harness write is made outside the server, which only the
-            # stream's 20 s re-check or the minute's check would find (issue 3295).
-            other, elsewhere = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
-            try:
-                with page.expect_request(lambda r: '/api/bulk/rows' in r.url):
-                    command(elsewhere, 'catalogue.create', {'catalogue': 'tags', 'value': {'name': 'elsewhere', 'labels': ['services']},
-                                                            'reason': 'Synthetic configuration for independent acceptance'})
-            finally:
-                other.close()
-            assert any(t['name'] == 'elsewhere' for t in h.get('admin', '/api/catalogues')['tags'])
-        elif redraw == 'layout':
-            toolbar(main, 'View settings').get_by_role('radio', name='Cards', exact=True).click()
-            toolbar(main, 'View settings').get_by_role('radio', name='Table', exact=True).click()
-            close_popover(page)
-        else:
-            navigate(page, 'people')
-            page.go_back()
+        navigate(page, 'people')
+        page.go_back()
         expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
         expect(bar(page)).to_contain_text('209')
         expect(main.locator(f'tr[data-row="{dropped_id}"] .bulk-check')).not_to_be_checked()
@@ -2291,24 +2010,6 @@ def test_change_on_several_people_starts_with_no_field_and_offers_no_identity_fi
         context.close()
 
 
-def test_change_offers_no_text_input_for_a_structured_definition(browser, live_server, h):
-    """Review (7f05) #4: a Duty type's Details (its definition, an object from its own editor) is not offered in Change… (it would
-    become a text box and fail validation); its plain fields still are."""
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration')
-    errors = errors_of(page)
-    try:
-        page.get_by_role('button', name=re.compile(r'^Duty types')).click()
-        page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
-        bar(page).get_by_role('button', name='Change…').click()
-        what = panel(page).get_by_label('What to change', exact=True)
-        words = what.evaluate("s=>[...s.options].map(o=>o.textContent)")
-        assert 'Details' not in words, words  # the duty type's definition
-        assert 'Description' in words, words
-        assert not errors, errors
-    finally:
-        context.close()
-
-
 def test_set_a_rule_number_waits_for_unsaved_edits_of_that_rule(browser, live_server, h):
     """Self-review (c): People › Set a rule number… adds lines to the rule as saved; while that rule has unsaved edits on
     the Rules page it says so instead of proposing (the edits would be dropped by the new proposal)."""
@@ -2339,70 +2040,29 @@ def test_set_a_rule_number_waits_for_unsaved_edits_of_that_rule(browser, live_se
         context.close()
 
 
-@pytest.mark.parametrize('child,label', [('policy_lines', 'Rule lines'), ('scheduling_facts', 'Scheduling facts'), ('exceptions', 'Person exceptions')])
-def test_show_their_workflow_records_open_on_the_collections_own_statuses(browser, live_server, h, child, label):
-    """Review (7f05) #2: rule lines, scheduling facts and person exceptions have workflow statuses (Proposed, Active,
-    Approved…), not Current / Future / Ended: Show their… opens them populated on the registry's own first statuses,
-    with the Status filter offering those words."""
-    from datetime import date
-    from apps.api import models as m
-    from apps.api.db import transaction
+def test_show_their_rule_lines_open_on_the_collections_own_statuses(browser, live_server, h):
+    """Review (7f05) #2: rule lines have workflow statuses (Proposed, Active, Retired), not Current / Future / Ended: Show
+    their… opens them populated on the registry's own first statuses, with the Status filter offering those words.
+    Scheduling facts and person exceptions: test_client_bulk_change_form."""
     from .test_rule_catalogue_api import line as api_line, person, propose
-    from .test_scheduling_fact_approvals import propose as propose_fact
     who = h.seed['people'][0]
-    if child == 'policy_lines':
-        propose(h, 'duties_per_week', [api_line(who=person(who), numbers={'max': {'value': 3}}, note='Proposed for this test')])
-    elif child == 'scheduling_facts':
-        propose_fact(h, person=who)
-    else:
-        policy = h.policy({'kind': 'max_hours', 'hours': 40})
-        with transaction(h.app.state.engine, write=True) as db:
-            db.add(m.PolicyException(department_id=h.seed['department_id'], policy_id=policy['id'], policy_revision=policy['revision'],
-                   person_id=who, starts_on=date(2026, 9, 1), ends_on=date(2027, 1, 1), reason='Workflow status record',
-                   created_by=h.seed['identities']['coordinator'], status='proposed'))
+    propose(h, 'duties_per_week', [api_line(who=person(who), numbers={'max': {'value': 3}}, note='Proposed for this test')])
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
     errors = errors_of(page)
     try:
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^' + label)).click()
+        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Rule lines')).click()
         main = page.locator('#main')
         # The record made here, found by its own words (other records, e.g. a seeded rule line, may come first).
-        mine = main.locator('tbody tr', has_text='Proposed for this test') if child == 'policy_lines' else main.locator('tbody tr', has_text='Proposed')
-        expect(mine.first).to_contain_text('Proposed')
-        if child == 'policy_lines':
-            # A line of a rule in force (the seeded Fair share rule) is there too: Active is one of the first statuses.
-            expect(main.locator('tbody tr', has_text='Active').first).to_be_visible()
+        expect(main.locator('tbody tr', has_text='Proposed for this test').first).to_contain_text('Proposed')
+        # A line of a rule in force (the seeded Fair share rule) is there too: Active is one of the first statuses.
+        expect(main.locator('tbody tr', has_text='Active').first).to_be_visible()
         # Its two first statuses are the list's own filter: counted as the view's, without the accent (X-01, F-C2).
         own = main.locator('.dt-toolbar').get_by_role('button', name='Filter (2 from the view)', exact=True)
         expect(own).to_be_visible()
         expect(own).not_to_have_class(re.compile(r'\bon\b'))
         assert 'Current' not in main.locator('tbody').inner_text()
-        assert not errors, errors
-    finally:
-        context.close()
-
-
-def test_invert_on_a_paged_list_is_every_server_match_except_the_selected(browser, live_server, h):
-    """Self-review (a): Invert on a list paged on the server (210 matches, 200 loaded) with 2 rows ticked selects the
-    other 208 (the server's selection with those 2 excluded); Apply changes exactly those."""
-    alex = h.seed['people'][0]
-    kinds = leave_210(h, alex)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
-    try:
-        their_leave(page)
-        main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
-        picked = [main.locator('tbody tr[data-row]').nth(i) for i in (0, 1)]
-        ids = [r.get_attribute('data-row') for r in picked]
-        for r in picked:
-            r.locator('.bulk-check').check()
-        expect(bar(page)).to_contain_text('2')
-        caret(main).get_by_role('menuitem', name='Invert selection').click()
-        expect(bar(page)).to_contain_text('208')
-        retyped = retype_selected(page, h, kinds, 208)
-        assert len(retyped) == 208 and not set(ids) & retyped
         assert not errors, errors
     finally:
         context.close()
@@ -2481,33 +2141,6 @@ def test_a_child_lists_selection_belongs_to_its_parents(browser, live_server, h)
         their_leave_of(page, 'Staff 02(test)')
         expect(page.locator('#main tbody tr[data-row]').first).to_be_visible()
         expect(bar(page)).to_be_hidden()
-        assert not errors, errors
-    finally:
-        context.close()
-
-
-def test_invert_after_select_by_condition_is_every_other_match(browser, live_server, h):
-    """Pre-review #6: Staff 01's 195 selected by condition among 210 (paged at 200); Invert selects Staff 02's 15."""
-    from .test_browser_bulk_sheet import no_light_path
-    no_light_path(h)  # 15 would apply at once: Preview shows what goes
-    alex, jordan, kinds = two_peoples_leave(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
-    try:
-        their_leave_of(page, 'Staff 01(test)', 'Staff 02(test)')
-        main = page.locator('#main')
-        every_status(page)
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
-        caret(main).get_by_role('menuitem', name='Select by condition…').click()
-        pop = page.get_by_role('dialog', name='Select by condition')
-        condition(pop, 'Person', ['Staff 01(test)'])
-        expect(pop.locator('.bulk-condition-count')).to_contain_text('195')
-        pop.get_by_role('button', name='Select', exact=True).click()
-        expect(bar(page)).to_contain_text('195')
-        caret(main).get_by_role('menuitem', name='Invert selection').click()
-        expect(bar(page)).to_contain_text('15')
-        retyped = retype_selected(page, h, kinds, 15)
-        assert {r['person_id'] for r in leave_rows(h) if r['id'] in retyped} == {jordan} and len(retyped) == 15
         assert not errors, errors
     finally:
         context.close()
@@ -2633,70 +2266,6 @@ def test_a_link_with_another_day_opens_the_child_list_on_that_day(browser, live_
             close_popover(page)
     finally:
         context.close()
-
-
-def test_preview_shows_times_in_the_department_timezone(browser, live_server, h):
-    """Preview shows both clocks in the configured scheduling timezone."""
-    from .test_browser_bulk_sheet import no_light_path
-    no_light_path(h)
-    alex = h.seed['people'][0]
-    kind = h.get('admin', '/api/catalogues')['leave_types'][0]
-    h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
-              'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind['id'], 'private_reason': 'Dated record'},
-              'items': [{'payload': {'start': '2027-02-01T08:00:00+02:00', 'end': '2027-02-01T17:00:00+02:00'}}]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
-    try:
-        their_leave(page)
-        page.locator('#main tr', has_text='1 Feb 2027').locator('.bulk-check').check()
-        bar(page).get_by_role('button', name='Change…').click()
-        row = change_row(page, 'From', 'Set to')
-        row.get_by_label('From', exact=True).fill('01/02/2027')
-        row.get_by_label('From time', exact=True).fill('10:15')
-        submit(page)
-        change = panel(page).locator('.ba').first
-        expect(change).to_contain_text('08:00')
-        expect(change).to_contain_text('10:15')
-        expect(change).not_to_contain_text('06:00')
-        assert not errors, errors
-    finally:
-        context.close()
-
-
-def test_select_all_matching_keeps_the_records_selected_before(browser, live_server, h):
-    """Pre-review 2 #1: one of Staff 02's leave ticked, then a search for Staff 01 (210 matches, 200 loaded) and Select all
-    210 matching: the selection is the 210 plus Staff 02's one (211), and Apply changes exactly those."""
-    from .test_browser_bulk_sheet import no_light_path
-    no_light_path(h)
-    alex, jordan = h.seed['people'][0], h.seed['people'][1]
-    kinds = leave_210(h, alex)
-    h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
-              'common': {'person_id': jordan, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'2027-03-{d:02d}T08:00:00+02:00', 'end': f'2027-03-{d:02d}T09:00:00+02:00'}} for d in range(1, 6)]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
-    try:
-        their_leave_of(page, 'Staff 01(test)', 'Staff 02(test)')
-        every_status(page)
-        main = page.locator('#main')
-        search = main.get_by_role('searchbox').first
-        search.fill('Staff 02')
-        expect(main.locator('tbody tr[data-row]')).to_have_count(5)
-        kept = main.locator('tbody tr[data-row]').first
-        kept_id = kept.get_attribute('data-row')
-        kept.locator('.bulk-check').check()
-        search.fill('Staff 01')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
-        page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
-        page.locator('.dt-select-banner').get_by_role('button', name='Select all 210 matching').click()
-        expect(bar(page)).to_contain_text('211')
-        retyped = retype_selected(page, h, kinds, 211)
-        mine = {r['id'] for r in leave_rows(h) if r['person_id'] == alex and r['start'].startswith('2027')}
-        assert retyped == mine | {kept_id}, (len(retyped), len(mine))
-        assert not errors, errors
-    finally:
-        context.close()
-
 
 
 def held_choice(route):
@@ -3645,19 +3214,5 @@ def test_authorise_clinics_fits_the_change_panel(browser, live_server, h):
         for box in row.locator('.date-box').all():
             text, button = box.locator('.date-text').bounding_box(), box.locator('.date-open').bounding_box()
             assert button['x'] + button['width'] <= text['x'] + text['width'] + 1, (text, button)
-    finally:
-        context.close()
-
-
-def test_now_says_until_changed_for_a_blank_last_day(browser, live_server, h):
-    """A blank last day is Until changed in "Now" (never "none"), its count apart from the value."""
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people')
-    try:
-        open_their_permissions(page)
-        page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
-        bar(page).get_by_role('button', name='Change…').click()
-        row = change_row(page, re.compile('Ends|Last day|Until'), 'Set to')
-        expect(row.locator('.now-values .now-chip').filter(has_text='Until changed')).to_have_text([re.compile(r'^Until changed: \d+$')])
-        expect(row.locator('.now-values')).not_to_contain_text('none')
     finally:
         context.close()

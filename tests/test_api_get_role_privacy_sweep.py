@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 
 import pytest
 from sqlalchemy import select
@@ -21,6 +22,7 @@ from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, CAT_
 from .api_security_support import (
     COMPETING_WISH_REASON,
     END,
+    LOCAL_AGENT_NAME,
     LOCAL_LEAVE_REASON,
     ORG2_CONTACT,
     ORG2_LEAVE_REASON,
@@ -111,7 +113,7 @@ def _dynamic_params(world, template: str) -> dict[str, str]:
 
 
 # Explicit single-status-per-role security expectation for EVERY authenticated GET route.
-# Adding a new GET route without declaring its expectation here fails the sweep with a clear message.
+# Adding a new GET route without declaring its expectation here fails test_api_declaration_guards.py with a clear message.
 GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/about": GetSpec(ALL, installation_scoped=True),
     "/api/absence-report-settings": GetSpec(ALL),
@@ -121,11 +123,13 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/admin/branding/history": GetSpec(INST_ADMIN, denied_codes=dict.fromkeys(ALL - INST_ADMIN, "APPLICATION_ADMIN_REQUIRED"), installation_scoped=True),
     "/api/admin/notifications/policy": GetSpec(ADMIN),
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
+    "/api/agent-calls": GetSpec(ADMIN | OPERATOR | AUDITOR),
     "/api/agent-grants": GetSpec(ADMIN),
     "/api/ai-providers": GetSpec(OPERATOR),
     "/api/ai-providers/calls": GetSpec(OPERATOR),
     "/api/audit": GetSpec(AUDIT_READ),
     "/api/audit.csv": GetSpec(AUDIT_READ),
+    "/api/audit.jsonl": GetSpec(AUDIT_READ),
     "/api/availability": GetSpec(TEAM_STAFF, params=PERIOD),
     "/api/availability-patterns": GetSpec(ALL),
     "/api/benchmark": GetSpec(TEAM, object_scoped=True),
@@ -180,6 +184,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/jobs/{job_id}": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/evidence": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/input-changes": GetSpec(COORD, object_scoped=True),
+    "/api/jobs/{job_id}/ranked-turns": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/reconciliation": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/status": GetSpec(COORD, object_scoped=True),
     "/api/leave-balance-settings": GetSpec(ADMIN),
@@ -252,6 +257,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/rules/catalogue/conversions": GetSpec(RULE_READ),
     "/api/rules/catalogue/conversions/{conversion_id}": GetSpec(RULE_READ, object_scoped=True),
     "/api/rules/catalogue/migration": GetSpec(roles("admin", "coordinator", "approver", "auditor")),
+    "/api/rules/catalogue/{catalogue_id}/conflicts": GetSpec(RULE_READ),
     "/api/rules/catalogue/{catalogue_id}/detail": GetSpec(RULE_READ),
     "/api/rules/catalogue/{catalogue_id}/history": GetSpec(RULE_READ),
     "/api/rules/duty-staffing-proposals": GetSpec(APPROVER),
@@ -280,6 +286,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/swaps": GetSpec(SWAP_ROLES),
     "/api/swaps/options": GetSpec(frozenset({"staff"}), denied_codes={"admin": "STAFF_BINDING_REQUIRED"}),
     "/api/swaps/{swap_id}": GetSpec(SWAP_ROLES, object_scoped=True),
+    "/api/system/auth-summary": GetSpec(OPERATOR, installation_scoped=True),
     "/api/system/monitor-events": GetSpec(OPERATOR | AUDITOR),
     "/api/system/monitor-integration": GetSpec(OPERATOR),
     "/api/system/status-files": GetSpec(OPERATOR | AUDITOR, installation_scoped=True),
@@ -295,6 +302,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/closure-proposal": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/compare": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/fix-list": GetSpec(TEAM, object_scoped=True),
+    "/api/workspaces/{workspace_id}/fix-list/export": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/inputs": GetSpec(COORD, object_scoped=True),
     "/api/workspaces/{workspace_id}/parts": GetSpec(TEAM, params={**PERIOD, "part": "shifts"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/publication-audience": GetSpec(COORD_APPROVER, path_id_map={"workspace_id": "approved_workspace_id"}, object_scoped=True),
@@ -316,24 +324,6 @@ def _resolve_path(template: str, world, spec: GetSpec) -> str:
     return template.format_map(values)
 
 
-def test_every_authenticated_get_route_has_a_declared_expectation(h):
-    enumerated_gets = {
-        path for method, path, _ in enumerate_routes(h.app)
-        if method == "GET" and ("GET", path) not in PUBLIC_ROUTES
-    }
-    missing = sorted(enumerated_gets - set(GET_EXPECTATIONS))
-    stale = sorted(set(GET_EXPECTATIONS) - enumerated_gets)
-    assert not missing, f"Unclassified GET route(s) missing security expectation: {missing}"
-    assert not stale, f"Stale GET_EXPECTATIONS entries no longer in app: {stale}"
-
-    # Every route whose rightful role does not get 200 must be explicitly justified in UNEXERCISED_GET_ROUTES.
-    non_200 = {p for p, spec in GET_EXPECTATIONS.items() if spec.allowed_status != 200 or not spec.allowed}
-    unexplained = sorted(non_200 - set(UNEXERCISED_GET_ROUTES))
-    stale_unexercised = sorted(set(UNEXERCISED_GET_ROUTES) - non_200)
-    assert not unexplained, f"GET routes not returning 200 must be listed in UNEXERCISED_GET_ROUTES: {unexplained}"
-    assert not stale_unexercised, f"Stale UNEXERCISED_GET_ROUTES entries that now return 200: {stale_unexercised}"
-
-
 def test_private_and_tenant_markers_have_positive_controls(tenants):
     """Prove every canary marker actually appears in an authorised response so its absence elsewhere is meaningful."""
     h, owner, other, sibling = tenants
@@ -349,6 +339,12 @@ def test_private_and_tenant_markers_have_positive_controls(tenants):
         (world.org2_admin, "/api/directory", ORG2_CONTACT),
         (world.sibling_coordinator, "/api/content", SIBLING_NOTICE_TEXT),
         (world.org2_coordinator, "/api/content", ORG2_NOTICE_TEXT),
+        # The audit export holds the change that recorded a person's leave; the sign-in summary counts a real event.
+        ("auditor", "/api/audit.jsonl", world.ids["local_leave_id"]),
+        ("operator", "/api/system/auth-summary", "INVALID_LOGIN"),
+        ("admin", "/api/agent-calls", LOCAL_AGENT_NAME),
+        ("sec_sweep_sibling_admin", "/api/agent-calls", SIBLING_NOTICE_TEXT),
+        (world.org2_admin, "/api/agent-calls", ORG2_NOTICE_TEXT),
         # The record ids the sweep looks for, each where its own department lists it.
         (world.org2_admin, "/api/me", world.org2_ids["organisation_id"]),
         (world.org2_admin, "/api/me", world.org2_ids["department_id"]),
@@ -505,3 +501,121 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                         failures.append(f"{scope} LEAK GET {template}: leaked {marker}")
 
     assert not failures, "\n".join(failures)
+
+
+# The places where a staff answer may name another person, each with its reason. A staff answer holds only what this list
+# allows: add a place here only when the product means it.
+_PUBLISHED = "Who works on a published duty is for everyone in the department"
+_PARTNERS = "A pairing goal is about working with these people; the reader sees only their own pairs"
+_SWAPS = "The two people of a swap know each other"
+ALLOWED_PLACES = {
+    "/api/directory": {".people[]": "The department directory"},
+    "/api/schedule/sessions": {".colleague_people": _PUBLISHED, ".people": _PUBLISHED, ".shifts[].colleagues[]": _PUBLISHED,
+                               ".shifts[].participants[]": _PUBLISHED},
+    "/api/schedule/days": {".people": _PUBLISHED},
+    "/api/fairness/exposure": {".cols[]": "The columns are the people the reader's own duties were shared with"},
+    "/api/fairness/goals": {".goals[].pairs[].partner_id": _PARTNERS, ".goals[].pairs[].partner_name": _PARTNERS},
+    "/api/people/{person_id}/fairness": {".goals[].pairs[].partner_id": _PARTNERS, ".goals[].pairs[].partner_name": _PARTNERS,
+                                         ".goals[].trend[].partner_id": _PARTNERS},
+    "/api/publications/{publication_id}/coverage": {".evaluation.goals[].pairs[].partner_id": _PARTNERS},
+    "/api/swaps": {".swaps[].recipient_name": _SWAPS, ".swaps[].recipient_person_id": _SWAPS},
+    "/api/swaps/{swap_id}": {".swap.recipient_name": _SWAPS, ".swap.recipient_person_id": _SWAPS},
+    "/api/home": {".my_requests[].recipient_name": _SWAPS},
+}
+
+
+def _places(value, others, at=""):
+    """The JSON places holding one of these values, with ids used as keys read as their parent."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in others:
+                yield at
+            yield from _places(child, others, at if re.fullmatch(r"[0-9a-f-]{36}", key) else f"{at}.{key}")
+    elif isinstance(value, list):
+        for child in value:
+            yield from _places(child, others, at + "[]")
+    elif isinstance(value, str) and any(str(other_value) in value for other_value in others):
+        yield at
+    elif type(value) in (int, float) and value in others:
+        yield at
+
+
+def test_staff_answers_hold_only_what_the_allowed_places_name(tenants):
+    """A rule on named people, a pairing goal and a lead-turns goal in one published rota: staff answers name others only
+    in ALLOWED_PLACES."""
+    from .test_round_saved_score import lead_turn_duties
+    from .test_staff_own_duty_findings import SHOWN, published_with, stored_rows
+    h, owner, other, sibling = tenants
+    own, peer, absent = h.seed["people"][:3]
+    names = {peer: "Zyxpeer Synthetic", absent: "Zyxabsent Synthetic"}
+    with transaction(owner, write=True) as db:
+        for person_id, name in names.items():
+            db.get(m.Person, person_id).display_name = name
+    world = seed_security_world(h, owner, other, sibling)
+    h.policy({"kind": "max_duties", "maximum": 6, "window": "week"}, {"person_ids": [own, absent]})
+    h.policy({"kind": "balance_goal", "metric": "pair_exposure", "aim": "min_per_pair", "amount": 3, "period": "rota",
+              "partners": {"match": "all", "conditions": [{"field": "person_ids", "op": "any", "values": [peer, absent]}]}},
+             {"person_ids": [own]}, severity="advisory")
+    duty_type = lead_turn_duties(h, own, peer)
+    period = {"start": "2026-10-25", "end": "2026-11-01"}
+    amount = 8731.25  # another person's own target
+    h.policy({"kind": "balance_goal", "metric": "hours", "aim": "target", "amount": 10, "period": "rota",
+              "person_amounts": {own: 7, peer: amount}}, severity="advisory")
+    # A finding the reader does get, with its cause and fix hints.
+    h.policy({"kind": "block_quota", "starts_on": period["start"], "ends_on": period["end"], "metric": "duties",
+              "comparison": "target", "amount": 4},
+             {"conditions": {"match": "all", "conditions": [{"field": "person_ids", "op": "any", "values": [own]},
+                                                            {"field": "usual_assignee_ids", "op": "any", "values": [peer]}]}},
+             severity="advisory")
+    rota = h.workspace("Synthetic colleague rota", *period.values())
+    for day in ("26", "27"):
+        hours = {"start": f"2026-10-{day}T08:00:00+02:00", "end": f"2026-10-{day}T12:00:00+02:00"}
+        rota = h.shift(rota, typ=duty_type, people=[{"person_id": own, **hours, "team_lead": True},
+                                                    {"person_id": peer, **hours}], **hours)["workspace"]
+    own_session = next(row["id"] for row in h.detail(rota)["shifts"] if any(p["person_id"] == own for p in row["participants"]))
+    with published_with(stored_rows(own, own_session, peer, names[peer])):  # every kind about the reader's own duties
+        publication = h.publish(rota)["publication_id"]
+    # Positive control: the planners' check names both.
+    issued = h.get("coordinator", f"/api/publications/{publication}")["original_validation"]["findings"]
+    said = {f["code"]: f["message"] for f in issued if f["person_id"] == own}
+    assert names[peer] in said["LEAD_TURNS_PREFERENCE"] and names[absent] in said["BALANCE_PAIR"]
+    [quota] = [f for f in issued if f["code"] == "QUOTA_BELOW_TARGET" and f["person_id"] == own]
+    assert quota["cause"] and peer in json.dumps(quota["fix_hints"])
+
+    others = {*names, *names.values(), amount}
+    staff, outside = h.client("staff"), []
+
+    def read(route, response, allowed):
+        assert response.status_code == 200, (route, response.status_code, response.text[:200])
+        try:
+            found = set(_places(response.json(), others))
+        except ValueError:  # a page, a table or a calendar
+            found = {"text"} if any(str(other_value) in response.text for other_value in others) else set()
+        outside.extend(f"{route}: {place}" for place in sorted(found)
+                     if not any(place == ok or place.startswith((ok + ".", ok + "[")) for ok in allowed))
+
+    windows = {"/api/schedule/days", "/api/schedule/sessions", "/api/calendar", "/api/timeline", "/api/people/{person_id}/timeline",
+               "/api/rotation-board", "/api/availability", "/api/people/{person_id}/availability", "/api/wishes"}
+    spans = {"/api/fairness/goals", "/api/fairness/exposure", "/api/fairness/distribution", "/api/fairness/sessions",
+             "/api/people/{person_id}/fairness"}
+    for route, spec in sorted(GET_EXPECTATIONS.items()):
+        if spec.expected_status("staff") != 200:
+            continue
+        ids = {**world.ids, **{param: world.ids[key] for param, key in spec.path_id_map.items()}, "publication_id": publication}
+        params = {**spec.params, **_dynamic_params(world, route), **(period if route in windows else {}),
+                  **({"starts_on": "2026-10-01", "ends_on": "2026-12-01"} if route in spans else {})}
+        read(route, staff.get(route.format_map(ids), params=params), ALLOWED_PLACES.get(route, ()))
+    for route in ("/api/schedule/days", "/api/schedule/sessions"):
+        read(route, staff.get(route, params={**period, "include_colleagues": "true"}), ALLOWED_PLACES[route])
+    for form in ("csv", "assignments", "ics"):
+        read(f"report as {form}", staff.get(f"/api/reports/{publication}", params={"format": form}), ())
+    timeline = h.get("staff", f"/api/timeline?start={period['start']}&end={period['end']}")["people"]
+    [shown] = [f for person in timeline for f in person["conflicts"] if f["code"] == "QUOTA_BELOW_TARGET"]
+    assert shown["cause"] and shown["fix_hints"]
+    own_score = h.get("staff", f"/api/people/{own}/score")["published"]["findings"]
+    assert SHOWN <= {(row["code"], row["message"]) for row in own_score}
+    issued = h.get("staff", f"/api/publications/{publication}")["publication"]
+    read("schedule export", staff.post(s.SCHEDULE_EXPORT_PATH, json={"format": "csv", "grouping": "day", "include_findings": True,
+        "source": {"kind": "published", "id": publication, "sequence": issued["sequence"], "current": issued["current"],
+                   "in_force_until": issued["effective_until"] or issued["ends_on"]}}), ())
+    assert not outside, "\n".join(outside)

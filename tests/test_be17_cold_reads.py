@@ -113,7 +113,7 @@ def test_amendment_edit_first_read_reuses_saved_check(backend, monkeypatch, view
     with transaction(h.app.state.engine, write=True) as db:
         projection = m.WorkspaceReadProjection
         db.execute(delete(projection).where(projection.workspace_id == amendment['id'],
-            projection.audience == CANONICAL_AUDIENCE, projection.kind.in_(('fingerprint', 'summary_check'))))
+            projection.audience == CANONICAL_AUDIENCE, projection.kind.in_(('fingerprint', 'summary_check_v2'))))
 
     def forbidden(*args, **kwargs):
         pytest.fail('A current amendment check still rebuilt the scheduling snapshot')

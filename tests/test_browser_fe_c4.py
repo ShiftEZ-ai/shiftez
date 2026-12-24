@@ -16,7 +16,7 @@ import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 
-from .test_browser import browser, live_server, sign_in, navigate, route_fetch, expect_loaded, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, route_fetch, expect_loaded, wait_held, pause_clock  # noqa: F401
 from .test_browser_home import local_today
 from .test_browser_schedule import show
 from .test_browser_published_changes import FakeChanges, published, open_session
@@ -325,7 +325,7 @@ def test_run_changes_are_named_by_cause_and_a_busy_button_shows_its_time(browser
         assert text[0].startswith('5') and '3 sessions need cover' in text[0] and 'Fri 7 May' in text[0] and '5 changes' not in text[0]
         assert text[1].startswith('3') and 'Other changes' in text[1] and '3 changes' not in text[1]
         # SW-12: a button whose work runs past 3 s shows its elapsed time; its name stays its label.
-        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        pause_clock(page)
         page.clock.run_for(1000)
         page.evaluate("""async()=>{const d=await window.importBundle('dom.js');window.finish=null;
           const b=d.button('Publish',()=>new Promise(r=>window.finish=r),'primary');b.id='fe-c4-busy';document.querySelector('#main').prepend(b);b.click();}""")

@@ -16,6 +16,10 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_input_specs
 
+# A run's stored baseline reference names its manifest under this key. It is not "manifest": a v0.1.2 worker checks that
+# key without binding the organisation, so row security hides the manifest from it and it would fail every such run.
+MANIFEST_REFERENCE = "manifest_reference"
+
 
 def _rows(value):
     """Yield canonical row dictionaries from either keyed or listed payload families."""
@@ -153,6 +157,12 @@ def copy_manifest(db, source, copy):
     return manifest
 
 
+def saved_manifest_reference(reference):
+    """What a run's baseline reference says about its manifest, or None when it says nothing."""
+    found = reference.get(MANIFEST_REFERENCE)
+    return found if found is not None else reference.get("manifest")
+
+
 def _dependency(row):
     return {
         "id": row.id,
@@ -288,8 +298,8 @@ def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None):
     summary = visible_manifest_summary(db, actor, baseline)
     if summary is None:
         return None
-    if 'manifest' in reference and reference['manifest'] is not None:
-        ref_manifest = reference['manifest']
+    ref_manifest = saved_manifest_reference(reference)
+    if ref_manifest is not None:
         if not isinstance(ref_manifest, dict):
             return None
         expected_hash = ref_manifest.get('manifest_hash')

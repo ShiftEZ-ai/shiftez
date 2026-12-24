@@ -2018,10 +2018,10 @@ def verify_generation_snapshot(db, workspace, snapshot):
     # Row-level manifest provenance is additive.  Legacy baselines without a
     # manifest row continue to verify against the aggregate baseline hash; when
     # a manifest row exists it must always pass its integrity check.
-    from .baseline_manifest import require_intact_manifest
+    from .baseline_manifest import require_intact_manifest, saved_manifest_reference
     db_manifest, _ = require_intact_manifest(db, row.id)
-    if isinstance(reference, Mapping) and "manifest" in reference and reference["manifest"] is not None:
-        manifest_ref = reference["manifest"]
+    manifest_ref = saved_manifest_reference(reference)
+    if manifest_ref is not None:
         require(isinstance(manifest_ref, Mapping),
                 "BASELINE_INVALID", "The generation baseline manifest reference is invalid", 409)
         require(db_manifest is not None,
@@ -2185,10 +2185,10 @@ def baseline_reference(row, *, include_manifest=False):
         "included_sources": row.included_sources or [],
     }
     if include_manifest:
-        from .baseline_manifest import baseline_manifest_summary
+        from .baseline_manifest import MANIFEST_REFERENCE, baseline_manifest_summary
         row_manifest = baseline_manifest_summary(row)
         if row_manifest is not None:
-            reference["manifest"] = row_manifest
+            reference[MANIFEST_REFERENCE] = row_manifest
     return reference
 
 

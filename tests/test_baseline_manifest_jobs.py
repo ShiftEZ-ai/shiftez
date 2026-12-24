@@ -8,6 +8,7 @@ from ortools.sat.python import cp_model
 from sqlalchemy import delete, null, select, text, update
 
 from apps.api import baseline_manifest, models as m
+from apps.api.baseline_manifest import MANIFEST_REFERENCE
 from apps.api.db import retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.workspace_baselines import (baseline_reference, bind_generation_baseline_reference, generation_manifest,
@@ -84,7 +85,7 @@ def test_generation_queue_preparation_continuation_requeue_and_retry_bind_manife
         expected_manifest = baseline_manifest.baseline_manifest_summary(baseline)
         assert expected_manifest is not None
         row = db.get(m.Job, queued["id"])
-        assert row.input_snapshot["baseline"]["manifest"] == expected_manifest
+        assert row.input_snapshot["baseline"][MANIFEST_REFERENCE] == expected_manifest
 
     # Preparation preserves the bound manifest reference.
     claim = retry_write(engine, worker.claim_job)
@@ -92,30 +93,30 @@ def test_generation_queue_preparation_continuation_requeue_and_retry_bind_manife
     worker.prepare_deferred_generation(engine, claim, h.settings)
     with transaction(engine) as db:
         row = db.get(m.Job, queued["id"])
-        assert row.input_snapshot["baseline"]["manifest"] == expected_manifest
+        assert row.input_snapshot["baseline"][MANIFEST_REFERENCE] == expected_manifest
 
     # Worker lease-expiry retry preserves and backfills missing manifest references on legacy pre-fix snapshots.
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, queued["id"])
-        stripped_baseline = {k: v for k, v in row.input_snapshot["baseline"].items() if k != "manifest"}
+        stripped_baseline = {k: v for k, v in row.input_snapshot["baseline"].items() if k != MANIFEST_REFERENCE}
         row.input_snapshot = {**row.input_snapshot, "baseline": stripped_baseline}
         expire(db, queued["id"])
     retried_claim = retry_write(engine, worker.claim_job)
     assert retried_claim["id"] == queued["id"]
     with transaction(engine) as db:
         row = db.get(m.Job, queued["id"])
-        assert row.input_snapshot["baseline"]["manifest"] == expected_manifest
+        assert row.input_snapshot["baseline"][MANIFEST_REFERENCE] == expected_manifest
 
     # Non-deferred preparation fast path also binds a missing manifest reference on retry.
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, queued["id"])
-        stripped_baseline = {k: v for k, v in row.input_snapshot["baseline"].items() if k != "manifest"}
+        stripped_baseline = {k: v for k, v in row.input_snapshot["baseline"].items() if k != MANIFEST_REFERENCE}
         row.input_snapshot = {**row.input_snapshot, "baseline": stripped_baseline}
         retried_claim["input"] = row.input_snapshot
     worker.prepare_deferred_generation(engine, retried_claim, h.settings)
     with transaction(engine) as db:
         row = db.get(m.Job, queued["id"])
-        assert row.input_snapshot["baseline"]["manifest"] == expected_manifest
+        assert row.input_snapshot["baseline"][MANIFEST_REFERENCE] == expected_manifest
 
     # Finish as needs_more_time with a saved checkpoint, then test continuation binding (including pre-fix backfill).
     h.command("coordinator", "job.cancel", {"reason": "Clear running attempt before continuation test"}, queued["id"])
@@ -127,13 +128,13 @@ def test_generation_queue_preparation_continuation_requeue_and_retry_bind_manife
         first_manifest = baseline_manifest.baseline_manifest_summary(latest_baseline(db, first_ws["id"]))
         previous = db.get(m.Job, first["id"])
         assert previous.result["status"] == "needs_more_time"
-        assert previous.input_snapshot["baseline"]["manifest"] == first_manifest
-        stripped = {k: v for k, v in previous.input_snapshot["baseline"].items() if k != "manifest"}
+        assert previous.input_snapshot["baseline"][MANIFEST_REFERENCE] == first_manifest
+        stripped = {k: v for k, v in previous.input_snapshot["baseline"].items() if k != MANIFEST_REFERENCE}
         previous.input_snapshot = {**previous.input_snapshot, "baseline": stripped}
     continued = h.command("coordinator", "job.continue", {"minutes": 3, "reason": "Continue search"}, first["id"])["job"]
     with transaction(engine) as db:
         row = db.get(m.Job, continued["id"])
-        assert row.input_snapshot["baseline"]["manifest"] == first_manifest
+        assert row.input_snapshot["baseline"][MANIFEST_REFERENCE] == first_manifest
     h.command("coordinator", "job.cancel", {"reason": "Clear queued continuation before requeue test"}, continued["id"])
 
     # Same-job conflict requeue (`requeue_conflicted_generation`) also binds the manifest reference.
@@ -149,14 +150,14 @@ def test_generation_queue_preparation_continuation_requeue_and_retry_bind_manife
         conflict_manifest = baseline_manifest.baseline_manifest_summary(conflict_baseline)
         previous = db.get(m.Job, conflict_job["id"])
         assert previous.status == "succeeded" and previous.result["status"] == "requirements_conflict"
-        assert previous.input_snapshot["baseline"]["manifest"] == conflict_manifest
-        stripped = {k: v for k, v in previous.input_snapshot["baseline"].items() if k != "manifest"}
+        assert previous.input_snapshot["baseline"][MANIFEST_REFERENCE] == conflict_manifest
+        stripped = {k: v for k, v in previous.input_snapshot["baseline"].items() if k != MANIFEST_REFERENCE}
         previous.input_snapshot = {**previous.input_snapshot, "baseline": stripped}
     requeued = h.command("coordinator", "job.continue", {"reason": "Continue past strict conflict"}, conflict_job["id"])["job"]
     assert requeued["id"] == conflict_job["id"] and requeued["status"] == "queued"
     with transaction(engine) as db:
         row = db.get(m.Job, requeued["id"])
-        assert row.input_snapshot["baseline"]["manifest"] == conflict_manifest
+        assert row.input_snapshot["baseline"][MANIFEST_REFERENCE] == conflict_manifest
 
 
 @pytest.mark.parametrize("corruption", ["modify_row", "delete_row", "insert_row"])
@@ -168,7 +169,7 @@ def test_corrupted_baseline_dependency_rows_fail_queued_generation_job_closed(bu
     with transaction(engine, write=True) as db:
         baseline = latest_baseline(db, workspace["id"])
         row = db.get(m.Job, queued["id"])
-        assert row.input_snapshot["baseline"]["manifest"]["baseline_id"] == baseline.id
+        assert row.input_snapshot["baseline"][MANIFEST_REFERENCE]["baseline_id"] == baseline.id
         _corrupt_dependency(db, baseline.id, corruption)
 
     assert worker.process_one(engine)
@@ -268,7 +269,7 @@ def test_legacy_no_manifest_baseline_preserves_queue_prepare_continue_retry_and_
         assert baseline is not None
         assert baseline_manifest.baseline_manifest_summary(baseline) is None
         row = db.get(m.Job, queued["id"])
-        assert "manifest" not in row.input_snapshot["baseline"]
+        assert MANIFEST_REFERENCE not in row.input_snapshot["baseline"]
         assert "manifest" not in row.input_snapshot["generation_manifest"]["baseline"]
 
     with monkeypatch.context() as paused:
@@ -277,13 +278,13 @@ def test_legacy_no_manifest_baseline_preserves_queue_prepare_continue_retry_and_
     with transaction(engine) as db:
         row = db.get(m.Job, queued["id"])
         assert row.status == "succeeded" and row.result["status"] == "needs_more_time"
-        assert "manifest" not in row.input_snapshot["baseline"]
+        assert MANIFEST_REFERENCE not in row.input_snapshot["baseline"]
 
     continued = h.command("coordinator", "job.continue", {"minutes": 2, "reason": "Continue legacy baseline"},
                           queued["id"])["job"]
     with transaction(engine) as db:
         row = db.get(m.Job, continued["id"])
-        assert "manifest" not in row.input_snapshot["baseline"]
+        assert MANIFEST_REFERENCE not in row.input_snapshot["baseline"]
 
     # Expire and retry the legacy-baseline continuation, then complete it.
     claim = retry_write(engine, worker.claim_job)
@@ -296,7 +297,7 @@ def test_legacy_no_manifest_baseline_preserves_queue_prepare_continue_retry_and_
         finished = db.get(m.Job, continued["id"])
         assert finished.status == "succeeded"
         assert finished.result["status"] == "candidate_feasible"
-        assert "manifest" not in finished.input_snapshot["baseline"]
+        assert MANIFEST_REFERENCE not in finished.input_snapshot["baseline"]
 
 
 def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
@@ -329,7 +330,7 @@ def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
     with transaction(engine) as db:
         finished = db.get(m.Job, queued["id"])
         assert finished.status == "succeeded"
-        whole = finished.input_snapshot["baseline"]["manifest"]["dependency_count"]
+        whole = finished.input_snapshot["baseline"][MANIFEST_REFERENCE]["dependency_count"]
         assert whole > expected["dependency_count"]
         assert finished.input_snapshot["generation_manifest"]["baseline"]["manifest"]["dependency_count"] == whole
 
@@ -474,7 +475,7 @@ def test_terminal_worker_paths_bind_manifest_before_verify_and_fail_closed_on_co
     worker.prepare_deferred_generation(engine, claim, h.settings)
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job_finish["id"])
-        stripped = {k: v for k, v in row.input_snapshot["baseline"].items() if k != "manifest"}
+        stripped = {k: v for k, v in row.input_snapshot["baseline"].items() if k != MANIFEST_REFERENCE}
         row.input_snapshot = {**row.input_snapshot, "baseline": stripped}
         _corrupt_dependency(db, latest_baseline(db, ws_finish["id"]).id, "insert_row")
     proposal = {"status": "candidate_feasible", "input_fingerprint": claim["input"]["fingerprint"],
@@ -492,7 +493,7 @@ def test_terminal_worker_paths_bind_manifest_before_verify_and_fail_closed_on_co
     worker.prepare_deferred_generation(engine, claim2, h.settings)
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job_retain["id"])
-        stripped = {k: v for k, v in row.input_snapshot["baseline"].items() if k != "manifest"}
+        stripped = {k: v for k, v in row.input_snapshot["baseline"].items() if k != MANIFEST_REFERENCE}
         row.input_snapshot = {**row.input_snapshot, "baseline": stripped}
         _corrupt_dependency(db, latest_baseline(db, ws_retain["id"]).id, "modify_row")
         with pytest.raises(Problem) as refused:
@@ -524,7 +525,7 @@ def test_every_manifest_reader_and_writer_refuses_a_corrupted_manifest(h, corrup
     with transaction(engine) as db:
         draft, baseline = db.get(m.Workspace, workspace["id"]), latest_baseline(db, workspace["id"])
         unbound = {"baseline": baseline_reference(baseline)}
-        assert "manifest" not in unbound["baseline"]
+        assert MANIFEST_REFERENCE not in unbound["baseline"]
         for refuses in (
             lambda: baseline_manifest.baseline_manifest_summary(baseline),
             lambda: baseline_reference(baseline, include_manifest=True),
@@ -536,7 +537,7 @@ def test_every_manifest_reader_and_writer_refuses_a_corrupted_manifest(h, corrup
             with pytest.raises(Problem) as refused:
                 refuses()
             assert refused.value.code == "BASELINE_INVALID"
-        assert "manifest" not in unbound["baseline"]
+        assert MANIFEST_REFERENCE not in unbound["baseline"]
 
     rejected = h.command("coordinator", "job.create", {
         "workspace_id": workspace["id"], "kind": "generation",
@@ -569,12 +570,13 @@ def test_a_rewritten_manifest_that_matches_its_own_rows_still_fails_the_run_boun
         assert (failed.status, failed.error_code, failed.result) == ("failed", "BASELINE_INVALID", None)
 
 
+@pytest.mark.parametrize("key", [MANIFEST_REFERENCE, "manifest"])
 @pytest.mark.parametrize("reference", ["not a manifest", {}, {"manifest_hash": None}])
-def test_a_malformed_manifest_reference_is_refused(h, reference):
+def test_a_malformed_manifest_reference_is_refused(h, reference, key):
     engine = h.app.state.engine
     workspace = h.shift(h.workspace("Malformed manifest reference"), people=[])["workspace"]
     with transaction(engine) as db:
         draft, baseline = db.get(m.Workspace, workspace["id"]), latest_baseline(db, workspace["id"])
         with pytest.raises(Problem) as refused:
-            verify_generation_snapshot(db, draft, {"baseline": {**baseline_reference(baseline), "manifest": reference}})
+            verify_generation_snapshot(db, draft, {"baseline": {**baseline_reference(baseline), key: reference}})
         assert refused.value.code == "BASELINE_INVALID"

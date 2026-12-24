@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from apps.api import baseline_manifest, models as m
+from apps.api.baseline_manifest import MANIFEST_REFERENCE
 from apps.api.db import transaction
 from apps.api.workspace_baselines import SOURCE_KEYS
 from .api_reviewed_roles import TEAM
@@ -133,7 +134,7 @@ def test_generation_job_responses_scope_manifest_totals(world):
         stored = db.get(m.Job, queued["id"])
         whole = stored.input_snapshot["generation_manifest"]["generation"]["baseline_dependency_count"]
         assert whole >= len(records[here] | records[there])
-        assert stored.input_snapshot["baseline"]["manifest"]["dependency_count"] == whole
+        assert stored.input_snapshot["baseline"][MANIFEST_REFERENCE]["dependency_count"] == whole
 
     expected = listed(h, "coordinator", drafts[here])[1]
 
@@ -163,8 +164,25 @@ def test_generation_job_responses_scope_manifest_totals(world):
         finished = db.get(m.Job, queued["id"])
         assert finished.status == "succeeded", finished.error_code
         assert finished.error_code is None
-        assert finished.input_snapshot["baseline"]["manifest"]["dependency_count"] == whole
+        assert finished.input_snapshot["baseline"][MANIFEST_REFERENCE]["dependency_count"] == whole
     check_views(finished=True)
+
+
+def test_a_queued_run_can_be_taken_up_by_a_v0_1_2_worker(world):
+    """That worker checks `baseline.manifest` without binding the organisation. Row security hides the manifest from it,
+    so a run that carried the key would fail with BASELINE_INVALID during an update."""
+    h, owner, _people, _records, drafts = world
+    here = next(iter(drafts))
+    queued = h.command("coordinator", "job.create", {
+        "workspace_id": drafts[here]["id"], "kind": "generation"}, revision=drafts[here]["revision"])["job"]
+    with transaction(h.worker_engine) as db:
+        baseline = db.get(m.Job, queued["id"]).input_snapshot["baseline"]
+        assert "manifest" not in baseline
+        assert baseline[MANIFEST_REFERENCE]["manifest_hash"]
+        unbound = select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == baseline["id"])
+        assert db.scalar(unbound) is None, "an unbound worker sees no manifest"
+    with transaction(owner) as db:
+        assert db.scalar(unbound) is not None
 
 
 def test_corrupted_baseline_manifest_fails_generation_job_closed_under_rls(world):

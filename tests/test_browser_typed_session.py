@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, reads_settled, wait_held  # noqa: F401
+from .test_browser import browser, live_server, reads_settled, route_fetch, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_session_address import desk, rota  # noqa: F401
 
@@ -89,7 +89,7 @@ def test_a_save_that_lands_during_the_forms_own_check_is_not_missed(desk, rota):
         if held:
             route.continue_()
         else:
-            held.append((route, route.fetch()))
+            held.append((route, route_fetch(route)))
     page.route('**/api/planner/preview', hold)
     form = edit_first(desk, rota)
     role = form.get_by_label('Participation role', exact=True).first

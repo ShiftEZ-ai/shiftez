@@ -260,7 +260,7 @@ def test_bulk_delete_matches_orm_delete_shape_deduplicates_and_skips_when_untrac
 
     # Untracked session must not populate _input_changes.
     with transaction(h.app.state.engine, write=True) as db:
-        input_changes.bulk_delete(db, m.Assignment, m.Assignment.id == a0['id'])
+        assert input_changes.bulk_delete(db, m.Assignment, m.Assignment.id == a0['id']) is None
         assert '_input_changes' not in db.info
 
     # Tracked session: ORM delete and bulk_delete produce identical ref shapes, with zero duplicates
@@ -270,7 +270,7 @@ def test_bulk_delete_matches_orm_delete_shape_deduplicates_and_skips_when_untrac
         row_a1 = db.get(m.Assignment, a1['id'])
         row_a1.fixed = not row_a1.fixed
         db.flush()  # ORM before_flush records ('assignments', a1['id'])
-        input_changes.bulk_delete(db, m.Assignment, m.Assignment.id == a1['id'])
+        assert input_changes.bulk_delete(db, m.Assignment, m.Assignment.id == a1['id']) is None
         orm_shift = db.get(m.Shift, s0['id'])
         db.delete(orm_shift)
         db.flush()

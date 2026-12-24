@@ -90,7 +90,8 @@ def bulk_delete(db, model, *criteria, **execution_options):
     if execution_options:
         statement = statement.execution_options(**execution_options)
     if not db.info.get('_track_input_changes') or model not in KINDS:
-        return db.execute(statement)
+        db.execute(statement)
+        return None
     columns = (model.id, model.revision, model.wish_id) if model is m.WishOverride else (model.id, model.revision)
     result = db.execute(statement.returning(*columns))
     refs = db.info.setdefault('_input_changes', {})
@@ -104,7 +105,7 @@ def bulk_delete(db, model, *criteria, **execution_options):
             ident, version = row
         metadata_only.discard((kind, ident))
         _record_ref(refs, kind, ident, version)
-    return result
+    return None
 
 
 @event.listens_for(Session, 'before_flush')

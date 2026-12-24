@@ -45,6 +45,14 @@ def department_rows(db, department_id, statuses, *, facts=True):
     return rows(m.Policy, (*_POLICY, 'revision')), rows(m.SchedulingFact, (*_FACT, 'revision', 'calendar_entry_id')) if facts else []
 
 
+def damaged_safety_rules(db, workspace):
+    """The damaged rules in force on a day of this rota that protect someone, or may, as they are now. The check may leave such
+    a rule out, so its findings cannot stand for it, and no acknowledgement can waive it."""
+    policies, facts = department_rows(db, workspace.department_id, ('active',))
+    return [notice for row in [*policies, *facts] for notice in rule_damage.notices(row)
+            if notice['mandatory'] and within(notice, workspace.starts_on, workspace.ends_on) and notice['workspace_id'] in (None, workspace.id)]
+
+
 def _said(db, department_id, statuses):
     """What is said about them: (dates relative to the duty and damaged rules, limits without a number, the rules a limit may run out in)."""
     from .scoring_defaults import seeded_rows

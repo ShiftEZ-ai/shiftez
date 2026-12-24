@@ -1863,6 +1863,10 @@ RULE_DAMAGED_FIX = 'Retire it, then add it again.'
 RULE_UNREADABLE = 'This version cannot read this rule.'
 RULE_UNREADABLE_CHECK = {'kind': 'It is not applied.', 'catalogue': 'A rota beside it cannot be checked.', 'field': 'It may not apply as written.'}
 RULE_UNREADABLE_FIX = 'Do not retire it. Reload in a moment; if it stays, contact an administrator.'
+# Beside one that protects someone, or may, no rota is submitted, approved or published. No name: a refusal can reach people who may not read rules.
+RULE_DAMAGED_STOPS = ('A safety rule in force on these days is damaged, or this version cannot read it. Until that is solved, this rota '
+                      'cannot be submitted, approved or published.')
+RULES_DAMAGED_FIX = 'The rota names each such rule and what to do about it.'
 # Mandatory "No limit" beside numbers that are all advice: said, never refused, as somebody chose the advice.
 ADVICE_ONLY = 'This rule has no mandatory number, so it only recommends.'
 ADVICE_ONLY_FIX = 'Make a number mandatory if it must hold.'
@@ -5759,7 +5763,8 @@ class RotaReviewItem(Schema):
 
 class DutyRelativeDateNotice(Schema):
     """What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory
-    limit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself."""
+    limit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`
+    stops a rota: it is not submitted, approved or published beside it."""
     rule_id: str
     name: str | None = None
     status: str | None = None

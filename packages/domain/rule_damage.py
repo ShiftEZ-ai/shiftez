@@ -1,6 +1,7 @@
 """Whether a stored rule or personal limit still matches the contract, and if not, whether this version knows it at all.
 
-It says nothing about what the rota check does with a damaged one, changes no list, check or decision, and never raises."""
+It says nothing about what the rota check does with a damaged one, changes no list or check, and never raises. A rota is not
+submitted, approved or published beside one whose notice is `mandatory` (duty_relative.damaged_safety_rules)."""
 from datetime import date
 from functools import lru_cache
 import json
@@ -193,7 +194,7 @@ def _condition_fields(part):
 
 
 def _protects(record):
-    """Whether it is, or may be, a rule that protects someone. For the order of the notices alone."""
+    """Whether it is, or may be, a rule that protects someone."""
     from packages.contracts.rule_catalogue import catalogue_entry
     if 'definition' not in record:
         return record.get('kind') == 'protected_time'
@@ -205,6 +206,12 @@ def _protects(record):
         return any(kind in ALWAYS_MANDATORY_KINDS or kind in NEVER_OVERRIDDEN and not advice for kind in (rule['kind'], record['kind']))
     except _UNREAD:
         return record.get('kind') in NEVER_OVERRIDDEN or record.get('kind') == 'catalogue'
+
+
+def _switched_off(body):
+    """A catalogue rule that is off applies to nothing. What `on` says in a rule of an unknown kind nobody knows."""
+    rule = body.get('rule')
+    return isinstance(rule, dict) and rule.get('kind') == 'catalogue' and rule.get('on') is False
 
 
 def _opens(record):
@@ -230,7 +237,7 @@ def notices(record):
     return [{'rule_id': str(record.get('id') or ''), 'name': record.get('name'), 'status': record.get('status'), 'source_kind': 'policy' if policy else 'fact',
             'person_id': record.get('person_id'), 'workspace_id': body.get('workspace_id') if isinstance(body.get('workspace_id'), str) else None,
             'catalogue_id': None, 'line': None, 'line_id': None, 'effect': 'unreadable' if unknown else 'damaged',
-            'mandatory': unknown or _protects(record), 'opens': not unknown and _opens(record),
+            'mandatory': not _switched_off(body) and (unknown or _protects(record)), 'opens': not unknown and _opens(record),
             'starts_on': record.get('starts_on') and str(record['starts_on']), 'ends_on': record.get('ends_on') and str(record['ends_on']),
             'message': f'{RULE_UNREADABLE} {RULE_UNREADABLE_CHECK[verdict]}' if unknown else RULE_DAMAGED,
             'correction': RULE_UNREADABLE_FIX if unknown else RULE_DAMAGED_FIX}]

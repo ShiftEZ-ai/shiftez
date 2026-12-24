@@ -21,8 +21,8 @@ def page(client_modules, body):
     ending = cut(draw_page, r"\n(\s*const refreshed = readsDone\(\).*?)\n\s*main\.setAttribute\('data-loaded-tab'")
     return run_node(client_modules, r"""
 const {el,icon,note,button,footerStatus,addStepHold}=await loadModule('dom.js');
-const {ApiError,notReadable}=await loadModule('api.js');
-const {transientRead}=await loadModule('api.js');
+const {ApiError,notReadable,transientRead}=await loadModule('api.js');
+const {fixPills,fixGate}=await loadModule('fix_list.js');
 const {errorWords}=await loadModule('dom.js');
 const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead',ADMIN:'admin'},permits=(...ks)=>ks.includes('coordinator');
 const view='schedule',routeParts=['issues'],NEWER_VERSION='',keep=false,startTick=()=>{};
@@ -32,11 +32,11 @@ const readsDone=()=>reads,readsAsked=()=>asked,renderStarted=0,zone=()=>'UTC',fo
 const schedulingSettings={},manualRequests=new Map(),fixCache=new Map(),scheduleCache={drafts:new Map()};
 const held=()=>({workspace:{id:'r1',status:'draft',revision:3,starts_on:'2027-03-01',validation_current:true},shifts:[]});
 const rows=()=>[],activeOn=()=>true,choices=()=>[],departmentToday=()=>'2027-03-01',sidePanel=()=>{},focusOn=()=>{},fixHooks=()=>({}),planningOf=()=>null;
-const lastFixList=()=>null,readyStep=()=>({}),checkStopFor=()=>null,followCheck=()=>{},gateBusy=()=>false,rotaFixGateCheck=()=>({kind:'idle'}),closedSessionReview=()=>[];
-const list={summary:{must:0,could:0},causes:[]};let listsRead=0;
-const fixListPage=async(column,id,hooks)=>{const l=await hooks.read();column.append(el('div',{class:'fix-body'},'The list'));return l;};
+const lastFixList=()=>null,readyStep=()=>'submit',checkStopFor=()=>null,followCheck=()=>{},gateBusy=()=>false,rotaFixGateCheck=()=>({kind:'idle'}),closedSessionReview=()=>[];
+const list={summary:{must:0,could:0,score:72.7,checked_at:'2027-03-01T08:00:00Z'},causes:[]};let listsRead=0;
+const fixListPage=async(column,id,hooks)=>{const l=await hooks.read();column.append(el('div',{class:'fix-body'},fixGate(l.summary,undefined,undefined,hooks.step)));return l;};
 const fixListFor=async()=>{listsRead++;reads+=opts.memory?0:1;return list;};
-const fixHealth=()=>el('div',{class:'fix-pills'},el('span',{class:'health-pill'},'Ready'));
+const fixHealth=(id,s)=>fixPills(s,{step:'submit'});
 const fixBar=()=>el('div',{class:'fix-bar'},el('button',{type:'button','data-step':'submit'},'Submit for review…'));
 const commitPlannerBar=(serial,apply)=>apply(),swapPlannerBar=bar=>document.querySelector('.topbar').replaceChildren(bar);
 let answer=null,opts={};
@@ -55,7 +55,7 @@ async function draw(read,o={}){
   }
   const submit=document.querySelector('.fix-bar [data-step]');
   return {notice:document.querySelector('.stale-banner')?.textContent||'',footer:document.querySelector('.app-footer').textContent,
-    result:(p=>[!!p?.classList.contains('fix-stale'),p?.querySelector('.health-pill')?.getAttribute('aria-label')||''])(document.querySelector('.fix-pills')),
+    pill:(b=>[b?.classList.contains('ok'),b?.getAttribute('aria-label')])(document.querySelector('.fix-pills .health-pill')),gate:document.querySelector('.fix-gate')?.querySelector('.grow').textContent,
     held:submit?.getAttribute('aria-disabled')==='true',refreshFailed,again:transientRead(drawFailure?.cause),listsRead,drawn:!!target.querySelector('.fix-body'),
     refused:refused?.status??null,lost:!!refused&&lostRota===refused};
 }
@@ -70,13 +70,17 @@ scheduleCache.drafts.set('r1',held());
 const out=[await draw(held()),await draw(failed({status},'{code}')),await draw(held())];
 console.log(JSON.stringify(out));""")
     for answered in (got[0], got[2]):
-        assert answered['notice'] == '' and answered['footer'] == 'Ready' and answered['result'] == [False, ''], got
+        assert answered['notice'] == '' and answered['footer'] == 'Ready · score 72.7', got
+        assert answered['pill'] == [True, 'Ready to submit · score 72.7'], got
+        assert answered['gate'].startswith('Nothing must be fixed · ready to submit'), got
         assert not answered['held'] and not answered['refreshFailed'], got
     unread = got[1]
     assert unread['drawn'], got  # the list stays, as useful as it was
     assert unread['notice'].startswith('Couldn’t refresh') and 'Retry' in unread['notice'], got
-    # The last check's result stays, dimmed and named as such (F-16), never as the state of now.
-    assert unread['footer'] == 'ReadyMay be out of date' and unread['result'] == [True, ' · from the last check'], got
+    # The last check's result stays, named as such (F-16), never as the state of now.
+    assert unread['footer'] == 'Was ready · score 72.7May be out of date', got
+    assert unread['pill'] == [False, 'Was ready to submit · score 72.7 · from the last check'], got
+    assert unread['gate'].startswith('Nothing must be fixed') and 'ready' not in unread['gate'], got
     assert unread['held'] and unread['refreshFailed'], got
     assert unread['again'] is again, got  # read again by itself after no answer or a 503; after a 500 with Retry
 

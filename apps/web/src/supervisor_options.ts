@@ -1,6 +1,7 @@
-import {ApiError,UnavailableChange,reopenForReview,knownRevision,onSessionChange,onSessionReset,request,sessionKey,signingOutNow,staleSessionInputs} from './api.js';
+import {ApiError,UnavailableChange,reopenForReview,knownRevision,mayLackOwnSave,onSessionChange,onSessionReset,request,sessionKey,signingOutNow,staleSessionInputs} from './api.js';
 import {alive,bidi,button,el,formatDutySpan,hasAccess,note,readFailed,select,type Choice,type Field} from './dom.js';
 import {recoveryAccountKey} from './signin_recovery.js';
+import {dutyNow,isStaleDraftError} from './duty_now.js';
 import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
 import {working} from './loading.js';
@@ -20,16 +21,21 @@ export function unsupervised(ctx:Context,typeId:string,shift?:Row){
 const questionOf=(value:SupervisorOptionsInput)=>JSON.stringify(!value.shift?value:{...value,shift:{...value.shift,
   participants:(value.shift.participants||[]).map(p=>p.person_id===value.trainee_person_id?{...p,supervisor_person_id:null}:p)}});
 
+/** The sessions a form rests on, and for a new one the session it is about to add. */
+export type FormDuties={opened:()=>Row[];adds?:()=>{from:string;to:string;same:(s:Row)=>boolean}|null};
+/** How often a form follows a rota that keeps changing before it waits for the person. */
+const MOST_ROUNDS=3;
+export const KEEPS_CHANGING='The rota keeps changing. Nothing of yours is saved yet.';
 /** A single pending or answered question for this form. Only an adopted account can resume its typed values. */
-export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'add'|'edit'|'move',managed:()=>boolean,ordinary=()=>false){
+export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'add'|'edit'|'move',managed:()=>boolean,ordinary=()=>false,duties:FormDuties={opened:()=>[]}){
   const workspace=rota.id,opening=rota.revision;
   // D-139: only a new session without a choice, answer, preview or queued write can follow an Undo.
   let pinned:number|undefined=mode==='add'?undefined:opening,problem='';
   const latest=()=>Math.max(opening,rota.revision,knownRevision(workspace)??0);
   const revision=()=>pinned??latest();
   const sessionTarget=mode==='add'?'Add session':'the session';
-  const reopen=mode==='move'?'The rota changed. Reopen Move to check the sessions again.'
-    :`The rota changed. Reopen ${sessionTarget} to check the participants again.`;
+  const again=mode==='move'?'Reopen Move to check the sessions again.':`Reopen ${sessionTarget} to check the participants again.`;
+  const reopen=`The rota changed. ${again}`;
   const account=ctx.me.identity_id&&ctx.me.department?.id?recoveryAccountKey(ctx.me):undefined;
   const lifetime=new AbortController(),{signal}=lifetime;
   let generation=sessionKey(),queued=false;
@@ -49,19 +55,66 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     if(!problem){problem=message;stale();}
     return problem;
   };
+  // The rota moved on. Every save of any session does that, so the form asks whether its own sessions are as they were
+  // (dutyNow). Then it takes the new version and everything typed is checked again. The server compares the version it is
+  // sent once more. `seen`: the version at which each session was last found unchanged.
+  const seen=new Map<string,number>();
+  let following:Promise<void>|undefined,rounds=0,waiting='',twin='',held={saving:()=>false,unconfirmed:()=>false};
+  const behind=()=>pinned!==undefined&&(pinned<latest()||pinned!==opening&&duties.opened().some(s=>seen.get(String(s.id))!==pinned));
   const requireAccess=()=>{
-    if(revision()<latest())requireReopen();
     if(problem)throw new Error(problem);
     if(!valid())throw new Error(`Reopen ${sessionTarget} to continue.`);
   };
   const pin=(expected=revision())=>{
     pinned??=expected;
-    if(expected!==pinned)requireReopen();
     requireAccess();
+    if(expected!==pinned)throw new Error('The rota changed. Check the session again.');
+  };
+  const tell=(name:string)=>form.dispatchEvent(new Event(name));
+  const follow=(refused=false)=>following??=(async()=>{
+    // An own save without an answer may be what moved the rota: its receipt comes first, never a second sending.
+    if(held.unconfirmed()||mode==='add'&&mayLackOwnSave(workspace,opening)){requireReopen();await null;following=undefined;return;}
+    tell('rota-moved');
+    await null;  // never over before `following` holds it
+    try{
+      for(let ask=refused;valid()&&(ask||behind());ask=false){
+        if(++rounds>MOST_ROUNDS){waiting=KEEPS_CHANGING;return;}
+        const opened=duties.opened(),adds=duties.adds?.()||undefined,now=await dutyNow(workspace,opened,adds);
+        if(!valid())return;
+        if(now.answer==='closed'){requireReopen(now.said);return;}
+        if(now.answer==='ask'){
+          requireReopen(now.said?`${opened.length===1?'This session':'A session of this move'} changed: ${now.said}. Nothing of yours is saved yet. ${again}`
+            :`${opened.length===1?'This session':'A session of this move'} is no longer in the rota. Nothing of yours is saved. What you typed stays here to copy.`);return;}
+        pinned=Math.max(pinned??0,Number(now.workspace.revision));
+        for(const s of opened)seen.set(String(s.id),pinned);
+        if(adds&&now.near.some(s=>adds.same(s)))twin='The same session was added to the rota meanwhile. Save again only if you want a second one.';
+      }
+      waiting='';
+    }catch(error){waiting=(error as Error).message||'Couldn’t check the rota.';throw error;}
+    finally{following=undefined;if(!problem&&!waiting&&valid())recheck();tell('rota-followed');}
+  })();
+  /** The form rests on the rota as it is now, or says why it cannot. */
+  const settled=async()=>{
+    requireAccess();
+    if(following||behind())await follow();
+    requireAccess();
+    if(waiting)throw new Error(waiting);
+  };
+  /** The person asks for it: whatever was tried by itself before no longer counts. */
+  const asked=()=>{rounds=0;waiting='';};
+  const moved=()=>{
+    // While a save is on its way a newer version may be that very save. Its own answer says what follows.
+    if(held.saving()||!behind())return;
+    void follow().catch(()=>{});
   };
   const pause=()=>{generation=-1;stale();};
   const dispose=()=>{clear();lifetime.abort();};
   signal.addEventListener('abort',onSessionReset(dispose),{once:true});
+  // Everything that rests on the rota is asked again, at once: who waits for `settled` finds the questions under way.
+  function recheck(){
+    queued=true;stale();queued=false;
+    if(valid())tell('credentials-changed');
+  }
   const refresh=()=>{
     if(!valid()||queued)return;
     queued=true;
@@ -82,7 +135,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   signal.addEventListener('abort',unsubscribe,{once:true});
   window.addEventListener('rota-revision',e=>{
     const w=(e as CustomEvent).detail;
-    if(workspace===w.id&&pinned!==undefined&&w.revision>pinned)requireReopen();
+    if(workspace===w.id&&valid())moved();
   },{signal});
   window.addEventListener('reads-forgotten',e=>{
     const {scopes,changes,answered,steady}=(e as CustomEvent<{
@@ -91,7 +144,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     if(!valid()){pause();return;}
     if(!managed()){drop();return;}
     // `steady`: nothing was named, the roles and scheduling inputs are the ones held, and the page reads the rota again
-    // now. Only the rota can have moved, and that read then stops this form (rota-revision above).
+    // now. Only the rota can have moved, and that read then makes this form follow (rota-revision above).
     if(steady===workspace&&last&&pinned!==undefined)return;
     // A pending request already waits for a catalogue rebuild. Do not restart that wait.
     if(answered&&last&&last.configured===undefined)return;
@@ -111,8 +164,6 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     const changed=staleSessionInputs(error,fingerprint);
     if(!valid())return changed?'The earlier changes were not saved.':undefined;
     if(error instanceof UnavailableChange)return requireReopen(error.message);
-    if(error instanceof ApiError&&error.code==='STALE_REVISION')return requireReopen();
-    if(changed)return requireReopen(`${changed} Reopen ${mode==='move'?'Move':sessionTarget} to check who can work.`);
   };
   const read=async(value:SupervisorOptionsInput)=>{
     pin(value.expected_revision);
@@ -149,6 +200,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
       if(last===asked){
         if(error instanceof ApiError&&error.status===404&&error.code==='NOT_FOUND')
           requireReopen(new UnavailableChange(reopenForReview(mode==='move'?'Move':sessionTarget),true).message);
+        else if(isStaleDraftError(error))void follow(true).catch(()=>{});
         else conflict(error);
         clear();
       }
@@ -156,6 +208,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     }
   };
   return {read,clear,setAside,current,unconfigured,conflict,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
+    settled,follow,behind,asked,moved,following:()=>!!following,waiting:()=>waiting,twin:()=>twin,hold:(own:typeof held)=>{held=own;},
     problem:()=>problem,refreshing:()=>queued&&valid()};
 }
 

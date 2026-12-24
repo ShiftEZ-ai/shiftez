@@ -6,11 +6,11 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.rule_catalogue import with_blocks
-from apps.api.services.rule_numbers import one_each, true_on
+from apps.api.services.rule_numbers import check_warnings, one_each, true_on
 from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES
-from packages.contracts.schemas import ADVICE_ONLY, ADVICE_ONLY_FIX
+from packages.contracts.schemas import ADVICE_ONLY, ADVICE_ONLY_FIX, NO_NUMBER
 from packages.domain.conditions import active_rules, effective_severity
-from packages.domain.rule_numbers import advice_notice, lacks_number, notice, only_recommends
+from packages.domain.rule_numbers import advice_notice, lacks_number, notice, number_ceases, only_recommends
 from .test_mandatory_number import CAP, NONE, NUMBER, RULE, WEEK, before, combined, number, offer, refused, rota_only  # noqa: F401
 from .test_rule_catalogue_api import approve, line, person
 
@@ -137,7 +137,8 @@ def test_the_sentence_is_true_for_every_rule_of_the_catalogue(v, ident):
 def test_no_rule_of_a_healthy_department_is_named(size, shape):
     from scripts.golden_department import load_department
     rules = [r['payload'] for r in load_department(size, shape=shape)['commands'] if r['kind'] == 'rule.propose']
-    assert rules and not [r['catalogue_id'] for r in rules if only_recommends({'kind': 'catalogue', 'id': r['catalogue_id'], **r})]
+    values = [{'kind': 'catalogue', 'id': r['catalogue_id'], **r} for r in rules]
+    assert values and not [v['id'] for v in values if only_recommends(v) or number_ceases(v, '2000-01-01')]
 
 
 # In the app ------
@@ -190,6 +191,79 @@ def test_a_healthy_stored_rule_is_named_nowhere(h, case):
     assert named(h) == []
     found = h.client('coordinator').post(f'/api/rules/catalogue/{RULE}/check', json={'catalogue_version': 2, 'lines': HEALTHY[case], 'on': True}).json()
     assert 'advice_only' not in [w['kind'] for w in found['warnings']]
+
+
+# Before the day ------
+
+SOON, SOON_WORDS = '2027-01-01', '1 Jan 2027'
+CEASES = f'From {SOON_WORDS} this rule has no mandatory number, so it only recommends.'
+NOTHING = f'From {SOON_WORDS} this rule has no number, so it limits nothing.'
+LATER = {  # {case: (the lines, what the check says until that day, what the pages say of the stored rule until then)}
+    'it begins later and only recommends': ([line(numbers=NONE, starts_on=SOON), line(numbers=ADVICE, who=ONE, starts_on=SOON)], ADVICE_ONLY, ['advice_only']),
+    'it begins later without a number': ([line(numbers=NONE, starts_on=SOON)], NO_NUMBER, ['no_number']),
+    'its number ends and advice is left': ([line(numbers=NUMBER, ends_on=SOON), line(numbers=NONE, starts_on=SOON), line(numbers=ADVICE, who=ONE, starts_on=SOON)], CEASES, []),
+    'its number ends before its advice': ([line(numbers=NUMBER, who=ONE, ends_on=SOON), line(numbers=ADVICE, who=OTHER, ends_on='2027-02-01'), line(numbers=NONE)], CEASES, []),
+    'its number ends and nothing is left': ([line(numbers=NUMBER, ends_on=SOON), line(numbers=NONE, who=ONE)], NOTHING, []),
+}
+KEEPS = {
+    'it ends with its number': [line(numbers=NUMBER, ends_on=SOON)],
+    'its exception ends with it': [line(numbers=NUMBER, ends_on=SOON), line(numbers=NONE, who=ONE, ends_on=SOON)],
+    'another number takes over': [line(numbers=NUMBER, ends_on=SOON), line(numbers=NONE, who=ONE), line(numbers=NUMBER, starts_on=SOON)],
+    'a number comes back after a gap': [line(numbers=NUMBER, ends_on=SOON), line(numbers=NONE, who=ONE), line(numbers=NUMBER, starts_on='2027-02-01')],
+}
+
+
+def told(value, day, ends_on=None):
+    """What the check says to the editor and to the approver: the same."""
+    editor, approver = ([w['message'] for w in check_warnings(None, None, value, date.fromisoformat(day), [], stored=stored, ends_on=ends_on)] for stored in (False, True))
+    assert editor == approver
+    return editor
+
+
+@pytest.mark.parametrize('case', LATER)
+def test_the_check_says_before_the_day_what_is_true_of_the_rule(case):
+    """Of a rule that begins later it is true already. One that has a mandatory number until then is told the day."""
+    lines, expected, pages = LATER[case]
+    record, on_the_day = row(*lines), 'advice_only' if expected in (ADVICE_ONLY, CEASES) else 'no_number'
+    for day in (DAY, '2026-12-31'):
+        assert told(rule(*lines), day) == [expected]
+        assert said(record, day) == pages  # nothing false of a number that still holds
+    assert told(rule(*lines), SOON) == [ADVICE_ONLY if on_the_day == 'advice_only' else NO_NUMBER]
+    assert said(record, SOON) == [on_the_day]
+
+
+@pytest.mark.parametrize('case', KEEPS)
+def test_a_rule_that_ends_or_keeps_a_number_hears_no_day(case):
+    assert [told(rule(*KEEPS[case]), day) for day in (DAY, '2026-12-31')] == [[], []]
+
+
+def test_no_day_is_said_after_the_rule_itself_has_ended():
+    lines = LATER['its number ends and nothing is left'][0]
+    assert told(rule(*lines), DAY, SOON) == [] and told(rule(*lines), DAY, '2027-01-02') == [NOTHING]
+
+
+def test_the_end_that_the_app_writes_is_announced_by_its_own_notice():
+    """A limit counted over one block, and an exception with a year of its own, added a month later."""
+    block = {'block_quota': {'metric': 'duties', 'window_alignment': 'rolling'}}
+    limit = with_blocks('workload_limit', {}, [line(numbers=NUMBER, settings=block)], '2026-01-10', 2)
+    exception = with_blocks('workload_limit', {}, [line(numbers=NONE, settings=block, who=ONE)], '2026-02-10', 2)
+    value = rule(*limit, *exception, ident='workload_limit')
+    assert limit[0]['ends_on'] == '2027-01-10' and told(value, DAY) == []
+    limit[0]['ends_on'] = SOON  # chosen by a person
+    assert told(value, DAY) == [NOTHING]
+
+
+@pytest.mark.parametrize('case', ['its number ends and advice is left', 'its number ends and nothing is left'])
+def test_the_editor_and_the_approver_read_the_day_and_the_rule_is_accepted(h, case):
+    lines, expected, _ = LATER[case]
+    lines = [{**x, 'who': person(h.seed['people'][0])} if x.get('who') else x for x in lines]
+    found = h.client('coordinator').post(f'/api/rules/catalogue/{RULE}/check', json={'catalogue_version': 2, 'lines': lines, 'on': True}).json()
+    assert [w for w in found['warnings'] if 'ceases' in w['kind']] == [{'kind': 'number_ceases', 'message': expected}]
+    waiting = offer(h, lines)
+    entries = h.get('approver', '/api/rules/catalogue?version=2')['entries']
+    assert [w['message'] for w in next(e for e in entries if e['id'] == RULE)['proposed']['check']['warnings'] if w['kind'] == 'number_ceases'] == [expected]
+    approve(h, waiting)
+    assert named(h) == []
 
 
 # The rarer cases of the same issue ------

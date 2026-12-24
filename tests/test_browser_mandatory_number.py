@@ -273,3 +273,32 @@ def test_a_rule_that_only_recommends_is_said_at_every_step(browser, live_server,
         expect(page.locator('#main .notice.rule-problem')).to_contain_text('1 rule only recommends')
     finally:
         context.close()
+
+
+def test_the_day_from_which_no_mandatory_number_is_left_is_said_before_it(browser, live_server, h):
+    """To the approver, and to everyone who opens the rule; until then nothing is said of it elsewhere, for its number still holds."""
+    flag(h, legacy=False)
+    everyone, one = line(numbers=NUMBER, ends_on='2027-01-01'), line(numbers={'max': {'value': 3, 'level': 'medium'}}, who=person(h.seed['people'][0]))
+    offer(h, [everyone, one, line(numbers=NONE, starts_on='2027-01-01')])
+    words = 'From 1 Jan 2027 this rule has no mandatory number, so it only recommends'
+    context, page = sign_in(browser, live_server, 'approver', WIDE)
+    try:
+        navigate(page, f'rules/{RULE}')
+        page.get_by_role('button', name='Review and approve').click()
+        expect(page.locator('.rc-line-panel').get_by_text(words + '.')).to_be_visible()
+        shot(page, 'ceases-approval', full_page=False)
+        page.get_by_role('button', name='Approve and activate').click()
+        expect(page.get_by_text('the change is active')).to_be_visible()
+    finally:
+        context.close()
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        navigate(page, f'rules/{RULE}')
+        expect(page.locator('#main .rc-checkbar')).to_contain_text(words)
+        expect(page.locator('#main .rule-problem-details')).to_have_count(0)
+        shot(page, 'ceases-rule-page', full_page=False)
+        navigate(page, 'rules')
+        expect(page.locator(f'#main .rt-item[data-rule="{RULE}"]')).to_be_visible()
+        expect(page.locator(f'#main .rt-item[data-rule="{RULE}"]')).not_to_contain_text('Only recommends')
+    finally:
+        context.close()

@@ -833,7 +833,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // About the rule, not a line. Of a stored one it is said above, or its cause is.
     const above=(effect:string)=>dateNotices.some(n=>n.effect===effect||(n.effect==='ran_out'||damagedRule(n))&&!changes());
     const bare=count('no_number')>0&&!above('no_number');
-    const advice=warnings.find(w=>w.kind==='advice_only'&&!above('advice_only'));
+    const advice=warnings.find(w=>w.kind==='advice_only'&&!above('advice_only')||w.kind==='number_ceases');
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
@@ -1968,6 +1968,8 @@ export const noLimitWords=(l:Pick<RuleLine,'numbers'>)=>{const own=Object.entrie
 const onThisLine=(words:string)=>words.toLowerCase()+' on this line';
 /** Said beside "No limit", and above the lines, while the check finds no number in any line (the server's `no_number`). */
 const NO_NUMBER_LEFT='Without a number this rule limits nothing.';
+/** The check's warnings about the numbers of the whole rule, today or from a later day on (`number_ceases`). */
+const ABOUT_NUMBERS:ReadonlySet<string>=new Set(['no_number','advice_only','number_ceases']);
 const INHERIT='inherit';
 export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],inh:Inherited|undefined,from:(id:string)=>string,
   /** D8: a new number's strength from the broader line with the same where (else the rule's default). */broader?:(k:string)=>string|null,
@@ -2048,7 +2050,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>w.kind==='no_number'||w.kind==='advice_only'?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||w.kind==='already_ended'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>ABOUT_NUMBERS.has(String(w.kind))?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||w.kind==='already_ended'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -2827,7 +2829,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         const l=c.line,removed=c.kind==='removed',words:Gone=removed?[[numbersText(l,undefined,appliesWord(e),unitText(e,l,settingsOf(e))||unitWords(e,l)),'line removed'] as [string,string]].filter(x=>x[0]):numbersGone(e,c,now,proposal,settings,settingsOf(e));
         const whose=l.where?.conditions.length?lineScopeWords(l,names,4):treeText(l.who,names,'Everyone',4);
         return words.length?[el('li',{},el('b',{},whose+': '),goneNode(words))]:[];});
-      const bare=(p.check as Check|undefined)?.warnings.find(w=>w.kind==='no_number'||w.kind==='advice_only');
+      const bare=(p.check as Check|undefined)?.warnings.find(w=>ABOUT_NUMBERS.has(String(w.kind)));
       const list=el('ul',{class:'rc-lp-list rc-effect'});
       const approveWhy=el('small',{class:'why-unavailable'});
       const protection=note(TERMS.reducesSafetyProtection,'warning');

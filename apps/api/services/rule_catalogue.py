@@ -2202,7 +2202,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                         for n, line in enumerate(lines) if line['id'] not in previous_ids and line.get('ends_on') and line['ends_on'] <= str(today)
                         and any((number['level'] or 'mandatory' in (strengths.get(line['id'], {}).get(key) or ['mandatory']) and 'mandatory') == 'mandatory'
                                 and (number['value'] is not None or key == 'apply') for key, number in line['numbers'].items()))
-        warnings.extend(rule_numbers.check_warnings(db, actor, definition['rule'], today, [current.id] if current else [], stored=stored))
+        warnings.extend(rule_numbers.check_warnings(db, actor, definition['rule'], today, [current.id] if current else [], stored=stored,
+                                                     ends_on=policy_ends_on if stored else current.ends_on if current else None))
         for k, n, count in both:
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
                              "message": f"Lines {k + 1} and {n + 1} both apply to {count} {'person' if count == 1 else 'people'} today: "

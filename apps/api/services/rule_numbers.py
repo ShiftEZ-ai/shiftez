@@ -4,11 +4,11 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
-from packages.contracts.schemas import ADVICE_ONLY, NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
+from packages.contracts.schemas import ADVICE_ONLY, ADVICE_ONLY_FROM, NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_FROM, NO_NUMBER_RETURN
 from packages.domain.duty_relative_dates import within
 from packages.domain.rule_lines import fact_policy
 from packages.domain.rule_numbers import (advice_notice, allows_exception, has_number, judgeable, lacks_number, lines_limit_nothing, missing_from, notice,
-                                          only_recommends, over, rule_in_force, same_idea, source_ids, takes_limit_away)
+                                          number_ceases, only_recommends, over, rule_in_force, same_idea, source_ids, takes_limit_away)
 
 from .independence import today
 from .scoring_defaults import seeded_rows
@@ -42,14 +42,20 @@ def require_number(db, actor, policy, replaced=()):
         _refuse(changed_periods(db, actor, [policy]))
 
 
-def check_warnings(db, actor, rule, day, replaced, *, stored):
+def check_warnings(db, actor, rule, day, replaced, *, stored, ends_on=None):
     """What the rule check says. The approver reads it of any version without a number, also of a new one without a line
-    (`stored`); the editor when the change would be refused."""
+    (`stored`); the editor when the change would be refused. While a number still holds: the day from which none is left.
+    `ends_on`: the end of the rule itself."""
     said = lacks_number(rule, day) if stored else lines_limit_nothing(rule, day) or _takes_away(db, actor, rule, day, replaced)
     if said:
         return [{'kind': 'no_number', 'message': NO_NUMBER}]
     days = only_recommends(rule)
-    return [{'kind': 'advice_only', 'message': ADVICE_ONLY}] if days and days[2] <= str(day) and not (days[1] and str(days[1]) <= str(day)) else []
+    if days and days[2] <= str(day) and not (days[1] and str(days[1]) <= str(day)):
+        return [{'kind': 'advice_only', 'message': ADVICE_ONLY}]
+    if (ceases := number_ceases(rule, day)) is None or ends_on and str(ends_on) <= ceases[0]:
+        return []
+    from .rule_catalogue import day_words
+    return [{'kind': 'number_ceases', 'message': (ADVICE_ONLY_FROM if ceases[1] else NO_NUMBER_FROM).format(day=day_words(ceases[0]))}]
 
 
 def without_number(db, actor, policies, replaced=()):

@@ -7,7 +7,7 @@ from packages.contracts.rule_catalogue import CATALOGUE_MAPPING, catalogue_entry
 from packages.contracts.schemas import ADVICE_ONLY, ADVICE_ONLY_FIX, DUTY_RELATIVE_BLOCKED, NO_NUMBER, NO_NUMBER_FIX
 
 from .conditions import effective_severity
-from .rule_lines import _earlier, _later, fact_policy, has_value, tier, when
+from .rule_lines import _earlier, _later, ends_after_block_year, fact_policy, has_value, tier, when
 
 
 def _entry(rule):
@@ -150,6 +150,20 @@ def only_recommends(rule):
     first = _later(bound or None, None if any(start is None for start, _ in none) else min(str(start) for start, _ in none))
     last = _earlier(missing, None if any(end is None for _, end in none) else max(str(end) for _, end in none))
     return None if first and last and str(first) >= str(last) else (first, last, bound)
+
+
+def number_ceases(rule, day):
+    """(the day after `day` from which a rule has no number that must hold any more, whether advice is left then), or None: it
+    keeps one, has none now, or is over then. An end that the app itself wrote has a notice of its own (`limits_running_out`)."""
+    advice, missing = only_recommends(rule), missing_from(rule)
+    if advice and advice[2]:
+        end, advises = advice[2], True
+    elif missing and not over(rule, missing):
+        end, advises = missing, False
+    else:
+        return None
+    own = any(str(line.get('ends_on')) == end and ends_after_block_year(rule, line) for line in rule['lines'])
+    return None if end <= str(day) or own else (end, advises)
 
 
 def same_idea(rule, other):

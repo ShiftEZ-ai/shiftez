@@ -1859,6 +1859,9 @@ RULE_UNREADABLE_FIX = 'Do not retire it. Reload in a moment; if it stays, contac
 # Mandatory "No limit" beside numbers that are all advice: said, never refused, as somebody chose the advice.
 ADVICE_ONLY = 'This rule has no mandatory number, so it only recommends.'
 ADVICE_ONLY_FIX = 'Make a number mandatory if it must hold.'
+# The same two of a rule whose last number still holds, before it is proposed and approved.
+NO_NUMBER_FROM = 'From {day} this rule has no number, so it limits nothing.'
+ADVICE_ONLY_FROM = 'From {day} this rule has no mandatory number, so it only recommends.'
 NO_NUMBER_RETURN = 'The earlier version has no number, so it would limit nothing. It does not come back.'
 
 

@@ -309,7 +309,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   };
   // One calculation at a time: asking again while one runs queues one more run after it (overlapping runs could
   // leave the form with no usable result).
-  let again=false;
+  let again=false,checking=-1;  // checking: the edit (epoch) whose values the latest run reads
   type Prepared={value:Command;body:string};
   const calc=(prepared?:Prepared)=>{
     if(reopen||saving||recovery||session?.problem()||!form.isConnected)return running||Promise.resolve();
@@ -325,7 +325,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   async function run(prepared?:Prepared){
     if(saving||!form.isConnected)return;
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
-    captured='';fingerprint='';capturedPreview=null;refused='';const started=epoch;let body='',ended:(()=>string)|undefined;
+    captured='';fingerprint='';capturedPreview=null;refused='';const started=checking=epoch;let body='',ended:(()=>string)|undefined;
     const stopSignal=latestSignal(previewSlot);activePreviewSignal=stopSignal;
     const obsolete=()=>stopSignal.aborted||saving||!form.isConnected||started!==epoch;
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
@@ -432,8 +432,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
   let soon=()=>{};
   if(live){let timer=0;cancelLive=()=>{window.clearTimeout(timer);timer=0;};
-    soon=()=>{cancelLive();timer=window.setTimeout(async()=>{
-      if(saving||!form.isConnected||calculate.disabled||ready&&!ready()||!probeValidity(form))return;
+    const check=async()=>{
+      if(saving||!form.isConnected||ready&&!ready()||!probeValidity(form))return;
       if(supervisorRefusal){
         // Only a different, ready proposal may resume automatic calculation.
         const started=epoch,previous=supervisorRefusal;
@@ -445,8 +445,13 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         await calc({value,body});
         return;
       }
-      calculate.click();
-    },900);};
+      // A run of earlier values can still be on its way (a slow clock-time lookup): these are checked once it has ended, if
+      // they can be by then and no later pause does it. Its spinner can still show, with the button disabled.
+      if(running){if(checking!==epoch)void running.then(()=>{if(!timer)void check();});}
+      else if(calculate.disabled)void calc();
+      else calculate.click();
+    };
+    soon=()=>{cancelLive();timer=window.setTimeout(()=>{timer=0;void check();},900);};
     onEdit(soon);
     form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured)soon();});window.setTimeout(soon,50);}
   // participants-changed: a participant added or removed, or a people list that finished loading (a retry too). Only a

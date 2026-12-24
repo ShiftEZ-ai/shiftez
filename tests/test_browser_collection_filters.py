@@ -143,7 +143,7 @@ def test_a_shared_table_filters_with_an_or_group_sorts_by_two_keys_and_keeps_bot
         sort.get_by_role('button', name='+ Add sort', exact=True).click()
         sort.locator('.dt-sort-row').nth(1).get_by_label('Then by', exact=True).select_option(label=first)
         sort_direction(main, 'Descending', row=1)
-        expect(main.get_by_role('button', name=re.compile(r'^Sort: Current rank, ascending, then .+, descending'))).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Sort, 2 active: Current rank, ascending, then .+, descending'))).to_be_visible()
         close_popover(page)
         assert shown() == ['Staff 03(test)', 'Staff 02(test)', 'Staff 01(test)']
         # Where Tags is not east And (Tags is north Or Tags is south).

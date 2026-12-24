@@ -1,6 +1,7 @@
 """Rules applied to one session: the validator's own scope test plus the stored rota check."""
 
 from apps.api import models as m
+from apps.api import snapshots
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_LABELS
 from tests.governance_support import second_department
@@ -24,6 +25,53 @@ def test_shift_rules_lists_applicable_rules_with_check_status(h):
     # Two sessions two hours apart break a 12-hour rest rule; the check names it on at least one side.
     assert "broken" in statuses
     assert all(s in {"broken", "passes"} for s in statuses)
+
+
+def test_shift_rules_scoped_check_skips_whole_rota_fingerprint(h, monkeypatch):
+    person = h.seed["people"][0]
+    w = h.workspace("Rules applied after assignment edit")
+    typ = h.configure("assignment_types", {"name": "Optional rules session", "starts_on": "2020-01-01",
+                                            "definition": {"requirements": []}})["record"]["id"]
+    w = h.refresh_draft_baseline(w)
+    w = h.shift(w, people=[person], typ=typ)["workspace"]
+    shift = h.detail(w)["shifts"][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(worker_id="shift-rules-test-worker", started_at=m.now(), last_seen_at=m.now()))
+    payload = {key: shift[key] for key in ("assignment_type_id", "location_id", "service_ids", "start", "end", "attributes")}
+    payload.update(workspace_id=w["id"], shift_id=shift["id"], participants=[])
+    changed = h.command("coordinator", "shift.update", payload, revision=w["revision"])
+    assert changed["validation"].get("scope") == "command_changes", repr(changed)
+
+    expected = h.get("coordinator", f"/api/workspaces/{w['id']}/shifts/{shift['id']}/rules")
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError("scoped check rebuilt a whole-rota fingerprint")
+
+    monkeypatch.setattr(snapshots, "cheap_fingerprints", forbidden)
+    monkeypatch.setattr(snapshots, "fingerprints", forbidden)
+    actual = h.get("coordinator", f"/api/workspaces/{w['id']}/shifts/{shift['id']}/rules")
+
+    assert actual == expected
+    assert not calls
+
+
+def test_shift_rules_stale_full_check_stays_unchecked_after_input_change(h):
+    rule = h.policy({"kind": "min_rest", "hours": 12})
+    person = h.seed["people"][0]
+    w = h.workspace("Rules applied with stale full check")
+    w = h.shift(w, people=[person])["workspace"]
+    w = h.lifecycle(h.detail(w)["workspace"], "validate")["workspace"]
+    assert not (w.get("validation") or {}).get("scope")
+
+    h.policy({"kind": "min_rest", "hours": 13})
+    shift = h.detail(w)["shifts"][0]
+    value = h.get("coordinator", f"/api/workspaces/{w['id']}/shifts/{shift['id']}/rules")
+
+    assert value["checked"] is True and value["fresh"] is False
+    assert rule["id"] in [row["id"] for row in value["people"][0]["rules"]]
+    assert next(row for row in value["people"][0]["rules"] if row["id"] == rule["id"])["status"] == "unchecked"
 
 
 def test_shift_rules_requires_planning_role_and_known_session(h):

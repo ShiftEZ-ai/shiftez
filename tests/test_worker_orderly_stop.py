@@ -25,6 +25,7 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from tests.test_autoschedule_budget_worker import generation_job
 
 BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+NO_HURRY = float('inf')  # each write has a limit of its own
 STATE = {'key': 'synthetic-key', 'model': 'data', 'prepared': 'kept', 'hint': [1]}
 
 
@@ -137,9 +138,9 @@ def test_every_late_write_of_the_stopped_worker_is_refused(h, two, when):
     assert not retry_write(engine, lambda db: worker.heartbeat_job(db, claim, {'stage': 'finding', 'elapsed_seconds': 9}))
     assert not retry_write(engine, lambda db: worker.checkpoint_job(db, claim, STATE))
     assert retry_write(engine, lambda db: worker.close_generation_search(db, claim, {'stage': 'finding'}, 0)) is None
-    assert not worker.persist_generation_candidate(engine, claim, result, deadline=soon())
-    assert worker.persist_evidence_portion(engine, claim, [], [], start=0, deadline=soon()) is None
-    assert not worker.persist_generation_terminal(engine, claim, {'status': 'needs_more_time'}, deadline=soon())
+    assert not worker.persist_generation_candidate(engine, claim, result, deadline=NO_HURRY)
+    assert worker.persist_evidence_portion(engine, claim, [], [], start=0, deadline=NO_HURRY) is None
+    assert not worker.persist_generation_terminal(engine, claim, {'status': 'needs_more_time'}, deadline=NO_HURRY)
     assert not retry_write(engine, lambda db: worker.finish_job(db, claim, result, None))
     assert not retry_write(engine, lambda db: worker.finish_job(db, claim, None, 'Cancelled'))
     with pytest.raises(worker.Problem, match='no longer current'):
@@ -400,9 +401,11 @@ def test_a_real_worker_hands_over_on_sigterm_and_ends(h, tmp_path, monkeypatch, 
         said = Path(log.name)
         try:
             until = soon(90)
-            while (columns(h, job_id)['progress'] or {}).get('stage') != 'finding':
-                assert process.poll() is None and time.monotonic() < until, said.read_text(encoding='utf-8')[-3000:]
+            stage = None
+            while stage != 'finding' and process.poll() is None and time.monotonic() < until:
                 time.sleep(.1)
+                stage = (columns(h, job_id)['progress'] or {}).get('stage')
+            assert stage == 'finding', said.read_text(encoding='utf-8')[-3000:]
             process.send_signal(signal.SIGTERM)
             process.send_signal(signal.SIGTERM)  # a second one does not cut it short
             code = process.wait(30)

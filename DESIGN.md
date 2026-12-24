@@ -1226,6 +1226,8 @@ and a desktop window narrowed below it gets the same rule at once.
   new mandatory conflicts and incomplete or failed checks stay visible beside the affected action.
 - Displayed dates stay whole. Ranges may wrap between dates, never between a date's day, month and year; narrow tables
   scroll within their own viewport, and pinned names must not cover other columns or their controls.
+- A table heading keeps whole words. Free text columns give way first, then the table scrolls inside its box; a column
+  narrowed by hand ends its heading in an ellipsis. The layout crawl reports a heading that breaks inside a word.
 
 ## Changes to a published rota (approved mockups)
 

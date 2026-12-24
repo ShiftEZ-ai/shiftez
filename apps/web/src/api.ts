@@ -980,8 +980,10 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       if(own)saveOutlived(caught);
     }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
-    // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
-    if(e instanceof ApiError && e.status>0 && e.status<500)release();
+    // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again. So a
+    // key still kept, in the tab's storage too, always means doubt: a definite "not saved" keeps none, whatever its status,
+    // unless an earlier sending of the command is in doubt.
+    if(e instanceof ApiError&&e.status>0&&(e.status<500||!checking&&!unsettled&&definiteRefusal(e.code)))release();
     else if(e&&typeof e==='object')unconfirmedErrors.set(e,{key,kind,confirm:reply=>{
       const saved=kind==='bulk.apply'?bulkSessionOutcomes(reply as T,payload,false):reply;
       release();rememberUndo(kind,payload,saved);announceSave(kind,payload,saved,true,target_id,key);

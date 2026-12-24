@@ -2,9 +2,11 @@
 import json
 
 import pytest
+from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, new_context  # noqa: F401
-from .test_browser_overflow import GUARD, GUARD_SETTLED, sweep
+from .test_browser import browser, live_server, navigate, new_context, sign_in  # noqa: F401
+from .test_browser_overflow import GUARD, GUARD_SETTLED, Guard, sweep, wait_for_checks
+from .test_browser_rule_catalogue import flag, weekly
 from .test_home import big_department
 
 pytestmark = pytest.mark.browser
@@ -37,6 +39,23 @@ def test_week_grid_overflow_reports_geometry_and_route_state(browser):
             'route': 'schedule', 'loadedView': 'schedule', 'busy': True,
             'animations': [{'name': 'enter', 'state': 'paused'}],
         }
+    finally:
+        context.close()
+
+
+def test_a_heading_that_breaks_inside_a_word_is_reported(browser):
+    """Whole words on several lines, a break after a hyphen, a vertical heading and a data cell are fine."""
+    context = new_context(browser)
+    try:
+        page = context.new_page()
+        page.set_content("""
+          <style>table { font: 16px monospace; border-collapse: collapse } th { max-width: 30px; width: 30px; padding: 0 }
+            .cut { overflow-wrap: anywhere } td { overflow-wrap: anywhere; max-width: 30px }
+            .up { writing-mode: vertical-rl }</style>
+          <table><thead><tr><th class="cut">Where</th><th>No duties</th><th>Mon-Tue</th><th class="up">Reach</th></tr></thead>
+          <tbody><tr><td>Continuity</td></tr></tbody></table>""")
+        found = page.evaluate(GUARD, {'allow': [], 'focus': False})
+        assert [f['detail'] for f in found if f['kind'] == 'broken-word'] == ['"Where" on 2 lines "Where"'], found
     finally:
         context.close()
 
@@ -132,3 +151,31 @@ def test_department_scale(browser, live_server, h):
     """160 people, a year of publications (~540 sessions a month), requests and audit history, plus the long names."""
     big_department(h)
     sweep(browser, live_server, h, 'coordinator')
+
+
+def test_a_rules_lines_beside_an_open_line(browser, live_server, h):
+    """The rule catalogue's page, which the sweep's department does not have: the table with the most columns, in the
+    least room (issue 4407: its headings broke inside words). Sideways, each line still says whose it is."""
+    flag(h)
+    weekly(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    guard = Guard(page, 'coordinator')
+    try:
+        navigate(page, 'rules/duties_per_week')
+        wait_for_checks(page)
+        lines = page.locator('#main [data-table=rule-line-db]')
+        expect(lines.locator('tbody tr[data-row]')).to_have_count(2)
+        guard.check("a rule's lines")
+        lines.locator('tbody tr[data-row] td[data-col=note]').first.click()
+        expect(page.locator('.dock-panel')).to_be_visible()
+        guard.check("a rule's lines › opened")
+        assert not guard.lines(), '\n'.join(guard.lines())
+        page.set_viewport_size({'width': 1024, 'height': 900})
+        who = lines.locator('.table-scroll').evaluate("""box => {
+            box.scrollLeft = 200;
+            const at = n => Math.round(n.getBoundingClientRect().left - box.getBoundingClientRect().left);
+            return {scrolled: box.scrollLeft, head: at(box.querySelector('th[data-col=who]')), cell: at(box.querySelector('td[data-col=who]'))};
+        }""")
+        assert who['scrolled'] == 200 and 0 <= who['head'] == who['cell'] < 80, who
+    finally:
+        context.close()

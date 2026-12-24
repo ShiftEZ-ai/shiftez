@@ -491,7 +491,7 @@ def selected_population(data):
 
 
 def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
-    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+    from .validation import inactive, location_authorities, place_capacity_inputs
 
     period = data['workspace']
     focus = set(data['focus_ids'])

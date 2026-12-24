@@ -173,7 +173,7 @@ import {moreWords} from './dom.js';  // the one "+N" and its words (UX › contr
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget,typedWords,showTyped,closeDialog} from './dom.js';  // a failed read's words (DL-045)
-import {notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,stepHoldEntry,configureStepHolds} from './dom.js';  // composable step holds (D59)
+import {sessionBack,notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,stepHoldEntry,configureStepHolds} from './dom.js';  // composable step holds (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {ruleChangeLines} from './rule_changes.js';
 import {departmentDateTime} from './dom.js';  // a duty reminder's current start
@@ -1339,7 +1339,7 @@ async function resumeAs(who:string,passive=false){
   // Nothing typed to keep: the page is drawn afresh (a read that failed on the way out is asked again).
   if(!document.querySelector('dialog[open]:not(.login-resume)')&&!unsavedNow()){await boot();close();return;}
   if(followAccess(account)){close();return;}
-  me=account;manualAccessRead();applyDisplay();close();listen();  // close() returns focus to the kept field
+  me=account;manualAccessRead();applyDisplay();close();sessionBack();listen();  // close() returns focus to the kept field
 }
 /** A directory section in words: an imported code ("family-medicine") reads "Family medicine". */
 const sectionLabel=(p:Row)=>{const s=String(p.directory_section||'');return /^[a-z0-9]+(-[a-z0-9]+)+$/.test(s)?s.replaceAll('-',' ').replace(/^./,c=>c.toUpperCase()):s;};
@@ -2206,7 +2206,7 @@ window.addEventListener('beforeunload',e=>{const agreed=reloadAgreed;reloadAgree
  *  exists only then, so it never keeps the page out of the browser's back/forward cache. */
 const askBeforeLeaving=(e:BeforeUnloadEvent)=>{if(me)e.preventDefault();};  // signed out, it is nobody's here
 const guardTab=()=>(openSaveNow()||ownUnconfirmedNow()?window.addEventListener:window.removeEventListener)('beforeunload',askBeforeLeaving);
-for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed','rota-save-outlived','rota-unconfirmed-read'])window.addEventListener(t,guardTab);
+for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed','rota-save-outlived','rota-unconfirmed-read','rota-receipt-answered'])window.addEventListener(t,guardTab);
 onSessionReset(guardTab);
 /** The address beyond the page: a tab or record (`#system/audit`) and a query (`#requests?type=swap`). Pages read them;
  * a tab switch writes them. Old addresses arrive through ROUTE_ALIASES (routes.ts). */
@@ -13371,7 +13371,8 @@ async function operationsPage(target:HTMLElement){
       el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
 
   // The panels below fill themselves. An answer may come before the page is on screen (a loading placeholder that showed
-  // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again.
+  // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again. One for a
+  // panel a refresh has replaced is dropped (alive()): its failure would be said over the fresh panel.
   // External monitor incidents (GET /api/system/monitor-events)
   const monitorPanel=el('section',{class:'panel'}),monitorBody=el('div'),monitorPager=el('div',{class:'dt-pager'});
   monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody);
@@ -13381,6 +13382,7 @@ async function operationsPage(target:HTMLElement){
     monitorPager.replaceChildren();
     monitorPager.remove();
     const outcome=await readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${monitorOffset}`),r=>r.incidents.length===0);
+    if(!alive(monitorPanel))return;
     if(outcome.status==='unavailable'){
       monitorBody.replaceChildren(unavailableNote('external monitor incidents',outcome.error,{retry:()=>void loadMonitors(),what:'external monitor incidents'}));
       return;
@@ -13421,6 +13423,7 @@ async function operationsPage(target:HTMLElement){
   const loadStatusFiles=async()=>{
     statusBody.replaceChildren(skeleton('line','Loading host status files…'));
     const outcome=await readOutcome(()=>get<SystemStatusFiles>('/api/system/status-files'),r=>!r.health&&r.alerts.length===0);
+    if(!alive(statusPanel))return;
     if(outcome.status==='unavailable'){
       statusBody.replaceChildren(unavailableNote('host status files',outcome.error,{retry:()=>void loadStatusFiles(),what:'host status files'}));
       return;
@@ -13456,6 +13459,7 @@ async function operationsPage(target:HTMLElement){
     const loadAuthSummary=async()=>{
       authBody.replaceChildren(skeleton('table','Loading sign-in security summary…'));
       const outcome=await readOutcome(()=>get<AuthLoginSummary>('/api/system/auth-summary'),r=>r.last_7d_total===0&&r.last_24h_total===0);
+      if(!alive(authPanel))return;
       if(outcome.status==='unavailable'){
         authBody.replaceChildren(unavailableNote('sign-in security summary',outcome.error,{retry:()=>void loadAuthSummary(),what:'sign-in security summary'}));
         return;

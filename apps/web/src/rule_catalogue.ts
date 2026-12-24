@@ -1037,6 +1037,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   }
   /** The lines in force as week grids and lanes (rule_picture.ts). Those of other dates are counted below, never drawn as
    *  if they held; a rule that only begins later shows what it will say, under the day it begins. */
+  const whichPlace=(xs:{place:string;run:()=>void}[])=>el('div',{class:'pic-which'},el('strong',{},'Which one?'),...xs.map(x=>button(x.place,x.run,'ghost small')));
   function drawPicture(){
     const say=(l:RuleLine)=>lineStatement(ctx,e,l,names,draft.settings,inhOf(l.id),appliedOf(l.id)),at=(l:RuleLine)=>effectiveOf(l,data.day);
     const now=draft.lines.filter(l=>at(l)==='active'),ahead=draft.lines.filter(l=>at(l)==='future'),later=!now.length&&ahead.length>0,base=later?ahead:now;
@@ -1051,13 +1052,21 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
         where:l.where?.conditions?.length?scopeWords(l.where,'where',names,false,2):'',at:l.where?.conditions?.length===2&&fields.length===2&&service.length===1&&duty.length===1?{place:names.label('service_ids',service[0].value),duty:names.label('assignment_type_ids',duty[0].value)}:null,
         days:(l.weekdays?.length||7)===7?null:[...l.weekdays!],hours,reach:reachOf(l),lock:lockedLine(e,l,inhOf(l.id)),more:st.facts.length>0||!!st.subject||!!displayLineNote(l.note,e.name)||!!dated,
         idle:!!warned(l.id,['no_effect','weaker']),miss:miss?`${miss.need}, at most ${Math.min(...(miss.others||[]).map((x:Row)=>Number(x.limit)))}`:''};});
+    // An empty cell of the week grid: a line for that clinic, duty and day, its numbers still to be said. It is kept only
+    // once someone keeps it (as Add a line does).
+    const cellOf=(place:string,duty:string)=>shown.find((l,i)=>lines[i].at?.place===place&&lines[i].at?.duty===duty);
+    const addAt=(places:readonly string[],duty:string,day:number,from:HTMLElement)=>{
+      const start=(place:string)=>{const like=cellOf(place,duty);if(!like)return;
+        const line:RuleLine={...newLine(e),numbers:{},where:structuredClone(like.where),weekdays:[day]};pendingLines.set(e.id,line);panel.open(line.id);};
+      if(places.length===1){start(places[0]);return;}
+      popover(from,(pop,close)=>pop.append(whichPlace(places.map(place=>({place,run:()=>{close();start(place);}})))),{label:'Which place'});};
     const picture=pictureOf(lines,weekOrder());wordOrder=shown.map(l=>l.id);
     const others=[...(later?[]:[[ahead.length,ahead.length===1?'line begins later':'lines begin later'] as const]),[draft.lines.filter(l=>at(l)==='ended').length,'ended'] as const].filter(([n])=>n>0).map(([n,w])=>`${n} ${w}`),waitingLines=proposedRows.length;
     pictureHost.replaceChildren(later?el('p',{class:'pic-from'},`From ${formatDate(from)}`):'',
-      lines.length?rulePicture(picture,{pointed,all:pictureAll||!!wordQuery,showAll:()=>{pictureAll=true;drawPicture();},open:(ids,from)=>{
+      lines.length?rulePicture(picture,{pointed,...(editable&&!later?{add:addAt}:{}),all:pictureAll||!!wordQuery,showAll:()=>{pictureAll=true;drawPicture();},open:(ids,from)=>{
         if(ids.length===1){panel.open(ids[0].id,linePosition(ids[0].id));return;}
         // The same at several places: each has a line of its own, so one says which place is meant.
-        popover(from,(pop,close)=>pop.append(el('div',{class:'pic-which'},el('strong',{},'Which one?'),...ids.map(x=>button(x.place,()=>{close();panel.open(x.id,linePosition(x.id));},'ghost small')))),{label:'Which place'});}})
+        popover(from,(pop,close)=>pop.append(whichPlace(ids.map(x=>({place:x.place,run:()=>{close();panel.open(x.id,linePosition(x.id));}})))),{label:'Which place'});}})
         :emptyLine(wordQuery?'No line says that. Clear the search to see them all.':onlyAffected?'No line has a problem now.':draft.lines.length?'No line is in force today.':editable?'This rule asks for nothing yet. Add a line to say who, where and how much.':'This rule has no lines.'),
       others.length||waitingLines?el('p',{class:'muted pic-others'},[...others,...(waitingLines?[`${waitingLines} proposed`]:[])].join(' · ')+'. ',button('Read them in words',()=>{layouts.querySelector<HTMLElement>('[data-value=words]')?.click();},'',{class:'link-button'})):'',
       draft.lines.length>1&&!wordQuery?el('p',{class:'rs-how muted'},whoWins(e)):'');
@@ -1901,7 +1910,7 @@ function withInactive(f:ConditionField):ConditionField{
 }
 /** What keeps a line from standing in for a broader one besides its numbers: place, days or hours, about the broader line
  *  ("its days are Mon–Sun, this one Mon–Fri"). '' when they are the same. */
-export function whereWhenDiffers(line:RuleLine,broader:RuleLine):string{
+export function whereWhenDiffers(line:RuleLine,broader:RuleLine,names?:Namer):string{
   const out:string[]=[],where=(l:RuleLine)=>canonicalConditionTree(l.where);
   if(where(line)!==where(broader)){
     const byField=(l:RuleLine)=>{const found=new Map<string,string>();
@@ -1909,7 +1918,9 @@ export function whereWhenDiffers(line:RuleLine,broader:RuleLine):string{
       walk(l.where);return found;};
     const mine=byField(line),theirs=byField(broader),fields=[...new Set([...theirs.keys(),...mine.keys()])].filter(f=>mine.get(f)!==theirs.get(f));
     const nouns=[...new Set(fields.map(f=>fieldNoun(f)?.[1]||''))];
-    out.push(!theirs.size?'it holds at all clinics':nouns.length&&nouns.every(Boolean)?`it names other ${nouns.join(' and ')}`:'it names another where');
+    // The other names just one place and this one none: its name says more than "other clinics".
+    const one=!mine.size&&names?valuesOf(broader.where):[];
+    out.push(!theirs.size?'it holds at all clinics':one.length===1&&!negativeOp(one[0].op)?`it is only for ${names!.label(one[0].field,one[0].value)}`:nouns.length&&nouns.every(Boolean)?`it names other ${nouns.join(' and ')}`:'it names another where');
   }
   const days=(l:RuleLine)=>daysText({weekdays:l.weekdays} as RuleLine),hours=(l:RuleLine)=>{const from=l.start_time||'00:00',to=l.end_time||'24:00';return from==='00:00'&&to==='24:00'?'all day':`${from}–${to}`;};
   if(days(line)!==days(broader))out.push(`its days are ${days(broader)}, this one ${days(line)}`);
@@ -1929,7 +1940,7 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
   const still=stricter('min')?`${subject} still needs ${v('min')} ${unit(v('min')!)}`
     :stricter('max')?(v('max')===0?(unit(0)?`${subject} still has no ${unit(0)}`:`${subject} is still not allowed`):`${subject} still has at most ${v('max')} ${unit(v('max')!)}`):'';
   const t=relationText(r,{subject,broader:`${treeText(other.who,names,'Everyone')} ${numbersText(other,undefined,appliesWord(e))}`.trim(),still,
-    strength:k?{label:(LONG_LABELS[k]||numberLabel(e,k)).toLowerCase(),theirs:lv(other,k),mine:lv(w,k)}:null,differs:whereWhenDiffers(w,other)});
+    strength:k?{label:(LONG_LABELS[k]||numberLabel(e,k)).toLowerCase(),theirs:lv(other,k),mine:lv(w,k)}:null,differs:whereWhenDiffers(w,other,names)});
   const link=el('button',{type:'button',class:'rc-reach-link'},t.link);link.addEventListener('click',open);
   return [icon(t.warn?'alert':'check'),el('span',{},t.lead,link,t.tail),t.fix&&fix?button(t.fix,fix,'secondary small'):''];
 }

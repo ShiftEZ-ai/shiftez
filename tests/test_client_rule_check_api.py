@@ -148,13 +148,15 @@ def test_the_words_name_what_differs_place_days_or_hours(client_modules):
         'other clinic': ({**broad, 'where': clinic('ucc')}, {**broad, 'where': clinic('er')}), 'order of the clinics': ({**broad, 'where': clinic('er', 'ucc')}, {**broad, 'where': clinic('ucc', 'er')}),
         'room of the clinic': ({**broad, 'where': room}, {**broad, 'where': clinic('ucc')}),
         'clinic and days': ({**broad, 'where': clinic('ucc'), 'weekdays': [6]}, {**broad, 'where': clinic('er')}),
+        'only one clinic': (broad, {**broad, 'where': clinic('er')}), 'two clinics': (broad, {**broad, 'where': clinic('er', 'ucc')}),
     }
     said = _run_node(client_modules, f"""
         const pairs = {json.dumps(pairs)};
-        console.log(JSON.stringify(Object.fromEntries(Object.entries(pairs).map(([k, [mine, theirs]]) => [k, cat.whereWhenDiffers(mine, theirs)]))));""")
+        console.log(JSON.stringify(Object.fromEntries(Object.entries(pairs).map(([k, [mine, theirs]]) => [k, cat.whereWhenDiffers(mine, theirs, {{ label: (field, id) => 'Clinic ' + id }})]))));""")
     assert said == {
         'days': 'its days are Mon–Sun, this one Mon–Fri', 'every day said or not': '', 'hours': 'its hours are all day, this one 08:00–12:00',
         'clinic beside all': 'it holds at all clinics', 'other clinic': 'it names other clinics', 'order of the clinics': '',
-        'room of the clinic': 'it names other locations', 'clinic and days': 'it names other clinics; its days are Mon–Sun, this one Sun'}
+        'room of the clinic': 'it names other locations', 'clinic and days': 'it names other clinics; its days are Mon–Sun, this one Sun',
+        'only one clinic': 'it is only for Clinic er', 'two clinics': 'it names other clinics'}
     t = run(client_modules, 'm.relationText(i.r,i.o)', {'r': {**REL, 'reason': 'where_differs', 'fix': None}, 'o': {**WORDS, 'still': '', 'strength': None, 'differs': said['days']}})
     assert t['lead'] + t['link'] + t['tail'] == 'Does not override line 4: its days are Mon–Sun, this one Mon–Fri. Both apply.'

@@ -5298,6 +5298,12 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .pic-grid td>.pic-block{width:100%;height:27px;justify-content:center;font-size:var(--text-sm)}
 .pic-grid td>.pic-block+.pic-block{margin-top:var(--space-px)}
 .pic-grid td>.pic-block b{font-size:var(--text-sm)}
+/* An empty day shows its plus only when pointed at or reached by key: the numbers are what one came to see. */
+.pic-add{display:grid;place-items:center;width:100%;height:27px;padding:0;border:1px dashed transparent;border-radius:var(--radius-sm);background:none;color:var(--muted);cursor:pointer}
+.pic-add .icon{width:14px;height:14px;opacity:0}
+.pic-add:is(:hover,:focus-visible){border-color:var(--control-line)}
+.pic-add:is(:hover,:focus-visible) .icon{opacity:1}
+@media(hover:none){.pic-add .icon{opacity:1}}
 .pic-grid+.pic-lanes{margin-top:var(--space-3)}
 .pic-which{display:grid;justify-items:start;gap:var(--space-1);padding:var(--space-3)}
 .pic-which>strong{padding-left:var(--space-2)}

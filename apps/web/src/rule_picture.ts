@@ -59,7 +59,7 @@ export function dayRun(days:readonly number[]|null,order:readonly number[]):{at:
   return at.length&&at.every((x,i)=>x===at[0]+i)?{at:at[0],len:at.length}:null;
 }
 
-export type PictureOptions={open:(ids:{id:string;place:string}[],at:HTMLElement)=>void;pointed:string|null;/** Rows shown of a long list. */all:boolean;showAll:()=>void};
+export type PictureOptions={open:(ids:{id:string;place:string}[],at:HTMLElement)=>void;pointed:string|null;/** A new line for one duty and day; `places`: the clinics the grid is about. Absent where nothing may be added. */add?:(places:readonly string[],duty:string,day:number,at:HTMLElement)=>void;/** Rows shown of a long list. */all:boolean;showAll:()=>void};
 const LANES_SHOWN=12;
 const dayName=(d:number)=>WEEKDAYS[d].slice(0,3);
 const askWords=(l:PicLine)=>l.asks.map(a=>a.text).join(' ');
@@ -95,13 +95,17 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
   }
   // One scale for the whole rule: the same number is the same green at every clinic.
   const tint=shade([...p.grids.flatMap(g=>g.also),...p.sections.flatMap(x=>x.lanes),...p.own].flatMap(x=>x.lines));
+  /** A day nothing is said about: an empty cell, and the place to say it. */
+  const empty=(g:Grid,duty:string,day:number):Child=>{if(!o.add)return '';
+    const b=el('button',{type:'button',class:'pic-add',tabindex:'-1','aria-label':`${placesWords(g.places)}, ${duty}, ${WEEKDAYS[day]}: nothing said. Add a line`},icon('plus'));
+    b.addEventListener('click',()=>o.add!(g.places,duty,day,b));return b;};
   const parts:Child[]=[];
   for(const g of p.grids){
     const under=g.also.flatMap(x=>x.lines),bad=g.rows.some(r=>r.cells.some(c=>c.some(l=>l.miss)))||under.some(l=>l.miss);
     const twinCell=(r:number,c:number,i:number)=>[...g.twins].flatMap(([place,rows])=>{const t=rows[r]?.[c]?.[i];return t?[{id:t.id,place}]:[];});
     const table=el('table',{class:'pic-grid'},el('caption',{class:'sr-only'},`${g.places.join(', ')}: people for each duty and day`),
       el('thead',{},el('tr',{},el('td',{}),...g.days.map(d=>el('th',{scope:'col'},el('span',{'aria-hidden':'true'},dayName(d)),el('span',{class:'sr-only'},WEEKDAYS[d]))))),
-      el('tbody',{},...g.rows.map((r,ri)=>el('tr',{},el('th',{scope:'row'},r.duty),...r.cells.map((c,ci)=>el('td',{},...c.map((l,i)=>{const b=block(l,0,'',twinCell(ri,ci,i),g.places[0]);b.tabIndex=-1;return b;})))))));
+      el('tbody',{},...g.rows.map((r,ri)=>el('tr',{},el('th',{scope:'row'},r.duty),...r.cells.map((c,ci)=>el('td',{},...c.map((l,i)=>{const b=block(l,0,'',twinCell(ri,ci,i),g.places[0]);b.tabIndex=-1;return b;}),c.length?'':empty(g,r.duty,g.days[ci])))))));
     oneTabStop(table);
     parts.push(el('section',{class:'pic-card'+(bad?' is-miss':'')},el('h3',{},placesWords(g.places),g.places.length>1?el('small',{class:'muted'},' the same'):''),table,
       g.also.length?laneList(g.also,tint,l=>g.alsoTwins.filter(t=>JSON.stringify([sayKey(t),t.at?.duty||''])===JSON.stringify([sayKey(l),l.where])).map(t=>({id:t.id,place:t.at?.place??t.where})),g.places[0],`${placesWords(g.places)}, for every day or a group`):''));
@@ -119,7 +123,7 @@ const daysText=(days:readonly number[],order:readonly number[])=>{const run=dayR
 /** A grid is one stop of the Tab key: arrows, Home and End move inside it, Enter opens a cell. */
 function oneTabStop(table:HTMLElement):void{
   const rows=()=>[...table.querySelectorAll<HTMLElement>('tbody tr')].map(r=>[...r.querySelectorAll<HTMLElement>('td')].map(c=>c.querySelector<HTMLElement>('button')));
-  const first=table.querySelector<HTMLElement>('tbody button');if(first)first.tabIndex=0;
+  const first=table.querySelector<HTMLElement>('tbody button:not(.pic-add)');if(first)first.tabIndex=0;
   const to=(b:HTMLElement|null|undefined)=>{if(!b)return;for(const x of table.querySelectorAll<HTMLElement>('tbody button'))x.tabIndex=x===b?0:-1;b.focus();};
   table.addEventListener('focusin',ev=>{const b=(ev.target as HTMLElement).closest<HTMLElement>('tbody button');if(b)for(const x of table.querySelectorAll<HTMLElement>('tbody button'))x.tabIndex=x===b?0:-1;});
   table.addEventListener('keydown',ev=>{

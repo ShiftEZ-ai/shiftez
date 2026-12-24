@@ -96,3 +96,15 @@ console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.getA
     tint = {ident: n for ident, n, _ in got}
     assert tint['A4'] == tint['4'] and tint['A6'] == tint['6'] and tint['1'] == '1'
     assert not [words for _, _, words in got if 'Clinic A' in words]
+
+
+def test_an_empty_day_offers_a_line_only_where_one_may_be_added(client_modules):
+    """One clinic's empty Wednesday: the place, duty and day pressed are the ones handed on, and a grid stays one Tab stop."""
+    lines = [session(f'{duty}{d}', 'Clinic A', duty, [d], ask(1, 2)) for duty in ('early', 'late') for d in range(4) if (duty, d) != ('late', 2)]
+    got = run(client_modules, """const p=P.pictureOf(payload,[0,1,2,3,4,5,6]),asked=[],draw=o=>P.rulePicture(p,{open(){},pointed:null,all:true,showAll(){},...o});
+const may=draw({add:(places,duty,day)=>asked.push([places,duty,day])}),mayNot=draw({});
+may.querySelectorAll('.pic-add').forEach(b=>b.click());
+console.log(JSON.stringify({asked,said:may.querySelectorAll('.pic-add').map(b=>b.getAttribute('aria-label')),none:mayNot.querySelectorAll('.pic-add').length,
+  stops:may.querySelectorAll('tbody button').filter(b=>b.tabIndex===0).map(b=>b.getAttribute('data-line'))}));""", lines)
+    assert got['asked'] == [[['Clinic A'], 'late', 2]] and got['none'] == 0
+    assert got['said'] == ['Clinic A, late, Wednesday: nothing said. Add a line'] and got['stops'] == ['early0']

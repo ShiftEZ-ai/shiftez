@@ -162,7 +162,7 @@ import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
 import {awayOf} from './rota_availability.js';
 import {menu,menuSource,opens,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
-import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {popup,underHand} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
@@ -2744,7 +2744,7 @@ function swapStaleScheduleBody(serial:number,target:HTMLElement,nextKey:string,t
 }
 /** A Schedule redraw that found its grid off screen (another redraw's or the load's skeleton) rebuilds the frame, which
  *  drops a focused top bar or toolbar control: the newest drawn page gives focus back to the same control. */
-let lostFocus:ControlKey|null=null;
+let lostFocus:ControlKey|null=null,lostCause:string|null=null;
 /** What a page kept on screen while the next one loads may not be used: a Configuration section's pane (its nav stays
  *  live), else everything kept. */
 const staleShown=(kept:HTMLElement)=>kept.querySelector<HTMLElement>('.config-pane')||kept;
@@ -2867,7 +2867,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const sk=keep||homeNow||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
-  dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
+  dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active&&active.closest('.topbar,#main')){if(active.matches(FOCUS_CONTROLS))lostFocus=controlKey(active);lostCause=active.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null;}shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
   // SW3-C-12: a planning address (a draft to edit, the Fix list) or a role-restricted tab/section is refused the same
@@ -3017,7 +3017,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
       if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);
-      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll(),panelScroll=autoPanelScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();panelScroll();}
+      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll(),panelScroll=autoPanelScroll(),fixScroll=fixPageScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();panelScroll();fixScroll();}
       const feedSlot=view==='insights'?content.querySelector('[data-calendar-subscription]'):null;
       if(view==='home'||feedSlot&&me.person_id){
         const visit=calendarVisit();
@@ -3036,7 +3036,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       // The banner speaks for data this page showed before; a page just opened has none of its own to be stale (N-10).
       if(changedPage)pageReadsFrom=readsDone()===readsAtStart&&readsAsked()>askedAtStart?readsAtStart:-1;
       sayFreshness(serial,changedPage,refreshed);main.setAttribute('data-loaded-tab',routeParts[0]||'');
-      if(lostFocus&&!changedPage&&document.activeElement===document.body){const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];found[sameControl(lostFocus,found.map(controlKey))]?.focus({preventScroll:true});}lostFocus=null;
+      if((lostFocus||lostCause)&&!changedPage&&document.activeElement===document.body){const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];let next=lostFocus?found[sameControl(lostFocus,found.map(controlKey))]:undefined;if(!next&&lostCause){const row=[...main.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===lostCause);if(row){next=[...row.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)].find(c=>!c.closest('[hidden]')&&!(c as HTMLButtonElement).disabled);if(!next){if(!row.hasAttribute('tabindex'))row.setAttribute('tabindex','-1');next=row;}}}next?.focus({preventScroll:true});}lostFocus=null;lostCause=null;
       revealConfigNav(main,!changedPage);orient();restoreTableScroll(main);restoreRulesScroll(main);trackWidths(main);markOpen(main);openCatalogueSource(content);
       main.querySelectorAll<HTMLElement>('.page-tabs').forEach(revealSelectedTab);
       if(view==='home')seeNotices(homeNow||content);
@@ -5405,12 +5405,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(checkingDraft(w)&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
   let reloadScheduling:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined,pendingOpenReload=false;
   // The top bar is redrawn in place (a rota check landing): a press it replaces mid-way still acts (dom.ts footerAct).
-  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule:'+w?.id,()=>loadWhole(auto,()=>currentAuto()?.click(),true));
+  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule:'+w?.id,()=>{const open=!schedulingSettings.open;return loadWhole(auto,()=>repeatAutoPress(open),true);});
   else if(auto?.classList.contains('auto-button')&&!whole)auto.addEventListener('click',()=>{schedulingSettings.open=true;switchView('week');void redraw();});
   else if(auto?.classList.contains('auto-button'))footerAct(auto,'auto-schedule:'+w?.id,()=>leaveWeekPanel(()=>unpin(()=>{
     // A superseded bar hands the press to the current one; the current bar while its redraw is still being attached
     // (bar swapped in first, body after) toggles its own panel, which then attaches open or closed.
-    if(!side.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}schedulingSettings.open=side.hidden;side.hidden=!schedulingSettings.open;auto!.setAttribute('aria-expanded',String(schedulingSettings.open));if(schedulingSettings.open){closeWeekPanel();side.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
+    if(!side.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}if(pressAuto(auto!,side)){closeWeekPanel();side.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
     // Below 1180px the panel stacks under the schedule (CSS): bring it into view, or the button seems to do nothing.
     if(matchMedia('(max-width:1180px)').matches)side.scrollIntoView({block:'start'});
     if(reloadScheduling)void reloadScheduling().catch(e=>{reportError(e);});
@@ -7387,7 +7387,7 @@ function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>voi
     workspaceId=id;draftNone=false;queueFill(id,String(s.id),assignmentId,issue);toCalendar(s);
     if(view==='schedule'&&!schedSubPage()){closeDock();void redraw();}
     else navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));};
-  return {chips:c=>causeChips(c,data,at?.cause.id===c.id?at.shift?.id||'':'',s=>go(c,s),again),
+  return {focused:()=>at?.cause.id,chips:c=>causeChips(c,data,at?.cause.id===c.id?at.shift?.id||'':'',s=>go(c,s),again),
     assign:c=>assignable(c)&&at?.cause.id!==c.id?()=>{const sid=String(c.fixes?.[0]?.scope?.shift_id||''),s=sessionsOf(c,data).find(x=>x.id===sid)||sessionsOf(c,data)[0];if(s)go(c,s);}:null,
     replace:c=>{if(assignable(c))return null;const t=replaceableSession(c,data.shifts,at?.cause.id===c.id?at.shift?.id:undefined);return t?()=>openReplace(c,t.shift,String(t.assignment.id)):null;},
     fill:c=>at?.cause.id===c.id&&at.shift?(assignable(c)&&!at.shift.locked&&!isClosed(at.shift)?fillBox(c,at.shift,data,again):!panel&&fixFocus?.chosen?sessionFocusBox(c,at.shift,data):null):null};
@@ -7421,7 +7421,9 @@ function focusIn(root:HTMLElement|null):(to:HTMLElement|null)=>void{
     if(now&&now!==document.body&&!(to.closest('.dock-panel')||to).contains(now))return;
     const scope=cause?to.querySelector<HTMLElement>(`[data-cause="${CSS.escape(cause)}"]`):to;
     const same=[...(scope||to).querySelectorAll<HTMLElement>('button,a[href],[tabindex]')].find(n=>(n.getAttribute('aria-label')||n.textContent?.trim()||'')===name);
-    (same||scope?.querySelector<HTMLElement>('button')||null)?.focus({preventScroll:true});};
+    let target=same||scope?.querySelector<HTMLElement>('button')||null;
+    if(!target&&cause&&scope){if(!scope.hasAttribute('tabindex'))scope.setAttribute('tabindex','-1');target=scope;}
+    target?.focus({preventScroll:true});};
 }
 /** Opens (or draws again, in place) the Fix list panel of `fixPanelRota` beside the Planner. Read again only when the
  *  rota or its check changed; a recheck in flight keeps the rows, with "Checking…". */
@@ -7464,9 +7466,11 @@ async function drawFixPanel(force=false){
         // An issue list's Open all: exactly its causes, said with how many of the rota's, and Show all.
         const only=fixFocus?.rota===id&&fixFocus.only?new Set(fixFocus.only):null,shown=only?{...now,causes:now.causes.filter(c=>only.has(c.id))}:now;
         const busy=gateBusy(gateCheck?.kind);
+        const top=body.scrollTop;
         body.replaceChildren(...(only?[el('p',{class:'fix-only'},`Showing ${shown.causes.length} of ${now.causes.length}`,
             button('Show all',()=>{if(fixFocus)fixFocus.only=undefined;paint();},'link-button'))]:[]),
           ...fixPanelNodes({...shown,summary:{...now.summary,...(autoChecking&&autoCheckKey.startsWith(`${id}:${d?.workspace.revision}:`)?{checking:!checkStalled(),checking_words:checkSaid(),checking_since:checkStarted}:{checking:busy})}},h,readyStep(d?.workspace,d)));
+        if(top&&body.scrollTop!==top)body.scrollTop=top;
         // #1436: the list is busy while its check runs (its gate's clock ticks unannounced); its end is said once.
         if(busy){body.setAttribute('aria-busy','true');if(gateCheck.kind!=='results')startTick();}else body.removeAttribute('aria-busy');
         // The panel a press beside the planner confirms against: this draw's list as painted, its gate idle.
@@ -7676,7 +7680,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     manualRequests.get(id)?.restore.set(column,()=>pageHooks.redraw?.());  // drawn busy: drawn again when it settles
     watchGateCheck(id,d,s,state,()=>{if(alive(column))pageHooks.redraw?.();},column);
     return state;};
-  const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null}:{act:undefined})};
+  const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{focused:()=>inPlace().focused?.(),chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null}:{act:undefined})};
   // One hooks object: the page sets its redraw on it (fix_list.ts), which the chips call.
   const checkSummary=(summary:FixSummary):FixSummary=>{const stop=data&&!data.workspace.validation_current?checkStopFor(data.workspace):null;
     if(stop){const drawn=data!.workspace;return {...summary,checking:false,check_stop:{lead:stop.lead,cause:stop.cause,tryAgain:stop.refused?undefined:()=>checkAgain(stop,drawn)}};}
@@ -8063,6 +8067,16 @@ function autoPanelScroll(){
   const shows=(body:HTMLElement|null)=>body&&`${body.closest<HTMLElement>('[data-rota]')?.dataset.rota}|${body.dataset.state}`;
   const old=at(),shown=shows(old),top=old?.scrollTop||0;
   return ()=>{const next=at();if(top&&next&&shows(next)===shown)next.scrollTop=top;};
+}
+
+/** The Fix list page's scroll, kept across live redraws of the same rota (desktop `.planner-main` and window scroll). */
+function fixPageScroll(){
+  const at=()=>document.querySelector<HTMLElement>('#main .fix-page[data-fix-rota]');
+  const old=at(),rota=old?.dataset.fixRota,box=old?.closest<HTMLElement>('.planner-main'),top=box?.scrollTop||0,winY=window.scrollY||0;
+  return ()=>{const next=at();if(!rota||next?.dataset.fixRota!==rota)return;
+    const nextBox=next.closest<HTMLElement>('.planner-main');
+    if(top&&nextBox&&nextBox.scrollTop!==top)nextBox.scrollTop=top;
+    if(winY&&window.scrollY!==winY)window.scrollTo({top:winY,behavior:'instant'});};
 }
 
 function plannerScroll(){
@@ -12141,6 +12155,22 @@ let autoRunSync:(()=>void)|null=null;
 /** What continuing past a rules conflict costs: the contract's help for If rules conflict after its first sentence
  *  (the choice itself), said beside the choice in Stop when and on the clash. */
 const CONFLICT_COST=GENERATION_STOP_FIELDS.on_conflict.help.replace(/^[^.]*\.\s*/,'');
+/** When the panel opened by itself, for a run that is going, under someone about to press its button: the pointer or the
+ *  focus was already there (a touch screen cannot say, so there always). */
+let autoOpenedUnder=-Infinity;
+const autoOpensItself=()=>{autoOpenedUnder=underHand(document.querySelector('.auto-button'))||matchMedia('(hover:none)').matches?performance.now():-Infinity;};
+/** A press of Auto-schedule opens or closes its panel; says whether it is open now. A press on its way when the panel
+ *  opened by itself was meant for the closed one: it stays open. */
+function pressAuto(auto:HTMLElement,side:HTMLElement):boolean{
+  const open=side.hidden||performance.now()-autoOpenedUnder<1000;
+  autoOpenedUnder=-Infinity;schedulingSettings.open=open;side.hidden=!open;auto.setAttribute('aria-expanded',String(open));
+  return open;
+}
+/** A press that waited for the whole rota does what it meant when it was made, whatever the panel did by itself since. */
+function repeatAutoPress(open:boolean){
+  if(schedulingSettings.open!==open)document.querySelector<HTMLButtonElement>('.auto-button')?.click();
+  else if(open)document.querySelector<HTMLElement>('#auto-panel :is(summary,button)')?.focus({preventScroll:true});
+}
 async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:boolean,reuse:boolean,closePanel?:()=>void){
   const w=data.workspace;
   if(schedulingSettings.workspace!==w.id){const open=schedulingSettings.open;
@@ -12661,7 +12691,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(check)autoCheck(data,check);
     // A run going opens the panel once (a check never does: it is the footer's, D76).
     const liveRunning:Row|undefined=response.jobs.find((j:Row)=>j.kind==='generation'&&['queued','running'].includes(j.status));
-    if(liveRunning&&target.hidden&&closePanel&&st().seen!==liveRunning.id){st().open=true;target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');}
+    if(liveRunning&&target.hidden&&closePanel&&st().seen!==liveRunning.id){st().open=true;autoOpensItself();target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');}
     queuedPolls=running?.status==='queued'?queuedPolls+1:0;polling=!!running;
     // The grid and footer follow generation even after the panel closes. The timer owns their fallback reads.
     watchPanelJob(liveRunning?.id||'');

@@ -1,5 +1,5 @@
 import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,alive,spanLabel,type Child,departmentToday} from './dom.js';
-import {dataTable,type Column} from './table_view.js';
+import {dataTable,tableState,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {command,request,sessionRefusal,UnavailableChange,get,undoInPlace,takeUndo,ApiError,rotaWhole,forgetRotaRead,readOutcome,sessionChanged,serverChecking} from './api.js';
 import {scheduleSession} from './edit_delta.js';
@@ -10,6 +10,7 @@ import {cancelButtons,type Clash} from './double_booking.js';
 import {RULE_KINDS,catalogueEntryOf,allowsException} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {FindingCauseGroup} from './generated.js';
+import {FIX_LIST_PAGE_SIZE} from './fix_list.js';
 import {SEVERITY_WORDS,levelCounts} from './issue_marker.js';
 import {personFixMenu,tableKey} from './rule_catalogue.js';
 import type {Context} from './forms.js';
@@ -196,7 +197,10 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     {key:'severity',label:'Severity',hidden:true,cell:()=>'',facet:r=>facet(r,SEVERITY_WORDS[r.f.severity==='error'?'error':'warning'])},
     {key:'cause',label:'Cause',hidden:true,cell:()=>'',facet:r=>{const c=causeOf.get(r.key);return facet(r,c?`${c} · ${kind(r)}`:kind(r));}},  // the rule named too: two rules' causes never share a group
   ];
-  const table=dataTable<Issue>({id:'resolve-issues',noun:['check','checks'],rows,rowId:r=>r.key,columns,pageSize:2000,groupLimit:4,
+  const table=dataTable<Issue>({id:'resolve-issues',noun:['check','checks'],rows,rowId:r=>r.key,columns,groupLimit:4,
+    // Each group opens on its first rows and says how many more it has, so groups are never cut across pages; an
+    // ungrouped list is read a page at a time.
+    get pageSize(){return tableState('resolve-issues')?.group?Math.max(1,rows.length):FIX_LIST_PAGE_SIZE;},
     // The Fix list's level words (DESIGN.md): "2 must fix · 1 could improve", never "issues".
     // Saved views from before the level words filter on Mandatory and Advisory: they still match.
     filterAliases:{severity:{Mandatory:SEVERITY_WORDS.error,Advisory:SEVERITY_WORDS.warning}},

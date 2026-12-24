@@ -3082,3 +3082,62 @@ console.log(JSON.stringify([views(held),views({...held,decision:'missing_measure
     for text in missing:
         assert 'could not be checked' in text and 'limit of 1' in text and 'deficit 0' not in text
     assert 'View run details' in held[0]
+
+
+def test_the_hand_is_on_a_button_drawn_anew_under_a_resting_mouse(client_modules):
+    """The browser says :hover of the new button only later; where the mouse rests and what holds the focus is known."""
+    seen = node(DOM_GLOBALS + f"""
+const heard={{}};document.addEventListener=(name,run)=>{{(heard[name]||=[]).push(run);}};
+const {{enhanceTooltips,underHand}}=await import({json.dumps((client_modules/'dom.js').as_uri())});""" + """
+const old=new N('button'),drawn=new N('button'),other=new N('button');for(const n of [old,drawn,other])n.contains=x=>x===n;
+let at=old;document.elementFromPoint=(x,y)=>x===5&&y===6?at:other;document.activeElement=null;enhanceTooltips();
+const move=(x,y,pointerType='mouse')=>heard.pointermove.forEach(run=>run({pointerType,clientX:x,clientY:y}));
+const hand=()=>[old,drawn,other].map(underHand);
+const none=hand();move(5,6);const rests=hand();at=drawn;const redrawn=hand();move(9,9);const left=hand();
+move(5,6,'touch');document.activeElement=drawn;const focused=hand();
+console.log(JSON.stringify({none,rests,redrawn,left,focused}));""")
+    assert seen == {'none': [False] * 3, 'rests': [True, False, False], 'redrawn': [False, True, False],
+                    'left': [False, False, True], 'focused': [False, True, False]}
+
+
+# The Auto-schedule button and its panel, with the clock in the test's hand. `opensItself`: the panel's own read finds a
+# run going. `press`: mouse and keyboard alike, a click. `there`: the pointer or the focus is on the button. `early`: a
+# press while the whole rota is still loading.
+AUTO_PANEL = """
+let now=10_000;Object.defineProperty(globalThis,'performance',{value:{now:()=>now},configurable:true});
+const schedulingSettings={open:false,seen:null},st=()=>schedulingSettings,target={hidden:true},side=target,closePanel=()=>{};
+let there=false,touch=false;const underHand=button=>button===auto&&there;globalThis.matchMedia=query=>({matches:query==='(hover:none)'&&touch});
+const focused=[],auto={expanded:'false',setAttribute:(_,value)=>{auto.expanded=value;},click:()=>press()};
+globalThis.document={querySelector:selector=>selector==='.auto-button'?auto
+  :selector.startsWith('#auto-panel')&&!side.hidden?{focus:()=>focused.push('panel')}:null};
+const press=()=>pressAuto(auto,side);
+const opensItself=()=>{const liveRunning={id:'run'};%s};
+const early=()=>{const open=!schedulingSettings.open;return ()=>repeatAutoPress(open);};
+const state=()=>[side.hidden?'closed':'open',schedulingSettings.open,auto.expanded];
+%s
+const said=(()=>{%s})();
+console.log(JSON.stringify(said));
+"""
+
+
+@pytest.mark.parametrize('steps,shown', [
+    # Pointer or focus was on the button already when the panel opened by itself: the press was meant to open it.
+    ('there=true;opensItself();now+=300;press();return [state()]', [['open', True, 'true']]),
+    ('touch=true;opensItself();now+=300;press();return [state()]', [['open', True, 'true']]),
+    ('there=true;opensItself();now+=300;press();now+=300;press();return [state()]', [['closed', False, 'false']]),
+    # Someone who comes to the button afterwards sees the open panel, and closes it at once.
+    ('opensItself();there=true;now+=50;press();return [state()]', [['closed', False, 'false']]),
+    ('there=true;opensItself();now+=1000;press();return [state()]', [['closed', False, 'false']]),
+    ('there=true;press();now+=300;const first=state();press();return [first,state()]', [['open', True, 'true'], ['closed', False, 'false']]),
+    # The press waited for the whole rota and the panel opened by itself meanwhile, however long ago.
+    ('const repeat=early();opensItself();now+=30_000;repeat();return [state(),focused]', [['open', True, 'true'], ['panel']]),
+    ('const repeat=early();now+=30_000;repeat();return [state()]', [['open', True, 'true']]),
+    ('press();now+=5_000;const repeat=early();repeat();return [state()]', [['closed', False, 'false']]),
+], ids=['about to press', 'touch', 'pressed again', 'came afterwards', 'there for a while', 'opened by a press',
+        'repeated, opened itself', 'repeated, still closed', 'repeated, meant to close'])
+def test_a_press_of_auto_schedule_does_what_the_person_meant(client_modules, steps, shown):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    opens_itself = cut(source, r"\n +(if \(liveRunning && target\.hidden && closePanel.*?\n +\})\n")
+    rules = '\n'.join((cut(source, r'\n(let autoOpenedUnder = [^\n]*;\nconst autoOpensItself = .*?\};)\n'),
+                       cut(source, r'\n(function pressAuto\(.*?\n\})\n'), cut(source, r'\n(function repeatAutoPress\(.*?\n\})\n')))
+    assert node(AUTO_PANEL % (opens_itself, rules, steps)) == shown

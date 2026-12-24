@@ -252,15 +252,15 @@ export const effectRecheckable=(x:Effect)=>x.activation_blocker!=='RULE_INTRODUC
 
 /** The relation as one sentence around its link ("line 4"): `lead` + link + `tail`, its tone and its one fix.
  *  `subject`: who this line names ("Marta Turner"); `broader`: the broader line in words ("Internship ≥ 1"); `strength`: the
- *  number whose strength differs, both strengths in words; `still`: what the broader line still asks ("Marta Turner still needs
- *  1 duty"). */
-export function relationText(r:Relation,o:{subject:string;broader:string;strength?:{label:string;theirs:string;mine:string}|null;still?:string}):
+ *  number whose strength differs, both strengths in words; `differs`: what else keeps them apart (the reason `where_differs`
+ *  stands for place, days and hours alike); `still`: what the broader line still asks ("Marta Turner still needs 1 duty"). */
+export function relationText(r:Relation,o:{subject:string;broader:string;strength?:{label:string;theirs:string;mine:string}|null;differs?:string;still?:string}):
   {warn:boolean;lead:string;link:string;tail:string;fix:string|null}{
   const link=`line ${r.line_no}`;
   if(r.overrides)return {warn:false,lead:'Overrides ',link,tail:` for ${o.subject} · ${o.broader} at the same clinics`,fix:null};
   if(r.reason==='safety')return {warn:true,lead:'Does not override ',link,tail:': safety lines all apply, so the stricter number binds.',fix:null};
   const why=r.reason==='strength_differs'&&o.strength?`its ${o.strength.label} is ${o.strength.theirs}, this one ${o.strength.mine}`
-    :r.reason==='settings_differ'?'its settings differ':r.reason==='where_differs'?'it names other clinics':'they differ';
+    :r.reason==='settings_differ'?'its settings differ':r.reason==='where_differs'&&o.differs||'they differ';
   const fix=r.fix==='match_strength'&&o.strength?`Make it ${o.strength.theirs}`:r.fix==='match_settings'&&r.default_settings?`Use line ${r.line_no}’s settings`:null;
   return {warn:true,lead:'Does not override ',link,tail:`: ${why}. Both apply${o.still?`, so ${o.still}`:''}.`,fix};
 }

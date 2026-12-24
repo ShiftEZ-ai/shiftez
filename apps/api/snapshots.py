@@ -5,7 +5,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from operator import itemgetter
 from typing import Literal, NamedTuple
@@ -583,16 +583,41 @@ def precondition_snapshot(db, workspace, *, for_series_expansion=False):
         return held['data']
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
+    state = db.info.get('_planning_preparation') if for_series_expansion else None
+    if state is not None and state['kind'] != 'series.expand':
+        state = None
+    stamp = preparation_stamp(db, workspace) if state is not None else None
+    if state is not None and state['replay'] and (kept := state['expansion']) and (
+            currency_match(kept['stamp'], stamp) and prepared_event_currency_matches(db, kept['events'])):
+        # Nothing moved since the preparation read this rota: the save expands from the same snapshot.
+        held = db.info['_precondition_snapshot'] = {**kept['held'], 'data': _detached(kept['held']['data']),
+            'edit_sources': {'shared_inputs': kept['held']['inputs'], 'prepared': kept['prepared']},
+            'context': (workspace, department, organisation)}
+        return held['data']
     inputs = snapshot_inputs(db, organisation)
     content = workspace_content(db, workspace)
     edit_sources = {'shared_inputs': inputs} if for_series_expansion else None
     snapshot_options = {'complete_own_shifts': True} if for_series_expansion else {}
+    events = []
+    if state is not None:
+        snapshot_options['_event_currency'] = events
     data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'],
                            edit_sources=edit_sources, **snapshot_options)
-    db.info['_precondition_snapshot'] = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
-                                         'inputs': inputs, 'data': data, 'content': content, 'context_draft': context,
-                                         'edit_sources': edit_sources, 'context': (workspace, department, organisation)}
+    held = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
+            'inputs': inputs, 'data': data, 'content': content, 'context_draft': context}
+    # An older draft's first baseline moves no revision, so nothing could prove its snapshot current.
+    if state is not None and not state['replay'] and edit_sources['draft_inputs'][0] is not None:
+        edit_sources['prepared'] = PreparedEdit(None, [], [])
+        state['expansion'].update(stamp=stamp, events=events, held={**held, 'data': _detached(data)},
+                                  prepared=edit_sources['prepared'])
+    db.info['_precondition_snapshot'] = {**held, 'edit_sources': edit_sources,
+                                         'context': (workspace, department, organisation)}
     return data
+
+
+def _detached(data):
+    """The same snapshot for a caller that keeps lookups of its own on it (materialise_occurrence)."""
+    return DomainSnapshot(data, read_quality=getattr(data, 'read_quality', None))
 
 
 def take_precondition(db, workspace):
@@ -2566,23 +2591,37 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
 
 @dataclass
 class PreparedEdit:
-    """What a session edit read before its save asked for the writer (planning.prepare_assignment_edit)."""
-    data: dict  # the admission snapshot of the rota as the save would leave it
+    """What a session edit read before its save asked for the writer (planning.prepare_assignment_edit), or what a
+    recurring-session expansion read in the preparation that wrote and rolled back its sessions."""
+    data: dict | None  # the snapshot of the rota as the save would leave it; None until an expansion has written it
     own_shifts: list
     events: list
     unmoved: bool = True  # no input revision moved since; the save finds out under the writer
     holds: bool = False  # the save's own snapshot turned out to be ``data``
+    options: dict = field(default_factory=lambda: ADMISSION_SNAPSHOT)  # what ``data`` was asked for with
 
 
 ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False}
+# Named by a caller to save a read, never to change what a snapshot holds.
+SNAPSHOT_READ_HINTS = {'_edit_sources', '_event_currency', 'external_snapshot'}
 
 
 def _domain_snapshot(db, workspace, *args, **kwargs):
-    """The snapshot a request decides on. A prepared session edit's save takes the prepared one if it still is the rota's:
+    """The snapshot a request decides on. A prepared edit's save takes the prepared one if it still is the rota's:
     unread while no input moved, or read again and equal."""
+    if (read := db.info.get('_snapshot_events')) is not None:
+        # A preview trial keeps the clock-dependent occurrences each of its snapshots read (planner_tools.preview).
+        if kwargs.get('_event_currency') is None:
+            kwargs['_event_currency'] = []
+        read.append(kwargs['_event_currency'])
     prepared = (kwargs.get('_edit_sources') or {}).get('prepared')
-    options = {key: value for key, value in kwargs.items() if key != '_edit_sources' and value is not None}
-    if prepared is None or args or options != ADMISSION_SNAPSHOT:
+    options = {key: value for key, value in kwargs.items() if key not in SNAPSHOT_READ_HINTS and value is not None}
+    if prepared is not None and prepared.data is None and not args:
+        prepared.own_shifts, prepared.options = _own_snapshot_shifts(db, workspace), options
+        prepared.data = _gather_snapshot(db, workspace, **{**kwargs, '_event_currency': prepared.events,
+                                                          'own_shifts': prepared.own_shifts, 'complete_own_shifts': True})
+        return prepared.data
+    if prepared is None or args or options != prepared.options:
         return _gather_snapshot(db, workspace, *args, **kwargs)
     data = _prepared_with_saved(db, workspace, prepared) if prepared.unmoved else None
     if data is None:
@@ -2613,9 +2652,10 @@ def prepared_edit_snapshot(db, workspace, own_shifts, sources):
 
 
 def _without_write_times(row):
-    """A session without the moments its bookings were written, which no rule reads."""
-    return {**row, 'participants': [{key: value for key, value in p.items() if key not in ('created_at', 'source_at')}
-                                    for p in row['participants']]}
+    """A session without the moments it and its bookings were written, which no rule reads."""
+    return {**row, 'created_at': None,
+            'participants': [{key: value for key, value in p.items() if key not in ('created_at', 'source_at')}
+                             for p in row['participants']]}
 
 
 def _prepared_with_saved(db, workspace, prepared):
@@ -2626,8 +2666,8 @@ def _prepared_with_saved(db, workspace, prepared):
             or any(new is not old and _without_write_times(new) != _without_write_times(old) for old, new in pairs)
             or not prepared_event_currency_matches(db, prepared.events)):
         return None
-    written = {new['id']: new['participants'] for old, new in pairs if new is not old}
-    return DomainSnapshot({**data, 'shifts': [{**row, 'participants': written[row['id']]} if row['id'] in written else row
+    written = {new['id']: {key: new[key] for key in ('created_at', 'participants')} for old, new in pairs if new is not old}
+    return DomainSnapshot({**data, 'shifts': [{**row, **written[row['id']]} if row['id'] in written else row
                                               for row in data['shifts']]}, read_quality=getattr(data, 'read_quality', None))
 
 

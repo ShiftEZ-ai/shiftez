@@ -99,3 +99,20 @@ def test_only_the_run_followed_is_said_to_be_silent(client_modules):
 said(0,87,()=>['b','s']);const silent=answer(90,'b','s');
 console.log(JSON.stringify([silent,r.runSilent({...run,id:'other'}),r.runSilent({...run,status:'succeeded'})]));""")
     assert out == [SILENT, False, False]
+
+
+def test_a_run_that_waits_for_its_recovery_says_what_is_saved_and_when_it_is_tried_again(client_modules):
+    """The server says so itself, so no silence is counted first; a time that has passed is not named."""
+    out = watch(client_modules, """
+const now=Date.parse('2026-12-24T10:00:00Z'),wait=(next,saved=true)=>({...run,recovery_wait:{next_try_at:next,schedule_saved:saved}});
+const words=job=>r.runWaitsWords(job,now,iso=>iso.slice(11,16)),live=m.generationLiveness(wait('2026-12-24T10:15:00Z'),null,now);
+console.log(JSON.stringify([words(wait('2026-12-24T10:15:00Z')),words(wait('2026-12-24T10:00:00Z')),words(wait('2026-12-24T10:15:00Z',false)),
+  [live.state,live.nonresponding,live.label,live.said],r.runWaits({...run,recovery_wait:null}),
+  r.runWaits({...wait('2026-12-24T10:15:00Z'),status:'succeeded'})]));""")
+    end = ' You can wait, or cancel and run again.'
+    assert out == [
+        'Your schedule is saved but not finished yet. Next try about 10:15.' + end,
+        'Your schedule is saved but not finished yet. Next try soon.' + end,
+        'The run was interrupted and could not be taken up again yet. Next try about 10:15.' + end,
+        ['stalled', True, 'Waits for its next try', 'Your schedule is saved but not finished yet. It is tried again.' + end],
+        False, False]

@@ -235,8 +235,9 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
         page.reload()
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         expect(page).to_have_url(re.compile("edit=" + draft_id))
-        # The finite publications list may omit an older version. Its exact authorized source remains readable.
-        page.route(re.compile(r"/api/publications$"), lambda route: route.fulfill(json={"publications": []}))
+        # The finite publications list may omit an older version, so a source is read by its own address, never found there.
+        lists = []
+        page.on("request", lambda request: lists.append(request.url) if request.url.endswith("/api/publications") else None)
         bar = page.locator('.planner-toolbar')
         for name, publication_id, wording in (("Original searched publication", old_pub, "superseded and read-only"),
                                                ("Current searched publication", current_pub, "published and read-only")):
@@ -277,6 +278,7 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
             expect(today_button).to_be_disabled()
             expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator("#main")).to_contain_text(name)
+        assert lists == []
         # Stale publication links report a read failure rather than showing an unrelated draft.
         page.evaluate("id=>location.hash='schedule/week/2026-10-04?edit=none&source='+id", str(uuid.uuid4()))
         expect(page.locator("#main [role=alert]")).to_contain_text("Couldn’t load the schedule.")

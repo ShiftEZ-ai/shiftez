@@ -1776,6 +1776,9 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .dt.rec-list td:not(.dt-wrap) .ct-name{flex-wrap:nowrap}
 .dt.rec-list td:not(.dt-wrap) .ct-name>small{flex:0 99999 auto;min-width:0;max-width:28ch}  /* the name keeps its room first */
 .dt.rec-list .ct-swatch{width:20px;height:20px}
+/* On a card the marks stand beside the facts, not on a line of their own. */
+.dt.rec-list .dt-card{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.dt.rec-list .dt-card>.dt-card-head{grid-column:1/-1}.dt.rec-list .dt-card>.dt-card-actions{grid-column:2;align-self:end;margin:0}
 .rec-code{flex:none;font-family:var(--mono);font-size:var(--text-xs);color:var(--muted)}
 .rec-chips{display:inline-flex;align-items:center;gap:var(--space-1-5);min-width:0;max-width:100%}
 .rec-chip{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:200px;padding:0 var(--space-2);border:1px solid var(--line);border-radius:var(--r-full);background:var(--surface);color:var(--ink-2);font-size:var(--text-xs);line-height:22px;white-space:nowrap}
@@ -1955,6 +1958,8 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 @keyframes set-found{from,40%{background-color:var(--accent-ring)}}
 @media (prefers-reduced-motion:reduce){:is(.set-row,.field,.checkbox,tr,fieldset,figure,.panel).set-found{animation-duration:.01s}}
 @media(max-width:900px){.set-row,.set-row:has(.set-chips){grid-template-columns:minmax(0,1fr)}.set-side{align-items:stretch}.set-side>.set-control,.set-chips .check-grid,.set-leads{justify-content:flex-start}.set-side>.set-leads-box{align-items:flex-start}.set-default{text-align:left}}
+/* A switch stays beside its name, however narrow the page. */
+@media(max-width:900px){.set-row:has(>.set-side>.set-control>input.switch){grid-template-columns:minmax(0,1fr) auto}}
 .config-group-label{font-size:var(--text-2xs);font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);padding:0 var(--space-2-5) var(--space-1-5)}
 .catalogue-table{--cols:2;display:grid;grid-template-columns:minmax(220px,1.6fr) repeat(var(--cols),minmax(110px,1fr)) 96px auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:hidden}
 .ct-row{display:contents}
@@ -2942,7 +2947,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .config-nav{display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:var(--space-1-5);padding:var(--space-0-5) var(--space-0-5) var(--space-1-5);scrollbar-width:none;border:0}
   .config-group{display:contents}
   .config-group-label{display:none}
-  .set-find{display:none}.config-area{width:auto;flex:none;min-height:32px}.config-area-items,.config-group>.config-area+.config-area-items{flex:none;flex-direction:row;padding:0}
+  .set-find{display:none}.config-area{width:auto;flex:none;min-height:32px}.config-area-items,.config-group>.config-area+.config-area-items{flex:none;flex-direction:row;gap:var(--space-1-5);padding:0}
   .config-nav .button{flex:none;white-space:nowrap;border:1px solid var(--line);border-radius:var(--r-full);padding:0 var(--space-3);height:32px;min-height:32px}
   .setup-hero{gap:var(--space-3-5)}
   .setup-hero h2{font-size:var(--text-3xl);min-width:0}
@@ -5549,7 +5554,9 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .integration-help h4{margin:0;font-size:var(--text-sm);font-weight:600}
 .sign-in-uri{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:100%}
 .sign-in-uri code{overflow-wrap:anywhere}
-.sign-in-links{display:grid;gap:var(--space-2);margin:var(--space-2) 0}
+.sign-in-lead{display:grid;gap:var(--space-2-5);margin-bottom:var(--space-3)}.sign-in-lead>*{margin:0}
+.sign-in-linked{padding:var(--space-3-5) var(--space-5)}
+.sign-in-links{display:grid;gap:var(--space-2)}.sign-in-links:not(:empty){margin-bottom:var(--space-3)}
 .sign-in-link{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:var(--space-2);align-items:end}
 .sign-in-link-issuer{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4);min-width:0}
 .sign-in-link-issuer code{overflow-wrap:anywhere}
@@ -6539,6 +6546,7 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .bm-zero{color:var(--muted)}
 .bm-row-label{font-weight:500;color:var(--ink-2);white-space:normal;text-align:left}
 .bm-primary{display:contents}
+.ai-provider th{text-align:left}
 .ai-provider{max-width:920px;margin-top:var(--space-6)}
 .ai-provider .actions{flex-wrap:nowrap;justify-content:flex-end;gap:var(--space-1)}
 .ai-provider .plain-table :is(th,td:not(:has(.ai-name))),.ai-name>*{white-space:nowrap}

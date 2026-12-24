@@ -38,9 +38,21 @@ out={chips:box.querySelectorAll('.rec-chip').length,more:box.querySelector('.rec
 def test_a_gap_is_said_once_with_how_many_and_an_inactive_record_has_none(client_modules):
     out = node(client_modules, """
 const rows=[{mode:null,calendar_id:null,active:true},{mode:'virtual',calendar_id:null,active:true},{mode:null,calendar_id:null,active:false}];
-out=gapsOf('services',rows).map(g=>[g.text,g.count,g.all,g.filter]);
+out=gapsOf('services',rows).map(g=>[g.text,g.count,g.most,g.filter]);
 """)
     assert out == [['Mode not set', 1, False, ['c0', 'Not specified']], ['Opening hours not set', 2, True, ['c1', 'Not set']]]
+
+
+def test_a_mode_nobody_chose_is_missing_and_said_once_when_most_have_none(client_modules):
+    """The contract stores 'unspecified', not nothing: it is no mode, and never passes for one."""
+    out = node(client_modules, """
+const row=mode=>({mode,calendar_id:'day',active:true}),rows=[row('unspecified'),row('unspecified'),row('unspecified'),row('virtual'),row('physical')],gaps=gapsOf('services',rows);
+out={missing:rows.map(r=>missingOf('services',r).map(m=>m.text)),gaps:gaps.map(g=>[g.text,g.count,g.most]),
+  chips:rows.map(r=>factsOf('services',r,nameOf,'day',true).map(f=>f.text)),few:gapsOf('services',[row('unspecified'),row('physical')]).map(g=>g.most)};
+""")
+    assert out['missing'] == [['Mode not set'], ['Mode not set'], ['Mode not set'], [], []]
+    assert out['gaps'] == [['Mode not set', 3, True]] and out['few'] == [False]
+    assert out['chips'] == [[], [], [], ['Virtual'], ['In person']]  # the ones that have a mode say it
 
 
 def test_the_hours_most_services_keep_are_said_once_and_a_row_names_only_other_hours(client_modules):

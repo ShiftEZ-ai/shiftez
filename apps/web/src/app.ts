@@ -8734,8 +8734,10 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const useCell=(r:Row)=>{const id=String(r.id),words=use!.words(id);return !use!.count(id)?el('span',{class:'muted'},words):use!.people&&allowed('people')
     ?withMark(button(words,()=>{openFiltered('people',{[use!.people!]:[name(kind,id)],status:['Active']});navigate('people');},'link-button',{'aria-label':`${words} with ${labelOf(r)}`}),r):words;};
   const withMark=(b:HTMLButtonElement,r:Row)=>{if(short)b.replaceChildren(peopleMark(use!.count(String(r.id))));return b;};
-  // What every record misses is said above the list; a mark is for the ones that differ.
-  const gaps=short?gapsOf(kind,items):[],needs=(r:Row)=>r.active===false?[]:missingOf(kind,r).filter(m=>!gaps.find(g=>g.text===m.text)?.all),usual=short?usualHours(kind,items):'';
+  // What most records miss is said above the list; a mark is for the ones that differ.
+  const gaps=short?gapsOf(kind,items):[],needs=(r:Row)=>r.active===false?[]:missingOf(kind,r).filter(m=>!gaps.find(g=>g.text===m.text)?.most),mostMiss=(what:string)=>gaps.some(g=>g.short===what&&g.most),
+    // Where most have none, a silent row means that; so one that has it says so.
+    modeUnsaid=mostMiss('Mode'),usual=short&&!mostMiss('Hours')?usualHours(kind,items):'';
   const list=dataTable<Row>({id:'catalogue-'+kind,noun:[singularOf(kind),kindLabel(kind).toLowerCase()],rows:items,rowId:r=>r.id,
     ...(registry(kind)?{collection:kind,afterChange:()=>refresh()}:{}),
     ...(announcementPresets?{presets:announcementPresets}:{}),
@@ -8747,7 +8749,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       // A service's or place's code for dense grids and print, edited in place on one row or many (blank: the name shows).
       ...(kind==='services'||kind==='locations'?[{key:'code',label:BULK_COLLECTIONS[kind].fields.short_code.label,field:'short_code',text:(r:Row)=>String(r.short_code||''),
         cell:(r:Row)=>el('span',{class:'mono'},String(r.short_code||'')),edit:inlineField(kind,'short_code',{kind:'text',maxLength:6})}]:[]),
-      ...(short?[{key:'facts',label:'Set up',sort:false as const,cell:(r:Row)=>factChips(factsOf(kind,r,name,usual),needsMark(needs(r))),text:(r:Row)=>needs(r).map(m=>m.text).join(' '),whenAny:(r:Row)=>factsOf(kind,r,name,usual).length>0||needs(r).length>0}]:[]),
+      ...(short?[{key:'facts',label:'Set up',sort:false as const,cell:(r:Row)=>factChips(factsOf(kind,r,name,usual,modeUnsaid),needsMark(needs(r))),text:(r:Row)=>needs(r).map(m=>m.text).join(' '),whenAny:(r:Row)=>factsOf(kind,r,name,usual,modeUnsaid).length>0||needs(r).length>0}]:[]),
       ...catalogueColumns(kind).map(([label,render],n)=>({key:'c'+n,label:short?.number?.[1]===n?short.number[0]:label,cell:(r:Row)=>short?.number?.[1]===n?numberCell(kind,r):render(r),text:(r:Row)=>textOf(render(r)),
         // Beside what uses it, plain dates are one click away (Properties); the name already says any that matter.
         ...(use&&label==='Effective'?{hidden:true}:{}),

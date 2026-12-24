@@ -19,11 +19,13 @@ export function usualHours(kind:string,rows:Row[]):string{
   const [id,n]=[...count].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0]||['',0];
   return n>1?id:'';
 }
-/** What is set on this record, most telling first; `usual`: the opening hours the list already says. */
-export function factsOf(kind:string,row:Row,nameOf:(kind:string,id:string)=>string,usual=''):Fact[]{
+/** What is set on this record, most telling first; `usual`: the opening hours the list already says;
+ *  `unsaid`: most have no mode yet, so one that has says it. */
+export function factsOf(kind:string,row:Row,nameOf:(kind:string,id:string)=>string,usual='',unsaid=false):Fact[]{
   const d=(row.definition||{}) as Row,out:Fact[]=[];
   if(kind==='services'){
     if(row.mode==='virtual')out.push({text:'Virtual',icon:'monitor'});
+    if(row.mode==='physical'&&unsaid)out.push({text:'In person',icon:'people'});
     if(row.calendar_id&&row.calendar_id!==usual)out.push({text:nameOf('operating_calendars',String(row.calendar_id)),icon:'clock',says:'Opening hours'});
   }
   if(kind==='assignment_types'){
@@ -35,11 +37,12 @@ export function factsOf(kind:string,row:Row,nameOf:(kind:string,id:string)=>stri
 }
 /** What planning needs and this record does not say. */
 export interface Missing{text:string;/** The same in a word or two, in the row's mark. */short:string;/** The filter that lists the records without it. */filter:[string,string]}
-export const missingOf=(kind:string,row:Row):Missing[]=>kind!=='services'?[]:[...(row.mode?[]:[{text:'Mode not set',short:'Mode',filter:['c0','Not specified']} as Missing]),...(row.calendar_id?[]:[{text:'Opening hours not set',short:'Hours',filter:['c1','Not set']} as Missing])];
-/** The same gaps over the whole list, each once with how many records have it; `all`: every record has it. */
-export function gapsOf(kind:string,rows:Row[]):(Missing&{count:number;all:boolean})[]{
-  const out=new Map<string,Missing&{count:number;all:boolean}>(),live=rows.filter(r=>r.active!==false);
-  for(const m of live.flatMap(r=>missingOf(kind,r))){const x=out.get(m.text)||{...m,count:0,all:false};x.count++;x.all=x.count===live.length;out.set(m.text,x);}
+export const missingOf=(kind:string,row:Row):Missing[]=>kind!=='services'?[]:[...(row.mode==='physical'||row.mode==='virtual'?[]:[{text:'Mode not set',short:'Mode',filter:['c0','Not specified']} as Missing]),...(row.calendar_id?[]:[{text:'Opening hours not set',short:'Hours',filter:['c1','Not set']} as Missing])];
+/** The same gaps over the whole list, each once with how many records have it; `most`: more than half have it, so the
+ *  rows stay silent about it and the line above lists them. */
+export function gapsOf(kind:string,rows:Row[]):(Missing&{count:number;most:boolean})[]{
+  const out=new Map<string,Missing&{count:number;most:boolean}>(),live=rows.filter(r=>r.active!==false);
+  for(const m of live.flatMap(r=>missingOf(kind,r))){const x=out.get(m.text)||{...m,count:0,most:false};x.count++;x.most=x.count>live.length/2;out.set(m.text,x);}
   return [...out.values()];
 }
 /** What the list says once, above itself: the gaps (a press lists those records) and the hours most of them keep. */

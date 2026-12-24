@@ -196,7 +196,7 @@ def test_sign_in_settings_uses_shared_changed_notice_on_stale_revision(browser, 
     try:
         open_config(page, 'Sign-in')
         pane = page.locator('.config-pane')
-        remember = pane.get_by_label('Remember me for (days)', exact=True)
+        remember = pane.get_by_label('Remember me for', exact=True)
         remember.fill('14')
         expect(page.get_by_role('region', name='Unsaved changes')).to_be_visible()
 
@@ -223,7 +223,7 @@ def test_sign_in_settings_uses_shared_changed_notice_on_stale_revision(browser, 
 
         notice.get_by_role('button', name='Reload', exact=True).click()
         expect(notice).to_have_count(0)
-        expect(pane.get_by_label('Remember me for (days)', exact=True)).to_have_value('45')
+        expect(pane.get_by_label('Remember me for', exact=True)).to_have_value('45')
         assert errors == []
     finally:
         context.close()

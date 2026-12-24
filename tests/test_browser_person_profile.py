@@ -265,10 +265,12 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
         else:
             expect(tabs).to_have_count(0)
             expect(panel.locator('.pc')).to_be_visible()  # the person card (person_card.ts) alone
-        for i in range(len(TABS[role])):
+        for i, name in enumerate(TABS[role]):
             tabs.nth(i).click()
             expect(tabs.nth(i)).to_have_attribute('aria-selected', 'true')
-            expect(panel.locator('.loading[aria-busy=true]')).to_have_count(0)
+            shown = panel.get_by_role('tabpanel', name=name, exact=True)
+            expect(shown).to_be_visible()  # no loading left in a panel that was never drawn proves nothing
+            expect(shown.locator('.loading')).to_have_count(0)
             no_page_overflow(page)
         if 'Schedule' in TABS[role]:
             panel.get_by_role('tab', name='Schedule', exact=True).click()

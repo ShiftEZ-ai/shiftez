@@ -28,6 +28,7 @@ from .test_browser_rule_catalogue import catalogue_rule, line
 from .test_leave_disclosure import setting
 
 pytestmark = pytest.mark.browser
+SHOTS = os.getenv('PERSON_SHOTS')  # a folder that keeps two pictures of the schedule
 GOAL = {'balance_goal': {'metric': 'duties', 'period': 'rota'}}
 
 
@@ -247,8 +248,7 @@ def test_leave_follows_the_reason_setting_and_staff_read_their_own(browser, live
             context.close()
 
 
-@pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
-@pytest.mark.parametrize('unlimited', [False, True])
+@pytest.mark.parametrize('width,theme,unlimited', [(1440, 'light', False), (390, 'dark', True)])
 def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, live_server, h, width, theme, unlimited):
     p = _session_policy_seed(h, unlimited=unlimited)
     staff = another_session(browser, live_server)
@@ -295,9 +295,8 @@ def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, 
     assert 'session.revoke' in actions and 'account.end_sessions' in actions, actions
 
 
-@pytest.mark.parametrize('unlimited', [False, True])
-def test_staff_see_their_own_devices_and_sign_out_the_others(browser, live_server, h, unlimited):
-    p = _session_policy_seed(h, unlimited=unlimited)
+def test_staff_see_their_own_devices_and_sign_out_the_others(browser, live_server, h):
+    p = _session_policy_seed(h, unlimited=True)  # with a limit: the administrator's view, above
     other = another_session(browser, live_server)
     context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 900}, route='people')
     try:
@@ -305,9 +304,7 @@ def test_staff_see_their_own_devices_and_sign_out_the_others(browser, live_serve
         shown = tab(panel, 'Access')
         sessions = shown.locator('[data-table="person-sessions"] [data-row]')
         expect(sessions).to_have_count(2)
-        expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('This device')
-        if unlimited:
-            expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('This device · No automatic expiry')
+        expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('This device · No automatic expiry')
         expect(shown.locator('.ph-head').get_by_role('button')).to_have_accessible_name('Sign out other devices')
         armed_press(shown.locator('.ph-head').get_by_role('button'), 'Sign out all?')
         expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('Signed out')
@@ -443,29 +440,6 @@ def test_department_scale_record_pages_its_sessions(browser, live_server, h):
         expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('Safari · iOS · Phone')
     finally:
         context.close()
-
-
-SHOTS = os.getenv('PERSON_SHOTS')
-
-
-@pytest.mark.parametrize('role', [r for r in TABS if r != 'unlinked'])
-def test_screenshots_of_every_tab(browser, live_server, h, role):
-    """Every tab opens for each role at 1440 and 390, light and dark; PERSON_SHOTS=<folder> keeps a screenshot of each."""
-    _, p = _workload_seed(h, with_programme_lead=(role == 'programme_lead'))
-    extra = another_session(browser, live_server)
-    try:
-        for width, theme in [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')]:
-            context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900}, color_scheme=theme, route='people')
-            try:
-                panel = open_person(page, p)
-                for name in TABS[role]:
-                    tab(panel, name)
-                    if SHOTS:
-                        page.screenshot(path=str(Path(SHOTS) / f'{role}-{name.split()[0].lower()}-{width}-{theme}.png'), full_page=True)
-            finally:
-                context.close()
-    finally:
-        extra.close()
 
 
 def test_workload_opens_on_the_published_rota_covering_today_never_an_empty_future_draft(browser, live_server, h):

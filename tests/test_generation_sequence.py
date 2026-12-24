@@ -363,7 +363,7 @@ def test_continue_admission_matches_saved_checkpoint_actions(cp_sat_engine, boun
     placement = next(pair for pair in model['choices'] if pair[0] in model['selected'])
     checkpoint.update(has_solution=True, checkpoint_assignments=[list(placement)])
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, checkpoint))
-    recovered = retry_write(engine, lambda db: worker.claim_job(db, recovering_worker=worker.WORKER_ID))
+    recovered = worker.claim_pending(engine, recovering_worker=worker.WORKER_ID)
     assert (recovered['id'], recovered['attempt']) == (claim['id'], claim['attempt'] + 1)
     assert recovered['resume_state'] is not None and recovered['resume_state']['key'] == checkpoint['key']
     assert recovered['resume_checkpoint'] is not None

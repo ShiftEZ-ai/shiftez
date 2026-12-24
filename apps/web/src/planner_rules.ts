@@ -20,6 +20,7 @@ import {recordMatcher,type SearchOptions} from './search.js';
 import {addDays,staffingTally,findingsNow} from './planner_logic.js';
 import {bindsNote,both,numText,numOne,bindsNow,ROTA_TARGETS} from './rota_rule_words.js';
 export {bindsNote,ROTA_TARGETS,dayTitle} from './rota_rule_words.js';
+import {allowPlannerRules,clearPlannerReadOrder,onPlannerReadOrderChange,plannerRulesAllowed,releasePlannerRules} from './planner_read_order.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 export type MapRule={id:string;name:string;kind:string;severity:string;strength?:string;safety:boolean;exception_allowed:boolean;adjustable:boolean;overridable?:boolean;
@@ -76,11 +77,28 @@ type Item={rule:MapRule;why:'named'|'applies';number:Num|null;own?:Row;binding?:
 // One loaded map per rota version; the request itself revalidates with the ETag, so an unchanged rota is not resent.
 let map:RuleMap|null=null,mapKey='',loading:Promise<RuleMap>|null=null,loadingKey='';
 let mapOutcome:ReadOutcome<RuleMap>|null=null,mapOutcomeKey='';
-onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';});
+onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';deferredRules.clear();deferredRulesStop();deferredRulesStop=()=>{};clearPlannerReadOrder();});
 /** The explainer's sentences by rule for the loaded rota version (rules_explained.ts): each row says its rule in them. */
 let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],overlaps=new Map<string,Map<string,number>>(),onSentences:(()=>void)|null=null;
+const deferredRules=new Map<string,Set<()=>void>>();
+let deferredRulesStop:()=>void=()=>{};
+const deferRules=(workspace:string,run:()=>void)=>{
+  let waiting=deferredRules.get(workspace);
+  if(!waiting){waiting=new Set();deferredRules.set(workspace,waiting);}
+  waiting.add(run);
+  if(deferredRules.size===1)deferredRulesStop=onPlannerReadOrderChange(id=>{
+    if(!plannerRulesAllowed(id))return;
+    const runs=deferredRules.get(id);if(!runs)return;
+    deferredRules.delete(id);for(const next of runs)next();
+    if(!deferredRules.size){deferredRulesStop();deferredRulesStop=()=>{};}
+  });
+};
 function loadSentences(onLoad?:()=>void){
   if(!dataNow)return;const k=keyOf(dataNow);
+  if(!plannerRulesAllowed(dataNow.workspace.id)){
+    deferRules(dataNow.workspace.id,()=>loadSentences(onLoad));
+    return;
+  }
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
@@ -623,7 +641,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){current?.remove();syncHostPanel();return;}
   const t=pinned.target,state=pinned;
   // Focus goes back to what opened the panel (or the rules pill when that is gone after a refresh).
-  const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
+  const close=()=>{if(dataNow)releasePlannerRules(dataNow.workspace.id);pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
   const x=el('button',{type:'button',class:'icon-button bare','aria-label':t.kind==='rota'?'Close rules panel (Esc)':'Close panel (Esc)','data-tip':'Close · Esc'},icon('close'));
   // Select (touch has no modifier keys): while on, a tap adds to or takes from the selection; off again on close.
   const pick=t.kind==='rota'?null:el('button',{type:'button',class:'button ghost small rk-select','aria-pressed':String(selecting),'data-tip':'Tap things on the schedule to add or remove them'},icon('check'),'Select');
@@ -859,6 +877,10 @@ function dutiesOf(personId:string):HTMLElement{
  *  so a redraw meanwhile could not release the old view. It finds the panel shown by then instead. */
 function drawWhenReady(state:object){
   if(!dataNow)return;
+  if(!plannerRulesAllowed(dataNow.workspace.id)){
+    deferRules(dataNow.workspace.id,()=>drawWhenReady(state));
+    return;
+  }
   // The rota version asked for (a string, not the data): a live refresh's newer answer owns the panel, so an older
   // request settling later, above all failing, must not draw over it.
   const asked=keyOf(dataNow),mine=()=>answerApplies(pinned,state,dataNow,asked);
@@ -1238,7 +1260,12 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
   else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
-  function load(){return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
+  function load(){
+    if(!plannerRulesAllowed(data.workspace.id)){
+      deferRules(data.workspace.id,()=>{void load();});
+      return Promise.resolve();
+    }
+    return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
     if(outcome.status==='unavailable'){
       if(pending&&!pinned){pin({kind:'rota',label:'Rules in this rota'},'rules',pending);}
       else if(pinned)drawPanel();
@@ -1291,7 +1318,10 @@ function fallbackRule(row:Row):MapRule{
     overrides:[],overridden_by:[],named:{people:[],services:[],locations:[],types:[],weekdays:null,dated:false},sessions:[],people:{},replaced:{},days:[],lines:[],status:{state:'unchecked',errors:0,warnings:0}};
 }
 /** The planner's rules pill: the non-modal list of every rule in the rota. */
-export function openRotaRules(tab:RotaTab='rules',rule=''){pin({kind:'rota',label:'Rules in this rota'},tab,rule);}
+export function openRotaRules(tab:RotaTab='rules',rule=''){
+  if(dataNow)allowPlannerRules(dataNow.workspace.id);
+  pin({kind:'rota',label:'Rules in this rota'},tab,rule);
+}
 /** A rota's Rules tab (at a rule when given) from anywhere: now when the planner shows that rota, else once it does.
  *  True when it opened now. */
 let pendingPanel:{rota:string;rule:string}|null=null;

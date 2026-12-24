@@ -2,6 +2,7 @@
 from dataclasses import replace
 import json
 import logging
+import uuid
 
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
@@ -205,6 +206,33 @@ def test_gone_row_lock_blocker_is_an_empty_diagnostic(diagnostic_engine, caplog)
 
     assert scanned_relations == [["identities"]]
     assert not any(record.message == "write_lock_diagnostics_unavailable" for record in caplog.records)
+
+
+@pytest.mark.postgres
+def test_write_lock_wait_says_whether_it_looked_for_the_holder(diagnostic_engine, monkeypatch, caplog):
+    settings, engine = diagnostic_engine
+    settings = replace(settings, command_write_budget_ms=60_000, command_statement_timeout_ms=60_000,
+                       command_lock_diagnostic_timeout_ms=5000, command_lock_diagnostic_interval_seconds=3600)
+    engine.update_execution_options(rota_write_settings=settings)
+    monkeypatch.setattr(db, "WRITE_LOCK_KEY", 1_000_000_000 + uuid.uuid4().int % 1_000_000_000)
+    holder = engine.connect()
+
+    def let_go(_connection, _cursor, statement, *_args):
+        # The holder lets go after the write found the lock taken: before the look, or before the wait when it does not look.
+        if holder.in_transaction() and ("pg_stat_activity" in statement or statement.startswith("SELECT pg_advisory_xact_lock")):
+            holder.rollback()
+
+    try:
+        for _ in range(2):
+            holder.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": db.WRITE_LOCK_KEY})
+            event.listen(engine, "before_cursor_execute", let_go)
+            with caplog.at_level(logging.WARNING, logger="rota.db"), db.transaction(engine, write=True):
+                pass
+            event.remove(engine, "before_cursor_execute", let_go)
+    finally:
+        holder.close()
+    waits = [record.blockers for record in caplog.records if record.message == "write_lock_wait"]
+    assert waits == [[], None]  # looked, and the holder had let go; the second was within the interval and did not look
 
 
 @pytest.mark.postgres

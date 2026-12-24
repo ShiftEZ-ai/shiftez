@@ -3,7 +3,7 @@ import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from 
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
+import {ApiError,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -3550,6 +3550,15 @@ export function markFields(root:HTMLElement){
     for(const c of r.controls)c.setAttribute('aria-describedby',[c.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));
   }
 }
+/** The same person signed in again over the page they left: a form that said the session had ended says how to go on. */
+export function sessionBack(){
+  for(const said of document.querySelectorAll<HTMLElement>('[data-session-ended]')){
+    const save=said.closest('form')?.querySelector('button[type=submit]')?.textContent?.trim();  // its words can change with the form
+    said.replaceWith(note(`You are signed in again, and what you entered is still here. Press “${save||'Save'}” to save it.`,'info'));
+  }
+}
+/** Forms that settle an unconfirmed save by themselves, against the rota's revision (draft_impact.ts). */
+export const settlesItself=new WeakSet<HTMLFormElement>();
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
     const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
@@ -3571,6 +3580,27 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
     // input already cleared it) answers none: finishing just after Save, it wiped the refusal Save had just said.
     form.addEventListener('impact-calculated',e=>{if((e as CustomEvent<{asked?:boolean}|null>).detail?.asked!==false)error.replaceChildren();});
+    // A save that ended without an answer may be stored. The same values again are the same command (api.ts keeps its key),
+    // so the server answers them with that save. Other values would be a second record, and so would the same ones of a bulk
+    // change, whose new preview makes it another command. So that press first asks for the first save's receipt.
+    let unsure:{error:unknown;values:string}|undefined,touched=false;
+    const values=()=>JSON.stringify([...form.querySelectorAll<HTMLInputElement&HTMLSelectElement>('input,select,textarea')]
+      .map(c=>[c.value,c.checked,[...c.selectedOptions||[]].map(o=>o.value)]));
+    // A choice kept outside such a field (a picker's list) says so on its own element. A field that is only left is no edit.
+    for(const type of ['input','change'])form.addEventListener(type,e=>{if(!(e.target as Element).matches?.('input,select,textarea'))touched=true;});
+    /** True: the press ends here, and the form says why. */
+    const settled=async()=>{
+      const first=unsure,kind=first&&maybeSavedKind(first.error);
+      if(!first||!kind){unsure=undefined;return false;}  // none, or a refusal of the same values has settled it since
+      const edited=touched||values()!==first.values;
+      if(!edited&&kind!=='bulk.apply')return false;
+      unsure=undefined;  // asked once: the next press is the person's answer
+      if(!await savedAfterAll(first.error)){error.replaceChildren(note(STILL_UNCONFIRMED,'warning'));return true;}
+      const said=edited?SAVED_WITHOUT_EDITS:SAVED_AFTER_ALL;
+      form.dataset.submitReason=said;error.replaceChildren(note(said,'warning'));
+      if(!edited)form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));  // nothing here is unsaved
+      return true;
+    };
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
       if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
@@ -3578,12 +3608,19 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
       // The form says any refusal itself (its error line below): the app's generic conflict message stays quiet (ownErrors).
-      try {await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
+      const sentBefore=ownSavesSent();let sentValues='';
+      try {if(unsure&&await settled())return;
+        if(!settlesItself.has(form)){sentValues=values();touched=false;}
+        await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
+        // Several saves from one press have no single receipt: such a form stays as it was. A refusal of this press, an ended
+        // session above all, says nothing about an earlier one: that is still asked about.
+        if(ownSavesSent()===sentBefore+1&&!settlesItself.has(form)&&maybeSavedKind(e))unsure={error:e,values:sentValues};
         // The rota moved on (returned, reopened, decided elsewhere): this decision no longer applies, so the dialog closes
         // and one message says what happened (the page redraws in the new state: app.ts rota-conflict).
         if(settledWords(e)){close();reportError(e);return;}
         if(e instanceof UnavailableChange)form.dataset.submitReason=e.message;
         if((e as Error).message){const said=note(refusalWords(e,form),'error',e);
+          if(e instanceof ApiError&&(e.status===401||e.code==='CSRF_FAILED'))said.setAttribute('data-session-ended','');
           // D-4: a refusal the server marks recoverable (the rota moved during preparation) is one press away: Retry sends
           // this form again, with everything entered kept.
           if((e as {details?:{recoverable?:boolean}}).details?.recoverable)said.append(' ',button('Retry',()=>form.requestSubmit(),'secondary small'));

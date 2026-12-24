@@ -9,7 +9,7 @@ from apps.api.snapshots import fingerprints, full_shifts, project_draft_type_lab
 from packages.domain.time import aware
 from .common import local_date_span, visible_rota_name
 from .former_staff import published_check
-from . import reviews
+from . import approved_rules, reviews
 from .planning import allowed_actions, edit_availability
 from .planning_groups import unrestricted
 from .workspace_access import access_record
@@ -132,6 +132,7 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
         'current_input_revision': org.input_revision, 'current_availability_revision': org.availability_revision,
         'current_fingerprint': current, 'health': health, 'summary': health.get('summary'),
         'review_progress': review_progress,
+        'rule_changes': approved_rules.for_reader(db, actor, workspace, outdated=review_progress.get('stale_inputs')),
         'review_items': review_items, 'reviewer_involved': reviews.contributed(db, workspace, actor.identity_id),
         'can_change_fixed': actor.permits('coordinator') and unrestricted(db, actor, access_record(db, workspace)),
         'can_redo': can_redo,

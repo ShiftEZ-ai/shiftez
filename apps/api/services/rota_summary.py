@@ -399,7 +399,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             focus = set(data['focus_ids'])
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
         # Invalidate amendment projections when their check scope changes.
-        stamp = [shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
+        from apps.api.publication_rules import SUPPORTED
+        stamp = [SUPPORTED, shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
                  workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
@@ -488,7 +489,7 @@ def lean_fix_list(value):
     """Bounded reader projection over the canonical Fix-list causes."""
     from packages.contracts.schemas import FIX_ACTION_LABELS
     summary = value['summary']
-    summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', 'since', 'checked_at',
+    summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', *(('rules_note',) if summary.get('rules_note') else ()), 'since', 'checked_at',
                     'places_filled', 'places_total', 'places_open', 'checks_must', 'checks_could',
                     'fairness_checks', 'acknowledged', 'submit_blocked', 'submission_issue', 'score', 'uncapped_score')
 

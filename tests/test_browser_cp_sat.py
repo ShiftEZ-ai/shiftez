@@ -1205,13 +1205,16 @@ def _check_after_apply(page, h, workspace_id, joined):
 def _apply(page, h, panel, name, *, keep_message=False):
     """Apply from the panel and its message, then the worker's part (_check_after_apply).
 
-    The message leaves after 10 s and the worker's check may take longer, so it is looked for first. With `keep_message` the
-    pointer rests on it, which keeps it (WCAG 2.2.1), for a test that then presses its Undo. Returns the message."""
+    The message leaves after 10 s and the worker's check may take longer, so it is looked for first. An earlier Apply's
+    message may still be there: those on the page before the press are marked, and only an unmarked one is this Apply's.
+    With `keep_message` the pointer rests on it, which keeps it (WCAG 2.2.1), for a test that then presses its Undo.
+    Returns the message."""
     joined = _joins(page)
+    page.locator('.toast').evaluate_all("old => old.forEach(t => t.setAttribute('data-before-apply', ''))")
     with page.expect_response(lambda r: r.url.endswith('/api/commands')
                               and (r.request.post_data_json or {}).get('kind') == 'generation.apply') as reply:
         panel.get_by_role('button', name=name, exact=True).click()
-    message = page.locator('.toast').filter(has_text='Suggestions applied')
+    message = page.locator('.toast:not([data-before-apply])').filter(has_text='Suggestions applied')
     expect(message).to_be_visible()
     if keep_message:
         message.hover()

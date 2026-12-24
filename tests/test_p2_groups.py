@@ -22,6 +22,7 @@ from packages.domain.validation import evaluate
 from packages.domain.workspace_merge import plan
 from packages.domain.time import aware
 from .governance_support import identity
+from .test_stored_check_after_apply import assert_check_current
 from .test_planning_groups_drafts import group as _group, settings, integrated as _integrated, edit, roles, REASON
 from .unit_seed import (
     PgTemplatePool,
@@ -156,6 +157,7 @@ def test_configured_coordinator_merges_unowned_people_but_not_another_groups_cha
     assert {b['person_id']: b['kind'] for b in proposal['merge']['bundles']} == {
         h.seed['people'][0]: 'out_of_scope', h.seed['people'][1]: 'fits'}
     merged = apply(h, workspace, proposal, role='admin')['workspace']
+    assert_check_current(h, merged)
     assert [p['person_id'] for p in h.detail(merged)['shifts'][0]['participants']] == [h.seed['people'][1]]
 
 

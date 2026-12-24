@@ -143,10 +143,10 @@ def test_catalogue_number_strengths_remain_readable_in_line_panel(browser, live_
         expect(numbers.locator('.rc-strength:not(.is-idle)')).to_have_count(1)
         if width >= 720:
             assert max(tops) - min(tops) < 2, tops  # one row
-        none = numbers.get_by_role('button', name='None', exact=True)
+        none = numbers.get_by_role('button', name=re.compile('^No (limit|minimum|target)$'))
         if editable:
             expect(none).to_have_count(1)
-            expect(numbers.get_by_label('Maximum', exact=True).locator('xpath=../..').get_by_role('button', name='None', exact=True)).to_have_count(1)
+            expect(numbers.get_by_label('Maximum', exact=True).locator('xpath=../..').get_by_role('button', name=re.compile('^No (limit|minimum|target)$'))).to_have_count(1)
             expect(none).to_have_attribute('aria-pressed', 'false')
             # The chip opens the shared menu of every strength, the current one ticked; a target is never mandatory.
             numbers.get_by_role('button', name='Maximum: mandatory', exact=True).click()
@@ -177,16 +177,18 @@ def test_catalogue_number_strengths_remain_readable_in_line_panel(browser, live_
 
 def test_read_only_explicit_none_remains_visible_in_number_details(browser, live_server, h):
     flag(h)
-    record = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': None, 'level': 'mandatory'}})])
+    # An exception for one person beside everyone's number; alone it would be refused.
+    record = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}), line(
+        {'max': {'value': None, 'level': 'mandatory'}}, who={'conditions': [{'field': 'person_ids', 'values': [h.seed['people'][0]]}]})])
     context, page = sign_in(browser, live_server, 'auditor', {'width': 390, 'height': 900},
-                            route='rules/duties_per_week/' + record['definition']['rule']['lines'][0]['id'])
+                            route='rules/duties_per_week/' + record['definition']['rule']['lines'][1]['id'])
     try:
         panel = page.locator('.rc-line-panel')
         expect(panel.get_by_label('Maximum', exact=True)).to_be_disabled()
         expect(panel.get_by_label('Maximum', exact=True)).to_have_value('')
-        # An explicit None has no number, so no strength to read (rc.13 QA): the pressed None is the fact shown.
+        # "No limit" has no number, so no strength to read (rc.13 QA): the pressed button is the fact shown.
         expect(panel.locator('.rc-strength')).to_have_count(0)
-        none = panel.get_by_role('button', name='None', exact=True)
+        none = panel.get_by_role('button', name=re.compile('^No (limit|minimum|target)$'))
         expect(none).to_be_visible()
         expect(none).to_be_disabled()
         expect(none).to_have_attribute('aria-pressed', 'true')

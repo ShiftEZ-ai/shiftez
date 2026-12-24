@@ -15,6 +15,7 @@ from .test_browser_export_display import (open_export, format_as, decoded_png, R
                                           tag_bounds, name_regions, check_name_pixels,
                                           role_badge_regions, check_role_badge_pixels)
 from .test_browser_final_shared_controls import capture
+from .test_browser_schedule_export import press_print
 
 pytestmark = pytest.mark.browser
 
@@ -119,7 +120,7 @@ def test_tag_forms_keep_team_names_actions_and_real_export(browser, live_server,
             # Actual paper, including a >14ch unbroken trainee surname, searchable in full and in order.
             page.evaluate('() => {window.print=()=>{};}')
             count = preview.locator('.export-page').count()
-            dialog.get_by_role('button', name='Print…', exact=True).click()
+            press_print(page, dialog.get_by_role('button', name='Print…', exact=True))
             pdf = page.pdf(path=str(tmp_path / 'tagged-long-team.pdf'), prefer_css_page_size=True, print_background=True)
             with pypdfium2.PdfDocument(pdf) as document:
                 assert len(document) == count == 1

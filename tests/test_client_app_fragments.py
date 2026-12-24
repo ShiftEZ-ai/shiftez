@@ -2074,13 +2074,13 @@ const leaving=(then,where)=>{leavingCalls.push(where);return leavingAllowed;};
 const updateAfter=failed=>{updateCalls++;return failed?updateResult:'none';};
 const dockDirty=()=>false,sheetStagedCount=()=>0;
 const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
-let view='configuration',lostRota=null,staffAllDuties=false,team=false,gone=[],frame={},rotaOpen='',words=[];
+let view='configuration',lostRota=null,staffAllDuties=false,team=false,gone=[],frame={},rotaOpen='',words=[],earlier=0,saving=false,directoryRows=['Staff 01'];
 const notify=said=>gone.push(said),went=what=>()=>{gone.push(what);},dropHoverCard=went('card'),closePopover=went('popover'),closeDialogs=went('dialogs'),closeDock=went('panel'),
-  forgetRota=id=>gone.push('kept '+id),clearOfflineDuties=went('offline copy'),bareFrame=went('frame'),showTyped=(said,words)=>gone.push(...words),typedWords=()=>words,may=()=>team,checkViewDraft=()=>rotaOpen;
-const listsRefused=new WeakSet(),isSettings=k=>k==='department',sectionOf=k=>k;let routeParts=['department'];
+  forgetRota=id=>gone.push('kept '+id),dropEarlierReads=()=>{earlier++;},ownSavingNow=()=>saving,tellSaves=(plain,given)=>gone.push('save told'+(given?' in the window':'')),clearOfflineDuties=went('offline copy'),bareFrame=went('frame'),showTyped=(said,words)=>{gone.push(...words);return {};},typedWords=()=>words,may=()=>team,checkViewDraft=()=>rotaOpen;
+const listsRefused=new WeakSet(),isSettings=k=>['department','names','scheduling-groups'].includes(k),sectionOf=k=>k.replace('-','_');let routeParts=['department'];
 """ + beside + "\n" + again + "\n" + drawn + "\n" + action + r"""
-function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota='', words:own=['My own words'], lists=false, parts=['department']}){
-  words=own;routeParts=parts;if(lists)listsRefused.add(error);  view=on;lostRota=lost?error:null;team=reads;staffAllDuties=colleagues;gone=[];rotaOpen=rota;
+function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota='', words:own=['My own words'], lists=false, parts=['department'], underWay=false}){
+  words=own;saving=underWay;earlier=0;directoryRows=['Staff 01'];routeParts=parts;if(lists)listsRefused.add(error);  view=on;lostRota=lost?error:null;team=reads;staffAllDuties=colleagues;gone=[];rotaOpen=rota;
   const form=el('div',{class:'config-layout'},'form-content');
   const main=new FakeEl('main');
   const body=new FakeEl('div');
@@ -2136,6 +2136,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     updateCalls,
     staleCalls,
     gone,
+    dropped: earlier === 1 && directoryRows === null,
     usable: !main.inert && !body.inert || !main.children.includes(body),
     loadingLine: line.parentNode === main || line.parentNode === body && main.children.includes(body),
     waiting: [opening, listening],
@@ -2145,9 +2146,11 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
 const out={
   refusedUnsaved: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, on:'schedule'}),
   ...Object.fromEntries([['configuration',['department'],true],['requests',[],true],['inbox',[],true],['feedback',[],true],['insights',['fairness'],true],
-    ['people',[],false],['programmes',[],false],['rules',[],false],['configuration',['categories'],false],['configuration',[],false],['access',[],false],['people',['related','leave'],false]]
+    ['people',[],false],['programmes',[],false],['rules',[],false],['configuration',['categories'],false],['configuration',['names'],false],['configuration',['scheduling-groups'],false],['configuration',[],false],['access',[],false],['people',['related','leave'],false]]
     .flatMap(([on,parts,stays])=>[true,false].map(dirty=>[`lists ${on} ${parts} ${dirty} ${stays}`,runCase({error:new ApiError('FORBIDDEN','No.',403), dirty, on, parts, lists:true})]))),
   listsWaited: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, waited:true, on:'requests', parts:[], lists:true}),
+  refusedSaving: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, underWay:true}),
+  refusedSavingChosen: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, words:[], underWay:true}),
   refusedChosen: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, words:[]}),
   refusedUnsavedElsewhere: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true}),
   refusedUnsavedTwice: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, secondFail:true, on:'schedule'}),
@@ -2212,6 +2215,12 @@ console.log(JSON.stringify(out));""")
             if stays:
                 assert r['guardKept'] is dirty and r['noticeText'] == ['Not available for your role.'] and r['gone'] == ['popover'], case
     assert got['listsWaited']['formKept'] and got['listsWaited']['usable'] and not got['listsWaited']['loadingLine']  # after a save of their own
+
+    # Refused with a save on its way: how it ended is told when it is known (tellSaves), never that it was not saved.
+    assert got['refusedSaving']['gone'][-2:] == ['My own words', 'save told in the window']
+    assert got['refusedSavingChosen']['gone'][-1] == 'save told'
+    # What was asked for before the refusal is not drawn after it; a page that stays keeps its reads.
+    assert got['refusedSaving']['dropped'] and got['refusedChosen']['dropped'] and not got['serverError']['dropped']
 
     # Something chosen, nothing typed: it cannot be given back, so it is said.
     assert got['refusedChosen']['gone'][-1] == 'That page is no longer available to you. Your unsaved changes were not saved.'

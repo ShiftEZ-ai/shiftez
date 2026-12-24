@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_announcement_receipts import notice
 from .test_browser_agenda_and_staff_dock import _publish_colliding_names
-from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, reads_settled, reconnect, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES, command
 
 pytestmark = pytest.mark.browser
@@ -182,6 +182,34 @@ def test_a_new_message_does_not_push_the_one_being_read(browser, live_server, h)
         expect(page.locator('#main .note-item')).to_have_count(21)
         assert_row_stayed(page)
         expect(page.locator('#main')).to_be_focused()  # the page opened with the focus; its redraw keeps that too
+    finally:
+        context.close()
+
+
+def test_a_page_redrawn_before_its_first_frame_still_opens_with_the_focus(browser, live_server, h):
+    """A page takes the focus in the frame after it is drawn. On a busy machine a live update can draw it again before
+    that: the focus goes to the page that stands then, never to the one already replaced."""
+    for i in range(5):
+        message(h, f'Synthetic message {i:02d}')
+    context, page = sign_in(browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        page.clock.run_for(500)
+        reads_settled(page)
+        page.evaluate("""() => {const real = requestAnimationFrame, held = []; window.requestAnimationFrame = f => held.push(f);
+            window.framesGo = () => {window.requestAnimationFrame = real; held.splice(0).forEach(f => real(f));};}""")
+        page.evaluate("location.hash = 'inbox'")
+        expect(page.locator('#main .note-item')).to_have_count(5)
+        page.evaluate("document.querySelector('#main').dataset.first = ''")
+        reconnect(page)
+        for _ in range(20):
+            page.clock.run_for(500)
+            if not page.locator('#main[data-first]').count():
+                break
+        expect(page.locator('#main[data-first]')).to_have_count(0)
+        expect(page.locator('#main .note-item')).to_have_count(5)
+        page.evaluate('framesGo()')
+        page.clock.run_for(100)
+        expect(page.locator('#main')).to_be_focused()
     finally:
         context.close()
 

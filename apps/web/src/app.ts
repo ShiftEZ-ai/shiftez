@@ -132,7 +132,7 @@ import {WEB_COMMIT} from './build.js';
 import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,OFFLINE_DUTIES_TTL_HOURS_LIMITS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
-import {openSaveNow,unsentSaves} from './api.js';  // own saves a reload or a new start would drop
+import {openSaveNow,unsentSaves,dropEarlierReads,SAVE_UNDER_WAY} from './api.js';  // own saves a reload or a new start would drop
 import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
@@ -2466,8 +2466,8 @@ const retryRefresh=()=>refresh(false,undefined,undefined,true);
  *  goes with them unless it certainly has its own read (listsBeside). */
 const listsRefused=new WeakSet<object>();
 /** Pages that only use the shared lists beside what they read or hold themselves: refused lists leave these. People,
- *  Programmes, Rules and the catalogue sections are the lists, and for any other page it is not certain: refused as a whole. */
-const listsBeside=()=>!routeParts.includes('related')&&(['requests','inbox','feedback','insights'].includes(view)||view==='configuration'&&!!routeParts[0]&&isSettings(sectionOf(routeParts[0])));
+ *  Programmes, Rules, the catalogue sections, Names & codes and Scheduling groups are the lists, and for any other page it is not certain: refused as a whole. */
+const listsBeside=()=>!routeParts.includes('related')&&(['requests','inbox','feedback','insights'].includes(view)||view==='configuration'&&!!routeParts[0]&&isSettings(sectionOf(routeParts[0]))&&!['names','scheduling_groups'].includes(sectionOf(routeParts[0])));
 let catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,hydrating:Promise<void>|null=null;
 /** Shift catalogue references confirmed absent or inaccessible after a conditional reload, so deleted/restricted IDs
  *  never trigger repeated /api/catalogues reads. Cleared on session reset, role change, or when lists update. */
@@ -2502,7 +2502,8 @@ async function loadLists(full=false){
   if(!permits(...LIST_ROLES)){catalogueApplied=mine;catalogueClean=Math.max(catalogueClean,dirtyAtStart);catalogues={people:[]};return true;}
   const held=catalogues._versions as unknown as Record<string,string>|undefined;
   const refusedLists=(e:unknown):never=>{if(notReadable(e)){listsRefused.add(e as object);
-    if(mine>=catalogueApplied&&session===sessionKey()){catalogues={people:[]};catalogueDirty++;}}throw e;};
+    // It counts as applied: a read asked for before it and answered after it is dropped below, never drawn again.
+    if(mine>=catalogueApplied&&session===sessionKey()){catalogueApplied=mine;catalogues={people:[]};catalogueDirty++;}}throw e;};
   // Until the deferred lists are held, a refresh stays lean too (only what changed in the lean set).
   const lean=!full&&!hydrated()?'boot=true':'';
   const peopleScope=may('membership.create')?'people_scope=department':'';
@@ -2814,7 +2815,10 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const orient=()=>{if(!idle())return;if(changedPage){scrollTo(0,0);
     // Focus after the first paint: focusing now would force a layout of the whole new page before it is shown.
     // Only when focus has not moved since: a control focused after the page was drawn keeps it (issue 2113).
-    const left=document.activeElement;requestAnimationFrame(()=>setTimeout(()=>{const a=document.activeElement;if(!a||a===left||a===document.body)main.focus({preventScroll:true});}));} // focus() alone scrolled main's top under the sticky top bar
+    const left=document.activeElement,opened=pageStep();requestAnimationFrame(()=>setTimeout(()=>{const a=document.activeElement;if(a&&a!==left&&a!==document.body)return;
+      if(main.isConnected){main.focus({preventScroll:true});return;}
+      // A live update drew the same page again before this frame: the focus it opens with goes to the #main that stands now.
+      const now=pageStep()===opened&&document.querySelector<HTMLElement>('#main');if(now)focusRedrawnMain(now);}));} // focus() alone scrolled main's top under the sticky top bar
     else if(typingIn){const box=[...main.querySelectorAll<HTMLInputElement>('input[type=search]')].find(n=>n.getAttribute('aria-label')===typingIn.label);if(box){box.focus();box.setSelectionRange(typingIn.at,typingIn.at);}}
     else if(navKey!==null)[...main.querySelectorAll<HTMLElement>('.config-nav button')].find(b=>b.textContent===navKey)?.focus({preventScroll:true});
     else if(focus){const group=root.querySelectorAll(`[role=${focus.group}]`)[focus.index];[...group?.querySelectorAll<HTMLElement>(`[role=${focus.role}]`)||[]].find(n=>(n.getAttribute('aria-label')||n.textContent)===focus.label)?.focus();}
@@ -3101,15 +3105,17 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       return;
     }
     // Its name, steps, counts, panels and windows go with the grid; the words someone typed are given back alone.
-    const typed=lost?typedWords([document]):[];
-    if(lost){const rota=checkViewDraft();dropHoverCard();closePopover();closeDialogs();closeDock();forgetRota(rota);if(view==='schedule'&&!rota&&!may('schedule.read_team')&&!staffAllDuties)clearOfflineDuties();if(frame)bareFrame(frame);}
+    const typed=lost?typedWords([document]):[],saving=ownSavingNow();
+    if(lost){const rota=checkViewDraft();dropEarlierReads();directoryRows=null;dropHoverCard();closePopover();closeDialogs(true);closeDock();forgetRota(rota);if(view==='schedule'&&!rota&&!may('schedule.read_team')&&!staffAllDuties)clearOfflineDuties();if(frame)bareFrame(frame);}
     keptBanner?.remove();keptFailed?.remove();
     pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,
     // A rota that fails to load must not trap the planner: every rota is one step away.
     view==='schedule'&&workspaceId?el('div',{class:'actions'},button('Show the schedule without this rota',()=>{workspaceId='';draftNone=true;void renderPage();},'secondary')):'');orient();
-    if(typed.length)showTyped(view==='schedule'?'That rota is no longer available to you.':'That page is no longer available to you.',typed);
-    else if(lost&&unsaved)notify('That page is no longer available to you. Your unsaved changes were not saved.','warning');}}
+    const given=typed.length?showTyped(view==='schedule'?'That rota is no longer available to you.':'That page is no longer available to you.',typed):null;
+    const givenBefore=!given&&!!document.querySelector('dialog[data-typed]');  // refused again: that window stays, and says how the save ended
+    if(lost&&saving&&!givenBefore)tellSaves(true,given||undefined);  // how it ended is said when it is known, never guessed
+    else if(!given&&!givenBefore&&lost&&unsaved)notify('That page is no longer available to you. Your unsaved changes were not saved.','warning');}}
 }
 
 /** DL-045: a page that didn't load is named by what the person chose, short: the open tab's label, else the nav label;
@@ -13585,7 +13591,7 @@ async function operationsPage(target:HTMLElement){
   const load=async()=>{const path=outboxQuery();readStatus.replaceChildren();
     try{const r=await read(path);if(!r||path!==outboxQuery()||!target.isConnected)return;
       rows.splice(0,rows.length,...r.outbox);kinds.splice(0,kinds.length,...r.kinds);paint(r);outbox.refresh(true);}
-    catch(e){if(path===outboxQuery()&&target.isConnected&&!sessionChanged(e))keptListFailed(readStatus,'events',e,()=>void load(),{part:readStatus.parentElement||undefined});return false;}};
+    catch(e){if(path===outboxQuery()&&target.isConnected&&!sessionChanged(e))keptListFailed(readStatus,'events',e,()=>void load(),{part:readStatus.parentElement||undefined,again:retryRefresh});return false;}};
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{operationsOffset=0;return load();};
   const head=sectionHead('Notification outbox',''),pager=el('div',{class:'dt-pager'});
@@ -14181,14 +14187,18 @@ for(const type of SAVE_ENDS)window.addEventListener(type,e=>{if(!ownSave(e))retu
   window.setTimeout(()=>{answer.own=toastsNow().filter(t=>!before.includes(t));});});
 /** A save under way as a role goes is still answered in one sentence, whatever closed meanwhile: each answer nobody else
  *  said (`plain`: without an action). */
-function tellSaves(plain:boolean){
+function tellSaves(plain:boolean,given?:HTMLDialogElement){
   if(!ownSavingNow())return;
+  // The words just given back (dom.ts showTyped) may be the ones being saved: their window says how that ended too.
+  const line=given&&el('p',{class:'muted',role:'status'},SAVE_UNDER_WAY);if(line)given!.querySelector('.dialog-body')?.prepend(line);
+  let told='';
   const who=me?.identity_id,end=new AbortController(),{signal}=end;
   const ends=()=>{if(!ownSavingNow())end.abort();};
   const answered=(e:Event)=>{if(!ownSave(e))return;ends();
     const ended=saveEnded(e),said=(ended===SAVE_OUTCOME.refused||ended===SAVE_OUTCOME.unsent)&&String((e as CustomEvent).detail?.message||'')||ended,before=toastsNow();
+    if(line)line.textContent=told=[told,said].filter(Boolean).join(' ');
     window.setTimeout(()=>{const own=toastsNow().filter(t=>!before.includes(t));if(plain)wordsOnly(own);
-      if(!own.length&&me?.identity_id===who&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))notify(said,ended===SAVE_OUTCOME.saved?'info':'warning');});};
+      if(!own.length&&!line?.isConnected&&me?.identity_id===who&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))notify(said,ended===SAVE_OUTCOME.saved?'info':'warning');});};
   for(const type of SAVE_ENDS)window.addEventListener(type,answered,{signal});
   window.addEventListener('rota-save-settled',()=>window.setTimeout(ends),{signal});  // one never sent is settled only after its end is told
 }

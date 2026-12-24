@@ -8,6 +8,7 @@ import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateControlle
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
+import {PRIVATE} from './feedback_capture.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandKnown,brandImage,paintWordmark} from './brand.js';
@@ -827,10 +828,11 @@ export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>
 export const pageListFailed=(e:unknown,list:HTMLElement,live=false):boolean=>typeof window.dispatchEvent==='function'
   &&!window.dispatchEvent(new CustomEvent('page-list-failed',{cancelable:true,detail:{error:e,list,live}}));
 /** The one note above a list that keeps its rows when it could not be read again. Refused (403, 404) it keeps nothing:
- *  the page goes (pageListFailed), or `part`, a list that is only a part of one. */
-export function keptListFailed(status:HTMLElement,name:string,e:unknown,retry:()=>void,o:{part?:HTMLElement;live?:boolean}={}){
+ *  the page goes (pageListFailed), or `part`, a list that is only a part of one; `again` draws that part anew (`retry`
+ *  only fills a list that is still there). */
+export function keptListFailed(status:HTMLElement,name:string,e:unknown,retry:()=>void,o:{part?:HTMLElement;again?:()=>void;live?:boolean}={}){
   if(!o.part&&pageListFailed(e,status,o.live))return;
-  if(notReadable(e)){(o.part||status.parentElement||status).replaceChildren(readFailed(name,e,retry,name));return;}
+  if(notReadable(e)){(o.part||status.parentElement||status).replaceChildren(readFailed(name,e,o.again,name));return;}
   status.replaceChildren(readFailed(name,e,retry,name,'The list has not been updated.'));
 }
 export interface UnavailableOptions{
@@ -3294,34 +3296,40 @@ export function showDialog(title: string, description: string, build: (body:HTML
 /** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */
 export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
- *  runs now, before the next page reads the state). */
-export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
-/** Text fields someone types in, with what each held before: only the words they added are certainly their own (what a
- *  field came filled in with, a pick from a list or a search may name other people). */
-const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])',typedIn=new WeakMap<Element,string>();
-globalThis.document?.addEventListener?.('beforeinput',e=>{const t=e.target;
-  if((t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD)&&(!t.value||!typedIn.has(t)))typedIn.set(t,t.value);},true);
-/** The words of `value` that were not in the field when typing began: between its unchanged start and end, less any word
- *  that stood there before. */
-export function ownWords(before:string,value:string):string{
-  if(!before)return value.trim();
+ *  runs now, before the next page reads the state). `keepWords`: but not the window with someone's own words (showTyped). */
+export function closeDialogs(keepWords=false){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))if(!keepWords||!('typed' in d.dataset))closeDialog(d);}
+/** Text fields someone types in (never a pick from a list or a search), with what each held before they did and what it
+ *  held after their last touch: what the page filled in and nobody touched is not theirs. */
+const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])';
+type Typed={before:string;last:string;own:boolean};
+const typedIn=new WeakMap<Element,Typed>(),sameText=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();  // a code field writes capitals
+const typedField=(t:EventTarget|null):t is HTMLInputElement|HTMLTextAreaElement=>(t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD);
+/** What the field holds before it is touched, whatever is in it; the page may have filled it again since. */
+const beforeTyping=(e:Event)=>{const t=e.target;if(!typedField(t))return;const h=typedIn.get(t);
+  if(!h||!sameText(h.last,t.value))typedIn.set(t,{before:t.value,last:t.value,own:false});};
+for(const type of ['focusin','beforeinput'])globalThis.document?.addEventListener?.(type,beforeTyping,true);
+globalThis.document?.addEventListener?.('input',e=>{const t=e.target;if(!typedField(t)||!e.isTrusted&&t!==document.activeElement)return;
+  const h=typedIn.get(t)||{before:'',last:'',own:false};typedIn.set(t,{...h,last:t.value,own:true});},true);
+/** Fields whose filled-in part may be somebody else's matter: the private ones (feedback_capture.ts PRIVATE: reasons and
+ *  notes) and a person's own record ([data-of-person]: their names and codes). Only what was added comes back from them. */
+const OTHERS_TEXT=`${PRIVATE},[data-of-person] :is(input,textarea)`;
+/** The words added to `before`: between its unchanged start and end, less those of its words that were left there. */
+export function addedWords(before:string,value:string):string{
   let from=0,to=0;const most=Math.min(before.length,value.length);
   while(from<most&&before[from]===value[from])from++;
   while(to<most-from&&before[before.length-1-to]===value[value.length-1-to])to++;
-  const had=new Set(before.split(/\s+/));
-  // Whole words: typing may have begun or ended inside one.
-  while(from&&/\S/.test(value[from-1]))from--;
-  let end=value.length-to;while(end<value.length&&/\S/.test(value[end]))end++;
-  return value.slice(from,end).split(/(\s+)/).filter(w=>!had.has(w)||!w.trim()).join('').trim();
+  const left=before.slice(from,before.length-to).split(/\s+/);
+  return value.slice(from,value.length-to).split(/(\s+)/).filter(w=>{const at=w.trim()?left.indexOf(w):-1;if(at<0)return true;left.splice(at,1);return false;}).join('').trim();
 }
-/** The words typed in the fields of these windows or panels, before they close without asking. */
+/** What was typed in the fields of these windows or panels, before they close without asking: each field as it stood. */
 export const typedWords=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
-  .filter(f=>typedIn.has(f)).map(f=>ownWords(typedIn.get(f)!,f.value)).filter(Boolean);
+  .map(f=>{const h=typedIn.get(f);if(!h?.own||h.before===f.value||!sameText(h.last,f.value))return '';
+    return h.before&&f.matches(OTHERS_TEXT)?addedWords(h.before,f.value):f.value.trim();}).filter(Boolean);
 /** Gives them back once the form around them had to go: the words alone. */
-export function showTyped(why:string,words:string[]){
+export function showTyped(why:string,words:string[]):HTMLDialogElement{
   const {dialog}=showDialog('What you typed',why+' The form you had open was closed. Copy what you still need.',body=>
     body.append(...words.map(w=>{const box=el('textarea',{readonly:true,rows:Math.min(8,w.split('\n').length+1),'aria-label':'What you typed'});box.value=w;return box;})));
-  dialog.dataset.typed='';
+  dialog.dataset.typed='';return dialog;
 }
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,

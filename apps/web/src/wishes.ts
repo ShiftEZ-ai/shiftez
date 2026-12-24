@@ -129,7 +129,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
       shut.size?note(closedWords([...shut].join(', '),'the days with a lock')):'',grid,list.root);
   };
   // A month or person change that fails says so instead of leaving the old month on screen.
-  const redraw=()=>void draw().catch(e=>{section.querySelector(':scope>[data-unread]')?.remove();const at=el('div',{'data-unread':''});section.prepend(at);keptListFailed(at,'the wishes',e,redraw,{part:section});});
+  const redraw=()=>void draw().catch(e=>{section.querySelector(':scope>[data-unread]')?.remove();const at=el('div',{'data-unread':''});section.prepend(at);keptListFailed(at,'the wishes',e,redraw,{part:section,again:redraw});});
   await draw();
   return section;
 }

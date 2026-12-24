@@ -99,20 +99,38 @@ console.log(JSON.stringify({live403:tell(403,'FORBIDDEN',true),search404:tell(40
         'search503': [False, False], 'elsewhere': [False, False]}
 
 
-@pytest.mark.parametrize('before,value,own', [
-    ('', ' My own words ', 'My own words'),
+@pytest.mark.parametrize('before,value,added', [
     ('Department A', 'Fictional department', 'Fictional department'),
     ('Department A', 'Department A of the north', 'of the north'),
     ('Cover by Staff 01', 'Late cover by Staff 01 please', 'Late cover please'),
     ('Cover by Staff 01', 'Cover by nobody, not Staff 01', 'nobody, not'),
-    ('Department A', 'Departments A', 'Departments'),
+    ('Please', 'Please Please', 'Please'),
+    ('Please call Please', 'Please call Please Please', 'Please'),
     ('Department A', 'Department', ''),
-    ('Department A', 'Department A', ''),
 ])
-def test_only_the_words_someone_added_are_given_back(client_modules, before, value, own):
-    """What a field came filled in with is the page's, and goes with it."""
-    got = run(client_modules, f"const dom = await import(DOM_URL);console.log(JSON.stringify(dom.ownWords({json.dumps(before)}, {json.dumps(value)})));process.exit(0);")
-    assert ' '.join(got.split()) == own, got
+def test_what_was_added_to_somebody_elses_text(client_modules, before, value, added):
+    """What a reason, a note or a person's own record came filled in with never comes back."""
+    got = run(client_modules, f"const dom = await import(DOM_URL);console.log(JSON.stringify(dom.addedWords({json.dumps(before)}, {json.dumps(value)})));process.exit(0);")
+    assert ' '.join(got.split()) == added, got
+
+
+def test_an_answer_asked_for_before_a_refusal_is_never_used_after_it(client_modules):
+    """The page's reads on their way are stopped, and one the app asked for is joined by nobody: the next reader asks anew."""
+    got = run(client_modules, r"""
+const api = await mod('api.js'), waiting = [];
+globalThis.fetch = (url, o) => new Promise((done, stop) => { const n = waiting.length + 1;
+  waiting.push(() => done({ ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), json: async () => ({ n }), text: async () => JSON.stringify({ n }) }));
+  o?.signal?.addEventListener('abort', () => stop(Object.assign(new Error('aborted'), { name: 'AbortError' }))); });
+const end = p => p.then(d => d.n, e => e.code);
+const page = end(api.get('/api/requests/all')), app = end(api.background('/api/directory'));
+api.dropEarlierReads();
+const pageAgain = end(api.get('/api/requests/all')), appAgain = end(api.background('/api/directory'));
+await new Promise(done => setTimeout(done, 5));
+waiting.forEach(go => go());
+console.log(JSON.stringify([await page, await app, await pageAgain, await appAgain]));
+process.exit(0);
+""")
+    assert got == ['PAGE_LEFT', 2, 3, 4]
 
 
 def test_shared_lists_go_from_memory_only_when_refused_and_are_asked_for_by_those_who_may_read_them(client_modules):
@@ -126,7 +144,7 @@ const LIST_ROLES=[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CA
 let me,catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,catalogues,retiredRules,effectiveSources,retiredVisit=0,asked,answers;
 const listsRefused=new WeakSet(),missingCatalogueIds=new Set(),permits=(...ks)=>ks.some(k=>hasAccess(me.roles,k)),sessionKey=()=>'s',hydrated=()=>true,may=()=>false;
 const setTypeColours=()=>{},setRankColours=()=>{},setLeaveTypes=()=>{};
-const background=async path=>{asked.push(path.split('?')[0]);const a=answers[path.split('?')[0]];if(a instanceof Error)throw a;return a||{people:[]};};
+let hold=null;const background=async path=>{if(hold){const h=hold;hold=null;try{return await h(path);}finally{}}asked.push(path.split('?')[0]);const a=answers[path.split('?')[0]];if(a instanceof Error)throw a;return a||{people:[]};};
 """ + '\n'.join(parts) + r"""
 const refused=status=>new ApiError(status===403?'FORBIDDEN':status===404?'NOT_FOUND':'DATABASE_UNAVAILABLE','Synthetic failure.',status);
 const load=async(role,given)=>{me={roles:[role],staff_swap_access:false};asked=[];answers=given;catalogues={people:[{id:'p1',work_phone:''}],_versions:{people:'1'}};let error=null;
@@ -135,10 +153,18 @@ const load=async(role,given)=>{me={roles:[role],staff_swap_access:false};asked=[
 const out={};
 for(const role of ['coordinator','approver','programme_lead','auditor'])out[role]=[await load(role,{'/api/catalogues':refused(403)}),await load(role,{'/api/catalogues':refused(404)}),
   await load(role,{'/api/catalogues':refused(503)}),await load(role,{'/api/leave-types':refused(403),'/api/catalogues':{_versions:{people:'1'}}})];
+// An older read (asked first, answered last) is not drawn over the refusal of a newer one.
+{me={roles:['coordinator'],staff_swap_access:false};answers={};asked=[];catalogues={people:[{id:'p1',work_phone:''}],_versions:{people:'1'}};let answer;
+  const slow=background,held=new Promise(done=>{answer=done;});
+  let first=true;hold=async path=>path.startsWith('/api/catalogues')&&first?(first=false,held):slow(path);
+  const older=loadLists(true);answers={'/api/catalogues':refused(403)};const newer=await loadLists(true).then(()=>'read',e=>e.status),emptied=catalogues.people.length;
+  answer({people:[{id:'p1',work_phone:''},{id:'p2',work_phone:''}],_versions:{people:'2'}});await older.catch(()=>{});hold=null;
+  out.late=[newer,emptied,catalogues.people.length];}
 out.staff=[await load('staff',{'/api/catalogues':refused(403),'/api/leave-types':refused(403)})];
 console.log(JSON.stringify(out));process.exit(0);""")
     for role in ('coordinator', 'approver', 'programme_lead', 'auditor'):
         assert got[role] == [[0, 403, True, True], [0, 404, True, True], [1, 503, False, True], [1, None, False, True]], (role, got[role])
+    assert got['late'] == [403, 0, 0]
     assert got['staff'] == [[0, None, False, False]]  # never asked for, so never refused
 
 

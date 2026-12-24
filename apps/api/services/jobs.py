@@ -143,7 +143,7 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
         'generation_engine': engine or settings.generation_engine,
         'generation_options': options.model_dump(mode='json'),
         'generation_defaults': defaults.model_dump(mode='json'),
-        'baseline': baseline_reference(baseline),
+        'baseline': baseline_reference(baseline, include_manifest=True),
         'effective_inputs': effective_inputs(workspace, baseline),
         'generation_options_overridden': value.generation_options is not None,
         'diagnostic_proposal': value.diagnostic_proposal,
@@ -778,6 +778,10 @@ def continue_generation(db, actor, command, settings):
     if checkpoint and 'strict_conflict' in checkpoint and (
             (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint)):
         checkpoint = {name: item for name, item in checkpoint.items() if name != 'strict_conflict'}
+    baseline = None
+    if snapshot.get('baseline'):
+        from apps.api.workspace_baselines import bind_generation_baseline_reference
+        snapshot, baseline = bind_generation_baseline_reference(db, workspace, snapshot)
     search_control = {'minutes': minutes, 'stop': False, 'spent_seconds': 0}
     if requeued:
         job = previous
@@ -791,9 +795,7 @@ def continue_generation(db, actor, command, settings):
             clear_generation_resume(db, workspace_id=workspace.id)
         db.add(job)
     db.flush()
-    if snapshot.get('baseline'):
-        from apps.api.workspace_baselines import verify_generation_snapshot
-        baseline = verify_generation_snapshot(db, workspace, snapshot)
+    if baseline is not None:
         job.input_snapshot = {**snapshot, 'generation_manifest': generation_manifest(baseline, snapshot, job=job)}
     if not requeued and not snapshot.get('_generation_authority_pending'):
         record_supersessions(db, job)

@@ -42,8 +42,11 @@ def test_resumable_outcomes_preserve_legacy_proposals_and_worker_failure(
         row.status, row.result = worker_status, result
     detail = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     history = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
-    assert detail['outcome'] == next(row for row in history if row['id'] == job['id'])['outcome'] == expected
-    assert detail['result'] == {**result, 'generation_outcome': generation_outcome(result)}
+    listed = next(row for row in history if row['id'] == job['id'])
+    assert detail['outcome'] == listed['outcome'] == expected
+    assert {k: v for k, v in detail['result'].items() if k != 'generation_manifest'} == {
+        **result, 'generation_outcome': generation_outcome(result)}
+    assert detail['result']['generation_manifest'] == listed['result']['generation_manifest']
 
 
 def test_unknown_without_validation_is_inconclusive_even_with_empty_legacy_check():

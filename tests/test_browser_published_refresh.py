@@ -4,6 +4,7 @@ Synthetic data only."""
 import os
 import re
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -13,6 +14,8 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, reads_settled, reconnect, sign_in  # noqa: F401
 from .test_browser_fe_c4 import DESKTOP, PHONE, my_duties
 from .test_browser_live_5x import sign_out_and_in
+from .test_browser_published_changes import local_today
+from .test_fairness_dashboard import publish_amendment
 
 pytestmark = pytest.mark.browser
 DAYS = re.compile(r'/api/schedule/sessions\?')
@@ -133,28 +136,34 @@ def test_nothing_stays_of_published_duties_that_may_no_longer_be_read(browser, l
         context.close()
 
 
-def test_another_week_or_version_that_fails_never_shows_the_old_days(browser, live_server, h):
+def test_another_week_that_fails_never_shows_the_old_days(browser, live_server, h):
     _, days, _ = my_duties(h)
     context, page = opened(browser, live_server, 'coordinator', DESKTOP, days[1], '?edit=none')
-    current = next(p['id'] for p in h.get('coordinator', '/api/publications')['publications'] if p['current'])
     try:
         page.route(DAYS, FAILURES['unavailable'])
         page.get_by_role('button', name=re.compile('^Next')).first.click()
         settle(page)
         expect(page.locator('#main .notice')).to_contain_text('Couldn’t load')
         expect(page.locator('#schedule-view [data-session], #main > .stale-banner')).to_have_count(0)
-        page.unroute(DAYS)
-        navigate(page, f'schedule/week/{days[1]}?edit=none')
-        settle(page)
-        expect(page.locator('#schedule-view [data-session]').first).to_be_visible()
-        # One exact version, asked for beside the days on screen.
-        exact = re.compile('/api/publications/' + current)
+    finally:
+        context.close()
+
+
+def test_an_earlier_version_that_fails_never_shows_the_current_days(browser, live_server, h):
+    """An earlier version is not the days on screen: its failure is an error. Read once, it stays as every published rota
+    does, and goes with a refusal."""
+    day = local_today() + timedelta(days=1)
+    rota = h.workspace('Two versions', day.isoformat(), (day + timedelta(days=7)).isoformat())
+    earlier = h.publish(h.shift(rota, start=f'{day}T13:00:00+02:00', end=f'{day}T16:00:00+02:00')['workspace'])['publication_id']
+    assert publish_amendment(h, earlier) != earlier
+    context, page = opened(browser, live_server, 'coordinator', DESKTOP, day, '?edit=none')
+    exact = re.compile('/api/publications/' + earlier + '$')
+    try:
         page.route(exact, FAILURES['unavailable'])
-        page.evaluate(f"location.hash = 'schedule/week/{days[1]}?edit=none&source={current}'")
+        page.evaluate(f"location.hash = 'schedule/week/{day}?edit=none&source={earlier}'")
         settle(page)
-        expect(page.locator('#schedule-view [data-session], #main > .stale-banner')).to_have_count(0)
         expect(page.locator('#main')).to_contain_text('Couldn’t load')
-        # Read once, it stays as every published rota does, and goes with a refusal.
+        expect(page.locator('#schedule-view [data-session], #main > .stale-banner')).to_have_count(0)
         page.unroute(exact)
         page.get_by_role('button', name='Retry', exact=True).click()
         settle(page)

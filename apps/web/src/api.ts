@@ -362,8 +362,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     response=new Response(text,{status:202,headers:response.headers});}
   // A page read that came back (fresh or revalidated): the page then shows current data (app.ts clears its stale banner).
   const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
-  if(response.status===304)came();
-  if(response.status===304&&cached){cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
+  if(response.status===304&&cached){came();cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();

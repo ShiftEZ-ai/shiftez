@@ -394,7 +394,7 @@ let drawFailure:{what:string;cause:unknown}|null=null;
 let lostRota:unknown=null;
 /** The rota read that failed under a draw which went on with the copy held (fixPage), by its serial. */
 let unreadRota:{serial:number;error:unknown}|null=null;
-/** The published days on screen as last read (whose, which view, days and version), written on the grid that shows them:
+/** The published days on screen as last read (for whom, which view, days and version), written on the grid that shows them:
  *  only a read of the very same ones may leave them there when it fails. */
 const publishedShown=()=>document.querySelector<HTMLElement>('#main .planner-main:not([inert]) #schedule-view')?.dataset.published;
 let replaceMisses=0,routePerson='',staffAllDuties=false;
@@ -4723,8 +4723,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const rotaFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return itsOwn(e);};
   // Published days read again are the same case (#4397): those very days, on screen, stay as possibly old or go with a
   // refusal (drawPage). Other days, another view or version are this page's own failure, never the old ones under a notice.
-  const publishedNow=()=>{const days=periodNow(planDay||today,ws).days;return [me!.identity_id,me!.person_id,me!.department.id,schedView,staffAllDuties,sourcePublication,days[0],days.at(-1),days.length].join('|');};
-  const publishedAgain=(e:unknown)=>!weekView.forPrint&&publishedShown()===publishedNow()&&(notReadable(e)||notAnswered(e));
+  // Drawn for other roles, they are not these days either.
+  const publishedNow=(version=sourcePublication)=>{const days=periodNow(planDay||today,ws).days;return [me!.identity_id,me!.person_id,me!.department.id,[...me!.roles].sort(),schedView,staffAllDuties,days[0],days.at(-1),days.length,version].join('|');};
+  // One exact version, asked for over the current days, is what is on screen already when they are of that version alone.
+  // A refusal of it says nothing of those days, so only an answer that did not come leaves them there.
+  const versionShown=()=>!!sourcePublication&&publishedShown()===publishedNow('')&&publishedOnScreen.join()===sourcePublication;
+  const publishedAgain=(e:unknown)=>!weekView.forPrint&&(publishedShown()===publishedNow()?notReadable(e)||notAnswered(e):versionShown()&&notAnswered(e));
   const publishedFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return e;};
   const readDraft=(id:string,seen=true)=>wholeRota(id,false,seen).catch(e=>{throw rotaFailed(e);});
   // Week, Day and Month on a rota not yet read whole this visit (no link to one session, no comparison, proposal or

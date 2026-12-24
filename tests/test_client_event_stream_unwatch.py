@@ -380,3 +380,45 @@ console.log(JSON.stringify({
     assert (got['atQuiet1'], got['atQuiet2']) == (2, 3)
     assert got['countAfterReopen'] == got['countBeforeReopen'] + 1
     assert got['maxActive'] == 1
+
+
+def test_only_a_healthy_stream_hands_its_cursor_to_the_next(client_modules):
+    """Issue 4482: a stream replaced to follow a new job goes on from the last pulse that arrived here. Any other new one
+    (a drop, a sign-in, a server that gives no cursor) starts without one, so its first pulse names nothing."""
+    got = _run_stream_harness(client_modules, r"""
+const since = [], note = () => since.push(new URL(opened.at(-1).url, 'http://localhost').searchParams.get('since'));
+const hear = (cursor, changes = null) => opened.at(-1).emit('pulse', new MessageEvent('pulse', {
+  data: JSON.stringify({ activity: 11, input_revision: 1, changes, ...(cursor ? { cursor } : {}) }) }));
+listen(); note();
+watchJob('no-pulse-yet'); note();
+hear('first');
+const kept = opened.at(-1);
+watchJob('job-1'); note();
+kept.emit('pulse', new MessageEvent('pulse', { data: JSON.stringify({ activity: 12, changes: [], cursor: 'late' }) }));  // the stream left
+watchJob('job-2'); note();  // before the last one's first pulse: still from where the page is
+hear('second', []);
+watchJob('job-3'); note();
+hear('');
+watchJob('job-4'); note();
+hear('third');
+opened.at(-1).emit('error', new MessageEvent('error', { data: '{}' }));
+now += 60_000; runDueTimers(); note();
+hear('fourth');
+opened.at(-1).readyState = MockEventSource.CONNECTING; opened.at(-1).emit('error');  // the browser connects it again by itself
+watchJob('job-5'); note();
+hear('fifth');
+window.dispatchEvent(new CustomEvent('session-expired'));
+listen(); note();
+// After a drop the first pulse still redraws what a failed refresh left, whatever it names.
+refreshFailed = true; redrawOwed = false;
+opened.at(-1).emit('error');
+hear('sixth', []);
+// A followed check may have started unsaid: every wait reads its status at a stream's first pulse, later only the one named.
+listen(); dispatched.length = 0;
+hear('seventh', []); hear('eighth', []); hear('ninth', [{ scope: 'jobs', id: 'job-5' }]);
+const waits = dispatched.filter(d => d.type === 'jobs-changed').map(d => d.detail);
+console.log(JSON.stringify({ since, waits, owed: redrawOwed, resumed: pulses.at(-1).streamResumed, last: streamLost }));
+""")
+    assert got['since'] == [None, None, 'first', 'first', 'second', None, None, None, None]
+    assert got['owed'] is True and got['last'] is False
+    assert got['waits'] == [None, ['job-5']]

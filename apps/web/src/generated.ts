@@ -3641,6 +3641,7 @@ export type LivePulse = {
   "department_id": string;
   "changes": Array<LiveChange> | null;
   "generation_progress"?: number | null;
+  "cursor"?: string | null;
 };
 
 export type LocationInput = {

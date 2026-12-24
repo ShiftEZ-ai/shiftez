@@ -7,6 +7,7 @@ import asyncio
 from collections import OrderedDict, deque
 import json
 import logging
+import secrets
 import threading
 
 from pydantic import ValidationError
@@ -25,6 +26,9 @@ _versions: dict[str, int] = {}
 _changes: OrderedDict[str, deque] = OrderedDict()
 _sequence = 0
 _evicted_version = 0
+_process = ''  # this history's own name: a position of another one is only found by its last commit (`position`)
+_commit = ''
+_commits: OrderedDict[str, int] = OrderedDict()  # commit -> the sequence before the first change heard of it
 _history_size = Settings.live_history_size
 _history_topics = Settings.live_history_topics
 _stop = threading.Event()
@@ -42,14 +46,16 @@ def attach(loop):
 
 
 def _clear_history():
-    global _sequence, _evicted_version
+    global _sequence, _evicted_version, _process, _commit
     for event in _events.values():
         event.set()
     _events.clear()
     _waiters.clear()
     _versions.clear()
     _changes.clear()
+    _commits.clear()
     _sequence = _evicted_version = 0
+    _process, _commit = secrets.token_hex(8), ''
 
 
 def _schedule(loop, lifetime, callback, *args):
@@ -73,6 +79,26 @@ def configure(settings):
 
 def sequence():
     return _sequence
+
+
+def position():
+    """What this process has heard so far, for a later stream to continue from (`continued`). PostgreSQL gives every API
+    process the same commits in the same order, so another one finds the place by the last commit heard here."""
+    return f'{_process}.{_sequence}.{_commit}'
+
+
+def continued(topics, position):
+    """The changes on these topics since `position`, or None where nothing proves that they are all known: another start
+    of the server, a commit not heard here (yet), a gap in the history."""
+    process, _, rest = position.partition('.')
+    number, _, commit = rest.partition('.')
+    if process == _process and number.isdecimal() and int(number) <= _sequence:
+        start = int(number)
+    elif commit in _commits:
+        start = _commits[commit]
+    else:
+        return None
+    return changes_since(topics, tuple(min(start, value) for value in version(topics)))
 
 
 def version(department_id):
@@ -240,6 +266,15 @@ def subscription_topics(state, workspace_id=None, job_ids=(), ended=()):
         *(job_topic(department, job_id) for job_id in job_ids if job_id not in ended))
 
 
+def _hear(commit):
+    """A change of this commit follows. A place found by it starts before the first one: one is named twice, never missed."""
+    global _commit
+    _commit = commit
+    _commits.setdefault(commit, _sequence)
+    while len(_commits) > _history_topics:
+        _commits.popitem(last=False)
+
+
 def _bump(topic, change=None):
     global _sequence, _evicted_version
     previous = _versions.get(topic, _evicted_version)
@@ -290,13 +325,15 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
 
 
 def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-            health=None, fix_list_delta=None, command=None, writer_id=None, shared=False):
+            health=None, fix_list_delta=None, command=None, writer_id=None, shared=False, commit=None):
     """Wake this process after commit; unknown scope requests the existing full refresh."""
     if not department_id:
         return
     loop, lifetime = _loop, _stop
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
                      health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
+    if isinstance(commit, str) and commit.isdecimal():
+        _schedule(loop, lifetime, _hear, commit)
     _schedule(loop, lifetime, _bump, department_id, change)
     # A generation workspace topic also wakes the coordinator's generation view,
     # while retaining the workspace-specific history and never touching staff's department topic.
@@ -315,7 +352,7 @@ def receive(payload):
         changed(value['department_id'], scope=value.get('scope'), id=value.get('id'), job_id=value.get('job_id'),
                 delta=value.get('delta'), workspace=value.get('workspace'), validation=value.get('validation'),
                 health=value.get('health'), fix_list_delta=value.get('fix_list_delta'), command=value.get('command'),
-                writer_id=value.get('writer_id'), shared=value.get('shared') is True)
+                writer_id=value.get('writer_id'), shared=value.get('shared') is True, commit=value.get('commit'))
     elif isinstance(value, str):
         changed(value)
     else:
@@ -389,17 +426,19 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
         db.info.setdefault('_live_changes', []).append((topic, change))
         return
     payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
-    # PostgreSQL NOTIFY's protocol limit is 8000 bytes, including its terminating byte.
-    if len(payload.encode()) >= 8000:
+    # PostgreSQL NOTIFY's protocol limit is 8000 bytes, including its terminating byte and the commit added below.
+    if len(payload.encode()) >= 7950:
         # Keep the wake-up when the bounded patch cannot fit; the reader then
         # uses its existing authoritative workspace read.
         change = _change(scope, id, job_id, command=command, writer_id=writer_id)
         if change is None:
             return
         payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
-        if len(payload.encode()) >= 8000:
+        if len(payload.encode()) >= 7950:
             return
-    db.execute(text('SELECT pg_notify(:channel, :payload)'), {'channel': CHANNEL, 'payload': payload})
+    # The commit's own number, equal for all its changes, so PostgreSQL still drops an exact repetition within it.
+    db.execute(text("""SELECT pg_notify(:channel, :payload || ',"commit":"' || pg_current_xact_id()::text || '"}')"""),
+               {'channel': CHANNEL, 'payload': payload[:-1]})
 
 
 def announce(db, department_id, kind, payload=None, result=None, *, target_id=None):

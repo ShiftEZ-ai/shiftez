@@ -29,7 +29,7 @@ import {approveWithBalance,loadLeaveBalances} from './leave_balances.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {absenceWords} from './published_changes_api.js';
-import {moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge,startsDay} from './dom.js';  // the one "+N" and its words (UX › controls S9)
+import {formButton,opensForm,moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge,startsDay} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 
 /** What the page needs from the shell: the address query, a way to change it, the published rota at a day, and the nav badge. */
 export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void;onCount?:(toDecide:number)=>void}
@@ -236,8 +236,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   const kinds=person?[]:creatableRequestKinds(ctx,page,ctx.permits(CAPABILITY.COORDINATOR));
   const open=(preset?:string,duty?:string)=>newRequest(ctx,kinds,preset,duty,eligibility,page);
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
-  const headerNew=!person&&kinds.length?(phoneQuery.matches?iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'})
-    :withIcon(button(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
+  const headerNew=!person&&kinds.length?(phoneQuery.matches?opensForm(iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'}))
+    :withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
   const head=!person?sectionHead('Requests','',headerNew):null;
   if(head)target.append(head);
   if(!person&&!scope&&me.person_id)target.append(loadLeaveBalances('/api/my-leave-balances'));
@@ -317,7 +317,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   };
   const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Request type',
     empty:requestsEmptyState(ctx,kinds.length>0),
-    emptyAction:!person&&kinds.length?()=>withIcon(button(TERMS.newRequest,()=>open(),'primary'),'plus'):undefined,
+    emptyAction:!person&&kinds.length?()=>withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus'):undefined,
     emptyIcon:'inbox',
     onEmptyAction:syncHeaderAction,
     // Details, schedule impact and the swap's next step wrap by default: unwrapped, a reviewer's table (with Person and

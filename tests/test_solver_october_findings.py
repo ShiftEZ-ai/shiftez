@@ -297,3 +297,147 @@ def test_uneven_supervision_diagnostic_distinguishes_structural_blockers_and_pre
     assert weekly['session_mode'] == 'mixed'
     assert weekly['reason_code'] == 'single_supervisor_session'
     assert any(b['code'] == 'SINGLE_SUPERVISOR_SESSION' for b in weekly['blockers'])
+
+
+def test_uneven_supervision_diagnostic_never_leaks_private_notes_from_leave_or_finding_detail():
+    import json
+    from packages.contracts.schemas import SupervisionSpreadExplanation
+
+    shift_id = '00000000-0000-0000-0000-000000000030'
+    sup_a = '00000000-0000-0000-0000-000000000031'
+    sup_b = '00000000-0000-0000-0000-000000000032'
+    trn_1 = '00000000-0000-0000-0000-000000000033'
+    trn_2 = '00000000-0000-0000-0000-000000000034'
+    secret_leave = 'CONFIDENTIAL_ONCOLOGY_APPOINTMENT_42'
+    secret_detail = 'CONFIDENTIAL_DETAIL_NOTE_99'
+    secret_msg = 'CONFIDENTIAL_FINDING_MESSAGE_77'
+
+    data = {
+        'policies': [],
+        'shifts': [{
+            'id': shift_id,
+            'start': '2026-10-04T08:00:00+02:00',
+            'end': '2026-10-04T12:00:00+02:00',
+            'participants': [
+                {'person_id': sup_a, 'participation': 'supervisor',
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
+                {'person_id': sup_b, 'participation': 'supervisor',
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00'},
+                {'person_id': trn_1, 'participation': 'trainee', 'supervisor_person_id': sup_a,
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
+                {'person_id': trn_2, 'participation': 'trainee', 'supervisor_person_id': sup_a,
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
+            ],
+        }],
+        'availability': [{
+            'person_id': sup_b, 'kind': 'unavailable', 'status': 'approved',
+            'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+            'reason': secret_leave, 'note': secret_leave, 'notes': secret_leave,
+            'comment': secret_leave, 'description': secret_leave,
+        }],
+    }
+    validation = {'findings': [
+        {
+            'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': 'warning',
+            'detail': {
+                'actual': {sup_a: 2, sup_b: 0},
+                'note': secret_detail, 'notes': secret_detail,
+                'leave': {'note': secret_detail, 'reason': secret_detail},
+                'reason': secret_detail,  # non-allowlisted free-text reason must be dropped
+                'comment': secret_detail, 'description': secret_detail,
+            },
+        },
+        {
+            'code': 'UNAVAILABLE', 'shift_id': shift_id, 'person_id': sup_b,
+            'message': secret_msg, 'detail': {'note': secret_detail},
+        },
+    ]}
+    [row] = explain_unmet_requirements(data, validation, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ])
+    validated = SupervisionSpreadExplanation.model_validate(row)
+    serialized = json.dumps(validated.model_dump(mode='json'))
+    for secret in (secret_leave, secret_detail, secret_msg):
+        assert secret not in serialized
+        assert secret not in json.dumps(row)
+    unavail_blocker = next(b for b in validated.blockers if b.code == 'UNAVAILABLE')
+    assert unavail_blocker.leave is not None
+    assert unavail_blocker.leave.kind == 'unavailable'
+    assert unavail_blocker.leave.partial is True
+
+
+def test_uneven_supervision_diagnostic_never_mutates_caller_snapshot_or_nested_caches(h):
+    from packages.contracts.schemas import PolicyDefinition
+
+    trainee, sup_a, sup_b = h.seed['people']
+    trn_cat = h.seed['trainee_category']
+    other_cat = '00000000-0000-0000-0000-000000000041'
+    typ = h.configure('assignment_types', {
+        'name': 'Synthetic immutability clinic', 'starts_on': '2020-01-01',
+        'definition': {
+            'supervision': {
+                'trainee_category_ids': [trn_cat],
+                'capability_id': h.seed['supervisor_capability'],
+                'trainees_per_supervisor': 4,
+                'require_pairing': True,
+            },
+        },
+    })['record']
+    h.command('coordinator', 'membership.create', {
+        'person_id': trainee, 'category_id': trn_cat, 'starts_on': '2020-01-01',
+    })
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    w = h.shift(h.workspace(), typ=typ['id'], start=start, end=end, people=[
+        {'person_id': sup_a, 'start': start, 'end': end, 'participation': 'supervisor'},
+        {'person_id': sup_b, 'start': start, 'end': end, 'participation': 'supervisor'},
+        {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+    ])['workspace']
+    data = h.snapshot(w)
+    shift = data['shifts'][0]
+    # Add a second synthetic trainee paired to sup_a so the session is uneven (2 vs 0),
+    # plus BOTH allowed_ranks and capacity supervision_limit policies to exercise all cache paths.
+    trn_2 = '00000000-0000-0000-0000-000000000042'
+    data['people'][trn_2] = {**data['people'][trainee], 'id': trn_2, 'display_name': 'Trainee Two'}
+    for idx, row in enumerate(r for r in list(data['memberships']) if r['person_id'] == trainee):
+        data['memberships'].append({**row, 'id': f'00000000-0000-0000-0000-00000000043{idx}', 'person_id': trn_2})
+    for idx, row in enumerate(r for r in list(data['eligibilities']) if r['person_id'] == trainee):
+        data['eligibilities'].append({**row, 'id': f'00000000-0000-0000-0000-00000000045{idx}', 'person_id': trn_2})
+    shift['participants'].append({
+        'id': '00000000-0000-0000-0000-000000000044', 'person_id': trn_2,
+        'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': sup_a,
+    })
+    data['categories'][other_cat] = {**data['categories'][trn_cat], 'id': other_cat, 'name': 'Other rank'}
+    for idx, rule in enumerate((
+        {'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [other_cat]},
+        {'kind': 'supervision_limit', 'mode': 'capacity', 'trainee_category_ids': [trn_cat], 'maximum': 0},
+    )):
+        defn = PolicyDefinition.model_validate({'severity': 'mandatory', 'scope': {'person_id': sup_b}, 'rule': rule})
+        data['policies'].append({
+            'id': f'00000000-0000-0000-0000-00000000005{idx}', 'name': f'Sup limit {idx}', 'revision': 1,
+            'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+            'starts_on': '2020-01-01', 'ends_on': None, 'definition': defn.model_dump(mode='json'),
+        })
+    # Pre-populate caller-owned nested cache dicts just like cp_sat/evaluate snapshots carry.
+    for cache_key in ('_categories_cache', '_policy_applies_cache', '_scope_interval_cache',
+                      '_scope_matches_cache', '_person_dates_cache', '_line_index_cache'):
+        data[cache_key] = {}
+
+    validation = evaluate(data)
+    objectives_in = [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ]
+    before_data = copy.deepcopy(data)
+    before_validation = copy.deepcopy(validation)
+    before_objectives = copy.deepcopy(objectives_in)
+
+    rows = explain_unmet_requirements(data, validation, objectives_in)
+    spread = [r for r in rows if r.get('code') == 'SUPERVISION_SPREAD_EXPLANATION']
+    assert len(spread) == 1
+    codes = {b['code'] for b in spread[0]['blockers']}
+    assert {'SUPERVISION_RANK_LIMIT', 'SUPERVISOR_SCOPED_CAPACITY_LIMIT'} <= codes
+    # Strict deep immutability: neither data, nor any caller-owned nested cache dict, nor validation/objectives changed.
+    assert data == before_data
+    assert validation == before_validation
+    assert objectives_in == before_objectives

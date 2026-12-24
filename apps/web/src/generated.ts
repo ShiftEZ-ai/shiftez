@@ -7387,7 +7387,24 @@ export type SupervisionSpreadBlocker = {
   "message": string;
   "person_id"?: string | null;
   "rule_id"?: string | null;
-  "leave"?: Record<string, unknown> | null;
+  "leave"?: SupervisionSpreadLeave | null;
+};
+
+export type SupervisionSpreadDetail = {
+  "within"?: "session" | "calendar_week" | null;
+  "reason"?: "imbalance" | "unpaired" | "unavoidable_gap" | "eligibility" | "capacity" | "no_eligible_supervisor" | null;
+  "trainees"?: number | null;
+  "supervisors"?: number | null;
+  "assigned"?: number | null;
+  "missing"?: number | null;
+  "actual"?: Record<string, number>;
+  "maximum"?: number | null;
+  "minimum"?: number | null;
+  "maximum_gap"?: number | null;
+  "expected"?: Record<string, number> | null;
+  "expected_maximum"?: number | null;
+  "expected_minimum"?: number | null;
+  "affected_shift_ids"?: Array<string>;
 };
 
 export type SupervisionSpreadExplanation = {
@@ -7408,8 +7425,17 @@ export type SupervisionSpreadExplanation = {
   "maximum"?: number | null;
   "minimum"?: number | null;
   "blockers"?: Array<SupervisionSpreadBlocker>;
-  "detail"?: Record<string, unknown>;
+  "detail"?: SupervisionSpreadDetail;
   "message": string;
+};
+
+export type SupervisionSpreadLeave = {
+  "kind"?: "unavailable" | "approved" | "external_rotation" | null;
+  "starts_on"?: string | null;
+  "ends_on"?: string | null;
+  "starts_at"?: string | null;
+  "ends_at"?: string | null;
+  "partial"?: boolean | null;
 };
 
 export type SupervisorOptionDecision = {

@@ -495,12 +495,35 @@ def test_minimum_repair_drops_supervision_explanations_of_the_earlier_rota(h):
     assert not {'objectives', 'allocation_diagnostics', 'supervision_spread_explanations'} & set(repaired)
 
 
-def test_supervision_spread_blocker_accepts_leave_metadata():
-    leave = {'kind': 'approved', 'starts_on': '2026-10-04', 'extra': {'half_day': True}}
+def test_supervision_spread_blocker_allows_safe_leave_fields_and_rejects_private_extras():
+    from pydantic import ValidationError
+    from packages.contracts.schemas import SupervisionSpreadDetail
+
+    safe_leave = {'kind': 'approved', 'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'partial': True}
     blocker = SupervisionSpreadBlocker.model_validate({
-        'code': 'LEAVE', 'message': 'Synthetic leave blocker', 'leave': leave, 'unknown_field': 1,
+        'code': 'UNAVAILABLE', 'category': 'unavailable',
+        'message': 'Supervisor was unavailable during this session.', 'leave': safe_leave,
     })
-    assert blocker.leave == leave
+    assert blocker.leave is not None
+    assert blocker.leave.kind == 'approved' and blocker.leave.partial is True
+
+    for forbidden in (
+        {'kind': 'approved', 'note': 'PRIVATE MEDICAL NOTE'},
+        {'kind': 'approved', 'reason': 'PRIVATE REASON'},
+        {'kind': 'approved', 'extra': {'half_day': True}},
+    ):
+        with pytest.raises(ValidationError):
+            SupervisionSpreadBlocker.model_validate({
+                'code': 'UNAVAILABLE', 'message': 'Unavailable', 'leave': forbidden,
+            })
+
+    with pytest.raises(ValidationError):
+        SupervisionSpreadBlocker.model_validate({
+            'code': 'UNAVAILABLE', 'message': 'Unavailable', 'unknown_field': 1,
+        })
+
+    with pytest.raises(ValidationError):
+        SupervisionSpreadDetail.model_validate({'note': 'PRIVATE NOTE'})
 
 
 def test_supervision_diagnostics_preserve_solver_version_and_exact_8th_tier_schedule(h):

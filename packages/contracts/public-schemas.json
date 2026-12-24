@@ -13454,6 +13454,7 @@
         "type": "object"
       },
       "SupervisionSpreadBlocker": {
+        "additionalProperties": false,
         "properties": {
           "code": {
             "title": "Code",
@@ -13507,15 +13508,13 @@
           "leave": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/$defs/SupervisionSpreadLeave"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Leave"
+            "default": null
           }
         },
         "required": [
@@ -13523,6 +13522,202 @@
           "message"
         ],
         "title": "SupervisionSpreadBlocker",
+        "type": "object"
+      },
+      "SupervisionSpreadDetail": {
+        "additionalProperties": false,
+        "description": "Allowlisted structural and numeric detail for uneven supervision pairing explanations.",
+        "properties": {
+          "within": {
+            "anyOf": [
+              {
+                "enum": [
+                  "session",
+                  "calendar_week"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Within"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "imbalance",
+                  "unpaired",
+                  "unavoidable_gap",
+                  "eligibility",
+                  "capacity",
+                  "no_eligible_supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "trainees": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trainees"
+          },
+          "supervisors": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisors"
+          },
+          "assigned": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assigned"
+          },
+          "missing": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Missing"
+          },
+          "actual": {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "type": "integer"
+              }
+            },
+            "title": "Actual",
+            "type": "object"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Maximum"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Minimum"
+          },
+          "maximum_gap": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Maximum Gap"
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected"
+          },
+          "expected_maximum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Maximum"
+          },
+          "expected_minimum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Minimum"
+          },
+          "affected_shift_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Affected Shift Ids",
+            "type": "array"
+          }
+        },
+        "title": "SupervisionSpreadDetail",
         "type": "object"
       },
       "SupervisionSpreadExplanation": {
@@ -13716,9 +13911,7 @@
             "type": "array"
           },
           "detail": {
-            "additionalProperties": true,
-            "title": "Detail",
-            "type": "object"
+            "$ref": "#/$defs/SupervisionSpreadDetail"
           },
           "message": {
             "title": "Message",
@@ -13732,6 +13925,95 @@
           "message"
         ],
         "title": "SupervisionSpreadExplanation",
+        "type": "object"
+      },
+      "SupervisionSpreadLeave": {
+        "additionalProperties": false,
+        "description": "Allowlisted non-PII scheduling metadata for an unavailability blocker.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unavailable",
+                  "approved",
+                  "external_rotation"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends At"
+          },
+          "partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Partial"
+          }
+        },
+        "title": "SupervisionSpreadLeave",
         "type": "object"
       },
       "SupervisorShortfallItem": {

@@ -9680,16 +9680,43 @@ class GenerationOutcome(Schema):
     optimality_proven: bool = False
 
 
-class SupervisionSpreadBlocker(Schema):
-    model_config = ConfigDict(extra='ignore')
+class SupervisionSpreadLeave(Schema):
+    """Allowlisted non-PII scheduling metadata for an unavailability blocker."""
+    kind: Literal['unavailable', 'approved', 'external_rotation'] | None = None
+    starts_on: date | None = None
+    ends_on: date | None = None
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    partial: bool | None = None
 
+
+class SupervisionSpreadDetail(Schema):
+    """Allowlisted structural and numeric detail for uneven supervision pairing explanations."""
+    within: Literal['session', 'calendar_week'] | None = None
+    reason: Literal['imbalance', 'unpaired', 'unavoidable_gap', 'eligibility', 'capacity',
+                    'no_eligible_supervisor'] | None = None
+    trainees: int | None = Field(default=None, ge=0)
+    supervisors: int | None = Field(default=None, ge=0)
+    assigned: int | None = Field(default=None, ge=0)
+    missing: int | None = Field(default=None, ge=0)
+    actual: dict[ID, int] = Field(default_factory=dict)
+    maximum: int | None = Field(default=None, ge=0)
+    minimum: int | None = Field(default=None, ge=0)
+    maximum_gap: int | None = Field(default=None, ge=0)
+    expected: dict[ID, int] | None = None
+    expected_maximum: int | None = Field(default=None, ge=0)
+    expected_minimum: int | None = Field(default=None, ge=0)
+    affected_shift_ids: list[ID] = Field(default_factory=list, max_length=200)
+
+
+class SupervisionSpreadBlocker(Schema):
     code: str
     category: Literal['eligibility', 'capacity', 'fixed_assignment', 'unavailable',
                       'single_supervisor', 'rest_or_overlap', 'supervision_rule', 'other'] = 'other'
     message: str
     person_id: ID | None = None
     rule_id: ID | None = None
-    leave: dict[str, Any] | None = None
+    leave: SupervisionSpreadLeave | None = None
 
 
 class SupervisionSpreadExplanation(Schema):
@@ -9722,7 +9749,7 @@ class SupervisionSpreadExplanation(Schema):
     maximum: int | None = None
     minimum: int | None = None
     blockers: list[SupervisionSpreadBlocker] = Field(default_factory=list, max_length=100)
-    detail: dict[str, Any] = Field(default_factory=dict)
+    detail: SupervisionSpreadDetail = Field(default_factory=SupervisionSpreadDetail)
     message: str
 
 

@@ -49,6 +49,59 @@ _STRUCTURAL_BLOCKER_CATEGORIES = frozenset({
     'single_supervisor', 'fixed_assignment', 'eligibility', 'capacity', 'unavailable',
 })
 
+_ALLOWED_DETAIL_WITHIN = frozenset({'session', 'calendar_week'})
+_ALLOWED_DETAIL_REASONS = frozenset({
+    'imbalance', 'unpaired', 'unavoidable_gap', 'eligibility', 'capacity', 'no_eligible_supervisor',
+})
+_ALLOWED_DETAIL_INTS = (
+    'trainees', 'supervisors', 'assigned', 'missing',
+    'maximum', 'minimum', 'maximum_gap', 'expected_maximum', 'expected_minimum',
+)
+
+
+def _isolated_diagnostic_context(data):
+    """Build an isolated read-only context with fresh local caches so caller snapshots are never mutated."""
+    ctx = {k: v for k, v in data.items() if not k.startswith('_')}
+    safety_inputs = data.get('_current_safety_scope_inputs')
+    if isinstance(safety_inputs, dict):
+        ctx['_current_safety_scope_inputs'] = {
+            k: v for k, v in safety_inputs.items() if not k.startswith('_')
+        }
+    for cache_key in (
+        '_categories_cache', '_capabilities_cache', '_policy_applies_cache',
+        '_scope_interval_cache', '_scope_matches_cache', '_person_dates_cache',
+        '_bucket_keys_cache', '_cover_trigger_cache', '_resolver_clock_cache',
+        '_line_index_cache',
+    ):
+        ctx[cache_key] = {}
+    return ctx
+
+
+def _sanitize_spread_detail(detail):
+    """Allowlist only safe numeric and structural fields; never forward free text or private notes."""
+    if not isinstance(detail, dict):
+        return {}
+    safe = {}
+    if detail.get('within') in _ALLOWED_DETAIL_WITHIN:
+        safe['within'] = detail['within']
+    if detail.get('reason') in _ALLOWED_DETAIL_REASONS:
+        safe['reason'] = detail['reason']
+    for key in _ALLOWED_DETAIL_INTS:
+        val = detail.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            safe[key] = val
+    for key in ('actual', 'expected'):
+        mapping = detail.get(key)
+        if isinstance(mapping, dict):
+            safe[key] = {
+                str(pid): int(count) for pid, count in mapping.items()
+                if isinstance(count, int) and not isinstance(count, bool) and count >= 0
+            }
+    affected = detail.get('affected_shift_ids')
+    if isinstance(affected, (list, tuple)):
+        safe['affected_shift_ids'] = [str(sid) for sid in affected[:200] if isinstance(sid, str)]
+    return safe
+
 
 def _spread_tier_status(data, objectives, *, rule_id=None, severity=None, has_structural_blocker=False):
     """Determine truthful proof/configuration status for uneven supervision pairings without overclaiming."""
@@ -128,7 +181,7 @@ def _coverage_supervisors_by_shift(validation):
 def _supervision_spread_explanation(data, observations, objectives, *, shift_id, actual, detail,
                                     rule_id=None, start=None, end=None, severity=None,
                                     finding_code='SUPERVISION_LEVEL', shifts_by_id=None,
-                                    coverage_sups=None):
+                                    coverage_sups=None, ctx=None):
     """Build one truthful, data-driven explanation for an uneven supervision pairing."""
     from .supervision_teams import session_supervision_summary
     from .time import aware
@@ -139,27 +192,31 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
 
     shifts_by_id = shifts_by_id or {}
     coverage_sups = coverage_sups or {}
-    scope = 'calendar_week' if detail.get('within') == 'calendar_week' else 'session'
+    safe_detail = _sanitize_spread_detail(detail)
+    scope = 'calendar_week' if safe_detail.get('within') == 'calendar_week' else 'session'
     shift = shifts_by_id.get(shift_id) if scope == 'session' and shift_id else None
-    affected_ids = list(detail.get('affected_shift_ids') or ()) if scope == 'calendar_week' else ([shift_id] if shift_id else [])
+    affected_ids = list(safe_detail.get('affected_shift_ids') or ()) if scope == 'calendar_week' else ([shift_id] if shift_id else [])
     affected_shifts = [shifts_by_id[sid] for sid in affected_ids if sid in shifts_by_id and not inactive(shifts_by_id[sid])]
     shifts_to_check = [shift] if shift is not None else affected_shifts
 
     blockers = []
     seen_blockers = set()
 
-    def add_blocker(code, category, message, *, person_id=None, blocker_rule_id=None):
+    def add_blocker(code, category, message, *, person_id=None, blocker_rule_id=None, leave=None):
         key = (code, person_id, blocker_rule_id)
         if key in seen_blockers:
             return
         seen_blockers.add(key)
-        blockers.append({
+        entry = {
             'code': code,
             'category': category,
             'message': message,
             'person_id': person_id,
             'rule_id': blocker_rule_id,
-        })
+        }
+        if leave is not None:
+            entry['leave'] = leave
+        blockers.append(entry)
 
     # 1. Session mode (single-supervisor vs multi-supervisor vs mixed weekly sessions).
     if scope == 'calendar_week' and affected_shifts:
@@ -201,7 +258,7 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
             )
 
     # 2. Canonical levelled_finding reason (eligibility / capacity / no eligible supervisor).
-    detail_reason = detail.get('reason')
+    detail_reason = safe_detail.get('reason')
     if detail_reason == 'no_eligible_supervisor':
         add_blocker('NO_ELIGIBLE_SUPERVISOR', 'eligibility',
                     'No eligible supervisor was available to cover the trainees on this session.')
@@ -216,10 +273,10 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
     heavier_sups = {pid for pid, count in actual.items() if count == max_count and count > min_count}
     lighter_sups = {pid for pid, count in actual.items() if count < max_count}
 
-    ctx = {**data}  # Read-only shallow isolation: never mutate caller snapshot.
-    has_full_context = bool(data.get('organisation') and data.get('types'))
+    ctx = _isolated_diagnostic_context(data) if ctx is None else ctx
+    has_full_context = bool(ctx.get('organisation') and ctx.get('types'))
     active_sup_limits = [
-        p for p in data.get('policies', ())
+        p for p in ctx.get('policies', ())
         if isinstance(p, dict)
         and p.get('status', 'active') == 'active'
         and p.get('active', True)
@@ -271,16 +328,24 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
                                             'Supervisor capacity rule limits how many trainees this supervisor may take.',
                                             person_id=sup_id, blocker_rule_id=pol.get('id'))
                                 break
-            if data.get('availability'):
-                if any(row.get('status', 'approved') == 'approved' and row.get('kind', 'unavailable') == 'unavailable'
-                       for row, _, _ in unavailability_overlaps(ctx, sup_id, a, b)):
+            if ctx.get('availability'):
+                matching_unavail = [
+                    (lo, hi) for row, lo, hi in unavailability_overlaps(ctx, sup_id, a, b)
+                    if row.get('status', 'approved') == 'approved' and row.get('kind', 'unavailable') == 'unavailable'
+                ]
+                if matching_unavail:
+                    lo, hi = matching_unavail[0]
                     add_blocker('UNAVAILABLE', 'unavailable',
                                 'Supervisor was unavailable during this session.',
-                                person_id=sup_id)
-            if data.get('rotations') and data.get('organisation') and rotation_blocks(ctx, sup_id, a, b):
+                                person_id=sup_id,
+                                leave={'kind': 'unavailable', 'starts_at': lo.isoformat(),
+                                       'ends_at': hi.isoformat(), 'partial': lo > a or hi < b})
+            if ctx.get('rotations') and ctx.get('organisation') and rotation_blocks(ctx, sup_id, a, b):
                 add_blocker('EXTERNAL_ROTATION', 'unavailable',
                             'Supervisor was away on an external rotation during this session.',
-                            person_id=sup_id)
+                            person_id=sup_id,
+                            leave={'kind': 'external_rotation', 'starts_at': a.isoformat(),
+                                   'ends_at': b.isoformat(), 'partial': False})
 
     has_structural_blocker = any(b['category'] in _STRUCTURAL_BLOCKER_CATEGORIES for b in blockers)
     status, spread_proven, stop_reason_code = _spread_tier_status(
@@ -308,9 +373,15 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
             row_people.discard(None)
             if not row_people.intersection(pairing_people):
                 continue
+            if row_code == 'UNAVAILABLE':
+                row_message = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed.'
+            elif row_code == 'EXTERNAL_ROTATION':
+                row_message = 'An away rotation makes this person unavailable to the department.'
+            else:
+                row_message = row.get('message', '') or row_code
             add_blocker(
                 row_code, _SUPERVISION_OBSERVATION_CATEGORIES[row_code],
-                row.get('message', '') or row_code,
+                row_message,
                 person_id=row.get('person_id'), blocker_rule_id=row.get('rule_id'),
             )
         if detail_reason == 'capacity' and not any(b['category'] == 'capacity' for b in blockers):
@@ -372,10 +443,10 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
         'reason_code': reason_code,
         'proven': spread_proven,
         'actual': dict(actual),
-        'maximum': detail.get('maximum', max_count if counts else None),
-        'minimum': detail.get('minimum', min_count if counts else None),
+        'maximum': safe_detail.get('maximum', max_count if counts else None),
+        'minimum': safe_detail.get('minimum', min_count if counts else None),
         'blockers': blockers,
-        'detail': detail,
+        'detail': safe_detail,
         'message': message,
     }
 
@@ -392,6 +463,7 @@ def explain_unmet_requirements(data, validation, objectives):
     shifts_by_id = {s['id']: s for s in data.get('shifts', ()) if isinstance(s, dict) and s.get('id')}
     coverage_sups = _coverage_supervisors_by_shift(validation)
     explained_session_shifts = set()
+    isolated_ctx = _isolated_diagnostic_context(data)
 
     for finding in observations:
         if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR',
@@ -417,7 +489,7 @@ def explain_unmet_requirements(data, validation, objectives):
                 shift_id=finding.get('shift_id'), actual=actual, detail=detail,
                 rule_id=finding.get('rule_id'), start=finding.get('start'), end=finding.get('end'),
                 severity=finding.get('severity'), finding_code='SUPERVISION_LEVEL',
-                shifts_by_id=shifts_by_id, coverage_sups=coverage_sups,
+                shifts_by_id=shifts_by_id, coverage_sups=coverage_sups, ctx=isolated_ctx,
             )
             spread_rows.append(explanation)
             if explanation['scope'] == 'session' and finding.get('shift_id'):
@@ -505,7 +577,7 @@ def explain_unmet_requirements(data, validation, objectives):
             shift_id=sid, actual=actual, detail=detail,
             start=shift.get('start'), end=shift.get('end'), severity='warning',
             finding_code='UNEVEN_SUPERVISION_PAIRING',
-            shifts_by_id=shifts_by_id, coverage_sups=coverage_sups,
+            shifts_by_id=shifts_by_id, coverage_sups=coverage_sups, ctx=isolated_ctx,
         ))
 
     for row in goals.values():

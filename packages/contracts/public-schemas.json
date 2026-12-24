@@ -13453,6 +13453,287 @@
         "title": "SolverConflictTiming",
         "type": "object"
       },
+      "SupervisionSpreadBlocker": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "category": {
+            "default": "other",
+            "enum": [
+              "eligibility",
+              "capacity",
+              "fixed_assignment",
+              "unavailable",
+              "single_supervisor",
+              "rest_or_overlap",
+              "supervision_rule",
+              "other"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "leave": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Leave"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SupervisionSpreadBlocker",
+        "type": "object"
+      },
+      "SupervisionSpreadExplanation": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "shift_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shift Id"
+          },
+          "assignment_type_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignment Type Name"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Severity"
+          },
+          "code": {
+            "const": "SUPERVISION_SPREAD_EXPLANATION",
+            "default": "SUPERVISION_SPREAD_EXPLANATION",
+            "title": "Code",
+            "type": "string"
+          },
+          "finding_code": {
+            "default": "SUPERVISION_LEVEL",
+            "enum": [
+              "SUPERVISION_LEVEL",
+              "UNEVEN_SUPERVISION_PAIRING"
+            ],
+            "title": "Finding Code",
+            "type": "string"
+          },
+          "scope": {
+            "default": "session",
+            "enum": [
+              "session",
+              "calendar_week"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "session_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "single_supervisor",
+                  "multi_supervisor",
+                  "mixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Mode"
+          },
+          "status": {
+            "enum": [
+              "unavailable",
+              "search_ended_early",
+              "not_configured"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "reason_code": {
+            "default": "higher_priority_constraints",
+            "enum": [
+              "single_supervisor_session",
+              "eligibility_mismatch",
+              "capacity_limit",
+              "fixed_or_locked",
+              "unavailability",
+              "higher_priority_constraints",
+              "search_plateau",
+              "search_time_limit",
+              "search_operator_stop",
+              "search_ended_early",
+              "tiebreak_not_configured"
+            ],
+            "title": "Reason Code",
+            "type": "string"
+          },
+          "proven": {
+            "title": "Proven",
+            "type": "boolean"
+          },
+          "actual": {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "type": "integer"
+              }
+            },
+            "title": "Actual",
+            "type": "object"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Maximum"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Minimum"
+          },
+          "blockers": {
+            "items": {
+              "$ref": "#/$defs/SupervisionSpreadBlocker"
+            },
+            "maxItems": 100,
+            "title": "Blockers",
+            "type": "array"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "title": "Detail",
+            "type": "object"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "proven",
+          "actual",
+          "message"
+        ],
+        "title": "SupervisionSpreadExplanation",
+        "type": "object"
+      },
       "SupervisorShortfallItem": {
         "additionalProperties": false,
         "properties": {
@@ -13970,6 +14251,13 @@
         ],
         "default": null,
         "title": "Allocation Quality"
+      },
+      "supervision_spread_explanations": {
+        "items": {
+          "$ref": "#/$defs/SupervisionSpreadExplanation"
+        },
+        "title": "Supervision Spread Explanations",
+        "type": "array"
       },
       "conflict": {
         "anyOf": [

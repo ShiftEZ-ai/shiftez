@@ -33,15 +33,396 @@ def fair_share_search_notice(objective, seconds, status):
     return receipt, 'Fair share search ended before proving optimality; a better distribution may still exist.'
 
 
+_SUPERVISION_OBSERVATION_CATEGORIES = {
+    'SUPERVISOR_SCOPED_CAPACITY': 'capacity',
+    'SUPERVISOR_CAPACITY': 'capacity',
+    'SUPERVISION_RANK': 'eligibility',
+    'SUPERVISION_GAP': 'supervision_rule',
+    'UNAVAILABLE': 'unavailable',
+    'EXTERNAL_ROTATION': 'unavailable',
+    'CAPABILITY_GAP': 'eligibility',
+    'MIN_REST': 'rest_or_overlap',
+    'TIME_OVERLAP': 'rest_or_overlap',
+}
+
+_STRUCTURAL_BLOCKER_CATEGORIES = frozenset({
+    'single_supervisor', 'fixed_assignment', 'eligibility', 'capacity', 'unavailable',
+})
+
+
+def _spread_tier_status(data, objectives, *, rule_id=None, severity=None, has_structural_blocker=False):
+    """Determine truthful proof/configuration status for uneven supervision pairings without overclaiming."""
+    objectives = list(objectives or ())
+    policies_by_id = {p['id']: p for p in data.get('policies', ()) if isinstance(p, dict) and p.get('id')}
+    policy = policies_by_id.get(rule_id) if rule_id else None
+    is_spread_policy = bool(policy and (policy.get('definition') or {}).get('rule', {}).get('kind') == 'spread_evenly')
+    tiebreak_option = (data.get('generation_options') or {}).get('supervision_spread_tiebreak')
+    tiebreak_index = next((i for i, row in enumerate(objectives)
+                           if row.get('name') == 'supervision_spread_tiebreak'), None)
+    if tiebreak_index is not None:
+        target_index = tiebreak_index
+    elif is_spread_policy:
+        policy_tier = 'coverage' if severity == 'error' else 'weighted'
+        target_index = next((i for i, row in enumerate(objectives) if row.get('name') == policy_tier), None)
+    elif objectives and tiebreak_option is not False and has_structural_blocker:
+        target_index = len(objectives) - 1
+    else:
+        target_index = None
+    if target_index is None:
+        return 'not_configured', False, 'tiebreak_not_configured'
+    pending = objectives[:target_index + 1]
+    proven = all(
+        row.get('proven_optimal') is True and row.get('search_status', 'OPTIMAL') == 'OPTIMAL'
+        for row in pending
+    )
+    if proven:
+        return 'unavailable', True, None
+    incomplete = [row for row in pending
+                  if not (row.get('proven_optimal') is True and row.get('search_status', 'OPTIMAL') == 'OPTIMAL')]
+    stop_reasons = {(row.get('search') or {}).get('stop_reason') for row in incomplete}
+    if any(row.get('stopped_without_improvement') for row in incomplete) or 'plateau' in stop_reasons:
+        return 'search_ended_early', False, 'search_plateau'
+    if 'operator_stop' in stop_reasons:
+        return 'search_ended_early', False, 'search_operator_stop'
+    if (stop_reasons & {'time_limit', 'slice_limit'}
+            or any(row.get('search_status') in {'FEASIBLE', 'UNKNOWN'} for row in incomplete)):
+        return 'search_ended_early', False, 'search_time_limit'
+    return 'search_ended_early', False, 'search_ended_early'
+
+
+def _shift_type_name(data, shift):
+    if not shift:
+        return None
+    snap = shift.get('type_snapshot') or {}
+    if snap.get('name'):
+        return snap['name']
+    typ = (data.get('types') or {}).get(shift.get('assignment_type_id')) or {}
+    return typ.get('name')
+
+
+def _shift_supervision_definition(data, shift):
+    snap = (shift.get('type_snapshot') or {}).get('definition') or {}
+    if snap.get('supervision'):
+        return snap['supervision']
+    typ = (data.get('types') or {}).get(shift.get('assignment_type_id')) or {}
+    return (typ.get('definition') or {}).get('supervision')
+
+
+def _coverage_supervisors_by_shift(validation):
+    """Aggregate canonical per-shift supervisor pairing counts from validation coverage rows."""
+    by_shift = {}
+    for row in (validation or {}).get('coverage') or ():
+        sid = row.get('shift_id')
+        if not sid or not row.get('supervisors'):
+            continue
+        entry = by_shift.setdefault(sid, {})
+        for sup in row['supervisors']:
+            sup_id = sup.get('supervisor_person_id')
+            if not sup_id:
+                continue
+            entry.setdefault(sup_id, set()).update(sup.get('trainee_ids') or ())
+    return {sid: {sup_id: len(trainees) for sup_id, trainees in sorted(sups.items())}
+            for sid, sups in by_shift.items()}
+
+
+def _supervision_spread_explanation(data, observations, objectives, *, shift_id, actual, detail,
+                                    rule_id=None, start=None, end=None, severity=None,
+                                    finding_code='SUPERVISION_LEVEL', shifts_by_id=None,
+                                    coverage_sups=None):
+    """Build one truthful, data-driven explanation for an uneven supervision pairing."""
+    from .supervision_teams import session_supervision_summary
+    from .time import aware
+    from .validation import (
+        inactive, policy_applies, rotation_blocks, supervision_capacity,
+        supervision_opportunity, unavailability_overlaps,
+    )
+
+    shifts_by_id = shifts_by_id or {}
+    coverage_sups = coverage_sups or {}
+    scope = 'calendar_week' if detail.get('within') == 'calendar_week' else 'session'
+    shift = shifts_by_id.get(shift_id) if scope == 'session' and shift_id else None
+    affected_ids = list(detail.get('affected_shift_ids') or ()) if scope == 'calendar_week' else ([shift_id] if shift_id else [])
+    affected_shifts = [shifts_by_id[sid] for sid in affected_ids if sid in shifts_by_id and not inactive(shifts_by_id[sid])]
+    shifts_to_check = [shift] if shift is not None else affected_shifts
+
+    blockers = []
+    seen_blockers = set()
+
+    def add_blocker(code, category, message, *, person_id=None, blocker_rule_id=None):
+        key = (code, person_id, blocker_rule_id)
+        if key in seen_blockers:
+            return
+        seen_blockers.add(key)
+        blockers.append({
+            'code': code,
+            'category': category,
+            'message': message,
+            'person_id': person_id,
+            'rule_id': blocker_rule_id,
+        })
+
+    # 1. Session mode (single-supervisor vs multi-supervisor vs mixed weekly sessions).
+    if scope == 'calendar_week' and affected_shifts:
+        single_sessions = 0
+        multi_sessions = 0
+        for s in affected_shifts:
+            sid = s['id']
+            sups = coverage_sups.get(sid)
+            if sups is None:
+                sups = {row['supervisor_person_id']: row['pairing_credit']
+                        for row in session_supervision_summary(s.get('participants') or ())['supervisors']}
+            sup_count = len(sups)
+            if sup_count == 1:
+                single_sessions += 1
+            elif sup_count >= 2:
+                multi_sessions += 1
+        if single_sessions > 0 and multi_sessions == 0:
+            session_mode = 'single_supervisor'
+        elif single_sessions > 0 and multi_sessions > 0:
+            session_mode = 'mixed'
+        elif multi_sessions > 0:
+            session_mode = 'multi_supervisor'
+        else:
+            session_mode = 'single_supervisor' if len(actual) <= 1 else 'multi_supervisor'
+        if single_sessions > 0:
+            total_sessions = single_sessions + multi_sessions
+            add_blocker(
+                'SINGLE_SUPERVISOR_SESSION', 'single_supervisor',
+                f"{single_sessions} of {total_sessions} supervised "
+                f"{'session' if total_sessions == 1 else 'sessions'} in this week had only one supervisor on duty.",
+            )
+    else:
+        sup_count = len(actual) if actual else int(detail.get('supervisors') or 0)
+        session_mode = 'single_supervisor' if sup_count <= 1 else 'multi_supervisor'
+        if session_mode == 'single_supervisor':
+            add_blocker(
+                'SINGLE_SUPERVISOR_SESSION', 'single_supervisor',
+                'Only one supervisor is on duty for this session, so trainees cannot be split across multiple supervisors.',
+            )
+
+    # 2. Canonical levelled_finding reason (eligibility / capacity / no eligible supervisor).
+    detail_reason = detail.get('reason')
+    if detail_reason == 'no_eligible_supervisor':
+        add_blocker('NO_ELIGIBLE_SUPERVISOR', 'eligibility',
+                    'No eligible supervisor was available to cover the trainees on this session.')
+    elif detail_reason == 'eligibility':
+        add_blocker('SUPERVISION_ELIGIBILITY_MISMATCH', 'eligibility',
+                    'Eligible supervisor and trainee pools did not allow an even split.')
+
+    # 3. Direct input-level structural constraints (fixed/locked, supervision limits, partial overlap, unavailability).
+    counts = list(actual.values())
+    max_count = max(counts, default=0)
+    min_count = min(counts, default=0)
+    heavier_sups = {pid for pid, count in actual.items() if count == max_count and count > min_count}
+    lighter_sups = {pid for pid, count in actual.items() if count < max_count}
+
+    ctx = {**data}  # Read-only shallow isolation: never mutate caller snapshot.
+    has_full_context = bool(data.get('organisation') and data.get('types'))
+    active_sup_limits = [
+        p for p in data.get('policies', ())
+        if isinstance(p, dict)
+        and p.get('status', 'active') == 'active'
+        and p.get('active', True)
+        and ((p.get('definition') or {}).get('rule') or {}).get('kind') == 'supervision_limit'
+    ]
+
+    for s in shifts_to_check:
+        if s.get('locked'):
+            add_blocker('LOCKED_SESSION', 'fixed_assignment',
+                        'This session is locked, so existing supervision pairings could not be changed.')
+        participants = s.get('participants') or ()
+        for p in participants:
+            if p.get('fixed') and p.get('supervisor_person_id') in heavier_sups:
+                add_blocker('FIXED_ASSIGNMENT', 'fixed_assignment',
+                            'Fixed assignment kept this trainee paired with their current supervisor.',
+                            person_id=p.get('person_id'))
+        if not (s.get('start') and s.get('end')):
+            continue
+        a, b = aware(s['start']), aware(s['end'])
+        movable_trainees = [p for p in participants if p.get('supervisor_person_id') in heavier_sups]
+        by_pid = {p['person_id']: p for p in participants if p.get('person_id')}
+        for sup_id in sorted(lighter_sups):
+            if sup_id in by_pid and movable_trainees:
+                sup_p = by_pid[sup_id]
+                sa = aware(sup_p.get('start') or s['start'])
+                sb = aware(sup_p.get('end') or s['end'])
+                if any(aware(tp.get('start') or s['start']) < sa or aware(tp.get('end') or s['end']) > sb
+                       for tp in movable_trainees):
+                    add_blocker('PARTIAL_SUPERVISOR_OVERLAP', 'unavailable',
+                                'Supervisor is only present for part of this session and cannot cover the full trainee interval.',
+                                person_id=sup_id)
+            if has_full_context and active_sup_limits and movable_trainees:
+                limits = [pol for pol in active_sup_limits if policy_applies(ctx, pol, sup_id, s, a, b)]
+                sup_paired = [p for p in participants if p.get('supervisor_person_id') == sup_id]
+                for pol in limits:
+                    rule = pol['definition']['rule']
+                    if rule.get('mode') == 'allowed_ranks':
+                        if any(supervision_opportunity(ctx, [pol], tp['person_id'], a, b) is None
+                               for tp in movable_trainees):
+                            add_blocker('SUPERVISION_RANK_LIMIT', 'eligibility',
+                                        'Supervisor eligibility rules restrict which trainees this supervisor may take.',
+                                        person_id=sup_id, blocker_rule_id=pol.get('id'))
+                    elif rule.get('mode') == 'capacity':
+                        for tp in movable_trainees:
+                            cap_detail, _ = supervision_capacity(ctx, rule, [*sup_paired, tp], a, b,
+                                                                 supervisor_id=sup_id)
+                            if cap_detail['scheduled'] > cap_detail.get('permitted_maximum', cap_detail['maximum']):
+                                add_blocker('SUPERVISOR_SCOPED_CAPACITY_LIMIT', 'capacity',
+                                            'Supervisor capacity rule limits how many trainees this supervisor may take.',
+                                            person_id=sup_id, blocker_rule_id=pol.get('id'))
+                                break
+            if data.get('availability'):
+                if any(row.get('status', 'approved') == 'approved' and row.get('kind', 'unavailable') == 'unavailable'
+                       for row, _, _ in unavailability_overlaps(ctx, sup_id, a, b)):
+                    add_blocker('UNAVAILABLE', 'unavailable',
+                                'Supervisor was unavailable during this session.',
+                                person_id=sup_id)
+            if data.get('rotations') and data.get('organisation') and rotation_blocks(ctx, sup_id, a, b):
+                add_blocker('EXTERNAL_ROTATION', 'unavailable',
+                            'Supervisor was away on an external rotation during this session.',
+                            person_id=sup_id)
+
+    has_structural_blocker = any(b['category'] in _STRUCTURAL_BLOCKER_CATEGORIES for b in blockers)
+    status, spread_proven, stop_reason_code = _spread_tier_status(
+        data, objectives, rule_id=rule_id, severity=severity, has_structural_blocker=has_structural_blocker,
+    )
+
+    # 4. Related validation observation findings are only attributed when optimality was proven,
+    #    so unfinished search artifacts are never misreported as proven causes.
+    if spread_proven:
+        pairing_people = set(actual)
+        pairing_people.update((detail.get('assignment') or {}).keys())
+        pairing_people.update((detail.get('assignment') or {}).values())
+        for s in shifts_to_check:
+            for p in s.get('participants') or ():
+                if p.get('person_id'):
+                    pairing_people.add(p['person_id'])
+        target_shift_ids = set(affected_ids)
+        for row in observations:
+            row_code = row.get('code')
+            if row.get('shift_id') not in target_shift_ids or row_code not in _SUPERVISION_OBSERVATION_CATEGORIES:
+                continue
+            row_detail = row.get('detail') or {}
+            row_people = {row.get('person_id'), row_detail.get('supervisor_person_id')}
+            row_people.update(row_detail.get('person_ids') or ())
+            row_people.discard(None)
+            if not row_people.intersection(pairing_people):
+                continue
+            add_blocker(
+                row_code, _SUPERVISION_OBSERVATION_CATEGORIES[row_code],
+                row.get('message', '') or row_code,
+                person_id=row.get('person_id'), blocker_rule_id=row.get('rule_id'),
+            )
+        if detail_reason == 'capacity' and not any(b['category'] == 'capacity' for b in blockers):
+            add_blocker('SUPERVISOR_CAPACITY', 'capacity',
+                        'Supervisor capacity limits prevented a more even pairing on this session.')
+
+    # 5. Select truthful reason_code and plain-English message (never claim proven optimal unless spread_proven).
+    blocker_categories = {b['category'] for b in blockers}
+    if status == 'not_configured':
+        reason_code = 'tiebreak_not_configured'
+        message = 'The supervision spread tie-break was not run.'
+    elif status == 'search_ended_early':
+        reason_code = stop_reason_code or 'search_ended_early'
+        if reason_code == 'search_plateau':
+            message = 'Search stopped on a plateau before proving whether a more even supervision pairing was available.'
+        elif reason_code == 'search_operator_stop':
+            message = 'Search was stopped before proving whether a more even supervision pairing was available.'
+        elif reason_code == 'search_time_limit':
+            message = 'Search reached its time limit before proving whether a more even supervision pairing was available.'
+        else:
+            message = 'Search ended early before proving whether a more even supervision pairing was available.'
+    else:
+        if session_mode == 'single_supervisor':
+            reason_code = 'single_supervisor_session'
+            message = ('A more even supervision pairing was unavailable because only one supervisor is on duty for this session.'
+                       if scope == 'session' else
+                       'A more even supervision pairing was unavailable across the week because the supervised sessions had only one supervisor on duty.')
+        elif 'fixed_assignment' in blocker_categories:
+            reason_code = 'fixed_or_locked'
+            message = 'A more even supervision pairing was unavailable under the proven priorities because fixed assignments or a locked session held the current pairings.'
+        elif 'eligibility' in blocker_categories:
+            reason_code = 'eligibility_mismatch'
+            message = 'A more even supervision pairing was unavailable under the proven priorities because supervisor eligibility limits restricted which trainees could be paired.'
+        elif 'capacity' in blocker_categories:
+            reason_code = 'capacity_limit'
+            message = 'A more even supervision pairing was unavailable under the proven priorities because supervisor capacity limits restricted additional pairings.'
+        elif 'unavailable' in blocker_categories:
+            reason_code = 'unavailability'
+            message = 'A more even supervision pairing was unavailable under the proven priorities because supervisor unavailability limited pairing coverage.'
+        elif session_mode == 'mixed':
+            reason_code = 'single_supervisor_session'
+            message = 'A more even supervision pairing was unavailable under the proven priorities because some supervised sessions in the week had only one supervisor on duty.'
+        else:
+            reason_code = 'higher_priority_constraints'
+            message = 'A more even supervision pairing was unavailable under the proven priorities.'
+
+    return {
+        'rule_id': rule_id,
+        'shift_id': shift_id,
+        'assignment_type_name': _shift_type_name(data, shift),
+        'start': start or (shift.get('start') if shift else None),
+        'end': end or (shift.get('end') if shift else None),
+        'severity': severity or 'warning',
+        'code': 'SUPERVISION_SPREAD_EXPLANATION',
+        'finding_code': finding_code,
+        'scope': scope,
+        'session_mode': session_mode,
+        'status': status,
+        'reason_code': reason_code,
+        'proven': spread_proven,
+        'actual': dict(actual),
+        'maximum': detail.get('maximum', max_count if counts else None),
+        'minimum': detail.get('minimum', min_count if counts else None),
+        'blockers': blockers,
+        'detail': detail,
+        'message': message,
+    }
+
+
 def explain_unmet_requirements(data, validation, objectives):
     """Describe canonical shortfalls without treating incomplete optimization as infeasibility."""
-    from .validation import finding_observations
+    from .supervision_teams import session_supervision_summary
+    from .validation import finding_observations, inactive
+
     policies = {p['id']: p['name'] for p in data['policies']}
     rows, goals = [], {}
-    for finding in finding_observations(validation):
-        if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR', 'ALLOCATION_ORDER'}:
+    observations = list(finding_observations(validation))
+    spread_rows = []
+    shifts_by_id = {s['id']: s for s in data.get('shifts', ()) if isinstance(s, dict) and s.get('id')}
+    coverage_sups = _coverage_supervisors_by_shift(validation)
+    explained_session_shifts = set()
+
+    for finding in observations:
+        if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR',
+                                   'ALLOCATION_ORDER', 'SUPERVISION_LEVEL'}:
             continue
         detail = finding.get('detail') or {}
+        if finding['code'] == 'SUPERVISION_LEVEL':
+            actual = detail.get('actual') or {}
+            counts = list(actual.values())
+            raw_gap = detail.get('maximum_gap')
+            gap = raw_gap if isinstance(raw_gap, int) and raw_gap >= 0 else 1
+            if len(counts) >= 2:
+                uneven = max(counts) - min(counts) > gap
+            elif len(counts) == 1:
+                uneven = detail.get('reason') in {'no_eligible_supervisor', 'eligibility', 'capacity',
+                                                  'unpaired', 'unavoidable_gap'}
+            else:
+                uneven = False
+            if not uneven:
+                continue
+            explanation = _supervision_spread_explanation(
+                data, observations, objectives,
+                shift_id=finding.get('shift_id'), actual=actual, detail=detail,
+                rule_id=finding.get('rule_id'), start=finding.get('start'), end=finding.get('end'),
+                severity=finding.get('severity'), finding_code='SUPERVISION_LEVEL',
+                shifts_by_id=shifts_by_id, coverage_sups=coverage_sups,
+            )
+            spread_rows.append(explanation)
+            if explanation['scope'] == 'session' and finding.get('shift_id'):
+                explained_session_shifts.add(finding['shift_id'])
+            continue
         if finding['code'] == 'ALLOCATION_ORDER':
             rows.append({
                 **{k: finding.get(k) for k in ('rule_id', 'shift_id', 'person_id', 'start', 'end', 'severity')},
@@ -92,9 +473,44 @@ def explain_unmet_requirements(data, validation, objectives):
                      'message': (f"{finding.get('message', policies.get(finding.get('rule_id'), 'Fair share'))}: {reason}"
                                  if finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'}
                                  else f"{policies.get(finding['rule_id'], finding['message'])}: {actual} of {required}. {reason}")})
+
+    # Also explain uneven multi-supervisor pairings on supervised sessions without an active spread_evenly policy.
+    focus_ids = set(data.get('focus_ids') or ())
+    for shift in data.get('shifts', ()):
+        if not isinstance(shift, dict) or not shift.get('id'):
+            continue
+        sid = shift['id']
+        if sid in explained_session_shifts or inactive(shift):
+            continue
+        if focus_ids and sid not in focus_ids:
+            continue
+        sup_cfg = _shift_supervision_definition(data, shift)
+        participants = shift.get('participants') or ()
+        has_named_pair = any(p.get('supervisor_person_id') for p in participants)
+        if not (sup_cfg and sup_cfg.get('require_pairing')) and not has_named_pair:
+            continue
+        actual = coverage_sups.get(sid)
+        if actual is None:
+            actual = {row['supervisor_person_id']: row['pairing_credit']
+                      for row in session_supervision_summary(participants)['supervisors']}
+        if len(actual) < 2:
+            continue
+        maximum, minimum = max(actual.values()), min(actual.values())
+        if maximum - minimum <= 1:
+            continue
+        detail = {'actual': actual, 'maximum': maximum, 'minimum': minimum,
+                  'supervisors': len(actual), 'trainees': sum(actual.values())}
+        spread_rows.append(_supervision_spread_explanation(
+            data, observations, objectives,
+            shift_id=sid, actual=actual, detail=detail,
+            start=shift.get('start'), end=shift.get('end'), severity='warning',
+            finding_code='UNEVEN_SUPERVISION_PAIRING',
+            shifts_by_id=shifts_by_id, coverage_sups=coverage_sups,
+        ))
+
     for row in goals.values():
         row['person_ids'] = sorted(row['person_ids'])
-    return rows
+    return [*rows, *spread_rows]
 
 
 def explain_skipped_priority_services(data, *, evidence=None):

@@ -3292,6 +3292,7 @@ export type JobResult = {
   "applied"?: GenerationApplied | null;
   "reconciliation"?: ProposalReconciliation | null;
   "allocation_quality"?: Array<AllocationQualityReceipt> | null;
+  "supervision_spread_explanations"?: Array<SupervisionSpreadExplanation>;
   "conflict"?: SolverConflictExplanation | null;
   "on_conflict"?: "report" | "continue_flagged";
   "stop_reason"?: "optimal" | "time_limit" | "plateau" | "target_gap" | "target_score" | "stop_by" | "slice_limit" | "operator_stop" | "conflict" | "failed" | null;
@@ -7378,6 +7379,37 @@ export type SupervisionLimit = {
   "maximum"?: number | null;
   "overflow_maximum"?: number;
   "overflow_category_ids"?: Array<string>;
+};
+
+export type SupervisionSpreadBlocker = {
+  "code": string;
+  "category"?: "eligibility" | "capacity" | "fixed_assignment" | "unavailable" | "single_supervisor" | "rest_or_overlap" | "supervision_rule" | "other";
+  "message": string;
+  "person_id"?: string | null;
+  "rule_id"?: string | null;
+  "leave"?: Record<string, unknown> | null;
+};
+
+export type SupervisionSpreadExplanation = {
+  "rule_id"?: string | null;
+  "shift_id"?: string | null;
+  "assignment_type_name"?: string | null;
+  "start"?: string | null;
+  "end"?: string | null;
+  "severity"?: string | null;
+  "code"?: "SUPERVISION_SPREAD_EXPLANATION";
+  "finding_code"?: "SUPERVISION_LEVEL" | "UNEVEN_SUPERVISION_PAIRING";
+  "scope"?: "session" | "calendar_week";
+  "session_mode"?: "single_supervisor" | "multi_supervisor" | "mixed" | null;
+  "status": "unavailable" | "search_ended_early" | "not_configured";
+  "reason_code"?: "single_supervisor_session" | "eligibility_mismatch" | "capacity_limit" | "fixed_or_locked" | "unavailability" | "higher_priority_constraints" | "search_plateau" | "search_time_limit" | "search_operator_stop" | "search_ended_early" | "tiebreak_not_configured";
+  "proven": boolean;
+  "actual": Record<string, number>;
+  "maximum"?: number | null;
+  "minimum"?: number | null;
+  "blockers"?: Array<SupervisionSpreadBlocker>;
+  "detail"?: Record<string, unknown>;
+  "message": string;
 };
 
 export type SupervisorOptionDecision = {

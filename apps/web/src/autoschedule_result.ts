@@ -4,7 +4,7 @@ import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
-import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type DecisionSkippedPerson,type GenerationOutcome as Outcome,type GenerationSummary,type LeadSelectedPerson,type RotationSelectedPerson} from './generated.js';
+import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type DecisionSkippedPerson,type GenerationOutcome as Outcome,type GenerationSummary,type LeadSelectedPerson,type RotationSelectedPerson,type SupervisionSpreadBlocker,type SupervisionSpreadExplanation} from './generated.js';
 import {jobStop} from './job_stops.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
@@ -755,12 +755,15 @@ function decisionEntry(head:string,selected:DecisionRow[],skipped:DecisionRow[],
   return el('li',{},...parts);
 }
 /** Structured placement & rotation rationale from CP-SAT summary (`skipped_priority_services`, `lead_decisions`,
- *  `rotation_decisions`). Returns null when all three lists are empty so existing summaries stay compact. */
+ *  `rotation_decisions`) and uneven supervision pairing explanations (`supervision_spread_explanations`).
+ *  Returns null when all lists are empty so existing summaries stay compact. */
 export function solverRationale(job:Row,o:{zone?:string;name?:PersonNamer}={}):HTMLElement|null{
   const s=(job.result?.summary||{}) as GenerationSummary,zone=o.zone||departmentTimeZone();
   // A run stored before these lists existed has none of them.
   const skipped=s.skipped_priority_services||[],leads=s.lead_decisions||[],rotations=s.rotation_decisions||[];
-  if(!skipped.length&&!leads.length&&!rotations.length)return null;
+  const spread=Array.isArray(job.result?.supervision_spread_explanations)
+    ?job.result.supervision_spread_explanations as SupervisionSpreadExplanation[]:[];
+  if(!skipped.length&&!leads.length&&!rotations.length&&!spread.length)return null;
   const sections:HTMLElement[]=[];
   if(skipped.length){
     sections.push(el('section',{'aria-label':'Higher-priority services skipped'},
@@ -785,6 +788,44 @@ export function solverRationale(job:Row,o:{zone?:string;name?:PersonNamer}={}):H
       el('ul',{class:'why-list'},...rotations.map(item=>{
         const head=[item.rule_name,item.assignment_type_name,formatDate(item.day,zone)].filter(Boolean).join(' · ');
         return decisionEntry(head,item.selected,item.skipped,o.name);
+      }))));
+  }
+  if(spread.length){
+    const fallbackStatus=(status:string)=>
+      status==='unavailable'?'A more even supervision pairing was unavailable under the proven priorities.':
+      status==='not_configured'?'The supervision spread tie-break was not run.':
+      'Search ended early before proving whether a more even supervision pairing was available.';
+    const personLabel=(id:string)=>o.name?.('people',id)||id;
+    sections.push(el('section',{'aria-label':'Supervision pairing explanations'},
+      el('h4',{},'Supervision pairing explanations'),
+      el('ul',{class:'why-list'},...spread.map(item=>{
+        const namedShift=item.shift_id?String(o.name?.('shifts',String(item.shift_id))||''):'';
+        const hasFriendlyShift=Boolean(namedShift&&namedShift!==String(item.shift_id));
+        const headText=item.scope==='calendar_week'&&item.start
+          ?`Week of ${formatDate(String(item.start).slice(0,10),zone)}`
+          :hasFriendlyShift?namedShift
+          :[item.assignment_type_name,item.start?formatDay(String(item.start),zone,true):''].filter(Boolean).join(' · ')
+          ||namedShift||String(item.shift_id||'');
+        const head=headText?el('strong',{},headText):'';
+        const body=String(item.message||'').trim()||fallbackStatus(String(item.status||''));
+        const actualEntries=item.actual&&typeof item.actual==='object'?Object.entries(item.actual):[];
+        const loadNodes:Child[]=[];
+        actualEntries.forEach(([supId,count],idx)=>{
+          if(idx>0)loadNodes.push(', ');
+          loadNodes.push(bidi(personLabel(supId)),`: ${count}`);
+        });
+        const rawBlockers=Array.isArray(item.blockers)?item.blockers as SupervisionSpreadBlocker[]:[];
+        const blockerNodes:Child[]=[];
+        rawBlockers.forEach(x=>{
+          const message=String(x.message||x.code||'');
+          if(!message)return;
+          if(blockerNodes.length)blockerNodes.push('; ');
+          if(x.person_id)blockerNodes.push(bidi(personLabel(String(x.person_id))),`: ${message}`);
+          else blockerNodes.push(message);
+        });
+        return el('li',{},head,head?' — ':'',body,
+          loadNodes.length?el('div',{class:'muted'},'Pairings: ',...loadNodes):'',
+          blockerNodes.length?el('div',{class:'muted'},'Blockers: ',...blockerNodes):'');
       }))));
   }
   return el('details',{class:'auto-rationale'},el('summary',{},'Placement & rotation decisions'),...sections);

@@ -4358,7 +4358,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if not feasibility_only:
         from .solver_diagnostics import explain_unmet_requirements
         result['allocation_diagnostics'] = explain_unmet_requirements(data, validation, tiers)
+        result['supervision_spread_explanations'] = [row for row in result['allocation_diagnostics']
+                                                     if row.get('code') == 'SUPERVISION_SPREAD_EXPLANATION']
         control.validated_result['allocation_diagnostics'] = result['allocation_diagnostics']
+        control.validated_result['supervision_spread_explanations'] = result['supervision_spread_explanations']
         if result['allocation_diagnostics']:
             result.setdefault('warnings', []).extend(dict.fromkeys(row['message'] for row in result['allocation_diagnostics']))
             control.validated_result['warnings'] = result['warnings'].copy()

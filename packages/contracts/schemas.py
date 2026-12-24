@@ -9680,6 +9680,52 @@ class GenerationOutcome(Schema):
     optimality_proven: bool = False
 
 
+class SupervisionSpreadBlocker(Schema):
+    model_config = ConfigDict(extra='ignore')
+
+    code: str
+    category: Literal['eligibility', 'capacity', 'fixed_assignment', 'unavailable',
+                      'single_supervisor', 'rest_or_overlap', 'supervision_rule', 'other'] = 'other'
+    message: str
+    person_id: ID | None = None
+    rule_id: ID | None = None
+    leave: dict[str, Any] | None = None
+
+
+class SupervisionSpreadExplanation(Schema):
+    rule_id: ID | None = None
+    shift_id: ID | None = None
+    assignment_type_name: str | None = None
+    start: str | None = None
+    end: str | None = None
+    severity: str | None = None
+    code: Literal['SUPERVISION_SPREAD_EXPLANATION'] = 'SUPERVISION_SPREAD_EXPLANATION'
+    finding_code: Literal['SUPERVISION_LEVEL', 'UNEVEN_SUPERVISION_PAIRING'] = 'SUPERVISION_LEVEL'
+    scope: Literal['session', 'calendar_week'] = 'session'
+    session_mode: Literal['single_supervisor', 'multi_supervisor', 'mixed'] | None = None
+    status: Literal['unavailable', 'search_ended_early', 'not_configured']
+    reason_code: Literal[
+        'single_supervisor_session',
+        'eligibility_mismatch',
+        'capacity_limit',
+        'fixed_or_locked',
+        'unavailability',
+        'higher_priority_constraints',
+        'search_plateau',
+        'search_time_limit',
+        'search_operator_stop',
+        'search_ended_early',
+        'tiebreak_not_configured',
+    ] = 'higher_priority_constraints'
+    proven: bool
+    actual: dict[ID, int]
+    maximum: int | None = None
+    minimum: int | None = None
+    blockers: list[SupervisionSpreadBlocker] = Field(default_factory=list, max_length=100)
+    detail: dict[str, Any] = Field(default_factory=dict)
+    message: str
+
+
 class GenerationContinuation(Schema):
     """Search-time accounting for a run continued from a saved checkpoint."""
     from_job_id: ID
@@ -9866,6 +9912,7 @@ class JobResult(BaseModel):
     applied: GenerationApplied | None = None
     reconciliation: ProposalReconciliation | None = None
     allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
+    supervision_spread_explanations: list[SupervisionSpreadExplanation] = Field(default_factory=list)
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',

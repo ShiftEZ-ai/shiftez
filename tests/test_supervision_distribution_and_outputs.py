@@ -11,12 +11,15 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
+from packages.contracts.schemas import JobResult, PolicyDefinition, SupervisionSpreadBlocker
+from packages.domain import generation
 from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.reports import assignments_csv, schedule_print
 from packages.domain.rota_summary import rota_summary
 from packages.domain.schedule_export import presence_rows, schedule_csv
 from packages.domain.score import schedule_score
 from packages.domain.score_normalization import rule_opportunities
+from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.supervision_teams import session_supervision_summary
 from packages.domain.validation import evaluate
 from tests.scheduler_departments import apply
@@ -358,3 +361,167 @@ def test_per_session_supervision_output_across_all_surfaces(h):
     assert all((r['supervisor_count'], r['trainee_count'], r['pairing_credit']) == ('2', '1', '1') for r in assign_rows)
     printed = schedule_print(pub_snapshot, 1, True, stylesheet_url='/print.css')
     assert 'Supervisors: 2 · Trainees: 1 · Pairings: 1' in printed
+
+
+def _add_policy(data, name, rule, severity='mandatory', scope=None, **settings):
+    definition = PolicyDefinition.model_validate({'severity': severity, 'scope': scope or {}, 'rule': rule, **settings})
+    data['policies'].append({
+        'id': _uid('policy', name), 'name': name, 'revision': 1, 'status': 'active', 'active': True,
+        'department_id': data['workspace']['department_id'], 'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': definition.model_dump(mode='json'),
+    })
+
+
+def test_uneven_supervision_diagnostics_report_truthful_reasons_across_constraints(h):
+    # 1. Eligible supervisor/trainee pool mismatch (supervisor B restricted to another rank).
+    data, (sup_a, sup_b), trainees, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    other_rank = _uid('other-trainee-rank')
+    data['categories'][other_rank] = {**data['categories'][trn_cat], 'id': other_rank, 'name': 'Synthetic other rank'}
+    _add_policy(data, 'Supervisor B allowed ranks', {
+        'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [other_rank],
+    }, scope={'person_id': sup_b})
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    assert result['optimality_proven'] is True
+    [exp] = result['supervision_spread_explanations']
+    assert exp['status'] == 'unavailable' and exp['proven'] is True
+    assert exp['reason_code'] == 'eligibility_mismatch'
+    assert exp['session_mode'] == 'multi_supervisor'
+    assert exp['actual'] == {sup_a: 2, sup_b: 0}
+    assert any(b['code'] == 'SUPERVISION_RANK_LIMIT' and b['person_id'] == sup_b for b in exp['blockers'])
+    assert exp['message'] in result['warnings']
+    assert JobResult.model_validate(result).supervision_spread_explanations
+
+    # 2. Fixed assignments keep trainees paired to supervisor A.
+    fixed_data, (fa, fb), f_trainees, _ = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    shift = fixed_data['shifts'][0]
+    for tid in f_trainees:
+        shift['participants'].append({
+            'id': _uid('fixed-trainee', tid), 'person_id': tid,
+            'start': shift['start'], 'end': shift['end'],
+            'participation': 'trainee', 'supervisor_person_id': fa,
+            'overtime': False, 'fixed': True,
+        })
+    fixed_res = cp_sat_generate(fixed_data, 15, workers=1, deterministic=True)
+    assert fixed_res['status'] == 'candidate_feasible', fixed_res
+    [fixed_exp] = fixed_res['supervision_spread_explanations']
+    assert fixed_exp['status'] == 'unavailable' and fixed_exp['proven'] is True
+    assert fixed_exp['reason_code'] == 'fixed_or_locked'
+    assert any(b['code'] == 'FIXED_ASSIGNMENT' for b in fixed_exp['blockers'])
+
+    # 3. Higher-priority preference outranks 8th-tier tie-breaker (zero solver behavior change!).
+    pref_data, (pa, pb), _, p_cat = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    _add_policy(pref_data, 'Allowed rank', {
+        'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [p_cat],
+    })
+    _add_policy(pref_data, 'Prefer first supervisor', {
+        'kind': 'allocation_preference', 'priority': 10, 'supervisor_ids': [pa],
+    }, severity='advisory', strength='high')
+    pref_res = cp_sat_generate(pref_data, 15, workers=1, deterministic=True)
+    assert pref_res['status'] == 'candidate_feasible', pref_res
+    assert pref_res['optimality_proven'] is True
+    [pref_exp] = pref_res['supervision_spread_explanations']
+    assert pref_exp['status'] == 'unavailable' and pref_exp['proven'] is True
+    assert pref_exp['reason_code'] == 'higher_priority_constraints'
+    assert pref_exp['actual'] == {pa: 2, pb: 0}
+
+    # 4. Tie-break explicitly disabled -> truthfully marked not_configured.
+    off_data = copy.deepcopy(pref_data)
+    off_data['generation_options']['supervision_spread_tiebreak'] = False
+    off_res = cp_sat_generate(off_data, 15, workers=1, deterministic=True)
+    assert off_res['status'] == 'candidate_feasible', off_res
+    [off_exp] = off_res['supervision_spread_explanations']
+    assert off_exp['status'] == 'not_configured' and off_exp['proven'] is False
+    assert off_exp['reason_code'] == 'tiebreak_not_configured'
+
+
+def test_uneven_supervision_diagnostic_never_claims_proof_when_tiebreak_stopped_early(h, monkeypatch):
+    from ortools.sat.python import cp_model
+    from packages.domain.solver_control import SolverControl
+
+    data, (sup_a, sup_b), _, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    _add_policy(data, 'Allowed rank', {
+        'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [trn_cat],
+    })
+    _add_policy(data, 'Prefer first supervisor', {
+        'kind': 'allocation_preference', 'priority': 10, 'supervisor_ids': [sup_a],
+    }, severity='advisory', strength='high')
+
+    original_solve = SolverControl.solve
+
+    def stop_tiebreak(control, solver, model, tier):
+        names = control.context.get('objective_names', ())
+        if isinstance(tier, int) and tier < len(names) and names[tier] == 'supervision_spread_tiebreak':
+            return cp_model.UNKNOWN
+        return original_solve(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', stop_tiebreak)
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    assert result['optimality_proven'] is False
+    [exp] = result['supervision_spread_explanations']
+    assert exp['status'] == 'search_ended_early'
+    assert exp['proven'] is False
+    assert exp['reason_code'] in {'search_time_limit', 'search_ended_early'}
+    assert 'unavailable' not in exp['message'].lower()
+    assert 'proven optimal' not in exp['message'].lower()
+
+
+def test_minimum_repair_drops_supervision_explanations_of_the_earlier_rota(h):
+    data, _, trainees, _ = _multi_session_supervision_data(h, n_supervisors=2, n_trainees=1, sessions=1)
+    _add_policy(data, 'At least 1 duty', {
+        'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1,
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-18',
+    }, scope={'person_id': trainees[0]})
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00', 'end': '2026-11-01T00:00:00+01:00'}
+    validation = evaluate(data)
+    assert any(f['code'] == 'QUOTA_BELOW_MINIMUM' for f in validation['findings'])
+    stale = {'code': 'SUPERVISION_SPREAD_EXPLANATION', 'message': 'About the earlier rota'}
+    partial = {
+        'status': 'candidate_with_gaps', 'input_fingerprint': data['fingerprint'],
+        'additions': [], 'removals': [], 'summary': {}, 'validation': validation, 'objectives': [],
+        'allocation_diagnostics': [stale], 'supervision_spread_explanations': [stale],
+    }
+    repaired = generation.repair_minima(data, partial, 10, deterministic=True)
+    assert repaired['minimum_repair']['added'] == 1
+    assert not {'objectives', 'allocation_diagnostics', 'supervision_spread_explanations'} & set(repaired)
+
+
+def test_supervision_spread_blocker_accepts_leave_metadata():
+    leave = {'kind': 'approved', 'starts_on': '2026-10-04', 'extra': {'half_day': True}}
+    blocker = SupervisionSpreadBlocker.model_validate({
+        'code': 'LEAVE', 'message': 'Synthetic leave blocker', 'leave': leave, 'unknown_field': 1,
+    })
+    assert blocker.leave == leave
+
+
+def test_supervision_diagnostics_preserve_solver_version_and_exact_8th_tier_schedule(h):
+    assert COMPILER_VERSION == 'cp-sat-75'
+    data, supervisors, trainees, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    _add_policy(data, 'Allowed rank', {
+        'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [trn_cat],
+    })
+    _add_policy(data, 'Low preference for first supervisor', {
+        'kind': 'allocation_preference', 'priority': 10, 'supervisor_ids': [supervisors[0]],
+    }, severity='advisory', strength='low')
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible'
+    assert result['algorithm_version'] == 'cp-sat-75'
+    # On main, the 8th-tier tie-breaker stays below weighted preferences (zero solver search change):
+    assert [row['name'] for row in result['objectives'][-2:]] == ['weighted', 'supervision_spread_tiebreak']
+    draft = apply(data, result)
+    loads = Counter(p['supervisor_person_id'] for p in draft['shifts'][0]['participants'] if p['person_id'] in trainees)
+    assert [loads.get(sid, 0) for sid in supervisors] == [2, 0]
+    [exp] = result['supervision_spread_explanations']
+    assert exp['status'] == 'unavailable' and exp['proven'] is True
+    assert exp['reason_code'] == 'higher_priority_constraints'

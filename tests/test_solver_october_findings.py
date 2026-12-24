@@ -112,3 +112,188 @@ def test_generated_diagnostic_includes_canonical_shortfall_and_visible_warning(h
         finding["detail"]["actual"], finding["detail"]["amount"]) == (1, 2)
     assert diagnostic["message"] in result["warnings"]
     assert diagnostic["proven"] is False
+
+
+@pytest.mark.parametrize(('proven', 'status_text'), [(True, 'unavailable'), (False, 'search_ended_early')])
+def test_uneven_supervision_diagnostic_is_honest_about_optimality(proven, status_text):
+    from packages.contracts.schemas import SupervisionSpreadExplanation
+
+    data = {'policies': []}
+    validation = {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'rule_id': '00000000-0000-0000-0000-000000000001',
+        'shift_id': '00000000-0000-0000-0000-000000000002', 'severity': 'warning',
+        'detail': {'actual': {
+            '00000000-0000-0000-0000-000000000003': 2,
+            '00000000-0000-0000-0000-000000000004': 0,
+        }, 'reason': 'imbalance'},
+    }]}
+    [row] = explain_unmet_requirements(data, validation, [
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': proven},
+    ])
+    assert row['status'] == status_text and row['proven'] is proven
+    assert ('unavailable' in row['message']) is proven
+    assert 'proven optimal' not in row['message'].lower()
+    assert row['blockers'] == []
+    assert SupervisionSpreadExplanation.model_validate(row).proven is proven
+
+
+@pytest.mark.parametrize(('objective_row', 'expected_reason', 'expected_phrase'), [
+    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+      'stopped_without_improvement': True, 'search_status': 'FEASIBLE'},
+     'search_plateau', 'plateau'),
+    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+      'search_status': 'FEASIBLE', 'search': {'stop_reason': 'time_limit'}},
+     'search_time_limit', 'time limit'),
+    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+      'search_status': 'FEASIBLE', 'search': {'stop_reason': 'operator_stop'}},
+     'search_operator_stop', 'stopped'),
+    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False},
+     'search_ended_early', 'ended early'),
+])
+def test_uneven_supervision_diagnostic_distinguishes_early_stop_reasons(objective_row, expected_reason, expected_phrase):
+    validation = {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'shift_id': '00000000-0000-0000-0000-000000000002', 'severity': 'warning',
+        'detail': {'actual': {
+            '00000000-0000-0000-0000-000000000003': 2,
+            '00000000-0000-0000-0000-000000000004': 0,
+        }},
+    }]}
+    [row] = explain_unmet_requirements({'policies': []}, validation, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        objective_row,
+    ])
+    assert row['status'] == 'search_ended_early'
+    assert row['proven'] is False
+    assert row['reason_code'] == expected_reason
+    assert expected_phrase in row['message'].lower()
+    assert 'unavailable' not in row['message'].lower()
+    assert 'proven optimal' not in row['message'].lower()
+
+
+def test_uneven_supervision_diagnostic_marks_tiebreak_not_configured():
+    validation = {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'shift_id': '00000000-0000-0000-0000-000000000002', 'severity': 'warning',
+        'detail': {'actual': {
+            '00000000-0000-0000-0000-000000000003': 2,
+            '00000000-0000-0000-0000-000000000004': 0,
+        }},
+    }]}
+    [row] = explain_unmet_requirements({'policies': []}, validation, [])
+    assert row['status'] == 'not_configured'
+    assert row['reason_code'] == 'tiebreak_not_configured'
+    assert row['proven'] is False
+    assert row['blockers'] == []
+
+
+def test_uneven_supervision_diagnostic_keeps_only_pairing_blockers():
+    shift = '00000000-0000-0000-0000-000000000010'
+    sup_a = '00000000-0000-0000-0000-000000000011'
+    sup_b = '00000000-0000-0000-0000-000000000012'
+    validation = {'findings': [
+        {'code': 'SUPERVISION_LEVEL', 'shift_id': shift, 'severity': 'warning',
+         'detail': {'actual': {sup_a: 2, sup_b: 0}}},
+        {'code': 'SUPERVISOR_CAPACITY', 'shift_id': shift, 'person_id': sup_a,
+         'message': 'Supervisor capacity is full', 'detail': {}},
+        {'code': 'SUPERVISOR_CAPACITY', 'shift_id': '00000000-0000-0000-0000-000000000099', 'person_id': sup_a,
+         'message': 'Unrelated capacity finding', 'detail': {}},
+    ]}
+    [proven_row] = explain_unmet_requirements({'policies': []}, validation, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ])
+    assert proven_row['reason_code'] == 'capacity_limit'
+    assert [blocker['message'] for blocker in proven_row['blockers']] == ['Supervisor capacity is full']
+
+    # Unproven search must not blame transient validation findings as proven blockers.
+    [unproven_row] = explain_unmet_requirements({'policies': []}, validation, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': False, 'search_status': 'FEASIBLE'},
+    ])
+    assert unproven_row['status'] == 'search_ended_early'
+    assert unproven_row['proven'] is False
+    assert unproven_row['blockers'] == []
+
+
+def test_uneven_supervision_diagnostic_distinguishes_structural_blockers_and_preserves_privacy():
+    shift_id = '00000000-0000-0000-0000-000000000020'
+    other_shift_id = '00000000-0000-0000-0000-000000000021'
+    sup_a = '00000000-0000-0000-0000-000000000022'
+    sup_b = '00000000-0000-0000-0000-000000000023'
+    trn_1 = '00000000-0000-0000-0000-000000000024'
+    trn_2 = '00000000-0000-0000-0000-000000000025'
+    proven_tiers = [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ]
+
+    # 1. Single-supervisor session
+    [single] = explain_unmet_requirements({'policies': []}, {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': 'warning',
+        'detail': {'actual': {sup_a: 2}, 'supervisors': 1, 'reason': 'unavoidable_gap'},
+    }]}, proven_tiers)
+    assert single['session_mode'] == 'single_supervisor'
+    assert single['reason_code'] == 'single_supervisor_session'
+    assert 'only one supervisor' in single['message'].lower()
+
+    # 2. Multi-supervisor session with partial overlap + approved leave (private reason must never leak)
+    data = {
+        'policies': [],
+        'shifts': [{
+            'id': shift_id,
+            'start': '2026-10-04T08:00:00+02:00',
+            'end': '2026-10-04T12:00:00+02:00',
+            'type_snapshot': {'name': 'Synthetic Morning Clinic', 'definition': {'supervision': {'require_pairing': True}}},
+            'participants': [
+                {'person_id': sup_a, 'participation': 'supervisor',
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
+                {'person_id': sup_b, 'participation': 'supervisor',
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00'},
+                {'person_id': trn_1, 'participation': 'trainee', 'supervisor_person_id': sup_a,
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
+                {'person_id': trn_2, 'participation': 'trainee', 'supervisor_person_id': sup_a,
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
+            ],
+        }],
+        'availability': [{
+            'person_id': sup_b, 'kind': 'unavailable', 'status': 'approved',
+            'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+            'reason': 'PRIVATE MEDICAL DETAIL', 'note': 'PRIVATE NOTE',
+        }],
+    }
+    before = copy.deepcopy(data)
+    [unavail] = explain_unmet_requirements(data, {'findings': []}, proven_tiers)
+    assert data == before  # Diagnostics never mutate caller snapshots.
+    assert unavail['finding_code'] == 'UNEVEN_SUPERVISION_PAIRING'
+    assert unavail['session_mode'] == 'multi_supervisor'
+    assert unavail['reason_code'] == 'unavailability'
+    assert unavail['assignment_type_name'] == 'Synthetic Morning Clinic'
+    assert {'PARTIAL_SUPERVISOR_OVERLAP', 'UNAVAILABLE'} <= {b['code'] for b in unavail['blockers']}
+    assert 'PRIVATE MEDICAL DETAIL' not in str(unavail) and 'PRIVATE NOTE' not in str(unavail)
+
+    # 3. Calendar-week finding spanning one single-supervisor and one multi-supervisor session
+    weekly_data = {
+        'policies': [],
+        'shifts': [
+            {'id': shift_id, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+             'participants': [
+                 {'person_id': sup_a, 'participation': 'supervisor'},
+                 {'person_id': trn_1, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+             ]},
+            {'id': other_shift_id, 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
+             'participants': [
+                 {'person_id': sup_a, 'participation': 'supervisor'},
+                 {'person_id': sup_b, 'participation': 'supervisor'},
+                 {'person_id': trn_2, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+             ]},
+        ],
+    }
+    [weekly] = explain_unmet_requirements(weekly_data, {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': 'warning',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00',
+        'detail': {'within': 'calendar_week', 'actual': {sup_a: 2, sup_b: 0},
+                   'affected_shift_ids': [shift_id, other_shift_id]},
+    }]}, proven_tiers)
+    assert weekly['scope'] == 'calendar_week'
+    assert weekly['session_mode'] == 'mixed'
+    assert weekly['reason_code'] == 'single_supervisor_session'
+    assert any(b['code'] == 'SINGLE_SUPERVISOR_SESSION' for b in weekly['blockers'])

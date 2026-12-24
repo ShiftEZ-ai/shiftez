@@ -4,7 +4,7 @@ only a browser does (the one person in a list is filled in by itself)."""
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server  # noqa: F401
+from .test_browser import browser, expect_loaded, holding, live_server  # noqa: F401
 from .test_browser_session_address import desk, rota  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -13,6 +13,7 @@ PEOPLE = '**/api/people-picker?*'
 
 def edit_first(desk, rota):
     desk.go(rota['link'])
+    expect_loaded(desk.page, 'schedule')  # on a busy machine this alone can take the time the panel is given
     desk.opened(rota['first'])
     desk.panel.get_by_role('button', name='Edit session', exact=True).click()
     return desk.page.locator('.dock-panel form')
@@ -56,6 +57,19 @@ def test_a_failed_people_list_is_said_in_view_and_is_one_press_away(desk, rota):
         said = form.get_by_text('Couldn’t load the people list. Nothing was saved.')
         expect(said).to_be_in_viewport(ratio=1)
         expect(save).to_be_enabled()
+        # One failure, one box, one button: the list's own box is back as soon as this one goes.
+        failures = form.get_by_text('Couldn’t load the people list').filter(visible=True)
+        again = form.get_by_role('button', name='Retry loading the people list', exact=True)
+        expect(failures).to_have_count(1)
+        expect(again).to_have_count(0)
+        form.get_by_label('Participation role', exact=True).first.select_option('supervisor')
+        expect(said).to_have_count(0)
+        expect(failures).to_have_count(1)
+        expect(again).to_be_visible()
+        save.click()
+        expect(said).to_be_in_viewport(ratio=1)
+        expect(failures).to_have_count(1)
+        expect(again).to_have_count(0)
         held.release(PEOPLE)
     form.get_by_role('button', name='Try again', exact=True).click()
     expect(form.get_by_text('Loaded. Press “Save draft session” to save.')).to_be_in_viewport(ratio=1)

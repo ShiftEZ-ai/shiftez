@@ -156,3 +156,19 @@ def test_a_baseline_from_before_rows_were_recorded_says_so(browser, live_server,
         expect(panel).not_to_contain_text("0 rows")
     finally:
         context.close()
+
+
+def test_rows_that_no_longer_match_their_baseline_are_said_to_be_unreadable(browser, live_server, h):
+    draft = h.workspace("Synthetic damaged rows")
+    context, page = sign_in(browser, live_server, "coordinator", viewport=DESKTOP)
+    try:
+        page.route(READS, lambda route: route.fulfill(json={
+            "items": [], "total": 0, "limit": 100, "offset": 0, "has_more": False, "manifest": None,
+            "manifest_state": "damaged"}))
+        panel = open_evidence(page, draft)
+        expect(panel).to_contain_text("The record of this baseline’s rows is damaged and cannot be read")
+        expect(panel).not_to_contain_text("saved before rows were recorded")
+        expect(panel).not_to_contain_text("0 rows")
+        expect(panel.get_by_role("table")).to_have_count(0)
+    finally:
+        context.close()

@@ -6343,6 +6343,11 @@ class WorkspaceBaselineManifest(Schema):
     dependencies: list[BaselineDependency] = Field(default_factory=list)
 
 
+# `damaged`: the recorded rows no longer match their digest and are not shown. `not_recorded`: a baseline from before rows
+# were recorded. No state: not checked on this read, such as a later page of an open list.
+BaselineManifestState = Literal["intact", "damaged", "not_recorded"]
+
+
 class WorkspaceBaselineDependenciesPage(Schema):
     items: list[BaselineDependency] = Field(default_factory=list)
     total: int
@@ -6350,6 +6355,7 @@ class WorkspaceBaselineDependenciesPage(Schema):
     offset: int
     has_more: bool
     manifest: WorkspaceBaselineManifest | None = None
+    manifest_state: BaselineManifestState | None = None
 
 
 class BaselineRefreshPreview(Schema):
@@ -6368,6 +6374,7 @@ class BaselineRefreshPreview(Schema):
     local_adjustments: list[dict[str, Any]] = Field(default_factory=list)
     target_overrides: list[dict[str, Any]] = Field(default_factory=list)
     manifest: WorkspaceBaselineManifest | None = None
+    manifest_state: BaselineManifestState | None = None
 
 
 class WorkspaceInputPreview(Schema):

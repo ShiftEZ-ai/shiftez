@@ -741,36 +741,33 @@ def job_result_summary(result):
     return value
 
 
-def scoped_generation_manifest(result, manifest_summary):
+def scoped_generation_manifest(result, visible):
     """Keep generation provenance private while exposing only caller-visible totals.
 
     The worker and the immutable job snapshot retain the whole manifest. Public job
     responses must not copy department-wide totals into a planner's response when
-    the caller can see only part of the baseline evidence.
+    the caller can see only part of the baseline evidence. `visible` is baseline_manifest.visible_run_manifest; without
+    it nothing was read, and the answer says neither totals nor a state.
     """
     if not isinstance(result, dict) or not isinstance(result.get('generation_manifest'), dict):
         return result
     manifest = deepcopy(result['generation_manifest'])
     baseline = manifest.get('baseline')
     generation = manifest.get('generation')
+    state, manifest_summary = (visible['state'], visible['summary']) if visible else (None, None)
     if manifest_summary is not None:
-        summary_hash = manifest_summary.get('manifest_hash') if isinstance(manifest_summary, dict) else None
-        if not isinstance(summary_hash, str) or not summary_hash:
-            manifest_summary = None
-        elif isinstance(baseline, dict) and 'manifest' in baseline and baseline['manifest'] is not None:
-            saved_manifest = baseline['manifest']
-            if (not isinstance(saved_manifest, dict)
-                    or saved_manifest.get('manifest_hash') not in (None, summary_hash)):
-                manifest_summary = None
-        if (manifest_summary is not None and isinstance(generation, dict)
-                and 'baseline_manifest_hash' in generation
-                and generation['baseline_manifest_hash'] not in (None, summary_hash)):
-            manifest_summary = None
+        saved = baseline.get('manifest') if isinstance(baseline, dict) else None
+        hashes = {saved.get('manifest_hash') if isinstance(saved, dict) else saved,
+                  generation.get('baseline_manifest_hash') if isinstance(generation, dict) else None}
+        if not hashes <= {None, manifest_summary['manifest_hash']}:
+            state, manifest_summary = 'damaged', None
     if isinstance(baseline, dict):
         if manifest_summary is None:
             baseline.pop('manifest', None)
         else:
             baseline['manifest'] = deepcopy(manifest_summary)
+        if state is not None:
+            baseline['manifest_state'] = state
     if isinstance(generation, dict):
         if manifest_summary is None:
             for key in ('baseline_manifest_hash', 'baseline_dependency_count', 'baseline_dependency_counts'):
@@ -1402,7 +1399,7 @@ def job_progress_record(progress, *, include_events=False, focus_ids=()):
 def job_record(row, *, expired=False, include_result=True, include_events=False, include_progress_solution=True,
                input_snapshot=None, result_metadata=..., result_summary=...,
                input_fingerprint=..., include_error_detail=False,
-               generation_manifest_summary=None):
+               visible_manifest=None):
     snapshot = row.input_snapshot if input_snapshot is None else input_snapshot
     if isinstance(snapshot, Mapping) and unfrozen_generation_request(snapshot):
         input_fingerprint = None
@@ -1430,7 +1427,7 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
     if row.kind == 'generation':
         from .services.generation_resume import generation_search_receipt
         result = public_generation_result(result)
-        result = scoped_generation_manifest(result, generation_manifest_summary)
+        result = scoped_generation_manifest(result, visible_manifest)
         control = row.search_control if isinstance(row.search_control, Mapping) else {}
         current, continuation = generation_search_receipt(snapshot, result, control.get('spent_seconds'))
         if continuation is not None:

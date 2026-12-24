@@ -33922,6 +33922,23 @@
           }
         ],
         "default": null
+      },
+      "manifest_state": {
+        "anyOf": [
+          {
+            "enum": [
+              "intact",
+              "damaged",
+              "not_recorded"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest State"
       }
     },
     "required": [
@@ -34393,6 +34410,23 @@
           }
         ],
         "default": null
+      },
+      "manifest_state": {
+        "anyOf": [
+          {
+            "enum": [
+              "intact",
+              "damaged",
+              "not_recorded"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest State"
       }
     },
     "required": [

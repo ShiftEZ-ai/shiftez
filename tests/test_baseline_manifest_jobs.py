@@ -334,7 +334,8 @@ def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
         assert whole > expected["dependency_count"]
         assert finished.input_snapshot["generation_manifest"]["baseline"]["manifest"]["dependency_count"] == whole
 
-    # 1. Standard finished job: list, detail, full detail, and status all retain and scope the same generation_manifest.
+    # 1. Standard finished job: list, detail and full detail retain and scope the same generation_manifest.
+    # The polled status reads no baseline rows, so it says neither totals nor a state.
     page = h.get("coordinator", f"/api/jobs?workspace_id={workspace['id']}")
     listed_job = next(row for row in page["jobs"] if row["id"] == queued["id"])
     listed_manifest = listed_job["result"]["generation_manifest"]
@@ -345,13 +346,17 @@ def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
     for manifest in [
         listed_manifest,
         *(h.get("coordinator", path)["job"]["result"]["generation_manifest"]
-          for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true", f"/api/jobs/{queued['id']}/status")),
+          for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true")),
     ]:
         assert manifest == listed_manifest
         assert manifest["baseline"]["manifest"] == expected
+        assert manifest["baseline"]["manifest_state"] == "intact"
         assert manifest["generation"]["baseline_manifest_hash"] == expected["manifest_hash"]
         assert manifest["generation"]["baseline_dependency_count"] == expected["dependency_count"]
         assert manifest["generation"]["baseline_dependency_counts"] == expected_counts
+    polled = h.get("coordinator", f"/api/jobs/{queued['id']}/status")["job"]["result"].get("generation_manifest") or {}
+    assert not {"manifest", "manifest_state"} & set(polled.get("baseline") or {})
+    assert not any(key.startswith("baseline_") for key in polled.get("generation") or {})
 
     # 2. If a finished job's result payload itself retains generation_manifest (even without read_metadata),
     # detail scopes it consistently with list and strips manifests with a mismatched owner.
@@ -386,7 +391,7 @@ def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
         assert "generation_manifest" not in detail_result
 
     # 3. Restore normal finished job state, then corrupt WorkspaceBaselineDependency rows:
-    # list, detail, full detail, status, and refresh-preview must fail closed instead of publishing altered counts.
+    # list, detail, full detail and refresh-preview must say so instead of publishing altered counts.
     with transaction(engine, write=True) as db:
         db.execute(update(m.Job.__table__).where(m.Job.id == queued["id"]).values(
             result=original_result, read_metadata=original_metadata, result_summary=original_summary))
@@ -398,21 +403,25 @@ def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
     for manifest in [
         corrupted_list,
         *(h.get("coordinator", path)["job"]["result"]["generation_manifest"]
-          for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true", f"/api/jobs/{queued['id']}/status")),
+          for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true")),
     ]:
         assert "manifest" not in manifest["baseline"]
+        assert manifest["baseline"]["manifest_state"] == "damaged"
         assert "baseline_manifest_hash" not in manifest["generation"]
         assert "baseline_dependency_count" not in manifest["generation"]
         assert "baseline_dependency_counts" not in manifest["generation"]
-    assert h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/refresh-preview")["manifest"] is None
+    preview = h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/refresh-preview")
+    assert (preview["manifest"], preview["manifest_state"]) == (None, "damaged")
     assert h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/dependencies") == {
         "items": [], "total": 0, "limit": 100, "offset": 0, "has_more": False, "manifest": None,
-    }
+        "manifest_state": "damaged"}
 
     # 4. Defense-in-depth: scoped_generation_manifest itself fails closed on a mismatched manifest hash.
     from apps.api.serialization import scoped_generation_manifest
     tampered_scoped = scoped_generation_manifest(
-        {"generation_manifest": listed_manifest}, {**expected, "manifest_hash": "0" * 64})["generation_manifest"]
+        {"generation_manifest": listed_manifest},
+        {"state": "intact", "summary": {**expected, "manifest_hash": "0" * 64}})["generation_manifest"]
+    assert tampered_scoped["baseline"]["manifest_state"] == "damaged"
     assert "manifest" not in tampered_scoped["baseline"]
     assert "baseline_manifest_hash" not in tampered_scoped["generation"]
     assert "baseline_dependency_count" not in tampered_scoped["generation"]
@@ -515,11 +524,13 @@ def test_every_manifest_reader_and_writer_refuses_a_corrupted_manifest(h, corrup
         assert baseline_manifest.baseline_manifest_summary(baseline) is not None
         _corrupt_dependency(db, baseline.id, corruption)
 
-    # Readers get no rows and no numbers, whatever they filter by.
-    for query in ("", "?mode=live", "?source_family=derived", "?offset=1&limit=1"):
+    # Opening the list gets no rows and no numbers, whatever it is filtered by, and is told why.
+    for query in ("", "?mode=live", "?source_family=derived"):
         page = h.get("coordinator", dependencies + query)
         assert (page["items"], page["total"], page["has_more"], page["manifest"]) == ([], 0, False, None), query
-    assert h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/refresh-preview")["manifest"] is None
+        assert page["manifest_state"] == "damaged", query
+    preview = h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/refresh-preview")
+    assert (preview["manifest"], preview["manifest_state"]) == (None, "damaged")
 
     # Every internal use refuses, and a reference saved before manifests were bound never gains the damaged one.
     with transaction(engine) as db:
@@ -597,3 +608,50 @@ def test_the_list_of_runs_checks_a_shared_baseline_once(h, monkeypatch):
               for row in h.get("coordinator", f"/api/jobs?workspace_id={workspace['id']}")["jobs"]}
     assert set(listed) == set(runs) and all(baseline["manifest"]["manifest_hash"] for baseline in listed.values())
     assert checked == [next(iter(listed.values()))["id"]]
+
+
+def test_refreshing_the_draft_baseline_records_damaged_rows_again(h):
+    """What the panel tells a person to do when the rows cannot be read."""
+    draft = h.workspace("Damaged rows, refreshed")
+    dependencies = f"/api/workspaces/{draft['id']}/baseline/dependencies"
+    with transaction(h.app.state.engine, write=True) as db:
+        _corrupt_dependency(db, latest_baseline(db, draft["id"]).id)
+    assert h.get("coordinator", dependencies)["manifest_state"] == "damaged"
+    h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
+              revision=draft["revision"], status=409)
+    h.refresh_draft_baseline(draft)
+    page = h.get("coordinator", dependencies)
+    assert page["items"] and page["manifest"]["dependency_count"] == page["total"]
+    assert page["manifest_state"] == "intact"
+
+
+def test_a_baseline_from_before_rows_were_recorded_is_not_called_damaged(h, monkeypatch):
+    with monkeypatch.context() as legacy:
+        legacy.setattr(baseline_manifest, "capture_manifest", lambda *_: None)
+        draft = h.shift(h.workspace("Before rows were recorded"), people=[])["workspace"]
+    queued = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
+                       revision=draft["revision"])["job"]
+    assert worker.process_one(h.app.state.engine)
+    for query in ("", "?offset=100"):
+        page = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/dependencies{query}")
+        assert (page["items"], page["manifest"], page["manifest_state"]) == ([], None, "not_recorded"), query
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    assert (preview["manifest"], preview["manifest_state"]) == (None, "not_recorded")
+    listed = next(row for row in h.get("coordinator", f"/api/jobs?workspace_id={draft['id']}")["jobs"]
+                  if row["id"] == queued["id"])
+    for run in (listed, h.get("coordinator", f"/api/jobs/{queued['id']}")["job"]):
+        assert run["status"] == "succeeded"
+        baseline = run["result"]["generation_manifest"]["baseline"]
+        assert baseline["manifest_state"] == "not_recorded" and "manifest" not in baseline
+
+
+def test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page(h, monkeypatch):
+    draft = h.workspace("Pages of one list")
+    checked, real = [], baseline_manifest.manifest_is_intact
+    monkeypatch.setattr(baseline_manifest, "manifest_is_intact",
+                        lambda db, manifest: checked.append(manifest.id) or real(db, manifest))
+    dependencies = f"/api/workspaces/{draft['id']}/baseline/dependencies?limit=1"
+    first, second = h.get("coordinator", dependencies), h.get("coordinator", dependencies + "&offset=1")
+    assert (first["manifest_state"], second["manifest_state"]) == ("intact", None)
+    assert len(checked) == 1
+    assert second["items"] and second["items"] != first["items"] and second["manifest"] == first["manifest"]

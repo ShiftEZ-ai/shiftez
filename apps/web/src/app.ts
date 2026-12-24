@@ -4411,6 +4411,7 @@ function baselineEvidenceDialog(w:Row){
       const paintRows=()=>{
         const {status,rows,page}=view,filtered=!!(filter.source||filter.mode);
         if(status==='missing')list.replaceChildren(emptyLine('This rota has no saved baseline.'));
+        else if(page?.manifest_state==='damaged')list.replaceChildren(emptyLine('The record of this baseline’s rows is damaged and cannot be read. The baseline still sets this rota’s configuration. Before the next Auto-schedule, use Refresh draft baseline.'));
         else if(page&&!page.manifest)list.replaceChildren(emptyLine('This baseline was saved before rows were recorded. It still sets this rota’s configuration.'));
         else if(rows.length)list.replaceChildren(el('table',{class:'cfg-table'},el('caption',{class:'sr-only'},'Baseline evidence'),
           el('thead',{},el('tr',{},...['Row','Source','Status'].map(h=>el('th',{scope:'col'},h)))),

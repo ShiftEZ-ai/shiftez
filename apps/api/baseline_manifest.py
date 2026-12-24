@@ -192,6 +192,13 @@ def manifest_is_intact(db, manifest):
     return _intact_evidence(db, manifest) is not None
 
 
+def manifest_state(db, manifest):
+    """The one place that tells a damaged manifest from one that was never recorded (contract BaselineManifestState)."""
+    if manifest is None:
+        return "not_recorded"
+    return "intact" if manifest_is_intact(db, manifest) else "damaged"
+
+
 def require_intact_manifest(db, baseline_id):
     """The baseline's manifest and its rows; (None, None) only for a baseline from before manifests existed.
 
@@ -271,19 +278,20 @@ def _manifest_of(db, baseline_id):
     return db.scalar(select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == baseline_id))
 
 
-def visible_manifest_summary(db, actor, baseline):
-    """The manifest as this caller may see it: every number counts only the rows they can list."""
+def visible_manifest(db, actor, baseline):
+    """The manifest as this caller may see it, `{"state", "summary"}`: every number counts only the rows they can list."""
     manifest = _manifest_of(db, baseline.id)
-    if manifest is None or not manifest_is_intact(db, manifest):
-        return None
+    state = manifest_state(db, manifest)
+    if state != "intact":
+        return {"state": state, "summary": None}
     counts = _by_mode(db, _visible(db, actor, manifest))
-    return manifest_projection(manifest, counts, sum(counts.values()))
+    return {"state": state, "summary": manifest_projection(manifest, counts, sum(counts.values()))}
 
 
-def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None, summaries=None):
-    """Resolve a frozen job baseline and return its caller-visible manifest totals if intact.
+def visible_run_manifest(db, actor, snapshot, *, result=None, read=None):
+    """visible_manifest of the baseline a run used, or None when the run names no readable baseline.
 
-    `summaries` keeps them by baseline for one read of many runs: each check reads and hashes every row."""
+    `read` keeps the answers by baseline for one read of many runs: each check reads and hashes every row."""
     reference = snapshot.get('baseline') if isinstance(snapshot, dict) else None
     if not isinstance(reference, dict):
         launch = snapshot.get('generation_manifest') if isinstance(snapshot, dict) else None
@@ -297,27 +305,24 @@ def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None, s
     baseline = db.get(m.WorkspaceBaseline, baseline_id)
     if baseline is None or baseline.department_id != actor.department_id:
         return None
-    summaries = {} if summaries is None else summaries
-    if baseline_id not in summaries:
-        summaries[baseline_id] = visible_manifest_summary(db, actor, baseline)
-    summary = summaries[baseline_id]
-    if summary is None:
-        return None
-    ref_manifest = saved_manifest_reference(reference)
-    if ref_manifest is not None:
-        if not isinstance(ref_manifest, dict):
-            return None
-        expected_hash = ref_manifest.get('manifest_hash')
-        if not isinstance(expected_hash, str) or expected_hash != summary.get('manifest_hash'):
-            return None
-    return summary
+    read = {} if read is None else read
+    if baseline_id not in read:
+        read[baseline_id] = visible_manifest(db, actor, baseline)
+    found = read[baseline_id]
+    saved = saved_manifest_reference(reference)
+    if saved is None or (isinstance(saved, dict) and found["summary"] is not None
+                         and saved.get("manifest_hash") == found["summary"]["manifest_hash"]):
+        return found
+    return {"state": "damaged", "summary": None}  # the run was bound to rows that are no longer there
 
 
 def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):
+    """The first page checks every row of the manifest; a later one belongs to a list opened with it and says no state."""
     manifest = _manifest_of(db, baseline_id)
-    if manifest is None or not manifest_is_intact(db, manifest):
+    state = manifest_state(db, manifest) if offset == 0 or manifest is None else None
+    if state in ("damaged", "not_recorded"):
         return {"items": [], "total": 0, "limit": limit, "offset": offset,
-                "has_more": False, "manifest": None}
+                "has_more": False, "manifest": None, "manifest_state": state}
     row = m.WorkspaceBaselineDependency
     visible = _visible(db, actor, manifest)
     chosen = [visible]
@@ -332,11 +337,11 @@ def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_fam
     total = sum(counts.values()) if len(chosen) == 1 else sum(_by_mode(db, and_(*chosen)).values())
     return {"items": [_dependency(found) for found in rows[:limit]], "total": total,
             "limit": limit, "offset": offset, "has_more": len(rows) > limit,
-            "manifest": manifest_projection(manifest, counts, sum(counts.values()))}
+            "manifest": manifest_projection(manifest, counts, sum(counts.values())), "manifest_state": state}
 
 
 def baseline_manifest_summary(baseline):
-    """The whole manifest in numbers, for a run's stored provenance and its check. A reader gets visible_manifest_summary.
+    """The whole manifest in numbers, for a run's stored provenance and its check. A reader gets visible_manifest.
 
     None only for a baseline without a manifest; a damaged manifest is refused."""
     db = object_session(baseline)

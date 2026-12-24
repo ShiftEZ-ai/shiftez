@@ -658,6 +658,7 @@ export type BaselineRefreshPreview = {
   "local_adjustments"?: Array<Record<string, unknown>>;
   "target_overrides"?: Array<Record<string, unknown>>;
   "manifest"?: WorkspaceBaselineManifest | null;
+  "manifest_state"?: "intact" | "damaged" | "not_recorded" | null;
 };
 
 export type Benchmark = {
@@ -8222,6 +8223,7 @@ export type WorkspaceBaselineDependenciesPage = {
   "offset": number;
   "has_more": boolean;
   "manifest"?: WorkspaceBaselineManifest | null;
+  "manifest_state"?: "intact" | "damaged" | "not_recorded" | null;
 };
 
 export type WorkspaceBaselineManifest = {

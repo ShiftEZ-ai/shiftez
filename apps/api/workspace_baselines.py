@@ -2909,12 +2909,13 @@ def _refresh_comparison(db, actor, command, *, applying=False):
                "unknown_omitted_sources": [source for source in unknown if source in omitted],
                "conflicts": [item["source"] for item in changes if item["status"] == "conflict"],
                "ready": not any(item["status"] == "conflict" for item in changes),
-               "captured_initial": None, "manifest": None,
+               "captured_initial": None, "manifest": None, "manifest_state": None,
                "local_adjustments": deepcopy(workspace.rule_adjustments or []),
                "target_overrides": deepcopy(workspace.target_overrides or [])}
     if row is not None:
-        from .baseline_manifest import visible_manifest_summary
-        preview["manifest"] = visible_manifest_summary(db, actor, row)
+        from .baseline_manifest import visible_manifest
+        read = visible_manifest(db, actor, row)
+        preview.update(manifest=read["summary"], manifest_state=read["state"])
     return preview, workspace, row, current, base
 
 

@@ -148,7 +148,7 @@ def test_generation_job_responses_scope_manifest_totals(world):
         assert result["generation"]["baseline_dependency_counts"] == {
             "captured": expected["captured_count"], "live": expected["live_count"],
             "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"]}
-        for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true", f"/api/jobs/{queued['id']}/status"):
+        for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true"):
             public = h.get("coordinator", path)["job"]["result"]
             if finished:
                 assert public and "generation_manifest" in public, path
@@ -157,6 +157,9 @@ def test_generation_job_responses_scope_manifest_totals(world):
                 manifest = public["generation_manifest"]["baseline"]["manifest"]
                 assert {key: manifest.get(key) for key in manifest} == {key: expected[key] for key in manifest}
                 assert public["generation_manifest"]["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+        polled = (h.get("coordinator", f"/api/jobs/{queued['id']}/status")["job"]["result"] or {}).get("generation_manifest")
+        assert not polled or ("manifest" not in polled["baseline"]
+                              and "baseline_dependency_count" not in polled["generation"])
 
     check_views()
     assert h.process_jobs()

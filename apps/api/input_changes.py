@@ -45,6 +45,15 @@ def rules_changed(facts):
 
 _KIND_ALIASES = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'exception': 'exceptions',
                  'department_settings': 'department', 'organisation_settings': 'organisation'}
+# Manifest sources that project a record the audit names differently.
+_SOURCE_KIND_ALIASES = {'rotation_leave_availability': 'availability', 'types': 'assignment_types',
+                        '_duty_capabilities': 'capabilities', '_duty_categories': 'categories'}
+
+
+def _actor_key(row):
+    """The audit reference that names who changed this manifest source."""
+    kind = row.get('source_kind', row['kind'])
+    return _SOURCE_KIND_ALIASES.get(kind, kind), row.get('source_id', row['id'])
 
 
 def _tracked_fields(row, kind):
@@ -294,7 +303,7 @@ def changed_facts(db, frozen, current, department_id, since):
             'actor': None, 'attribution_complete': False})
     if not rows:
         return []
-    keys = {(r.get('source_kind', r['kind']), r.get('source_id', r['id'])) for r in rows}
+    keys = {_actor_key(row) for row in rows}
     actors = {}
     if db.bind.dialect.name == 'sqlite':
         entries = func.json_each(m.AuditEvent.detail, '$.input_changes').table_valued(column('value', JSON))
@@ -317,7 +326,7 @@ def changed_facts(db, frozen, current, department_id, since):
     require(person_names.keys() == people, 'INPUT_COMPARISON_UNAVAILABLE',
             'The saved scheduling inputs cannot be compared', 409)
     for row in rows:
-        actor = actors.get((row.get('source_kind', row['kind']), row.get('source_id', row['id'])))
+        actor = actors.get(_actor_key(row))
         row['actor'] = {'id': actor, 'display_name': names.get(actor)} if actor else None
         row['attribution_complete'] = actor is not None
         if row.get('person_id'):

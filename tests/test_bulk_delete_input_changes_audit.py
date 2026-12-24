@@ -460,7 +460,7 @@ def test_generation_apply_records_a_plain_session(h):
     assert row['attribution_complete'] is True and row['actor']['id'] == h.seed['identities']['coordinator']
 
 
-def test_leave_type_only_edit_records_the_availability_ref(h):
+def test_leave_type_only_edit_records_and_attributes_the_availability(h):
     types = h.get('admin', '/api/catalogues')['leave_types']
     entry = h.command('coordinator', 'availability.record', {
         'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type_id': types[0]['id'],
@@ -469,12 +469,45 @@ def test_leave_type_only_edit_records_the_availability_ref(h):
     })['record']
     other = next(t for t in types if t['id'] != entry['leave_type_id']
                  and t['counts_as_unavailable'] == entry['counts_as_unavailable'])
+    w = h.shift(h.workspace(), people=[])['workspace']
+    job = completed_proposal(h, w, [])
 
     h.command('coordinator', 'availability.update', {'leave_type_id': other['id'], 'reason': 'Correct the leave type'},
               target=entry['id'], revision=entry['revision'])
 
     refs = _ref_map(_latest_audit_changes(h, 'availability.update'))
     assert refs['availability', entry['id']] == entry['revision'] + 1
+    body = h.get('coordinator', f"/api/jobs/{job['id']}/input-changes")
+    row, = body['changes']
+    assert (row['kind'], row['id']) == ('rotation_leave_availability', entry['id'])
+    assert (row['before']['leave_type_id'], row['after']['leave_type_id']) == (entry['leave_type_id'], other['id'])
+    assert row['actor']['id'] == h.seed['identities']['coordinator']
+    assert row['attribution_complete'] is True and body['attribution_complete'] is True
+
+
+@pytest.mark.parametrize('source,recorded', [
+    ('rotation_leave_availability', 'availability'), ('types', 'assignment_types'),
+    ('_duty_capabilities', 'capabilities'), ('_duty_categories', 'categories')])
+def test_sources_named_differently_by_the_audit_find_their_actor(h, source, recorded):
+    ident, actor = uuid.uuid4().hex, h.seed['identities']['coordinator']
+
+    def side(active):
+        return {'input_manifest': {'sources': {f'{source}:{ident}': {
+            'kind': source, 'id': ident, 'source_id': ident, 'hash': str(active),
+            'facts': {'id': ident, 'active': active}}}}}
+
+    with transaction(h.app.state.engine, write=True) as db:
+        since = input_changes.watermark(db, h.seed['department_id'])
+        frozen, current = side(True), side(False)
+        before, = input_changes.changed_facts(db, frozen, current, h.seed['department_id'], since)
+        assert before['actor'] is None and before['attribution_complete'] is False
+        # Stored references keep the audit's own name, as written by earlier versions.
+        db.add(m.AuditEvent(department_id=h.seed['department_id'], actor_id=actor, action='catalogue.update',
+                            target_id=ident, reason='Synthetic edit', correlation_id=ident,
+                            detail={'input_changes': [{'kind': recorded, 'id': ident, 'revision': 2}]}))
+        db.flush()
+        row, = input_changes.changed_facts(db, frozen, current, h.seed['department_id'], since)
+        assert row['kind'] == source and row['actor']['id'] == actor and row['attribution_complete'] is True
 
 
 def test_display_only_edits_record_no_scheduling_change(h):

@@ -1362,13 +1362,13 @@ if(!kept)process.exit(0);
 await api.request('/api/workspaces/w1?view=compact');
 assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]/);assert.ok(link.disabled);
 if(changed){
-  for(let i=0;i<400&&!/Nothing of yours is saved yet/.test(form.textContent);i++)await settle();
+  await until(()=>/Nothing of yours is saved yet/.test(form.textContent));
   submit(form);await settle();
   assert.deepEqual(writes,[]);assert.match(form.textContent,/This session changed: its lock\. Nothing of yours is saved yet/);
   assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]/);
 }else{
   // Its own session is as it was: asked once more, at the new version, and saved there.
-  for(let i=0;i<400&&link.disabled;i++)await settle();
+  await until(()=>!link.disabled);
   assert.deepEqual(options.map(q=>q.expected_revision),[4,5]);assert.equal(link.value,'s1');
   submit(form);await issued.promise;assert.deepEqual(writes.map(q=>q.expected_revision),[5]);assert.equal(options.length,2);
 }

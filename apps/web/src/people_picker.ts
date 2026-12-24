@@ -85,6 +85,9 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     status.replaceChildren(...state === 'loading' ? [skeleton('line', 'Loading people…')]
       : state === 'failed' ? [readFailed('the people list', failure, () => void load(day), 'the people list')] : []);
     status.hidden = !status.firstChild;
+    // While a refused save says the same beside its button, this box steps back (app.css).
+    if (state === 'failed') status.setAttribute('data-list-failed', '');
+    else status.removeAttribute('data-list-failed');
     for (const field of fields) field.draw();
   }
 

@@ -153,7 +153,7 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
         both_cell = page.locator(f'[data-session="{s_both["id"]}"]')
         expect(both_cell).to_contain_text('Mandatory headcount gap | Mandatory qualification gap')
         # Its open place says the headcount gap already: only the other gap is seen in words, with the full state in its tip.
-        seen = both_cell.locator('.wk-coverage-state')
+        seen = both_cell.locator('.wk-coverage-state').filter(has_text='Role gap')  # beside the usual team's own line
         expect(seen.locator('[aria-hidden]')).to_have_text('Role gap')
         expect(seen).to_have_attribute('data-tip', 'Mandatory headcount gap | Mandatory qualification gap')
         # Nobody is on this one: all its issues are its open place's, so one marker holds both.

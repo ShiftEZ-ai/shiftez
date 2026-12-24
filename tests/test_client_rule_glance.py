@@ -108,3 +108,11 @@ def test_each_number_is_one_step_from_tight_to_loose(client_modules):
     week, month = ({'measure': 'duties', 'period': {'kind': f'calendar_{x}'}} for x in ('week', 'month'))
     apart = glance(client_modules, 'workload_limit', [{'numbers': {'max': n(5)}, **week}, {'numbers': {'max': n(3)}, 'who': RANK, **month}])
     assert [x[3] for x in apart['steps']] == [0, 0]
+
+
+def test_one_unit_is_said_once_and_different_units_each_say_their_own(client_modules):
+    week, month = ({'measure': 'duties', 'period': {'kind': k}} for k in ('calendar_week', 'calendar_month'))
+    same = glance(client_modules, 'workload_limit', [{'numbers': {'max': n(4)}, 'who': RANK, **week}, {'numbers': {'max': n(6)}, **week}, {'numbers': {'max': n(5)}, 'who': NURSE, **week}])
+    assert [s[0] for s in same['steps']] == ['≤ 4', '≤ 5', '≤ 6'] and same['text'].count('week') == 1 and same['text'].startswith('/ week')
+    mixed = glance(client_modules, 'workload_limit', [{'numbers': {'max': n(4)}, **week}, {'numbers': {'max': n(16)}, **month}])
+    assert mixed['text'].count('week') == 1 and mixed['text'].count('month') == 1 and not mixed['text'].startswith('/')

@@ -87,6 +87,7 @@ const inspect = (host) => {{
     text: b.textContent.trim(),
     aria: b.getAttribute('aria-label') || '',
     disabled: b.getAttribute('aria-disabled') || '',
+    opens: b.getAttribute('aria-haspopup') || '',
     cls: b.className,
   }}));
   const inputs = host.querySelectorAll('input').map(i => ({{
@@ -248,7 +249,8 @@ def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(client_modu
     assert prog_ed['controls']['addMembers'] is True
     assert prog_ed['controls']['newProgramme'] is False
     plan_btn = next(b for b in prog_ed['buttons'] if b['text'] == 'Plan rotations')
-    assert plan_btn['disabled'] == 'true'
+    # Without trainees it opens nothing: it says why.
+    assert (plan_btn['disabled'], plan_btn['opens']) == ('true', '')
 
     prog_ro = got['programmeNoTraineesReadOnly']
     assert prog_ro['toolbarCount'] == 1
@@ -260,7 +262,8 @@ def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(client_modu
     pop = got['populated']
     assert pop['toolbarCount'] == 1
     assert pop['rowCount'] == 2
-    assert pop['controls']['planRotations'] is True
+    plan_btn = next(b for b in pop['buttons'] if b['text'] == 'Plan rotations')
+    assert (plan_btn['disabled'], plan_btn['opens']) == ('', 'dialog')
 
     zero = got['filteredZero']
     assert zero['toolbarCount'] == 1

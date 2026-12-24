@@ -5570,6 +5570,10 @@ FIX_ACTION_GROUPS = {
     'open_eligibility': 'who_can_work', 'clash': 'review_rule', 'open_line': 'review_rule',
     'adjust_rota': 'review_rule', 'review_targets': 'review_rule', 'refresh_sessions': 'review_rule',
 }
+FixListLevel = Literal['must', 'could']
+FixListSort = Literal['priority', 'new']  # `priority`: the server's one cause order; `new`: safety first, then new causes first.
+DIAGNOSTICS_EXPORT_FORMATS = ('csv', 'xlsx', 'html')
+DiagnosticsExportFormat = Literal['csv', 'xlsx', 'html']
 
 
 class FixListAction(Schema):

@@ -2721,6 +2721,30 @@ def create_app(settings: Settings | None = None, engine=None):
                         'fingerprint': result.get('fingerprint'), 'cause': causes[0]}
             return {**result, 'causes': causes if include_evidence else [{**cause, 'evidence': []} for cause in causes]}
 
+    @app.get('/api/workspaces/{workspace_id}/fix-list/export', response_class=Response)
+    def export_workspace_fix_list(workspace_id: str, request: Request,
+                                  format: s.DiagnosticsExportFormat = 'csv',
+                                  group_version_id: s.ID | None = None,
+                                  level: s.FixListLevel | None = None,
+                                  remediation_type: s.RemediationType | None = None,
+                                  sort: s.FixListSort = 'priority',
+                                  revision: int | None = Query(None, ge=0),
+                                  fingerprint: str | None = Query(None, max_length=128)):
+        from .services.schedule_export import fix_list_export
+        limit_exports(request)
+
+        def export_draft_diagnostics(db):
+            actor = actor_for(request, db)
+            return fix_list_export(
+                db, actor, workspace_id, export_format=format, group_version_id=group_version_id,
+                level=level, remediation_type=remediation_type, sort=sort,
+                revision=revision, fingerprint=fingerprint,
+                stylesheet_url=asset_url('print.css', WEB) if format == 'html' else None,
+                correlation_id=request.state.correlation_id,
+            )
+
+        return retry_write(engine, export_draft_diagnostics, serialize=False)
+
     @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary | s.WorkerSummary)
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,
                               view: Literal["full", "causes", "worker"] = "full"):
@@ -3675,8 +3699,35 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
                layout: str = 'week', on: s.date | None = None, service_id: str | None = None,
-               service_ids: list[str] | None = Query(None, max_length=32)):
+               service_ids: list[str] | None = Query(None, max_length=32),
+               level: s.FixListLevel | None = None,
+               remediation_type: s.RemediationType | None = None,
+               sort: s.FixListSort = 'priority'):
         limit_exports(request)
+        if format in {"diagnostics_csv", "diagnostics_xlsx", "diagnostics_html"}:
+            from .services.schedule_export import publication_diagnostics_export
+            export_format = format.removeprefix("diagnostics_")
+
+            def export_pub_diagnostics(db):
+                actor = actor_for(request, db)
+                require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
+                pub = scoped(db, m.Publication, publication_id, actor)
+                projection = public_projection(actor, pub, db)
+                own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
+                target_person_id = person_id
+                if own_only:
+                    require(target_person_id in {None, actor.person_id}, "FORBIDDEN", "Personal exports are limited to your identity binding", 403)
+                    target_person_id = actor.person_id
+                if target_person_id:
+                    require(target_person_id in projection["people"], "NOT_FOUND", "Person not found in this publication", 404)
+                return publication_diagnostics_export(
+                    db, actor, pub, projection, export_format=export_format, person_id=target_person_id,
+                    own_only=own_only, level=level, remediation_type=remediation_type, sort=sort,
+                    stylesheet_url=asset_url('print.css', WEB) if export_format == 'html' else None,
+                    correlation_id=request.state.correlation_id,
+                )
+
+            return retry_write(engine, export_pub_diagnostics, serialize=False)
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])

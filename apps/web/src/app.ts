@@ -7705,7 +7705,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     const running=autoChecking&&autoCheckKey.startsWith(`${id}:${data?.workspace.revision}:`)&&!checkStalled();
     if(running){startTick();return {...summary,checking:true,stale:false,check_status:checkJob?.status??(checkSync?'running':'queued'),checking_words:checkSaid(),checking_since:checkStarted} as FixSummary;}
     return summary;};
-  const list=await fixListPage(column,id,Object.assign(pageHooks,{read:()=>fixListFor(id,data),checkSummary,step:closureReadError?null:readyStep(data?.workspace,data),shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),planning:(p=>{if(!p)return null;const g=scopedGroup(id,p);return {...p,group_id:g?.group_id??null,group_version_id:g?.group_version_id??(g?p.group_version_id:null)};})(planningOf(data)),
+  const list=await fixListPage(column,id,Object.assign(pageHooks,{read:(force?:boolean)=>fixListFor(id,data,force),checkSummary,step:closureReadError?null:readyStep(data?.workspace,data),shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),planning:(p=>{if(!p)return null;const g=scopedGroup(id,p);return {...p,group_id:g?.group_id??null,group_version_id:g?.group_version_id??(g?p.group_version_id:null)};})(planningOf(data)),
     checks:()=>navigate(routeHash('schedule',['issues'],{draft:id,view:'checks'}).slice(1)),
     personFacts:(p:string)=>({category_ids:ranks.get(p)||[],programme_ids:programmes.get(p)||[],tags:tags.get(p)||[]}),
     // Only what someone on the rota holds that day (F-09: no retired or test programmes, no rank nobody has).

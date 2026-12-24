@@ -178,6 +178,11 @@ def test_no_answer_of_any_route_has_an_earlier_name(h, request, monkeypatch):
                 count += reply.status_code == 200
                 if FIRST in reply.text:
                     found.add((route, state))
+    for fmt in ('diagnostics_csv', 'diagnostics_html'):
+        for role in ('coordinator', 'auditor'):
+            reply = h.client(role).get(f'/api/reports/{made.publication}', params={'format': fmt})
+            assert reply.status_code == 200, (role, fmt, reply.text)
+            assert FIRST not in reply.text, (role, fmt)
     assert found == NOT_PUBLISHED
     assert count > 150
     assert callers() - called == set(READ_ELSEWHERE), 'Read the new answer here, or name its own test'

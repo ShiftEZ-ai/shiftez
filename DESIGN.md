@@ -1221,6 +1221,13 @@ and a desktop window narrowed below it gets the same rule at once.
   view's; elsewhere the person's own choice, else the department's) with the full name as its tip and read out after
   it (`nameText`, `personLink`; WCAG 2.5.3). Headings, panels, hover cards, sentences, stored reasons, Audit/History,
   the person card heading and exports keep the full name.
+  **Hover or keyboard focus on a name** shows one small card (`person_summary.ts`, its chips `person_chips.ts`): full name, then chips for rank,
+  programme, rotation and tags (two rows, then "+N"), then today's duty and the nearest leave, each with its icon. An
+  empty fact is left out. The chips come at once from the lists the reader holds; the rest is one read of the person
+  card, asked only when the pointer rests on a name and kept until something changes. Programme, rotation and cohort
+  each have their own icon and say their kind. It never shows a fact no screen showed that reader before. A phone has no
+  hover: a tap opens the person card. **One card per cell**: on a duty (a Schedule chip, a bar) the
+  duty's own card wins, because the pointer asks about that duty; a Week name's card starts with the same chips.
   The whole pipeline lives in `person_label.ts`: the label, its parts, each person's unique code and current
   rank (`shortCode`, `labelFacts`), and the Schedule's `displayName`. A person is never named as a record: `labelOf` refuses a person's row
   (types.ts `PersonRow`), so names use `personName`/`nameText`/`fullNameOf`. Initials are drawn by the one `avatar()`

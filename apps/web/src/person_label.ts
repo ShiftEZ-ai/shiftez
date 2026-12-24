@@ -1,7 +1,7 @@
 /** How a person is named (SSOT, D75): every screen names people through `personLabel` — the Schedule with its view's
  *  label, every other screen with the effective default (`personName`) — and every name's words come from `nameWords`
  *  (dom.ts) under the department's title and particle rules. The full name is always in the accessible name. */
-import {bidi,button,el,labelOf,nameWords,uniqueCodes,autoCode,departmentToday} from './dom.js';
+import {bidi,button,el,hoverCard,labelOf,nameWords,uniqueCodes,autoCode,departmentToday} from './dom.js';
 import {LABEL_PARTS,LABEL_PART_DEFINITIONS,LABEL_SEPARATORS,type PersonLabel} from './generated.js';
 import type {Row} from './types.js';
 
@@ -36,6 +36,13 @@ export function labelFacts(person:Row|undefined):Facts{return {level:person?leve
 /** Every person name opens the one person hub (app.ts registers it); without it, People opens on them. */
 let opener:((personId:string,label:string)=>void)|null=null;
 export const onPersonOpen=(open:(personId:string,label:string)=>void)=>{opener=open;};
+/** What a person's name shows on hover and keyboard focus (person_summary.ts registers it): their main facts. Without it,
+ *  the full name. One card for a name wherever it is drawn; a phone has no hover and a tap opens the full card. */
+let summary:((target:HTMLElement,personId:string,full:string)=>Node[])|null=null;
+export const onPersonHover=(build:typeof summary)=>{summary=build;};
+export function describePerson<T extends HTMLElement>(n:T,personId:string,full:string):T{
+  hoverCard(n,()=>summary?summary(n,personId,full):[document.createTextNode(full)],280,'who-card');return n;
+}
 /** What a screen reader hears for a shown name: the shown words, then the full name when they do not already say it
  *  (WCAG 2.5.3: the accessible name starts with the visible label). */
 export const spokenName=(shown:string,full:string)=>!full||shown.includes(full)?shown:`${shown}, ${full}`;
@@ -45,7 +52,7 @@ export function personLink(personId:string,label:string,navigate:(path:string)=>
   const full=fullNameOf(source.person(personId)||{id:'',revision:0,display_name:known||label}),b=button(label,()=>opener?opener(personId,full):navigate('people?open='+encodeURIComponent(personId)),'',{class:'link-button person-link'});
   b.replaceChildren(bidi(label));
   if(spokenName(label,full)!==label){b.setAttribute('aria-label',spokenName(label,full));b.dataset.tip=full;}
-  return b;
+  return describePerson(b,personId,full);
 }
 /** A person reference through the shared person-link behaviour: renders a formatted `personLink` when a permitted
  *  `personId` is present, otherwise plain display text (never a broken link for unlinked or system accounts). */
@@ -164,5 +171,6 @@ export function nameText(id:string|null|undefined,known:string|null|undefined=''
   // Nobody to name (no record, no name in the reply): the placeholder as it is, never formatted as a name.
   if(!(id&&source.person(id))&&!known)return el('span',{class:o.class},o.missing??'—');
   const shown=personName(id,known,o.label),full=fullName(id,known)||shown,extra=spokenName(shown,full)!==shown;
-  return el('span',{class:o.class,'data-tip':extra?full:undefined},bidi(shown),extra?el('span',{class:'sr-only'},', '+full):'');
+  const n=el('span',{class:o.class,'data-tip':extra?full:undefined},bidi(shown),extra?el('span',{class:'sr-only'},', '+full):'');
+  return id?describePerson(n,id,full):n;
 }

@@ -1859,7 +1859,7 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
   if((e.key!=='ArrowDown'&&e.key!=='ArrowUp')||e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
   const t=e.target instanceof HTMLElement&&e.target.matches('[aria-haspopup=menu]:not([aria-expanded=true])')?e.target:null;
   if(!t)return;e.preventDefault();openAtEnd=e.key==='ArrowUp';t.click();openAtEnd=false;});
-export type HoverContent={build:()=>Node[];delay:number;plain?:boolean};
+export type HoverContent={build:()=>Node[];delay:number;plain?:boolean;/** The card's own class; `who-card` (a person's facts) is passive help, as a label's tip is. */cls?:string};
 const hoverCards=new WeakMap<HTMLElement,HoverContent>();
 let hoverTimer=0,hoverLeaveTimer=0,hoverSequence=0,hoverNode:HTMLElement|null=null,hoverTarget:HTMLElement|null=null;
 let hoverRedraw:(()=>void)|null=null,hoverWatch:MutationObserver|null=null,dismissedHover:HTMLElement|null=null;
@@ -1907,8 +1907,8 @@ export function keepHover(){
     if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key){suppressHoverAt=null;at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));}};
 }
 /** Hover/focus card for dense grids. Content is built lazily; never steals focus. */
-export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
-  hoverCards.set(target,{build,delay});
+export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280,cls=''){
+  hoverCards.set(target,{build,delay,cls});
 }
 /** One resolver for every card inside `root` (a planner grid): asked for each element the pointer or focus is on, it
  *  builds the card from what that element names (ids), read when shown, so no element holds a card of its own. */
@@ -1958,11 +1958,11 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   window.clearTimeout(hoverLeaveTimer);
   if(!content||content.target===dismissedHover||content.target===hoverTarget)return;
   helpFromFocus=fromFocus;
-  dropHoverCard();const {target,build,delay,plain}=content;hoverTarget=target;
+  dropHoverCard();const {target,build,delay,plain,cls}=content;hoverTarget=target;
   hoverTimer=window.setTimeout(()=>{
     if(!target.isConnected||shut(target)||covered(target)){dropHoverCard();return;}
     const parts=build();if(!parts.some(n=>n.nodeType===1||n.textContent?.trim())){dropHoverCard();return;}  // never an empty box
-    const card=el('div',{class:plain?'help-tooltip':'hovercard',role:'tooltip',id:`hover-help-${++hoverSequence}`},...parts);
+    const card=el('div',{class:plain?'help-tooltip':cls?'hovercard '+cls:'hovercard',role:'tooltip',id:`hover-help-${++hoverSequence}`},...parts);
     (target.closest('dialog')||document.body).append(card);hoverNode=card;
     // Like the shared picker: escape ancestor clipping in the top layer, with fixed positioning as the fallback.
     if('showPopover' in card){card.setAttribute('popover','manual');card.showPopover();}
@@ -2046,7 +2046,7 @@ export function enhanceTooltips(){
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(hoverNode||hoverTarget)){
     if(hoverNode){
       const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
-      const passiveHelp=hoverNode.classList.contains('help-tooltip')&&!hoverTarget?.matches('button[data-help]');
+      const passiveHelp=hoverNode.matches('.help-tooltip,.who-card')&&!hoverTarget?.matches('button[data-help]');
       const dockedOpen=!layer&&passiveHelp&&!document.querySelector('dialog[open],.popover')&&!!document.querySelector('.dock-panel');
       // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
       // guard. Nor may help on a control outside that layer (behind a modal/popover, or beside a docked panel at desktop widths).

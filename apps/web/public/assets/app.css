@@ -974,6 +974,18 @@ button.health-pill:hover{filter:brightness(.97)}
 .hc-head{display:flex;gap:calc(var(--space-2-5) - var(--space-px));align-items:flex-start;padding:var(--space-2-5) var(--space-3);border-bottom:1px solid var(--line)}
 .hc-head strong{display:block;font-size:var(--text-sm)}
 .hc-head small{color:var(--muted);font-size:var(--text-xs)}
+/* A person's main facts (person_summary.ts): the hover card of every name, and the head of a name's session card. */
+.hovercard.who-card{padding:var(--space-3);display:grid;gap:var(--space-2)}
+.who-name{font-size:var(--text-base);line-height:1.35}
+.who-chips{display:flex;flex-wrap:wrap;gap:var(--space-1);align-items:center}
+.who-chips :is(.role-chip,.tag-chip){max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.kind-chip{gap:var(--space-1)}
+.kind-chip>.icon{width:12px;height:12px;flex:none}
+.who-lines{list-style:none;margin:0;padding:var(--space-2) 0 0;border-top:1px solid var(--line);display:grid;gap:var(--space-1);font-size:var(--text-sm)}
+.who-lines li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-1-5)}
+.who-lines .icon{width:14px;height:14px;flex:none;color:var(--muted)}
+.who-lines b{font-weight:600}
+.hc-who{display:grid;gap:var(--space-1);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--line)}
 .hc-dot{width:9px;height:9px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);background:var(--duty,var(--teal-c));margin-top:calc(var(--space-1-5) - var(--space-px));flex:none}
 .hc-people{list-style:none;margin:0;padding:var(--space-1-5) var(--space-3);display:flex;flex-direction:column;gap:var(--space-1)}
 .hc-people li{display:flex;align-items:center;gap:calc(var(--space-2) - var(--space-px));min-width:0}

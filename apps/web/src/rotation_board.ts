@@ -194,7 +194,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     const heading=deps.mine?'':groupOf(p),others=(names:string[])=>names.filter(n=>n!==heading).join(', ');
     const sub=view.props.map(k=>k==='programme'?others(membershipsOf(p.id).map(m=>named('programmes',m.programme_id))):k==='cohort'?others([...new Set(rots.map(r=>named('cohorts',r.cohort_id)))]):'').filter(Boolean).join(' · ');
     const home=membershipsOf(p.id).find(m=>m.external);
-    return {id:p.id,name:String(p.display_name),label:personName(p.id,String(p.display_name)),sub,bars,zones,tags:[...(home?[{text:'EXT',tip:'External rotator · '+(home.home_programme||'another programme'),key:{key:'tag:ext',mark:'wk-tag ext',code:'EXT',words:'External rotator',order:2}}]:[]),
+    return {id:p.id,person:true,name:String(p.display_name),label:personName(p.id,String(p.display_name)),sub,bars,zones,tags:[...(home?[{text:'EXT',tip:'External rotator · '+(home.home_programme||'another programme'),key:{key:'tag:ext',mark:'wk-tag ext',code:'EXT',words:'External rotator',order:2}}]:[]),
       ...(p.notes?[{text:String(p.notes),tip:plural(p.notes,'note'),icon:'edit' as const,class:'rb-notes'}]:[])],flag:zones.length?'Two rotations overlap':undefined,open:deps.mine?undefined:()=>traineePanel(p)};
   };
   /** Stretches of four weeks or more in a membership, within the days shown, with no rotation planned. */

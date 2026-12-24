@@ -1,0 +1,81 @@
+"""Every person's name shows their main facts on hover and keyboard focus (person_summary.ts); a tap opens the card and
+shows no hover. Synthetic names only."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_person_card import TRAINEE, fixture
+
+pytestmark = pytest.mark.browser
+TAGS = ['Synthetic evenings', 'Synthetic first aid']
+
+
+def facts(h):
+    trainee = fixture(h)
+    row = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == trainee)
+    h.command('admin', 'catalogue.update', {'catalogue': 'people', 'value': {'display_name': TRAINEE, 'tags': TAGS}, 'reason': 'Synthetic tags'}, trainee, row['revision'])
+    return trainee
+
+
+def test_a_name_shows_the_main_facts_once_rested_on_and_escape_closes_them(browser, live_server, h):
+    trainee = facts(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    asked = []
+    page.on('request', lambda r: asked.append(r.url) if r.url.endswith('/card') else None)
+    try:
+        navigate(page, 'people')
+        page.get_by_label('Search people', exact=True).fill(TRAINEE)
+        name = page.locator('#main .person-cell strong span').filter(has_text=TRAINEE).first
+        name.hover()
+        card = page.locator('.hovercard.who-card')
+        # Rank and tags from the lists at once; today's duty when the one read lands.
+        expect(card).to_contain_text(TRAINEE)
+        for tag in TAGS:
+            expect(card).to_contain_text(tag)
+        expect(card.locator('.who-lines')).to_contain_text('Fictional card clinic')
+        assert len(asked) == 1 and trainee in asked[0], asked
+        page.keyboard.press('Escape')
+        expect(card).to_have_count(0)
+        # The keyboard reaches the same card on the row's own button; the answer is kept, so nothing is asked again.
+        page.mouse.move(2, 2)
+        opener = page.get_by_role('button', name='Open ' + TRAINEE, exact=True)
+        opener.focus()
+        page.keyboard.press('Tab')
+        page.keyboard.press('Shift+Tab')
+        expect(opener).to_be_focused()
+        expect(card.locator('.who-lines')).to_contain_text('Fictional card clinic')
+        assert card.get_attribute('id') in opener.get_attribute('aria-describedby').split()
+        page.keyboard.press('Escape')
+        expect(card).to_have_count(0)
+        expect(opener).to_be_focused()
+        assert len(asked) == 1, asked
+    finally:
+        context.close()
+
+
+def test_staff_never_see_a_colleagues_tags_on_hover(browser, live_server, h):
+    facts(h)
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'people')
+        page.get_by_label('Search people', exact=True).fill(TRAINEE)
+        page.locator('#main .person-cell strong span').filter(has_text=TRAINEE).first.hover()
+        card = page.locator('.hovercard.who-card')
+        expect(card.locator('.role-chip')).to_have_count(1)
+        expect(card.locator('.who-lines')).to_contain_text('Fictional card clinic')
+        expect(card).not_to_contain_text(re.compile('|'.join(TAGS)))
+    finally:
+        context.close()
+
+
+def test_a_tap_opens_the_card_and_shows_no_hover(browser, live_server, h):
+    facts(h)
+    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844}, has_touch=True)
+    try:
+        page.locator('.home-hero .team-box').get_by_role('button', name=TRAINEE, exact=True).tap()
+        expect(page.get_by_role('region', name=TRAINEE, exact=True)).to_be_visible()
+        expect(page.locator('.hovercard')).to_have_count(0)
+    finally:
+        context.close()

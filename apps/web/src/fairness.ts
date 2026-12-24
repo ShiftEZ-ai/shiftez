@@ -508,7 +508,7 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
   try{r=await request<Row>('/api/fairness/sessions?'+query(params));}
   catch(e){reportError(e,'Sessions unavailable. ');return;}
   dockPanel({key:'fairness-drill',title,width:620,sub:`${r.metric_value!=null?`${countUnit(r.metric_value,r.unit)} · `:''}${formatDate(r.starts_on,zone)} – ${formatDate(lastIncludedDate(r.ends_on),zone)}`,build:({body,close})=>{
-    if(!r.publications.length){body.append(empty('Nothing counted','No published rota in this period counts toward this number.',null,'chart'));return;}
+    if(!r.publications.length){body.append(empty('Nothing counted','',null,'chart'));return;}
     if(r.truncated)body.append(note('Showing the first 500 sessions. Narrow the period to see the rest.','warning'));
     const key=legend('Tags');  // the TL and OT drawn on the sessions, below them
     for(const p of r.publications as Row[]){
@@ -633,6 +633,8 @@ export function goalVerdict(goal:Row,title:string,planner:boolean):{tone:'ok'|'o
   if(!above&&!below)return {tone:'ok',text:n===1?'1 person is within the goal':'Everyone is within the goal',more};
   return {tone:'out',text:above&&below?`${of} outside the goal: ${above} over, ${below} under`:`${of} ${above?'over the limit':'under the minimum'}`,more};
 }
+/** The same in a badge beside the goal; goalBasis says the rest behind its "?". */
+const SHARE_BADGE:Record<string,string>={equal:'Equal shares',available_days:'By days available',offered:'By overtime offered',supervisable_sessions:'By supervision'};
 /** How a goal sets each person's share, in a few words, so an equal share is never read as fair to someone who was away. ''
  *  when the goal has no shares to set (a target each) or the server did not say. */
 export function goalBasis(goal:Row):string{
@@ -642,18 +644,18 @@ export function goalBasis(goal:Row):string{
   const same=rows.length>1&&new Set(rows.map(r=>num(r.expected))).size===1;
   return by==='equal'?`Equal shares: no allowance for ${same?'leave, days away or part-time work':'leave or days away'}`:SHARED_BY[by];
 }
-/** Workload's answer: how far apart the scheduled hours are, from the rows it lists. It says these hours take no account
- *  of leave or part-time work, so a short bar is never read as unfair by itself. */
-export function workloadAnswer(rows:Row[],grouping:string):{text:string;more:string}|null{
+/** Workload's answer: how far apart the scheduled hours are, from the rows it lists. Its "?" says these hours take no
+ *  account of leave or part-time work, so a short bar is never read as unfair by itself. */
+export function workloadAnswer(rows:Row[],grouping:string):{text:string;more:string;tip:string}|null{
   const hours=rows.map(r=>Number(r.scheduled_hours)).filter(Number.isFinite);
   if(rows.length<2||hours.length!==rows.length)return null;
   const lo=Math.min(...hours),hi=Math.max(...hours),each=grouping==='week'?' a week':grouping==='month'?' a month':'';
   const people=plural(new Set(rows.map(r=>r.person_id)).size,'person','people');
-  return {text:`${people}, ${lo===hi?num(lo):`${num(lo)} to ${num(hi)}`} hours${each}`,more:'Not adjusted for leave or part-time work'};
+  return {text:`${people}, ${lo===hi?num(lo):`${num(lo)} to ${num(hi)}`} hours${each}`,more:'',tip:'Not adjusted for leave or part-time work.'};
 }
 /** The answer line at the top of an Insights tab. */
-export const answerLine=(a:{tone?:'ok'|'out'|'none';text:string;more:string})=>el('p',{class:'fx-answer '+(a.tone||'none')},
-  a.tone==='ok'?icon('check'):a.tone==='out'?icon('alert'):null,el('strong',{},a.text),a.more?el('span',{class:'muted'},a.more):null);
+export const answerLine=(a:{tone?:'ok'|'out'|'none';text:string;more:string;/** Why or how: behind the "?". */tip?:string})=>el('p',{class:'fx-answer '+(a.tone||'none')},
+  a.tone==='ok'?icon('check'):a.tone==='out'?icon('alert'):null,el('strong',{},a.text),a.more?el('span',{class:'muted'},a.more):null,a.tip?helpButton('About these hours',a.tip,'page-info'):null);
 
 // ---- the page ----------------------------------------------------------------------------------------------------
 
@@ -976,11 +978,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       // Days available, without a reason: once when everyone listed has the whole rota, a column when anyone has not.
       const rotaDays=Math.round((Date.parse(g.workspace.ends_on)-Date.parse(g.workspace.starts_on))/864e5),daysOf=(r:Row)=>g.rota_days_available?.[r.person_id] as number|undefined;
       const listed=planner?[...above.slice(0,SHOWN),...below.slice(0,SHOWN),...light.slice(0,SHOWN)]:[],known=listed.some(r=>daysOf(r)!=null),whole=known&&listed.every(r=>daysOf(r)===rotaDays);
-      const context=[goalBasis(goal),whole?`Everyone listed is available all ${plural(rotaDays,'day')}`:''].filter(Boolean).join(' · ');
-      const tip=[`${title(goal)}: ${counts(goal)}, ${levelWords(goal.strength||'medium').toLowerCase()}.`,
+      // The dots already name an equal share where it falls; any other way of sharing is named here.
+      const basis=goalBasis(goal),named=planner&&new Set(rows.map(r=>num(r.expected))).size===1;
+      const tip=[`${title(goal)}: ${counts(goal)}, ${levelWords(goal.strength||'medium').toLowerCase()}.`,basis?basis+'.':'',whole?`Everyone listed is available all ${plural(rotaDays,'day')}.`:'',
         light.length||below.length?`Before you move duties, check who can take more: part-time hours and who may work each clinic are not shown here.${known?' Days available exclude leave and rotations elsewhere.':''}`:''].filter(Boolean).join(' ');
       const verdict=el('div',{class:'fx-verdict '+v.tone},el('p',{class:'fx-verdict-words'},icon(v.tone==='out'?'alert':'check'),el('strong',{},v.text)),v.more?el('p',{class:'muted'},v.more):null,
-        el('p',{class:'fx-shared muted'},context,helpButton('About this goal',tip,'page-info')));
+        el('p',{class:'fx-shared'},basis&&!named?badge(SHARE_BADGE[String(goal.share_by)]||'','neutral'):null,helpButton('About this goal',tip,'page-info')));
       if(!planner){const r=rows[0],most=Math.max(r.actual,r.high??0,r.expected)||1,bar=el('span',{class:'fx-track','aria-hidden':'true'},el('span',{class:'fx-band'}),el('span',{class:'fx-fill '+r.status}));
         for(const [k,x] of [['--v',r.actual],['--lo',r.low??0],['--hi',r.high??most]] as const)bar.style.setProperty(k,String(Math.min(1,x/most)));
         const allowed=goalRange(rows,unit).replace(/^./,c=>c.toUpperCase());  // the bar is their own; the words at its end are what the goal allows
@@ -1036,9 +1039,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       return [h,activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')
         :empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
     // No days available anywhere: nothing is published in the period (the ledger counts published rotas only).
-    if(rows.every(r=>r.expected==null))return [h,empty('Nothing published in this period','The numbers appear once a rota in this period is published. Choose another period to see earlier rotas.',links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary small'):null,'chart')];
+    if(rows.every(r=>r.expected==null))return [h,empty('Nothing published in this period','Choose another period.',links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary small'):null,'chart')];
     // Everyone at 0 of an expected 0 is not "within range": nothing was counted (the same answer as the months below, I-29).
-    if(rows.every(r=>!r.value&&!r.expected))return [h,empty('Nothing counted in this period','No published duty in this period counts toward this measure.',null,'chart')];
+    if(rows.every(r=>!r.value&&!r.expected))return [h,empty('Nothing counted in this period','',null,'chart')];
     // The column heads stand in the list itself (they stay in view as it scrolls): one set of columns for them and every row.
     const heads=el('div',{class:'fx-dhead','aria-hidden':'true'},el('span',{},'Person'),el('span',{},''),el('span',{},measureLabel(d.metric)),el('span',{},'Expected'),el('span',{},''));
     const list=el('div',{class:'fx-dist',role:'list'}),groupsBox=el('div',{});
@@ -1127,10 +1130,10 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const hasMonths=all.some(r=>Object.keys(r.months||{}).length>0);
     const h=el('div',{class:'fx-head'},el('h2',{},title),chosen&&hasMonths&&all.length>rows.length?el('small',{class:'muted'},`Highest ${rows.length} of ${all.length}`):'',planner?el('div',{class:'fx-head-tools'},who):'');
     if(!all.length){bar?.shown(0,undefined,['person','people']);
-      return [h,chosen?empty('Nobody to show','No one matches these people in this period.',null,'people')
+      return [h,chosen?empty('Nobody to show','',null,'people')
         :activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')
         :empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
-    if(!hasMonths)return [h,empty('Nothing counted in this period','The lines appear once a published rota in this period counts toward this measure.',null,'chart')];
+    if(!hasMonths)return [h,empty('Nothing counted in this period','',null,'chart')];
     return [h,personLines(rows,monthsOf(first,last),d.unit,measureLabel(d.metric),r=>void drillFor(r)),
       asTable(`${title} as a table`,['Person',...monthsOf(first,last).map(monthName),'Total'],
         (chosen?all:rows).map(r=>[r.name,...monthsOf(first,last).map(m=>num(r.months?.[m]??0)),num(r.value)]))];
@@ -1174,8 +1177,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const capNote=capped&&hasData?el('small',{class:'muted fx-cap'},`Most together: ${rows.length} × ${cols.length} of ${allRows} × ${allCols}`):'';
     const h=el('div',{class:'fx-head'},title,capNote,
       el('div',{class:'fx-head-tools'},planner?conf('rows','Rows'):'',conf('cols','Columns'),pairing.wrap));
-    if(!rows.length||!cols.length)return [h,empty('Nobody to compare','No one matches the rows or the columns in this period.',null,'people')];
-    if(!hasData)return [h,empty('No sessions together','No published session in this period puts these people together.',null,'people')];
+    if(!rows.length||!cols.length)return [h,empty('Nobody to compare','',null,'people')];
+    if(!hasData)return [h,empty('No sessions together','',null,'people')];
     const max=Math.max(...cells.flat()),key=legend();
     // A level's sessions: level k holds the values in ((k-1)/5·max, k/5·max].
     const level=(v:number)=>Math.max(1,Math.ceil(v/max*5));

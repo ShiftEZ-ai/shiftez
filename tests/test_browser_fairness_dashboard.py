@@ -1018,13 +1018,16 @@ def test_the_departments_goal_answers_first_with_its_limit(browser, live_server,
         assert [round(d['bar'], 1) for d in sorted(drawn, key=lambda d: -d['bar'])] == [round(p['actual'] / most, 1) for p in listed]
         assert all(abs(d['limit'] - rows[0]['high'] / most) < .03 for d in drawn), drawn
         assert_legend_matches(page, root='[data-section=goals] .fx-weigh')
-        # Fair share is set to share equally here, so the page says what it leaves out; its tip asks before duties move.
-        expect(said).to_contain_text('no allowance for leave, days away or part-time work')
-        # Everyone is here all week: said once. When someone is not, each row has its own number, never a reason.
+        # Fair share is set to share equally here, and the dots say so once; what that leaves out, and that everyone is here all week,
+        # is behind the "?", which also asks before duties move. When someone is away, each row has its own number, never a reason.
+        about = said.get_by_role('button', name='About this goal')
+        expect(said.locator('.badge')).to_have_count(0)
+        expect(about).to_have_attribute('data-tip', re.compile('no allowance for leave, days away or part-time work'))
         assert set(report['rota_days_available'].values()) == {7}
-        expect(said).to_contain_text('Everyone listed is available all 7 days')
+        expect(about).to_have_attribute('data-tip', re.compile('Everyone listed is available all 7 days'))
+        expect(said).not_to_contain_text('allowance')
         expect(lead.locator('.fx-load-days')).to_have_count(0)
-        expect(said.get_by_role('button', name='About this goal')).to_have_attribute('data-tip', re.compile('Before you move duties, check who can take more'))
+        expect(about).to_have_attribute('data-tip', re.compile('Before you move duties, check who can take more'))
         for width in (1440, 1100, 390):
             page.set_viewport_size({'width': width, 'height': 900})
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
@@ -1062,7 +1065,7 @@ def test_days_available_are_a_column_when_someone_is_away(browser, published_ser
         days = lead.locator('.fx-load-days').all_inner_texts()
         assert len(days) == lead.locator('.fx-load').count() and {'5 of 7', '—'} <= set(days), days
         expect(lead.locator('.fx-load-heads').first).to_contain_text('Days available')
-        expect(lead).not_to_contain_text('Everyone listed is available')
+        expect(lead.get_by_role('button', name='About this goal')).not_to_have_attribute('data-tip', re.compile('Everyone listed is available'))
         for width in (1440, 1100, 390):
             page.set_viewport_size({'width': width, 'height': 900})
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width

@@ -1073,7 +1073,7 @@ function noticesCard(pending:(rows:Row[])=>void,unfolded=()=>false){
 function expiringCard(ctx:Context){
   return card('expiring','Expiring in 30 days',async aside=>{
     const {count,groups}=await get<HomeExpiringCredentials>('/api/home/expiring-credentials');
-    if(!count)return [emptyLine('Nothing ends in the next 30 days.',null,'home-none')];
+    if(!count)return [emptyLine('None',null,'home-none')];
     aside.replaceChildren(count+' ending',' ',link('Open People',()=>ctx.navigate('people')));
     const c=ctx.catalogues;
     const name=(kind:string,id:string|null)=>{
@@ -1095,7 +1095,7 @@ function decidedCard(ctx:Context){
   return card('decided','Decided requests',async()=>{
     const page=await get<RequestListPage>('/api/requests/all?type=leave,other&status=approved,declined&sort_by=decided&sort_direction=desc&limit=20');
     const decided=page.items.filter(r=>r.source==='request'&&r.decided_by).slice(0,5);
-    if(!decided.length)return [emptyLine('No recent decisions to show.',null,'home-none')];
+    if(!decided.length)return [emptyLine('None',null,'home-none')];
     return [el('ul',{class:'home-request-list'},...decided.map(r=>el('li',{},needText([...(r.person_name||r.person_id?[personRef(r.person_id,r.person_name,ctx.navigate),' · ']:[]),requestTitle(r)],requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)))))];
   },link('All requests',()=>ctx.navigate('requests')));
 }

@@ -122,7 +122,7 @@ def test_staff_read_their_own_figure(client_modules):
 def test_workload_says_the_spread_and_that_it_is_not_adjusted(client_modules):
     rows = [{'person_id': 'a', 'scheduled_hours': '52.5'}, {'person_id': 'b', 'scheduled_hours': 88}, {'person_id': 'c', 'scheduled_hours': 60}]
     got = run(client_modules, 'workloadAnswer', rows, '')
-    assert got['text'] == '3 people, 52.5 to 88 hours' and got['more'].startswith('Not adjusted for leave')
+    assert got['text'] == '3 people, 52.5 to 88 hours' and got['more'] == '' and got['tip'].startswith('Not adjusted for leave')
     # A weekly breakdown has several rows per person: people are still counted once and the hours are said per week.
     weekly = run(client_modules, 'workloadAnswer', [*rows, {'person_id': 'a', 'scheduled_hours': 4}], 'week')
     assert weekly['text'] == '3 people, 4 to 88 hours a week'

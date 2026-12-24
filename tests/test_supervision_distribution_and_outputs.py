@@ -391,7 +391,10 @@ def test_uneven_supervision_diagnostics_report_truthful_reasons_across_constrain
     assert exp['session_mode'] == 'multi_supervisor'
     assert exp['actual'] == {sup_a: 2, sup_b: 0}
     assert any(b['code'] == 'SUPERVISION_RANK_LIMIT' and b['person_id'] == sup_b for b in exp['blockers'])
-    assert exp['message'] in result['warnings']
+    assert not any(r.get('code') == 'SUPERVISION_SPREAD_EXPLANATION' for r in result.get('allocation_diagnostics', []))
+    assert exp['message'] not in result.get('warnings', [])
+    assert result['supervision_spread_explanations_omitted'] == 0
+    assert result['supervision_spread_explanations_unavailable'] is False
     assert JobResult.model_validate(result).supervision_spread_explanations
 
     # 2. Fixed assignments keep trainees paired to supervisor A.
@@ -489,10 +492,15 @@ def test_minimum_repair_drops_supervision_explanations_of_the_earlier_rota(h):
         'status': 'candidate_with_gaps', 'input_fingerprint': data['fingerprint'],
         'additions': [], 'removals': [], 'summary': {}, 'validation': validation, 'objectives': [],
         'allocation_diagnostics': [stale], 'supervision_spread_explanations': [stale],
+        'supervision_spread_explanations_omitted': 4,
+        'supervision_spread_explanations_unavailable': True,
     }
     repaired = generation.repair_minima(data, partial, 10, deterministic=True)
     assert repaired['minimum_repair']['added'] == 1
-    assert not {'objectives', 'allocation_diagnostics', 'supervision_spread_explanations'} & set(repaired)
+    assert not {
+        'objectives', 'allocation_diagnostics', 'supervision_spread_explanations',
+        'supervision_spread_explanations_omitted', 'supervision_spread_explanations_unavailable',
+    } & set(repaired)
 
 
 def test_supervision_spread_blocker_allows_safe_leave_fields_and_rejects_private_extras():
@@ -548,3 +556,47 @@ def test_supervision_diagnostics_preserve_solver_version_and_exact_8th_tier_sche
     [exp] = result['supervision_spread_explanations']
     assert exp['status'] == 'unavailable' and exp['proven'] is True
     assert exp['reason_code'] == 'higher_priority_constraints'
+
+
+def test_supervision_spread_explanation_failure_is_isolated_and_logs_only_exception_type(h, monkeypatch, caplog):
+    import logging
+    import packages.domain.solver_diagnostics as solver_diagnostics
+
+    data, (sup_a, sup_b), _, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    other_rank = _uid('other-rank-fault')
+    data['categories'][other_rank] = {**data['categories'][trn_cat], 'id': other_rank, 'name': 'Other synthetic rank'}
+    _add_policy(data, 'Supervisor B allowed ranks', {
+        'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [other_rank],
+    }, scope={'person_id': sup_b})
+
+    baseline = cp_sat_generate(copy.deepcopy(data), 15, workers=1, deterministic=True)
+    assert baseline['status'] == 'candidate_feasible'
+    assert len(baseline['supervision_spread_explanations']) == 1
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError('secret patient name')
+
+    monkeypatch.setattr(solver_diagnostics, 'explain_supervision_spread', boom)
+    with caplog.at_level(logging.WARNING, logger='packages.domain.cp_sat'):
+        result = cp_sat_generate(copy.deepcopy(data), 15, workers=1, deterministic=True)
+
+    assert result['status'] == baseline['status'] == 'candidate_feasible'
+    assert result['additions'] == baseline['additions']
+    assert result['removals'] == baseline['removals']
+    assert result['optimality_proven'] == baseline['optimality_proven']
+    assert result['allocation_diagnostics'] == baseline['allocation_diagnostics']
+    assert result.get('warnings') == baseline.get('warnings')
+    assert result['supervision_spread_explanations'] == []
+    assert result['supervision_spread_explanations_omitted'] == 0
+    assert result['supervision_spread_explanations_unavailable'] is True
+    parsed = JobResult.model_validate(result)
+    assert parsed.supervision_spread_explanations == []
+    assert parsed.supervision_spread_explanations_unavailable is True
+
+    records = [r for r in caplog.records if r.name == 'packages.domain.cp_sat']
+    assert len(records) == 1
+    log_text = records[0].getMessage()
+    assert 'RuntimeError' in log_text
+    assert 'secret patient name' not in log_text

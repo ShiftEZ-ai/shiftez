@@ -3,7 +3,7 @@ import copy
 
 import pytest
 
-from packages.domain.solver_diagnostics import explain_unmet_requirements
+from packages.domain.solver_diagnostics import explain_supervision_spread, explain_unmet_requirements
 from packages.domain.validation import evaluate, finding_observations
 from packages.domain.cp_sat import generate
 
@@ -127,9 +127,11 @@ def test_uneven_supervision_diagnostic_is_honest_about_optimality(proven, status
             '00000000-0000-0000-0000-000000000004': 0,
         }, 'reason': 'imbalance'},
     }]}
-    [row] = explain_unmet_requirements(data, validation, [
-        {'name': 'supervision_spread_tiebreak', 'proven_optimal': proven},
-    ])
+    objectives = [{'name': 'supervision_spread_tiebreak', 'proven_optimal': proven}]
+    # explain_unmet_requirements stays 100% unchanged and never mixes supervision-spread rows.
+    assert explain_unmet_requirements(data, validation, objectives) == []
+    [row], omitted = explain_supervision_spread(data, validation, objectives)
+    assert omitted == 0
     assert row['status'] == status_text and row['proven'] is proven
     assert ('unavailable' in row['message']) is proven
     assert 'proven optimal' not in row['message'].lower()
@@ -147,6 +149,10 @@ def test_uneven_supervision_diagnostic_is_honest_about_optimality(proven, status
     ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
       'search_status': 'FEASIBLE', 'search': {'stop_reason': 'operator_stop'}},
      'search_operator_stop', 'stopped'),
+    ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+      'stopped_without_improvement': True, 'search_status': 'FEASIBLE',
+      'search': {'stop_reason': 'operator_stop'}},
+     'search_operator_stop', 'stopped'),
     ({'name': 'supervision_spread_tiebreak', 'proven_optimal': False},
      'search_ended_early', 'ended early'),
 ])
@@ -158,10 +164,11 @@ def test_uneven_supervision_diagnostic_distinguishes_early_stop_reasons(objectiv
             '00000000-0000-0000-0000-000000000004': 0,
         }},
     }]}
-    [row] = explain_unmet_requirements({'policies': []}, validation, [
+    [row], omitted = explain_supervision_spread({'policies': []}, validation, [
         {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
         objective_row,
     ])
+    assert omitted == 0
     assert row['status'] == 'search_ended_early'
     assert row['proven'] is False
     assert row['reason_code'] == expected_reason
@@ -178,7 +185,8 @@ def test_uneven_supervision_diagnostic_marks_tiebreak_not_configured():
             '00000000-0000-0000-0000-000000000004': 0,
         }},
     }]}
-    [row] = explain_unmet_requirements({'policies': []}, validation, [])
+    [row], omitted = explain_supervision_spread({'policies': []}, validation, [])
+    assert omitted == 0
     assert row['status'] == 'not_configured'
     assert row['reason_code'] == 'tiebreak_not_configured'
     assert row['proven'] is False
@@ -197,7 +205,7 @@ def test_uneven_supervision_diagnostic_keeps_only_pairing_blockers():
         {'code': 'SUPERVISOR_CAPACITY', 'shift_id': '00000000-0000-0000-0000-000000000099', 'person_id': sup_a,
          'message': 'Unrelated capacity finding', 'detail': {}},
     ]}
-    [proven_row] = explain_unmet_requirements({'policies': []}, validation, [
+    [proven_row], _ = explain_supervision_spread({'policies': []}, validation, [
         {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
         {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
     ])
@@ -205,7 +213,7 @@ def test_uneven_supervision_diagnostic_keeps_only_pairing_blockers():
     assert [blocker['message'] for blocker in proven_row['blockers']] == ['Supervisor capacity is full']
 
     # Unproven search must not blame transient validation findings as proven blockers.
-    [unproven_row] = explain_unmet_requirements({'policies': []}, validation, [
+    [unproven_row], _ = explain_supervision_spread({'policies': []}, validation, [
         {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
         {'name': 'supervision_spread_tiebreak', 'proven_optimal': False, 'search_status': 'FEASIBLE'},
     ])
@@ -227,7 +235,7 @@ def test_uneven_supervision_diagnostic_distinguishes_structural_blockers_and_pre
     ]
 
     # 1. Single-supervisor session
-    [single] = explain_unmet_requirements({'policies': []}, {'findings': [{
+    [single], _ = explain_supervision_spread({'policies': []}, {'findings': [{
         'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': 'warning',
         'detail': {'actual': {sup_a: 2}, 'supervisors': 1, 'reason': 'unavoidable_gap'},
     }]}, proven_tiers)
@@ -261,7 +269,7 @@ def test_uneven_supervision_diagnostic_distinguishes_structural_blockers_and_pre
         }],
     }
     before = copy.deepcopy(data)
-    [unavail] = explain_unmet_requirements(data, {'findings': []}, proven_tiers)
+    [unavail], _ = explain_supervision_spread(data, {'findings': []}, proven_tiers)
     assert data == before  # Diagnostics never mutate caller snapshots.
     assert unavail['finding_code'] == 'UNEVEN_SUPERVISION_PAIRING'
     assert unavail['session_mode'] == 'multi_supervisor'
@@ -287,7 +295,7 @@ def test_uneven_supervision_diagnostic_distinguishes_structural_blockers_and_pre
              ]},
         ],
     }
-    [weekly] = explain_unmet_requirements(weekly_data, {'findings': [{
+    [weekly], _ = explain_supervision_spread(weekly_data, {'findings': [{
         'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': 'warning',
         'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00',
         'detail': {'within': 'calendar_week', 'actual': {sup_a: 2, sup_b: 0},
@@ -352,7 +360,7 @@ def test_uneven_supervision_diagnostic_never_leaks_private_notes_from_leave_or_f
             'message': secret_msg, 'detail': {'note': secret_detail},
         },
     ]}
-    [row] = explain_unmet_requirements(data, validation, [
+    [row], _ = explain_supervision_spread(data, validation, [
         {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
         {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
     ])
@@ -432,8 +440,8 @@ def test_uneven_supervision_diagnostic_never_mutates_caller_snapshot_or_nested_c
     before_validation = copy.deepcopy(validation)
     before_objectives = copy.deepcopy(objectives_in)
 
-    rows = explain_unmet_requirements(data, validation, objectives_in)
-    spread = [r for r in rows if r.get('code') == 'SUPERVISION_SPREAD_EXPLANATION']
+    spread, omitted = explain_supervision_spread(data, validation, objectives_in)
+    assert omitted == 0
     assert len(spread) == 1
     codes = {b['code'] for b in spread[0]['blockers']}
     assert {'SUPERVISION_RANK_LIMIT', 'SUPERVISOR_SCOPED_CAPACITY_LIMIT'} <= codes
@@ -441,3 +449,332 @@ def test_uneven_supervision_diagnostic_never_mutates_caller_snapshot_or_nested_c
     assert data == before_data
     assert validation == before_validation
     assert objectives_in == before_objectives
+
+
+def test_explain_supervision_spread_handles_nameless_policy_without_keyerror():
+    shift_id = '00000000-0000-0000-0000-000000000060'
+    sup_a = '00000000-0000-0000-0000-000000000061'
+    sup_b = '00000000-0000-0000-0000-000000000062'
+    rule_id = '00000000-0000-0000-0000-000000000063'
+    data = {'policies': [{'id': rule_id, 'definition': {'rule': {'kind': 'spread_evenly'}}}]}
+    validation = {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'rule_id': rule_id, 'shift_id': shift_id, 'severity': 'warning',
+        'detail': {'actual': {sup_a: 3, sup_b: 0}},
+    }]}
+    [row], omitted = explain_supervision_spread(data, validation, [
+        {'name': 'weighted', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ])
+    assert omitted == 0
+    assert row['status'] == 'unavailable' and row['proven'] is True
+
+
+def test_explain_supervision_spread_caps_800_sessions_and_over_100_blockers():
+    import json
+    from packages.contracts.schemas import (
+        JobResult, MAX_SUPERVISION_SPREAD_BLOCKERS, MAX_SUPERVISION_SPREAD_EXPLANATIONS,
+    )
+
+    sup_a = '00000000-0000-0000-0000-000000000071'
+    sup_b = '00000000-0000-0000-0000-000000000072'
+    proven_tiers = [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ]
+
+    # 1. 800 uneven sessions -> sorted most-uneven-first, truncated to MAX_SUPERVISION_SPREAD_EXPLANATIONS,
+    #    omitted == 750, validates cleanly against JobResult, bounded JSON payload.
+    findings = []
+    for i in range(800):
+        sid = f'00000000-0000-0000-0001-{i:012d}'
+        gap_load = 2 + (i % 9)  # spreads from 2 up to 10
+        findings.append({
+            'code': 'SUPERVISION_LEVEL', 'shift_id': sid, 'severity': 'warning',
+            'start': f'2026-10-04T08:{i % 60:02d}:00+02:00',
+            'detail': {'actual': {sup_a: gap_load, sup_b: 0}},
+        })
+    rows, omitted = explain_supervision_spread({'policies': []}, {'findings': findings}, proven_tiers)
+    assert len(rows) == MAX_SUPERVISION_SPREAD_EXPLANATIONS
+    assert omitted == 800 - MAX_SUPERVISION_SPREAD_EXPLANATIONS
+    gaps = [max(r['actual'].values()) - min(r['actual'].values()) for r in rows]
+    assert gaps == sorted(gaps, reverse=True)
+    assert gaps[0] == 10
+    job_result = JobResult.model_validate({
+        'status': 'candidate_feasible',
+        'supervision_spread_explanations': rows,
+        'supervision_spread_explanations_omitted': omitted,
+        'supervision_spread_explanations_unavailable': False,
+    })
+    assert len(job_result.supervision_spread_explanations) == MAX_SUPERVISION_SPREAD_EXPLANATIONS
+    assert job_result.supervision_spread_explanations_omitted == 800 - MAX_SUPERVISION_SPREAD_EXPLANATIONS
+    assert len(json.dumps(job_result.model_dump(mode='json'))) < 100_000
+
+    # 2. >100 blockers (150 distinct fixed trainees) -> truncated to MAX_SUPERVISION_SPREAD_BLOCKERS (100)
+    #    and validates cleanly against JobResult.
+    big_shift_id = '00000000-0000-0000-0002-000000000001'
+    participants = [
+        {'person_id': sup_a, 'participation': 'supervisor'},
+        {'person_id': sup_b, 'participation': 'supervisor'},
+        *[
+            {'person_id': f'00000000-0000-0000-0003-{i:012d}', 'participation': 'trainee',
+             'supervisor_person_id': sup_a, 'fixed': True}
+            for i in range(150)
+        ],
+    ]
+    data_150 = {
+        'policies': [],
+        'shifts': [{
+            'id': big_shift_id,
+            'start': '2026-10-04T08:00:00+02:00',
+            'end': '2026-10-04T12:00:00+02:00',
+            'participants': participants,
+        }],
+    }
+    [row_150], omitted_150 = explain_supervision_spread(data_150, {'findings': []}, proven_tiers)
+    assert omitted_150 == 0
+    assert len(row_150['blockers']) == MAX_SUPERVISION_SPREAD_BLOCKERS
+    assert row_150['reason_code'] == 'fixed_or_locked'
+    validated_150 = JobResult.model_validate({
+        'status': 'candidate_feasible',
+        'supervision_spread_explanations': [row_150],
+    })
+    assert len(validated_150.supervision_spread_explanations[0].blockers) == MAX_SUPERVISION_SPREAD_BLOCKERS
+
+
+def test_every_supervision_spread_reason_code_true_and_nearly_true_contrast(h):
+    """Sharp positive + nearly-true contrast tests for EVERY SupervisionSpreadExplanation.reason_code."""
+    from packages.contracts.schemas import PolicyDefinition
+
+    shift_id = '00000000-0000-0000-0010-000000000001'
+    sup_a = '00000000-0000-0000-0010-000000000002'
+    sup_b = '00000000-0000-0000-0010-000000000003'
+    trn_1 = '00000000-0000-0000-0010-000000000004'
+    trn_2 = '00000000-0000-0000-0010-000000000005'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    proven = [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ]
+    uneven_finding = {
+        'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': 'warning',
+        'detail': {'actual': {sup_a: 2, sup_b: 0}},
+    }
+
+    # 1. single_supervisor_session: TRUE (1 on duty) vs NEARLY TRUE (2 on duty, only 1 eligible -> eligibility_mismatch)
+    one_on_duty_data = {
+        'policies': [],
+        'shifts': [{'id': shift_id, 'start': start, 'end': end, 'participants': [
+            {'person_id': sup_a, 'participation': 'supervisor'},
+            {'person_id': trn_1, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+            {'person_id': trn_2, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+        ]}],
+    }
+    one_eligible_val = {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': 'warning',
+        'detail': {'actual': {sup_a: 2}, 'supervisors': 1, 'reason': 'unavoidable_gap'},
+    }]}
+    [r_single], _ = explain_supervision_spread(one_on_duty_data, one_eligible_val, proven)
+    assert r_single['reason_code'] == 'single_supervisor_session'
+    assert r_single['session_mode'] == 'single_supervisor'
+    assert 'only one supervisor' in r_single['message'].lower()
+
+    two_on_duty_one_eligible_data = {
+        'policies': [],
+        'shifts': [{'id': shift_id, 'start': start, 'end': end, 'participants': [
+            {'person_id': sup_a, 'participation': 'supervisor'},
+            {'person_id': sup_b, 'participation': 'supervisor'},
+            {'person_id': trn_1, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+            {'person_id': trn_2, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+        ]}],
+    }
+    [r_two_on_duty], _ = explain_supervision_spread(two_on_duty_one_eligible_data, one_eligible_val, proven)
+    assert r_two_on_duty['reason_code'] == 'eligibility_mismatch'
+    assert r_two_on_duty['reason_code'] != 'single_supervisor_session'
+    assert r_two_on_duty['session_mode'] == 'multi_supervisor'
+    assert '2 supervisors are on duty' in r_two_on_duty['message'].lower()
+    assert 'only 1 is eligible' in r_two_on_duty['message'].lower()
+    assert 'only one supervisor is on duty' not in r_two_on_duty['message'].lower()
+    assert not any(b['code'] == 'SINGLE_SUPERVISOR_SESSION' for b in r_two_on_duty['blockers'])
+
+    # 2 & 3. eligibility_mismatch vs capacity_limit (positive + nearly-true contrasts using full policy context)
+    trainee, s_a, s_b = h.seed['people']
+    trn_cat = h.seed['trainee_category']
+    other_cat = '00000000-0000-0000-0010-000000000099'
+    typ = h.configure('assignment_types', {
+        'name': 'Synthetic contrast clinic', 'starts_on': '2020-01-01',
+        'definition': {'supervision': {
+            'trainee_category_ids': [trn_cat],
+            'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': 4, 'require_pairing': True,
+        }},
+    })['record']
+    h.command('coordinator', 'membership.create', {
+        'person_id': trainee, 'category_id': trn_cat, 'starts_on': '2020-01-01',
+    })
+    w = h.shift(h.workspace(), typ=typ['id'], start=start, end=end, people=[
+        {'person_id': s_a, 'start': start, 'end': end, 'participation': 'supervisor'},
+        {'person_id': s_b, 'start': start, 'end': end, 'participation': 'supervisor'},
+        {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': s_a},
+    ])['workspace']
+    base_ctx = h.snapshot(w)
+    t2 = '00000000-0000-0000-0010-000000000088'
+    base_ctx['people'][t2] = {**base_ctx['people'][trainee], 'id': t2, 'display_name': 'Contrast Trainee 2'}
+    for idx, row in enumerate(r for r in list(base_ctx['memberships']) if r['person_id'] == trainee):
+        base_ctx['memberships'].append({**row, 'id': f'00000000-0000-0000-0011-{idx:012d}', 'person_id': t2})
+    base_ctx['shifts'][0]['participants'].append({
+        'id': '00000000-0000-0000-0012-000000000001', 'person_id': t2,
+        'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': s_a,
+    })
+    base_ctx['categories'][other_cat] = {**base_ctx['categories'][trn_cat], 'id': other_cat, 'name': 'Other Rank'}
+
+    # eligibility_mismatch TRUE (ineligible with spare capacity):
+    elig_data = copy.deepcopy(base_ctx)
+    elig_defn = PolicyDefinition.model_validate({
+        'severity': 'mandatory', 'scope': {'person_id': s_b},
+        'rule': {'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [other_cat]},
+    })
+    elig_data['policies'].append({
+        'id': '00000000-0000-0000-0013-000000000001', 'name': 'Ineligible rank', 'revision': 1,
+        'department_id': elig_data['workspace']['department_id'], 'status': 'active', 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None, 'definition': elig_defn.model_dump(mode='json'),
+    })
+    [r_elig], _ = explain_supervision_spread(elig_data, {'findings': []}, proven)
+    assert r_elig['reason_code'] == 'eligibility_mismatch'
+    assert r_elig['reason_code'] != 'capacity_limit'
+
+    # capacity_limit TRUE (eligible rank, at capacity cap 0) vs eligibility_mismatch FALSE:
+    cap_data = copy.deepcopy(base_ctx)
+    cap_defn = PolicyDefinition.model_validate({
+        'severity': 'mandatory', 'scope': {'person_id': s_b},
+        'rule': {'kind': 'supervision_limit', 'mode': 'capacity', 'trainee_category_ids': [trn_cat], 'maximum': 0},
+    })
+    cap_data['policies'].append({
+        'id': '00000000-0000-0000-0013-000000000002', 'name': 'Cap zero', 'revision': 1,
+        'department_id': cap_data['workspace']['department_id'], 'status': 'active', 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None, 'definition': cap_defn.model_dump(mode='json'),
+    })
+    [r_cap], _ = explain_supervision_spread(cap_data, {'findings': []}, proven)
+    assert r_cap['reason_code'] == 'capacity_limit'
+    assert r_cap['reason_code'] != 'eligibility_mismatch'
+
+    # capacity_limit NEARLY TRUE (under capacity cap 2 -> NOT capacity_limit):
+    under_cap_data = copy.deepcopy(base_ctx)
+    under_cap_defn = PolicyDefinition.model_validate({
+        'severity': 'mandatory', 'scope': {'person_id': s_b},
+        'rule': {'kind': 'supervision_limit', 'mode': 'capacity', 'trainee_category_ids': [trn_cat], 'maximum': 2},
+    })
+    under_cap_data['policies'].append({
+        'id': '00000000-0000-0000-0013-000000000003', 'name': 'Cap two', 'revision': 1,
+        'department_id': under_cap_data['workspace']['department_id'], 'status': 'active', 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None, 'definition': under_cap_defn.model_dump(mode='json'),
+    })
+    [r_under_cap], _ = explain_supervision_spread(under_cap_data, {'findings': []}, proven)
+    assert r_under_cap['reason_code'] != 'capacity_limit'
+    assert r_under_cap['reason_code'] == 'higher_priority_constraints'
+
+    # 4. fixed_or_locked: TRUE (locked session / fixed trainee) vs NEARLY TRUE (unlocked, non-fixed)
+    locked_data = {
+        'policies': [],
+        'shifts': [{'id': shift_id, 'start': start, 'end': end, 'locked': True, 'participants': [
+            {'person_id': sup_a, 'participation': 'supervisor'},
+            {'person_id': sup_b, 'participation': 'supervisor'},
+            {'person_id': trn_1, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+            {'person_id': trn_2, 'participation': 'trainee', 'supervisor_person_id': sup_a},
+        ]}],
+    }
+    [r_locked], _ = explain_supervision_spread(locked_data, {'findings': []}, proven)
+    assert r_locked['reason_code'] == 'fixed_or_locked'
+
+    unlocked_data = copy.deepcopy(locked_data)
+    unlocked_data['shifts'][0]['locked'] = False
+    [r_unlocked], _ = explain_supervision_spread(unlocked_data, {'findings': []}, proven)
+    assert r_unlocked['reason_code'] != 'fixed_or_locked'
+    assert r_unlocked['reason_code'] == 'higher_priority_constraints'
+
+    # 5. unavailability: TRUE (approved overlapping leave) vs NEARLY TRUE (pending/non-overlapping -> NOT unavailability)
+    unavail_data = {
+        **copy.deepcopy(unlocked_data),
+        'availability': [{
+            'person_id': sup_b, 'kind': 'unavailable', 'status': 'approved',
+            'start': start, 'end': end,
+        }],
+    }
+    [r_unavail], _ = explain_supervision_spread(unavail_data, {'findings': []}, proven)
+    assert r_unavail['reason_code'] == 'unavailability'
+
+    pending_avail_data = {
+        **copy.deepcopy(unlocked_data),
+        'availability': [{
+            'person_id': sup_b, 'kind': 'unavailable', 'status': 'pending',
+            'start': start, 'end': end,
+        }],
+    }
+    [r_avail], _ = explain_supervision_spread(pending_avail_data, {'findings': []}, proven)
+    assert r_avail['reason_code'] != 'unavailability'
+    assert r_avail['reason_code'] == 'higher_priority_constraints'
+
+    # 6. higher_priority_constraints: TRUE (proven, no structural blocker) vs NEARLY TRUE (tiebreak disabled -> tiebreak_not_configured)
+    [r_higher], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, proven)
+    assert r_higher['reason_code'] == 'higher_priority_constraints'
+    [r_not_higher], _ = explain_supervision_spread(
+        {'policies': [], 'generation_options': {'supervision_spread_tiebreak': False}},
+        {'findings': [uneven_finding]},
+        [{'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'}],
+    )
+    assert r_not_higher['reason_code'] != 'higher_priority_constraints'
+    assert r_not_higher['reason_code'] == 'tiebreak_not_configured'
+
+    # 7. search_operator_stop: TRUE (both operator_stop + plateau set -> operator_stop wins!) vs NEARLY TRUE (plateau only)
+    [r_op], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+         'stopped_without_improvement': True, 'search_status': 'FEASIBLE',
+         'search': {'stop_reason': 'operator_stop'}},
+    ])
+    assert r_op['reason_code'] == 'search_operator_stop'
+    assert r_op['reason_code'] != 'search_plateau'
+
+    # 8. search_plateau: TRUE (plateau without operator_stop) vs NEARLY TRUE (time_limit without plateau)
+    [r_plat], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+         'stopped_without_improvement': True, 'search_status': 'FEASIBLE',
+         'search': {'stop_reason': 'plateau'}},
+    ])
+    assert r_plat['reason_code'] == 'search_plateau'
+    assert r_plat['reason_code'] not in {'search_operator_stop', 'search_time_limit'}
+
+    # 9. search_time_limit: TRUE (time_limit without operator_stop/plateau) vs NEARLY TRUE (generic early stop)
+    [r_time], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': False,
+         'search_status': 'FEASIBLE', 'search': {'stop_reason': 'time_limit'}},
+    ])
+    assert r_time['reason_code'] == 'search_time_limit'
+    assert r_time['reason_code'] != 'search_plateau'
+
+    # 10. search_ended_early: TRUE (generic incomplete without plateau/time_limit/operator_stop) vs NEARLY TRUE (FEASIBLE -> time_limit)
+    [r_early], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': False},
+    ])
+    assert r_early['reason_code'] == 'search_ended_early'
+    [r_not_early], _ = explain_supervision_spread({'policies': []}, {'findings': [uneven_finding]}, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': False, 'search_status': 'FEASIBLE'},
+    ])
+    assert r_not_early['reason_code'] != 'search_ended_early'
+    assert r_not_early['reason_code'] == 'search_time_limit'
+
+    # 11. tiebreak_not_configured: TRUE (supervision_spread_tiebreak=False) vs NEARLY TRUE (supervision_spread_tiebreak=True)
+    [r_tb_off], _ = explain_supervision_spread(
+        {'policies': [], 'generation_options': {'supervision_spread_tiebreak': False}},
+        {'findings': [uneven_finding]},
+        [{'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'}],
+    )
+    assert r_tb_off['reason_code'] == 'tiebreak_not_configured'
+    [r_tb_on], _ = explain_supervision_spread(
+        {'policies': [], 'generation_options': {'supervision_spread_tiebreak': True}},
+        {'findings': [uneven_finding]},
+        proven,
+    )
+    assert r_tb_on['reason_code'] != 'tiebreak_not_configured'

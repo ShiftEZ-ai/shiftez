@@ -5,6 +5,7 @@ scoped proposals may retain unchanged outside-scope findings. New unexpected err
 are solver/validator disagreement, never a usable proposal.
 """
 import copy
+import logging
 import time
 import uuid
 import zlib
@@ -19,6 +20,8 @@ from zoneinfo import ZoneInfo
 
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
+
+logger = logging.getLogger(__name__)
 
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
@@ -4356,15 +4359,25 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         'status': 'candidate_with_gaps' if diagnostic_proposal or not validation_ok else 'candidate_feasible',
         'first_solution_seconds': control.first_solution_seconds}
     if not feasibility_only:
-        from .solver_diagnostics import explain_unmet_requirements
+        from .solver_diagnostics import explain_supervision_spread, explain_unmet_requirements
         result['allocation_diagnostics'] = explain_unmet_requirements(data, validation, tiers)
-        result['supervision_spread_explanations'] = [row for row in result['allocation_diagnostics']
-                                                     if row.get('code') == 'SUPERVISION_SPREAD_EXPLANATION']
         control.validated_result['allocation_diagnostics'] = result['allocation_diagnostics']
-        control.validated_result['supervision_spread_explanations'] = result['supervision_spread_explanations']
         if result['allocation_diagnostics']:
             result.setdefault('warnings', []).extend(dict.fromkeys(row['message'] for row in result['allocation_diagnostics']))
             control.validated_result['warnings'] = result['warnings'].copy()
+        try:
+            spread_explanations, spread_omitted = explain_supervision_spread(data, validation, tiers)
+        except Exception as exc:
+            logger.warning('Supervision spread explanations unavailable: %s', type(exc).__name__)
+            spread_explanations, spread_omitted, spread_unavailable = [], 0, True
+        else:
+            spread_unavailable = False
+        result['supervision_spread_explanations'] = spread_explanations
+        result['supervision_spread_explanations_omitted'] = spread_omitted
+        result['supervision_spread_explanations_unavailable'] = spread_unavailable
+        control.validated_result['supervision_spread_explanations'] = spread_explanations
+        control.validated_result['supervision_spread_explanations_omitted'] = spread_omitted
+        control.validated_result['supervision_spread_explanations_unavailable'] = spread_unavailable
     if not feasibility_only:
         from .score import schedule_score
         result['objective_components'] = schedule_score(data, validation, options.model_dump(mode='json'),

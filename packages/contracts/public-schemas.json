@@ -15088,8 +15088,20 @@
         "items": {
           "$ref": "#/$defs/SupervisionSpreadExplanation"
         },
+        "maxItems": 50,
         "title": "Supervision Spread Explanations",
         "type": "array"
+      },
+      "supervision_spread_explanations_omitted": {
+        "default": 0,
+        "minimum": 0,
+        "title": "Supervision Spread Explanations Omitted",
+        "type": "integer"
+      },
+      "supervision_spread_explanations_unavailable": {
+        "default": false,
+        "title": "Supervision Spread Explanations Unavailable",
+        "type": "boolean"
       },
       "conflict": {
         "anyOf": [

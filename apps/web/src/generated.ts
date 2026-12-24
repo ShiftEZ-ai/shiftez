@@ -3400,6 +3400,8 @@ export type JobResult = {
   "generation_manifest"?: GenerationManifestSummary | null;
   "allocation_quality"?: Array<AllocationQualityReceipt> | null;
   "supervision_spread_explanations"?: Array<SupervisionSpreadExplanation>;
+  "supervision_spread_explanations_omitted"?: number;
+  "supervision_spread_explanations_unavailable"?: boolean;
   "conflict"?: SolverConflictExplanation | null;
   "on_conflict"?: "report" | "continue_flagged";
   "stop_reason"?: "optimal" | "time_limit" | "plateau" | "target_gap" | "target_score" | "stop_by" | "slice_limit" | "operator_stop" | "conflict" | "failed" | null;
@@ -8593,6 +8595,8 @@ export const STAFFING_COMBINATION_LIMITS = {"groups": 4, "alternatives": 10, "co
 export const ROTATION_BLOCK_UNITS = ["weeks", "months"] as const;
 export const GOAL_WINDOWS = {"duties": {"period": "rolling", "period_months": 12, "period_days": null}, "hours": {"period": "rolling", "period_months": 12, "period_days": null}, "session_units": {"period": "rolling", "period_months": 12, "period_days": null}, "weekends": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_duties": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_hours": {"period": "rolling", "period_months": 12, "period_days": null}, "lead_turns": {"period": "rolling", "period_months": 12, "period_days": null}, "supervision": {"period": "rolling", "period_months": 12, "period_days": null}, "pair_exposure": {"period": "rolling", "period_months": 12, "period_days": null}, "workload": {"period": "rota"}} as const;
 export const SPREAD_GAP_LIMITS = {"bounds": [0, 100], "levelled": 1} as const;
+export const MAX_SUPERVISION_SPREAD_EXPLANATIONS = 50;
+export const MAX_SUPERVISION_SPREAD_BLOCKERS = 100;
 export const AUTOSCHEDULE_ANIMATION_DEFAULTS = {"mode": "hybrid", "big_move": {"min_row_distance": 4, "swaps": true, "fills_from_open": true, "cross_session": true}, "big_style": "fly", "small_style": "roll", "max_concurrent_flights": 16, "max_updates_per_second": 3, "step_change": "roll", "speed": 1.0} as const;
 export const AUTOSCHEDULE_ANIMATION_LIMITS = {"max_concurrent_flights": [4, 32], "max_updates_per_second": [1, 8], "speed": [0.5, 2.0], "min_row_distance": [1, 40]} as const;
 export const AUTOSCHEDULE_ANIMATION_CHOICES = {"mode": ["hybrid", "fly", "roll", "fade", "retype", "off"], "big_style": ["fly", "roll", "fade"], "small_style": ["roll", "fade", "retype"], "step_change": ["roll", "retype"]} as const;

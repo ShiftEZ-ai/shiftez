@@ -214,6 +214,8 @@ def render():
 
     content += "export const SPREAD_GAP_LIMITS = " + json.dumps({
         'bounds': bounds(s.SpreadEvenly)['maximum_gap'], 'levelled': s.LEVELLED_GAP}) + " as const;\n"
+    content += "export const MAX_SUPERVISION_SPREAD_EXPLANATIONS = " + str(s.MAX_SUPERVISION_SPREAD_EXPLANATIONS) + ";\n"
+    content += "export const MAX_SUPERVISION_SPREAD_BLOCKERS = " + str(s.MAX_SUPERVISION_SPREAD_BLOCKERS) + ";\n"
     animation = (s.AutoscheduleAnimationSettings, s.AutoscheduleBigMoveSettings)
     content += "export const AUTOSCHEDULE_ANIMATION_DEFAULTS = " + json.dumps(s.AutoscheduleAnimationSettings().model_dump(mode='json')) + " as const;\n"
     content += "export const AUTOSCHEDULE_ANIMATION_LIMITS = " + json.dumps({k: v for m in animation for k, v in bounds(m).items()}) + " as const;\n"

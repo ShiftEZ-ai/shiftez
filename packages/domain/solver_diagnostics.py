@@ -3,6 +3,10 @@ from .time import now as clock_now
 import time
 
 from ortools.sat.python import cp_model
+from packages.contracts.schemas import (
+    MAX_SUPERVISION_SPREAD_BLOCKERS,
+    MAX_SUPERVISION_SPREAD_EXPLANATIONS,
+)
 from .solver_provenance import requirement, source_key
 from .solver_capacity import capacity_core, arithmetic
 
@@ -108,7 +112,7 @@ def _spread_tier_status(data, objectives, *, rule_id=None, severity=None, has_st
     objectives = list(objectives or ())
     policies_by_id = {p['id']: p for p in data.get('policies', ()) if isinstance(p, dict) and p.get('id')}
     policy = policies_by_id.get(rule_id) if rule_id else None
-    is_spread_policy = bool(policy and (policy.get('definition') or {}).get('rule', {}).get('kind') == 'spread_evenly')
+    is_spread_policy = bool(policy and ((policy.get('definition') or {}).get('rule') or {}).get('kind') == 'spread_evenly')
     tiebreak_option = (data.get('generation_options') or {}).get('supervision_spread_tiebreak')
     tiebreak_index = next((i for i, row in enumerate(objectives)
                            if row.get('name') == 'supervision_spread_tiebreak'), None)
@@ -132,11 +136,16 @@ def _spread_tier_status(data, objectives, *, rule_id=None, severity=None, has_st
         return 'unavailable', True, None
     incomplete = [row for row in pending
                   if not (row.get('proven_optimal') is True and row.get('search_status', 'OPTIMAL') == 'OPTIMAL')]
-    stop_reasons = {(row.get('search') or {}).get('stop_reason') for row in incomplete}
-    if any(row.get('stopped_without_improvement') for row in incomplete) or 'plateau' in stop_reasons:
-        return 'search_ended_early', False, 'search_plateau'
+    stop_reasons = {
+        reason
+        for row in incomplete
+        for reason in ((row.get('search') or {}).get('stop_reason'), row.get('stop_reason'))
+        if reason
+    }
     if 'operator_stop' in stop_reasons:
         return 'search_ended_early', False, 'search_operator_stop'
+    if any(row.get('stopped_without_improvement') for row in incomplete) or 'plateau' in stop_reasons:
+        return 'search_ended_early', False, 'search_plateau'
     if (stop_reasons & {'time_limit', 'slice_limit'}
             or any(row.get('search_status') in {'FEASIBLE', 'UNKNOWN'} for row in incomplete)):
         return 'search_ended_early', False, 'search_time_limit'
@@ -178,12 +187,23 @@ def _coverage_supervisors_by_shift(validation):
             for sid, sups in by_shift.items()}
 
 
+def _on_duty_supervisors(shift_id, shift, coverage_sups):
+    """Return mapping of on-duty supervisor_id -> paired trainee count for a shift, or None if unavailable."""
+    from .supervision_teams import session_supervision_summary
+
+    if shift_id and shift_id in coverage_sups:
+        return coverage_sups[shift_id]
+    if shift is not None:
+        summary = session_supervision_summary(shift.get('participants') or ())
+        return {row['supervisor_person_id']: row['pairing_credit'] for row in summary['supervisors']}
+    return None
+
+
 def _supervision_spread_explanation(data, observations, objectives, *, shift_id, actual, detail,
                                     rule_id=None, start=None, end=None, severity=None,
                                     finding_code='SUPERVISION_LEVEL', shifts_by_id=None,
                                     coverage_sups=None, ctx=None):
     """Build one truthful, data-driven explanation for an uneven supervision pairing."""
-    from .supervision_teams import session_supervision_summary
     from .time import aware
     from .validation import (
         inactive, policy_applies, rotation_blocks, supervision_capacity,
@@ -218,16 +238,17 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
             entry['leave'] = leave
         blockers.append(entry)
 
-    # 1. Session mode (single-supervisor vs multi-supervisor vs mixed weekly sessions).
+    # 1. Session mode: count on-duty supervisors separately from eligible supervisors so multi-supervisor
+    #    sessions with only one eligible supervisor are classified as eligibility_mismatch, never single_supervisor.
+    few_eligible_of_many = None
+    on_duty_ids = set(actual.keys())
     if scope == 'calendar_week' and affected_shifts:
         single_sessions = 0
         multi_sessions = 0
         for s in affected_shifts:
-            sid = s['id']
-            sups = coverage_sups.get(sid)
-            if sups is None:
-                sups = {row['supervisor_person_id']: row['pairing_credit']
-                        for row in session_supervision_summary(s.get('participants') or ())['supervisors']}
+            sid = s.get('id')
+            sups = _on_duty_supervisors(sid, s, coverage_sups) or {}
+            on_duty_ids.update(sups.keys())
             sup_count = len(sups)
             if sup_count == 1:
                 single_sessions += 1
@@ -240,7 +261,7 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
         elif multi_sessions > 0:
             session_mode = 'multi_supervisor'
         else:
-            session_mode = 'single_supervisor' if len(actual) <= 1 else 'multi_supervisor'
+            session_mode = 'single_supervisor' if len(on_duty_ids) <= 1 else 'multi_supervisor'
         if single_sessions > 0:
             total_sessions = single_sessions + multi_sessions
             add_blocker(
@@ -248,13 +269,36 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
                 f"{single_sessions} of {total_sessions} supervised "
                 f"{'session' if total_sessions == 1 else 'sessions'} in this week had only one supervisor on duty.",
             )
+        elif session_mode == 'multi_supervisor':
+            eligible_count = len(actual) if actual else int(safe_detail.get('supervisors') or 0)
+            on_duty_count = len(on_duty_ids)
+            if on_duty_count >= 2 and eligible_count <= 1:
+                few_eligible_of_many = (on_duty_count, eligible_count)
+                elig_words = 'only 1 is eligible' if eligible_count == 1 else 'none are eligible'
+                add_blocker(
+                    'SUPERVISION_ELIGIBILITY_MISMATCH', 'eligibility',
+                    f'{on_duty_count} supervisors are on duty, but {elig_words} for the trainees.',
+                )
     else:
-        sup_count = len(actual) if actual else int(detail.get('supervisors') or 0)
-        session_mode = 'single_supervisor' if sup_count <= 1 else 'multi_supervisor'
-        if session_mode == 'single_supervisor':
+        eligible_count = len(actual) if actual else int(safe_detail.get('supervisors') or 0)
+        on_duty_map = _on_duty_supervisors(shift_id, shift, coverage_sups)
+        if on_duty_map is not None:
+            on_duty_ids.update(on_duty_map.keys())
+            on_duty_count = len(on_duty_ids)
+        else:
+            on_duty_count = eligible_count
+        session_mode = 'single_supervisor' if on_duty_count <= 1 else 'multi_supervisor'
+        if on_duty_count <= 1:
             add_blocker(
                 'SINGLE_SUPERVISOR_SESSION', 'single_supervisor',
                 'Only one supervisor is on duty for this session, so trainees cannot be split across multiple supervisors.',
+            )
+        elif eligible_count <= 1:
+            few_eligible_of_many = (on_duty_count, eligible_count)
+            elig_words = 'only 1 is eligible' if eligible_count == 1 else 'none are eligible'
+            add_blocker(
+                'SUPERVISION_ELIGIBILITY_MISMATCH', 'eligibility',
+                f'{on_duty_count} supervisors are on duty, but {elig_words} for the trainees on this session.',
             )
 
     # 2. Canonical levelled_finding reason (eligibility / capacity / no eligible supervisor).
@@ -267,11 +311,13 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
                     'Eligible supervisor and trainee pools did not allow an even split.')
 
     # 3. Direct input-level structural constraints (fixed/locked, supervision limits, partial overlap, unavailability).
+    effective_counts = {**{pid: 0 for pid in on_duty_ids}, **actual}
     counts = list(actual.values())
-    max_count = max(counts, default=0)
-    min_count = min(counts, default=0)
-    heavier_sups = {pid for pid, count in actual.items() if count == max_count and count > min_count}
-    lighter_sups = {pid for pid, count in actual.items() if count < max_count}
+    eff_values = list(effective_counts.values())
+    max_count = max(eff_values, default=0)
+    min_count = min(eff_values, default=0)
+    heavier_sups = {pid for pid, count in effective_counts.items() if count == max_count and count > min_count}
+    lighter_sups = {pid for pid, count in effective_counts.items() if count < max_count}
 
     ctx = _isolated_diagnostic_context(data) if ctx is None else ctx
     has_full_context = bool(ctx.get('organisation') and ctx.get('types'))
@@ -312,7 +358,7 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
                 limits = [pol for pol in active_sup_limits if policy_applies(ctx, pol, sup_id, s, a, b)]
                 sup_paired = [p for p in participants if p.get('supervisor_person_id') == sup_id]
                 for pol in limits:
-                    rule = pol['definition']['rule']
+                    rule = (pol.get('definition') or {}).get('rule') or {}
                     if rule.get('mode') == 'allowed_ranks':
                         if any(supervision_opportunity(ctx, [pol], tp['person_id'], a, b) is None
                                for tp in movable_trainees):
@@ -355,7 +401,7 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
     # 4. Related validation observation findings are only attributed when optimality was proven,
     #    so unfinished search artifacts are never misreported as proven causes.
     if spread_proven:
-        pairing_people = set(actual)
+        pairing_people = set(on_duty_ids)
         pairing_people.update((detail.get('assignment') or {}).keys())
         pairing_people.update((detail.get('assignment') or {}).values())
         for s in shifts_to_check:
@@ -414,7 +460,13 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
             message = 'A more even supervision pairing was unavailable under the proven priorities because fixed assignments or a locked session held the current pairings.'
         elif 'eligibility' in blocker_categories:
             reason_code = 'eligibility_mismatch'
-            message = 'A more even supervision pairing was unavailable under the proven priorities because supervisor eligibility limits restricted which trainees could be paired.'
+            if few_eligible_of_many is not None:
+                duty_n, elig_n = few_eligible_of_many
+                elig_words = 'only 1 is eligible' if elig_n == 1 else 'none are eligible'
+                message = (f'A more even supervision pairing was unavailable under the proven priorities because '
+                           f'{duty_n} supervisors are on duty, but {elig_words} for these trainees.')
+            else:
+                message = 'A more even supervision pairing was unavailable under the proven priorities because supervisor eligibility limits restricted which trainees could be paired.'
         elif 'capacity' in blocker_categories:
             reason_code = 'capacity_limit'
             message = 'A more even supervision pairing was unavailable under the proven priorities because supervisor capacity limits restricted additional pairings.'
@@ -428,6 +480,8 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
             reason_code = 'higher_priority_constraints'
             message = 'A more even supervision pairing was unavailable under the proven priorities.'
 
+    actual_max = max(counts, default=None)
+    actual_min = min(counts, default=None)
     return {
         'rule_id': rule_id,
         'shift_id': shift_id,
@@ -443,21 +497,48 @@ def _supervision_spread_explanation(data, observations, objectives, *, shift_id,
         'reason_code': reason_code,
         'proven': spread_proven,
         'actual': dict(actual),
-        'maximum': safe_detail.get('maximum', max_count if counts else None),
-        'minimum': safe_detail.get('minimum', min_count if counts else None),
-        'blockers': blockers,
+        'maximum': safe_detail.get('maximum', actual_max),
+        'minimum': safe_detail.get('minimum', actual_min),
+        'blockers': blockers[:MAX_SUPERVISION_SPREAD_BLOCKERS],
         'detail': safe_detail,
         'message': message,
     }
 
 
-def explain_unmet_requirements(data, validation, objectives):
-    """Describe canonical shortfalls without treating incomplete optimization as infeasibility."""
+def _spread_sort_key(row):
+    """Order uneven supervision explanations most-uneven-first with deterministic tie-breaking."""
+    vals = list((row.get('actual') or {}).values())
+    if len(vals) >= 2:
+        gap = max(vals) - min(vals)
+        max_load = max(vals)
+    elif len(vals) == 1:
+        gap = vals[0]
+        max_load = vals[0]
+    else:
+        mx = row.get('maximum')
+        mn = row.get('minimum')
+        gap = max(0, mx - mn) if isinstance(mx, int) and isinstance(mn, int) else 0
+        max_load = mx if isinstance(mx, int) else 0
+    return (
+        -gap,
+        -max_load,
+        str(row.get('start') or ''),
+        str(row.get('shift_id') or ''),
+        str(row.get('rule_id') or ''),
+        str(row.get('finding_code') or ''),
+    )
+
+
+def explain_supervision_spread(data, validation, objectives):
+    """Explain uneven supervision pairings separately from allocation_diagnostics/warnings.
+
+    Returns ``(explanations, omitted_count)`` sorted most-uneven-first and bounded to
+    ``MAX_SUPERVISION_SPREAD_EXPLANATIONS``. Never mutates caller snapshots and tolerates
+    nameless policies safely.
+    """
     from .supervision_teams import session_supervision_summary
     from .validation import finding_observations, inactive
 
-    policies = {p['id']: p['name'] for p in data['policies']}
-    rows, goals = [], {}
     observations = list(finding_observations(validation))
     spread_rows = []
     shifts_by_id = {s['id']: s for s in data.get('shifts', ()) if isinstance(s, dict) and s.get('id')}
@@ -466,35 +547,90 @@ def explain_unmet_requirements(data, validation, objectives):
     isolated_ctx = _isolated_diagnostic_context(data)
 
     for finding in observations:
-        if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR',
-                                   'ALLOCATION_ORDER', 'SUPERVISION_LEVEL'}:
+        if finding.get('code') != 'SUPERVISION_LEVEL':
             continue
         detail = finding.get('detail') or {}
-        if finding['code'] == 'SUPERVISION_LEVEL':
-            actual = detail.get('actual') or {}
-            counts = list(actual.values())
-            raw_gap = detail.get('maximum_gap')
-            gap = raw_gap if isinstance(raw_gap, int) and raw_gap >= 0 else 1
-            if len(counts) >= 2:
-                uneven = max(counts) - min(counts) > gap
-            elif len(counts) == 1:
-                uneven = detail.get('reason') in {'no_eligible_supervisor', 'eligibility', 'capacity',
-                                                  'unpaired', 'unavoidable_gap'}
-            else:
-                uneven = False
-            if not uneven:
-                continue
-            explanation = _supervision_spread_explanation(
-                data, observations, objectives,
-                shift_id=finding.get('shift_id'), actual=actual, detail=detail,
-                rule_id=finding.get('rule_id'), start=finding.get('start'), end=finding.get('end'),
-                severity=finding.get('severity'), finding_code='SUPERVISION_LEVEL',
-                shifts_by_id=shifts_by_id, coverage_sups=coverage_sups, ctx=isolated_ctx,
-            )
-            spread_rows.append(explanation)
-            if explanation['scope'] == 'session' and finding.get('shift_id'):
-                explained_session_shifts.add(finding['shift_id'])
+        actual = detail.get('actual') or {}
+        counts = list(actual.values())
+        raw_gap = detail.get('maximum_gap')
+        gap = raw_gap if isinstance(raw_gap, int) and raw_gap >= 0 else 1
+        sid = finding.get('shift_id')
+        on_duty_map = _on_duty_supervisors(sid, shifts_by_id.get(sid) if sid else None, coverage_sups)
+        on_duty_count = len(set(on_duty_map.keys()) | set(actual.keys())) if on_duty_map is not None else len(actual)
+        if len(counts) >= 2:
+            uneven = max(counts) - min(counts) > gap
+        elif len(counts) == 1:
+            uneven = (detail.get('reason') in {'no_eligible_supervisor', 'eligibility', 'capacity',
+                                               'unpaired', 'unavoidable_gap'}
+                      or (on_duty_count >= 2 and counts[0] > gap))
+        else:
+            uneven = detail.get('reason') in {'no_eligible_supervisor', 'eligibility', 'unpaired'}
+        if not uneven:
             continue
+        explanation = _supervision_spread_explanation(
+            data, observations, objectives,
+            shift_id=sid, actual=actual, detail=detail,
+            rule_id=finding.get('rule_id'), start=finding.get('start'), end=finding.get('end'),
+            severity=finding.get('severity'), finding_code='SUPERVISION_LEVEL',
+            shifts_by_id=shifts_by_id, coverage_sups=coverage_sups, ctx=isolated_ctx,
+        )
+        spread_rows.append(explanation)
+        if explanation['scope'] == 'session' and sid:
+            explained_session_shifts.add(sid)
+
+    # Also explain uneven multi-supervisor pairings on supervised sessions without an active spread_evenly policy.
+    focus_ids = set(data.get('focus_ids') or ())
+    for shift in data.get('shifts', ()):
+        if not isinstance(shift, dict) or not shift.get('id'):
+            continue
+        sid = shift['id']
+        if sid in explained_session_shifts or inactive(shift):
+            continue
+        if focus_ids and sid not in focus_ids:
+            continue
+        sup_cfg = _shift_supervision_definition(data, shift)
+        participants = shift.get('participants') or ()
+        has_named_pair = any(p.get('supervisor_person_id') for p in participants)
+        if not (sup_cfg and sup_cfg.get('require_pairing')) and not has_named_pair:
+            continue
+        actual = coverage_sups.get(sid)
+        if actual is None:
+            actual = {row['supervisor_person_id']: row['pairing_credit']
+                      for row in session_supervision_summary(participants)['supervisors']}
+        if len(actual) < 2:
+            continue
+        maximum, minimum = max(actual.values()), min(actual.values())
+        if maximum - minimum <= 1:
+            continue
+        detail = {'actual': actual, 'maximum': maximum, 'minimum': minimum,
+                  'supervisors': len(actual), 'trainees': sum(actual.values())}
+        spread_rows.append(_supervision_spread_explanation(
+            data, observations, objectives,
+            shift_id=sid, actual=actual, detail=detail,
+            start=shift.get('start'), end=shift.get('end'), severity='warning',
+            finding_code='UNEVEN_SUPERVISION_PAIRING',
+            shifts_by_id=shifts_by_id, coverage_sups=coverage_sups, ctx=isolated_ctx,
+        ))
+
+    spread_rows.sort(key=_spread_sort_key)
+    total = len(spread_rows)
+    if total > MAX_SUPERVISION_SPREAD_EXPLANATIONS:
+        omitted = total - MAX_SUPERVISION_SPREAD_EXPLANATIONS
+        spread_rows = spread_rows[:MAX_SUPERVISION_SPREAD_EXPLANATIONS]
+    else:
+        omitted = 0
+    return spread_rows, omitted
+
+
+def explain_unmet_requirements(data, validation, objectives):
+    """Describe canonical shortfalls without treating incomplete optimization as infeasibility."""
+    from .validation import finding_observations
+    policies = {p['id']: p['name'] for p in data['policies']}
+    rows, goals = [], {}
+    for finding in finding_observations(validation):
+        if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR', 'ALLOCATION_ORDER'}:
+            continue
+        detail = finding.get('detail') or {}
         if finding['code'] == 'ALLOCATION_ORDER':
             rows.append({
                 **{k: finding.get(k) for k in ('rule_id', 'shift_id', 'person_id', 'start', 'end', 'severity')},
@@ -545,44 +681,9 @@ def explain_unmet_requirements(data, validation, objectives):
                      'message': (f"{finding.get('message', policies.get(finding.get('rule_id'), 'Fair share'))}: {reason}"
                                  if finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'}
                                  else f"{policies.get(finding['rule_id'], finding['message'])}: {actual} of {required}. {reason}")})
-
-    # Also explain uneven multi-supervisor pairings on supervised sessions without an active spread_evenly policy.
-    focus_ids = set(data.get('focus_ids') or ())
-    for shift in data.get('shifts', ()):
-        if not isinstance(shift, dict) or not shift.get('id'):
-            continue
-        sid = shift['id']
-        if sid in explained_session_shifts or inactive(shift):
-            continue
-        if focus_ids and sid not in focus_ids:
-            continue
-        sup_cfg = _shift_supervision_definition(data, shift)
-        participants = shift.get('participants') or ()
-        has_named_pair = any(p.get('supervisor_person_id') for p in participants)
-        if not (sup_cfg and sup_cfg.get('require_pairing')) and not has_named_pair:
-            continue
-        actual = coverage_sups.get(sid)
-        if actual is None:
-            actual = {row['supervisor_person_id']: row['pairing_credit']
-                      for row in session_supervision_summary(participants)['supervisors']}
-        if len(actual) < 2:
-            continue
-        maximum, minimum = max(actual.values()), min(actual.values())
-        if maximum - minimum <= 1:
-            continue
-        detail = {'actual': actual, 'maximum': maximum, 'minimum': minimum,
-                  'supervisors': len(actual), 'trainees': sum(actual.values())}
-        spread_rows.append(_supervision_spread_explanation(
-            data, observations, objectives,
-            shift_id=sid, actual=actual, detail=detail,
-            start=shift.get('start'), end=shift.get('end'), severity='warning',
-            finding_code='UNEVEN_SUPERVISION_PAIRING',
-            shifts_by_id=shifts_by_id, coverage_sups=coverage_sups, ctx=isolated_ctx,
-        ))
-
     for row in goals.values():
         row['person_ids'] = sorted(row['person_ids'])
-    return [*rows, *spread_rows]
+    return rows
 
 
 def explain_skipped_priority_services(data, *, evidence=None):

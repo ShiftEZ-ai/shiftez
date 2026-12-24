@@ -763,7 +763,10 @@ export function solverRationale(job:Row,o:{zone?:string;name?:PersonNamer}={}):H
   const skipped=s.skipped_priority_services||[],leads=s.lead_decisions||[],rotations=s.rotation_decisions||[];
   const spread=Array.isArray(job.result?.supervision_spread_explanations)
     ?job.result.supervision_spread_explanations as SupervisionSpreadExplanation[]:[];
-  if(!skipped.length&&!leads.length&&!rotations.length&&!spread.length)return null;
+  const spreadOmitted=typeof job.result?.supervision_spread_explanations_omitted==='number'&&job.result.supervision_spread_explanations_omitted>0
+    ?job.result.supervision_spread_explanations_omitted:0;
+  const spreadUnavailable=job.result?.supervision_spread_explanations_unavailable===true;
+  if(!skipped.length&&!leads.length&&!rotations.length&&!spread.length&&!spreadUnavailable)return null;
   const sections:HTMLElement[]=[];
   if(skipped.length){
     sections.push(el('section',{'aria-label':'Higher-priority services skipped'},
@@ -790,7 +793,11 @@ export function solverRationale(job:Row,o:{zone?:string;name?:PersonNamer}={}):H
         return decisionEntry(head,item.selected,item.skipped,o.name);
       }))));
   }
-  if(spread.length){
+  if(spreadUnavailable){
+    sections.push(el('section',{'aria-label':'Supervision pairing explanations'},
+      el('h4',{},'Supervision pairing explanations'),
+      el('p',{class:'muted',role:'status'},'Supervision pairing explanations are unavailable for this run.')));
+  }else if(spread.length){
     const fallbackStatus=(status:string)=>
       status==='unavailable'?'A more even supervision pairing was unavailable under the proven priorities.':
       status==='not_configured'?'The supervision spread tie-break was not run.':
@@ -826,7 +833,8 @@ export function solverRationale(job:Row,o:{zone?:string;name?:PersonNamer}={}):H
         return el('li',{},head,head?' — ':'',body,
           loadNodes.length?el('div',{class:'muted'},'Pairings: ',...loadNodes):'',
           blockerNodes.length?el('div',{class:'muted'},'Blockers: ',...blockerNodes):'');
-      }))));
+      })),
+      ...(spreadOmitted>0?[el('p',{class:'muted'},`Showing ${spread.length} most uneven; ${spreadOmitted} more not shown.`)]:[])));
   }
   return el('details',{class:'auto-rationale'},el('summary',{},'Placement & rotation decisions'),...sections);
 }

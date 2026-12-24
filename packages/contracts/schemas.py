@@ -9872,6 +9872,10 @@ class SupervisionSpreadBlocker(Schema):
     leave: SupervisionSpreadLeave | None = None
 
 
+MAX_SUPERVISION_SPREAD_EXPLANATIONS = 50
+MAX_SUPERVISION_SPREAD_BLOCKERS = 100
+
+
 class SupervisionSpreadExplanation(Schema):
     rule_id: ID | None = None
     shift_id: ID | None = None
@@ -9901,7 +9905,7 @@ class SupervisionSpreadExplanation(Schema):
     actual: dict[ID, int]
     maximum: int | None = None
     minimum: int | None = None
-    blockers: list[SupervisionSpreadBlocker] = Field(default_factory=list, max_length=100)
+    blockers: list[SupervisionSpreadBlocker] = Field(default_factory=list, max_length=MAX_SUPERVISION_SPREAD_BLOCKERS)
     detail: SupervisionSpreadDetail = Field(default_factory=SupervisionSpreadDetail)
     message: str
 
@@ -10093,7 +10097,11 @@ class JobResult(BaseModel):
     reconciliation: ProposalReconciliation | None = None
     generation_manifest: GenerationManifestSummary | None = Field(default=None, exclude_if=lambda value: value is None)
     allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
-    supervision_spread_explanations: list[SupervisionSpreadExplanation] = Field(default_factory=list)
+    supervision_spread_explanations: list[SupervisionSpreadExplanation] = Field(
+        default_factory=list, max_length=MAX_SUPERVISION_SPREAD_EXPLANATIONS
+    )
+    supervision_spread_explanations_omitted: int = Field(default=0, ge=0)
+    supervision_spread_explanations_unavailable: bool = False
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',

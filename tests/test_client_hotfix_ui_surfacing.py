@@ -172,6 +172,32 @@ const walk=node=>[node,...(node.children||[]).flatMap(walk)];
 assert.equal(walk(section).filter(n=>n.getAttribute?.('style')).length,0);
 const bdis=[...section.querySelectorAll('bdi')].map(n=>n.textContent);
 assert.ok(bdis.includes('Dr. Dana Supervisor')&&bdis.includes('Dr. Omar Supervisor'));
+
+// Omitted count renders cleanly when capped at MAX_SUPERVISION_SPREAD_EXPLANATIONS.
+const capped=r.solverRationale({
+  result:{
+    summary:{},
+    supervision_spread_explanations:job.result.supervision_spread_explanations,
+    supervision_spread_explanations_omitted:750,
+  },
+},{zone:'UTC',name:(kind,id)=>kind==='people'?(names[id]||id):''});
+const cappedSec=[...capped.querySelectorAll('section')].find(s=>s.getAttribute('aria-label')==='Supervision pairing explanations');
+assert.match(cappedSec.textContent,/Showing 3 most uneven; 750 more not shown\./);
+assert.equal(walk(cappedSec).filter(n=>n.getAttribute?.('style')).length,0);
+
+// Unavailable notice renders cleanly under strict CSP even when list is empty.
+const unavail=r.solverRationale({
+  result:{
+    summary:{},
+    supervision_spread_explanations:[],
+    supervision_spread_explanations_unavailable:true,
+  },
+},{zone:'UTC'});
+assert.ok(unavail,'expected details element when supervision spread explanations are unavailable');
+const unavailSec=[...unavail.querySelectorAll('section')].find(s=>s.getAttribute('aria-label')==='Supervision pairing explanations');
+assert.ok(unavailSec,'expected unavailable Supervision pairing explanations section');
+assert.match(unavailSec.textContent,/Supervision pairing explanations are unavailable for this run\./);
+assert.equal(walk(unavailSec).filter(n=>n.getAttribute?.('style')).length,0);
 """)
 
 

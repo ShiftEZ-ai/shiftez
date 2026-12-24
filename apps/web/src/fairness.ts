@@ -732,6 +732,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     // The department's own goal answers first, then the rota's score; every other count follows, marked as a closer look.
     const LEAD:Section[]=['goals','score'],lead=LEAD.filter(show),rest=SECTIONS.map(([k])=>k).filter(k=>!LEAD.includes(k)&&show(k));
     root.append(...lead.map(k=>slots[k]),...(lead.length&&rest.length?[el('h2',{class:'fx-more'},'Look closer')]:[]),...rest.map(k=>slots[k]));
+    if(!hasSections)root.append(empty('Every section is hidden','Choose sections to show under View.',null,'sliders'));
     // Readiness for tests and slow devices: data-ready once every shown section has drawn, and data-render-ms, the
     // time spent building the sections in the page (network waits excluded).
     const serial=++drawSerial;let pending=SECTIONS.filter(([k])=>show(k)).length+(hasSections?1:0),renderMs=0;
@@ -963,7 +964,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       return trend.length>1?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):null;};
     const score=(goal:Row)=>goal.score!=null&&rowsOf(goal).length?el('span',{class:'fx-goal-mark'},el('strong',{class:'fx-goal-score'},num(goal.score,0)),el('small',{class:'muted'},'/ 100')):null;
     const side=(goal:Row)=>el('span',{class:'fx-goal-side'},trendOf(goal),score(goal));
-    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':title(goal)},title(goal)),hasLabelPart(title(goal),counts(goal))?null:el('small',{class:'muted'},counts(goal))),side(goal));
+    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':`${title(goal)} · ${levelWords(goal.strength||'medium')}`},title(goal),el('span',{class:'sr-only'},`, ${levelWords(goal.strength||'medium')}`)),hasLabelPart(title(goal),counts(goal))?null:el('small',{class:'muted'},counts(goal))),side(goal));
 
     // One goal is the page's answer: the one most people are outside of, else the first that applies to anybody.
     const people=shown.filter(goal=>!goal.pairs?.length&&goal.people?.length),main=people.reduce<Row|undefined>((a,b)=>!a||outOf(b).length>outOf(a).length?b:a,undefined);

@@ -713,7 +713,7 @@ function todayCard(ctx:Context,today:string,hooks:HomeHooks){
   return card('today','Today',async()=>{
     const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));
     if(!(data.shifts as Row[]).some(s=>!isClosed(s)))return [emptyLine('No published sessions today.',null,'home-none')];
-    return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:holdPlace,
+    return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:run=>whenFree(()=>holdPlace(run)),
       all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
   },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${today}`)));
 }

@@ -1,4 +1,4 @@
-"""Compiled-client and CSS guards for Rules Needs attention mid-width layout, single-line pill caps, and stacked ARIA roles."""
+"""Compiled-client and CSS guards for Rules › Needs attention: named sections and lists, mid-width layout, single-line pill caps."""
 import json
 import re
 import subprocess
@@ -47,9 +47,9 @@ def _run_node(client_modules, body: str):
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def test_needs_attention_table_emits_explicit_aria_roles_and_proposed_table_uses_shared_pill_lists(client_modules):
-    """Stacked phone/mid-width block tables keep VoiceOver/WebKit table semantics via explicit ARIA roles for both
-    editable and read-only views, and both Needs attention and proposed-change tables emit unwrapped shared pill lists."""
+def test_needs_attention_is_named_sections_of_lists_and_proposed_table_uses_shared_pill_lists(client_modules):
+    """A screen reader gets the region, each section under its heading, one list item per question and per issue, and a
+    control that says what it opens; reading alone offers no action. The proposed-change table emits unwrapped pill lists."""
     got = _run_node(
         client_modules,
         r"""
@@ -133,26 +133,17 @@ def test_needs_attention_table_emits_explicit_aria_roles_and_proposed_table_uses
           const host = ui.el('div', {});
           body.append(host);
           tree.rulesDatabase(ctx, host, data, { navigate() {} }, canEdit, async () => {});
-          const table = host.querySelector('table.rt-issues');
-          const thead = table.querySelector('thead');
-          const tbody = table.querySelector('tbody');
-          const checkHead = thead.querySelector('th.dt-check');
-          const dataHeads = thead.querySelectorAll('th[data-col]');
-          const rows = table.querySelectorAll('tr');
-          const bodyCells = tbody.querySelectorAll('td');
-          const wrappedCells = table.querySelectorAll('.dt-wrap');
-          const issuePills = table.querySelectorAll('.rt-iline .rt-iline-say .rs-text');  // each line as its sentence
+          const region = host.querySelector('.tf'), section = region.querySelector('.tf-section'), more = region.querySelector('.tf-more');
+          const texts = n => n.querySelectorAll('button').map(b => b.textContent.trim());
           return {
-            tableRole: table.getAttribute('role'),
-            theadRole: thead.getAttribute('role'),
-            tbodyRole: tbody.getAttribute('role'),
-            checkHeadRole: checkHead.getAttribute('role'),
-            checkHeadLabel: checkHead.getAttribute('aria-label'),
-            dataHeadRoles: dataHeads.map(n => n.getAttribute('role')),
-            rowRoles: rows.map(n => n.getAttribute('role')),
-            cellRoles: bodyCells.map(n => n.getAttribute('role')),
-            wrappedCount: wrappedCells.length,
-            issuePillCount: issuePills.length,
+            tables: region.querySelectorAll('table').length, checks: region.querySelectorAll('input').length,
+            role: region.getAttribute('role'), label: region.getAttribute('aria-label'), focusable: region.getAttribute('tabindex'),
+            section: section.getAttribute('data-section'), heading: region.querySelector('#' + section.getAttribute('aria-labelledby')).textContent,
+            lists: [section.querySelector('.tf-groups').tagName, section.querySelector('.tf-group').tagName, section.querySelector('.tf-items').tagName, section.querySelector('.rt-issue').tagName].map(t => t.toLowerCase()),
+            opens: [more.getAttribute('aria-expanded'), !!region.querySelector('#' + more.getAttribute('aria-controls'))],
+            names: region.querySelectorAll('.tf-names li').map(n => n.textContent),
+            sentences: region.querySelectorAll('.rt-iline .rt-iline-say .rs-text').length,
+            actions: [...texts(region.querySelector('.tf-acts')), ...texts(region.querySelector('.rt-rec'))],
           };
         };
 
@@ -183,19 +174,14 @@ def test_needs_attention_table_emits_explicit_aria_roles_and_proposed_table_uses
         console.log(JSON.stringify({ editable, readonly, propWrapped, propRpPills, propTagPills }));
         """,
     )
-    for key, expected_check_role in (('editable', 'columnheader'), ('readonly', 'cell')):
+    for key, actions in (('editable', ['Let it end · acknowledge…']), ('readonly', [])):
         state = got[key]
-        assert state['tableRole'] == 'table', state
-        assert state['theadRole'] == 'rowgroup', state
-        assert state['tbodyRole'] == 'rowgroup', state
-        assert state['checkHeadRole'] == expected_check_role, state
-        if expected_check_role == 'columnheader':
-            assert state['checkHeadLabel'], state
-        assert state['dataHeadRoles'] == ['columnheader'] * 4, state
-        assert len(state['rowRoles']) >= 3 and set(state['rowRoles']) == {'row'}, state
-        assert len(state['cellRoles']) >= 7 and set(state['cellRoles']) == {'cell'}, state
-        assert state['wrappedCount'] == 0, state
-        assert state['issuePillCount'] >= 1, state  # one sentence per line
+        assert (state['tables'], state['checks']) == (0, 0), state
+        assert (state['role'], state['label'], state['focusable']) == ('region', 'Issues', '0'), state
+        assert (state['section'], state['heading']) == ('look', 'Worth a look 1'), state
+        assert state['lists'] == ['ul', 'li', 'ul', 'li'] and state['opens'] == ['true', True], state
+        assert len(state['names']) == 1 and state['sentences'] == 1, state  # one sentence per line
+        assert state['actions'] == actions, state
     assert got['propWrapped'] == 0
     assert got['propRpPills'] >= 1 and got['propTagPills'] >= 1
 
@@ -239,17 +225,11 @@ def test_merged_pill_css_keeps_single_line_ellipsis_by_default_and_wraps_only_un
 def test_mid_width_needs_attention_layout_rules_prevent_sideways_action_clipping():
     css = _strip_comments(APP_CSS.read_text(encoding='utf-8'))
     screens = _extract_block(css, r'@layer\s+screens\s*\{')
-
-    # Rule cell wraps alongside What happens and Recommendation.
-    assert re.search(
-        r'\.rt-issues\s+td:is\(\[data-col=issue-rule\],\[data-col=issue-what\],\[data-col=issue-recommendation\]\)\s*\{\s*white-space\s*:\s*normal\s*\}',
-        screens,
-    ), 'issue-rule cell must wrap alongside issue-what and issue-recommendation'
-    assert re.search(
-        r'\.rt-issues\s+\.rt-rule-link\s*\{[^}]*white-space\s*:\s*normal',
-        screens,
-    ), 'rule link button in Needs attention must wrap instead of widening the column'
-    # Issue lines allow minmax(0, 1fr) who/where tracks without forcing min-width: min-content.
+    # The picture and the sentences may shrink; the actions keep a width of their own.
+    for row in (r'\.tf-row', r'\.rt-issue'):
+        assert re.search(row + r'\{[^}]*grid-template-columns:[^;}]*minmax\(0,1fr\) 200px', screens), row
+    assert re.search(r'\.tf-acts>\.button\{[^}]*white-space:normal', screens), 'a long action wraps instead of widening its row'
+    # Issue lines allow a minmax(0, 1fr) sentence without forcing min-width: min-content.
     assert re.search(
         r'\.rt-iline\s*\{[^}]*grid-template-columns\s*:\s*4ch\s+minmax\(0,1fr\);[^}]*min-width\s*:\s*0',
         screens,
@@ -257,19 +237,10 @@ def test_mid_width_needs_attention_layout_rules_prevent_sideways_action_clipping
     assert not re.search(r'\.rt-ilines\s*\{[^}]*min-width\s*:\s*min-content', screens), (
         '.rt-ilines must not force min-width: min-content'
     )
-    # Container-width stacked threshold covers mid-width panes (1024 laptop & docked-panel 1440) and resets sticky cells.
-    stacked = _extract_block(screens, r'@container\s+collection\s*\(max-width:1080px\)\s*\{')
-    assert '.rt-table.rt-issues' in stacked and 'display:grid' in stacked
-    assert re.search(
-        r'\.rt-table\.rt-issues\s+:is\(td,th\):is\(:first-child,\.dt-check\+:is\(td,th\)\)\s*\{[^}]*position\s*:\s*static[^}]*box-shadow\s*:\s*none',
-        stacked,
-    ), 'stacked mid-width issue table must clear desktop sticky offsets and hairline shadows'
-    assert re.search(r'\.rt-issues\s+\.rt-iline\s*\{[^}]*grid-template-columns\s*:\s*4ch\s+minmax\(0,1fr\)', stacked)
+    # A narrow pane, not a narrow window, puts the parts of a row under each other (1024 laptop, 1440 with a docked panel).
+    assert re.search(r'@container work \(max-width:900px\)\{\s*\.tf-row,\.rt-issue\{grid-template-columns:minmax\(0,1fr\)', screens)
 
 
-def test_attention_browser_test_reads_computed_stacked_layout_instead_of_viewport_width():
+def test_attention_browser_test_reads_the_drawn_layout_instead_of_viewport_width():
     src = ATTENTION_BROWSER_TEST.read_text(encoding='utf-8')
     assert "viewport_size['width'] < 720" not in src, 'browser layout helper must not hardcode viewport width'
-    assert "getComputedStyle(row).display==='grid'" in src, (
-        'browser layout helper must detect stacked layout from computed row display'
-    )

@@ -444,39 +444,19 @@ def test_switching_rule_and_issue_views_starts_at_their_identifying_facts(browse
             page.get_by_role('menuitemradio', name=re.compile('^' + re.escape(label) + r'\b')).click()
 
         view('Needs attention')
-        expect(page.locator('.rt-issue').first).to_be_visible()
+        expect(page.locator('.tf-group').first).to_be_visible()
         assert position(scroll)['y'] == 0
-        expect(page.locator('.rt-issue .rt-rule-link').first).to_be_in_viewport()
-        expect(page.locator('.rt-iline .rt-n').first).to_be_in_viewport()
+        expect(page.locator('.tf-group .tf-what').first).to_be_in_viewport()
         # A phone reads each issue as one block (issue 1639): neither issue view scrolls sideways, so the rule name and
         # the actions never part.
         for label in ['Acknowledged', 'Needs attention']:
             scroll.evaluate('e=>e.scrollLeft=e.scrollWidth')
             assert position(scroll)['x'] == 0, position(scroll)
             view(label)
-            expect(page.locator('.rt-issue').first).to_be_visible()
-            expect(page.locator('.rt-issue .rt-rule-link').first).to_be_in_viewport()
-        # On a desktop table that genuinely overflows sideways (e.g. widened columns), switching between issue views
-        # keeps the horizontal scroll position while returning to All rules resets it (issue 1924).
+            expect(page.locator('.tf-group .tf-what').first).to_be_in_viewport()
+        # Nor does a desktop: no width of its own can push a group's actions past the edge (issue 1924).
         page.set_viewport_size({'width': 1440, 'height': 900})
-        for col in ('Resize Rule column', 'Resize What happens column'):
-            grip = page.locator('.rt-issues thead').get_by_role('separator', name=col, exact=True)
-            expect(grip).to_be_visible()
-            grip.focus()
-            for _ in range(8):
-                page.keyboard.press('Shift+ArrowRight')
-        x = scroll.evaluate('''e => {
-            const target = Math.min(240, Math.floor((e.scrollWidth - e.clientWidth) / 2));
-            e.scrollLeft = target;
-            return e.scrollLeft;
-        }''')
-        assert x > 0, position(scroll)
-        view('Acknowledged')
-        expect(page.locator('.rt-issue').first).to_be_visible()
-        assert position(scroll)['x'] == x, position(scroll)
-        view('Needs attention')
-        expect(page.locator('.rt-issue').first).to_be_visible()
-        assert position(scroll)['x'] == x, position(scroll)
+        assert scroll.evaluate('e => e.scrollWidth <= e.clientWidth + 1')
         view('All rules')
         expect(page.locator('.rt-scroll')).to_be_visible()
         assert position(scroll)['x'] == 0, position(scroll)

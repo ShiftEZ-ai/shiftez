@@ -7,7 +7,8 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, holding, live_server, navigate, sign_in  # noqa: F401
-from .test_browser_rule_catalogue import bar_action, catalogue_rule, flag, line, selection
+from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
+from .test_browser_rules_database import open_issues
 from .test_rule_catalogue_conflicts import lines_for
 
 pytestmark = pytest.mark.browser
@@ -27,7 +28,7 @@ def monthly(h):
 
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
-def test_needs_attention_words_and_the_selection_count(browser, live_server, h, width, scheme):
+def test_needs_attention_words_and_keeping_both_lines(browser, live_server, h, width, scheme):
     flag(h)
     _, groups = lines_for(h, 'tag and rank')
     catalogue_rule(h, 'duties_per_month', groups)
@@ -38,20 +39,17 @@ def test_needs_attention_words_and_the_selection_count(browser, live_server, h, 
         main = page.locator('#main')
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        issue = main.locator('tr.rt-issue').filter(has_text='both apply')
+        open_issues(page)
+        issue = main.locator('li.rt-issue').filter(has_text='both apply')
         expect(issue).to_contain_text('Line 1 and line 2 both apply to 1 person: the stricter number binds')
         expect(issue).not_to_contain_text('other numbers')
         # The footer counts in the Fix list's level words, never "issues" (#2270): Both apply could be improved.
         count = page.locator('.app-footer .dt-count')
         expect(count).to_contain_text('could improve')
         expect(count).not_to_contain_text('issue')
-        if width < 720:  # a phone scrolls the table sideways rather than crushing the sentence to a word a line
-            assert issue.locator('td').nth(3).bounding_box()['width'] >= 200
-        # A picked issue that a search hides is still picked: the bar's count and its action agree.
-        issue.locator('input.bulk-check').check()
-        main.get_by_role('searchbox', name='Search issues').fill('zzz')
-        expect(selection(page)).to_contain_text('Both apply')
-        bar_action(page, 'Acknowledge')  # in ⋯ More on a phone
+        if width < 720:  # a phone stacks the issue rather than crushing the sentence to a word a line
+            assert issue.locator('.rt-what-text').bounding_box()['width'] >= 200
+        issue.get_by_role('button', name='Keep both', exact=True).click()
         dialog = page.get_by_role('dialog', name='Keep both lines')
         dialog.get_by_label('Reason', exact=True).fill('Both lines apply intentionally')
         dialog.get_by_role('button', name='Keep both', exact=True).click()

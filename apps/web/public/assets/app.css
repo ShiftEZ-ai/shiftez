@@ -4999,6 +4999,8 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-unit{flex:none;padding-right:var(--space-1);font-size:var(--text-xs);color:var(--muted)}
 .rg-step{display:inline-flex;align-items:center;gap:var(--space-1-5);flex:0 1 auto;min-width:0;overflow:hidden;height:30px;padding:0 var(--space-2-5);border-radius:var(--radius-sm);background:var(--step-flat);color:var(--step-ink);font-size:var(--text-xs);white-space:nowrap}
 .rg-step>*{flex:none}
+/* Where the room is short, the long names give way first: three letters of a short one say nothing. */
+.rg-step.is-short{flex-shrink:.1}
 .rg-step b{font-size:var(--text-md);font-weight:700;font-variant-numeric:tabular-nums}
 .rg-step small{font-size:var(--text-2xs)}
 .rg-step .rg-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -5295,7 +5297,8 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .pic-grid td>.pic-block+.pic-block{margin-top:var(--space-px)}
 .pic-grid td>.pic-block b{font-size:var(--text-sm)}
 .pic-grid+.pic-lanes{margin-top:var(--space-3)}
-.pic-which{display:grid;justify-items:start;gap:var(--space-1)}
+.pic-which{display:grid;justify-items:start;gap:var(--space-1);padding:var(--space-3)}
+.pic-which>strong{padding-left:var(--space-2)}
 .pic-from{margin:0 0 var(--space-2);font-weight:650}
 .pic-others{margin:var(--space-3) 0 0;font-size:var(--text-sm)}
 @container work (max-width:760px){
@@ -5316,7 +5319,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .tf-groups,.tf-items,.tf-bars,.tf-names{list-style:none;margin:0;padding:0}
 .tf-group{border-bottom:1px solid var(--line-soft)}
 .tf-group:last-child{border-bottom:0}
-.tf-row{display:grid;grid-template-columns:180px minmax(0,1fr) 200px;align-items:center;gap:var(--space-4);padding:var(--space-4)}
+.tf-row{display:grid;grid-template-columns:180px minmax(0,1fr) 200px;align-items:center;gap:var(--space-4);padding:var(--space-3) var(--space-4)}
 .tf-what{display:grid;justify-items:start;gap:var(--space-0-5);min-width:0;font-size:var(--text-sm)}
 .tf-what>strong{font-size:var(--text-base);font-weight:650;color:var(--ink)}
 .tf-acts{display:grid;gap:var(--space-1-5)}
@@ -5326,6 +5329,8 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .tf-block.is-idle{background:var(--sub);color:var(--muted)}
 .tf-block.is-idle b{font-weight:600}
 .tf-where{display:grid;gap:var(--space-1);margin-left:var(--space-3);font-size:var(--text-sm)}
+/* Said on the block that decides, for eyes that do not see its deeper green. */
+.tf-holds{padding:0 var(--space-1);border:1px solid currentColor;border-radius:var(--radius-sm)}
 .tf-dots{display:flex;flex-wrap:wrap;gap:3px}
 .tf-dots>i{width:9px;height:9px;border-radius:2px;background:var(--step-3)}
 .tf-names{display:flex;flex-wrap:wrap;gap:var(--space-1-5)}

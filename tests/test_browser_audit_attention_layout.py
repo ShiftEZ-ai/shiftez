@@ -7,8 +7,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot
-from .test_browser_rules_column_menus import column
-from .test_browser_rules_database import UNCLIPPED
+from .test_browser_rules_database import UNCLIPPED, open_issues
 from .test_browser_toolbar_layout import GEOMETRY
 
 pytestmark = pytest.mark.browser
@@ -53,15 +52,13 @@ def assert_collection_spacing(page):
 
 
 def assert_line_facts_are_separate(page):
-    # Narrow and mid-width panes switch rows to stacked grid layout by container width, not viewport width (issue 1924).
     result = page.locator('.rt-iline').evaluate_all(r'''lines => {
       const failures=[];
       let facts=0;
       for (const [index,line] of lines.entries()) {
-        const owner=line.closest('td'),row=line.closest('tr.rt-issue'),cell=owner.getBoundingClientRect();
-        const stacked=!!row&&getComputedStyle(row).display==='grid';
+        const cell=line.closest('.rt-issue-say').getBoundingClientRect();
         const slots=[...line.children].map(n=>n.getBoundingClientRect());
-        if(slots.some((r,i)=>i&&r.left<slots[i-1].right-1&&!(stacked&&r.top>=slots[i-1].bottom-1)))
+        if(slots.some((r,i)=>i&&r.left<slots[i-1].right-1))
           failures.push({line:index,reason:'the line number and its sentence no longer scan in separate columns'});
         const said=line.querySelector('.rs-text');
         if(said.scrollWidth>said.clientWidth+1&&getComputedStyle(said).display!=='inline')
@@ -108,14 +105,14 @@ def test_issue_facts_and_collection_spacing_in_both_issue_views(browser, live_se
         assert_collection_spacing(page)
         for label in ['Needs attention', 'Acknowledged']:
             view(page, label)
-            expect(page.locator('.rt-issue').first).to_be_visible()
+            open_issues(page)
             assert_collection_spacing(page)
             assert_line_facts_are_separate(page)
             # A short issue list keeps its natural height rather than stretching its rows to fill the Rules pane.
             short = page.locator('.rt-scroll').evaluate('''e => ({view:e.clientHeight,total:e.scrollHeight,
-                table:e.querySelector('table').getBoundingClientRect().height})''')
+                content:[...e.children].reduce((n, c) => n + c.getBoundingClientRect().height, 0)})''')
             if short['total'] <= short['view'] + 1:
-                assert short['view'] <= short['table'] + 2, short
+                assert short['view'] <= short['content'] + 2, short
             expect(page.locator('.rt-iline').filter(has_text=PERSON if label == 'Needs attention' else RANK).first).to_be_visible()
             expect(page.locator('.rt-ilines').first).to_contain_text(CLINIC)
             said = page.locator('.rt-iline-say').first
@@ -129,24 +126,14 @@ def test_issue_facts_and_collection_spacing_in_both_issue_views(browser, live_se
                     # A person line outranking a rank line is an ordered exception, never an overlap to acknowledge.
                     expect(choices.filter(has_text=re.compile('^Keep lines$'))).to_have_count(0)
             if role == 'auditor':
-                expect(page.locator('.rt-issues input[type=checkbox]')).to_have_count(0)
-                expect(page.locator('.rt-best > button, .rt-fixes button, .rt-acked button')).to_have_count(0)
-            else:
-                # Group boxes retain the same checkbox gutter as regular rows and the header.
-                lefts = page.locator('.rt-issues input[type=checkbox]').evaluate_all(
-                    'nodes => nodes.map(n=>n.getBoundingClientRect().left)')
-                assert max(lefts) - min(lefts) <= 1, lefts
-                # One visible box size: a group's select-all square is drawn as a row's (#2270).
-                sizes = page.locator('.rt-issues input[type=checkbox]').evaluate_all(
-                    'nodes => nodes.map(n=>{const r=n.getBoundingClientRect();return [r.width,r.height];})')
-                assert len({tuple(s) for s in sizes}) == 1, sizes
+                expect(page.locator('.tf-acts button, .rt-best > button, .rt-fixes button, .rt-acked button')).to_have_count(0)
             shot(page, f'attention-layout-{role}-{label.replace(" ", "-").lower()}-{width}-{scheme}')
             # A short list of names is said in full, never behind a "+N".
             expect(page.locator('.rt-ilines .pill-more')).to_have_count(0)
             if role == 'coordinator' and label == 'Needs attention':
                 action = page.get_by_role('button', name='Let it end · acknowledge…', exact=True).first
                 expect(action).to_have_text('Let it end · acknowledge…')
-                expect(page.locator('.rt-issues').get_by_role('button', name='Apply', exact=True)).to_have_count(0)
+                expect(page.locator('.tf').get_by_role('button', name='Apply', exact=True)).to_have_count(0)
                 action.click()
                 confirmation = page.get_by_role('dialog', name='Acknowledge 1 issue', exact=True)
                 expect(confirmation).to_be_visible()
@@ -159,52 +146,48 @@ def test_issue_facts_and_collection_spacing_in_both_issue_views(browser, live_se
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 @pytest.mark.parametrize('role', ['coordinator', 'auditor'])
-def test_issue_column_and_view_wrap_controls_are_shared_persistent_and_separate_from_rules(browser, live_server, h, width, scheme, role):
+def test_groups_open_one_by_one_and_stay_open_and_only_an_editor_gets_actions(browser, live_server, h, width, scheme, role):
+    """To fix: what asks the same is one row with a picture. A group opens in place by keyboard, stays open through the
+    Acknowledged view and back, and its issues say every line in full. Reading changes nothing."""
     issue_fixture(h)
     before = h.get('auditor', '/api/rules/catalogue')
     context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
     try:
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'rules')
-        # the Rules list has no column menu; Needs attention below keeps the shared menus.
-        expect(page.locator('.rt-scroll thead')).to_have_count(0)
         view(page, 'Needs attention')
-        heads = page.locator('.rt-issues th[data-col]')
-        expect(heads).to_have_text(['Rule', 'Lines', 'What happens', 'Recommendation'])
-        expect(page.locator('.rt-issues .dt-wrap')).to_have_count(0)
-
-        what = page.locator('.rt-issues thead').get_by_role('button', name='What happens', exact=True)
-        what.focus()
+        groups = page.locator('#main .tf-group')
+        expect(groups.first).to_be_visible()
+        # Every section is named and counts its issues, and nothing is said as a table any more.
+        shown = page.locator('#main .tf-section').evaluate_all("""ss => ss.map(s => [
+            s.querySelector('h3 > span').textContent, String([...s.querySelectorAll('.tf-group')].length)])""")
+        assert shown and all(int(issues) >= int(rows) > 0 for issues, rows in shown), shown
+        expect(page.locator('#main .rt-body table')).to_have_count(0)
+        ending = groups.filter(has=page.locator('.tf-what > strong', has_text='Ending soon'))
+        expect(ending).to_have_count(1)
+        more = ending.locator('.tf-more')
+        if more.get_attribute('aria-expanded') == 'true':
+            more.click()
+        expect(ending.locator('.rt-issue')).to_have_count(0)
+        more.focus()
         page.keyboard.press('Enter')
-        menu = page.get_by_role('menu', name='What happens column', exact=True)
-        expect(menu.get_by_role('menuitemcheckbox', name='Wrap this column', exact=True)).to_have_attribute('aria-checked', 'false')
-        menu.get_by_role('menuitemcheckbox', name='Wrap this column', exact=True).click()
-        expect(what).to_be_focused()
-        expect(page.locator('.rt-issues th[data-col=issue-what]')).to_have_class(re.compile('dt-wrap'))
-        expect(page.locator('.rt-issue [data-col=issue-what]').first).to_have_class(re.compile('dt-wrap'))
-        expect(page.locator('.rt-issues th[data-col=issue-lines]')).not_to_have_class(re.compile('dt-wrap'))
-
-        column(page, 'Lines').get_by_role('menuitemcheckbox', name='Wrap all columns', exact=True).click()
-        expect(page.locator('.rt-issues th.dt-wrap')).to_have_count(4)
-        # Each line's sentence names its whole scope; wrapping does not discard facts to make the row fit.
-        expect(page.locator('.rt-iline .rs-text').filter(has_text=PERSON).filter(has_text=CLINIC).first).to_be_visible()
+        expect(more).to_be_focused()
+        expect(more).to_have_attribute('aria-expanded', 'true')
+        expect(page.locator('#' + more.get_attribute('aria-controls'))).to_be_visible()
+        # Each line's sentence names its whole scope: no name is behind a "+N".
+        expect(ending.locator('.rt-iline .rs-text').filter(has_text=PERSON).filter(has_text=CLINIC).first).to_be_visible()
         expect(page.locator('.rt-ilines .pill-more')).to_have_count(0)
         assert_line_facts_are_separate(page)
-        page.get_by_role('button', name='View settings', exact=True).click()
-        settings = page.get_by_role('dialog', name='View settings', exact=True)
-        expect(settings.get_by_role('switch', name='Wrap all columns', exact=True)).to_be_checked()
-        page.keyboard.press('Escape')
-        shot(page, f'attention-wrapped-{role}-{width}-{scheme}')
-
-        page.reload()
-        expect(page.locator('.rt-issues th.dt-wrap')).to_have_count(4)
+        expect(page.locator('#main .rt-body input[type=checkbox]')).to_have_count(0)
+        if role == 'auditor':
+            expect(page.locator('.tf-acts button, .rt-rec button')).to_have_count(0)
+        else:
+            expect(ending.locator('.rt-rec button').first).to_be_visible()
+        shot(page, f'attention-groups-{role}-{width}-{scheme}')
         view(page, 'Acknowledged')
-        expect(page.locator('.rt-issues th.dt-wrap')).to_have_count(4)
-        page.get_by_role('button', name='View settings', exact=True).click()
-        settings.get_by_role('switch', name='Wrap all columns', exact=True).uncheck()
-        expect(page.locator('.rt-issues .dt-wrap')).to_have_count(0)
-        view(page, 'All rules')
-        expect(page.locator('.rt-scroll thead')).to_have_count(0)
+        expect(groups.first).to_be_visible()
+        view(page, 'Needs attention')
+        expect(more).to_have_attribute('aria-expanded', 'true')
         assert h.get('auditor', '/api/rules/catalogue') == before
     finally:
         context.close()
@@ -212,35 +195,22 @@ def test_issue_column_and_view_wrap_controls_are_shared_persistent_and_separate_
 
 def test_needs_attention_fits_actions_without_sideways_scroll_at_1024_and_docked_1440(browser, live_server, h):
     """Mid-width panes (1024 laptop and 1440 with a docked panel) keep every action unclipped with zero sideways scroll,
-    whole sentences, and explicit ARIA table roles on stacked rows (issue 1924)."""
+    and whole sentences (issue 1924)."""
     issue_fixture(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1024, 'height': 900})
     try:
         navigate(page, 'rules')
         view(page, 'Needs attention')
-        expect(page.locator('tr.rt-issue').first).to_be_visible()
+        open_issues(page)
 
         def assert_mid_width_fit():
             scroll = page.locator('#main .rt-scroll')
             assert scroll.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), scroll.evaluate('e => [e.scrollWidth, e.clientWidth]')
             assert_line_facts_are_separate(page)
-            actions = page.locator('tr.rt-issue .rt-recommended-action, tr.rt-issue .rt-fixes button')
-            for found in [actions.evaluate_all(UNCLIPPED), page.locator('tr.rt-issue .rt-what-text').evaluate_all(UNCLIPPED)]:
+            actions = page.locator('.tf-acts button, .rt-issue .rt-recommended-action, .rt-issue .rt-fixes button')
+            for found in [actions.evaluate_all(UNCLIPPED), page.locator('.rt-issue .rt-what-text').evaluate_all(UNCLIPPED)]:
                 assert len(found) >= 1, found
                 assert not [x for x in found if x['clipped'] or x['outside'] or x['covered']], found
-            # Explicit ARIA table roles keep stacked block/grid rows accessible in VoiceOver/WebKit.
-            roles = page.locator('.rt-issues').evaluate('''t => ({
-                table: t.getAttribute('role'),
-                rowgroups: [...t.querySelectorAll(':scope > thead, :scope > tbody')].map(n => n.getAttribute('role')),
-                rows: [...t.querySelectorAll('tr')].map(n => n.getAttribute('role')),
-                headers: [...t.querySelectorAll('th[data-col]')].map(n => n.getAttribute('role')),
-                cells: [...t.querySelectorAll('tbody td')].map(n => n.getAttribute('role')),
-            })''')
-            assert roles['table'] == 'table', roles
-            assert roles['rowgroups'] == ['rowgroup', 'rowgroup'], roles
-            assert roles['rows'] and set(roles['rows']) == {'row'}, roles
-            assert roles['headers'] and set(roles['headers']) == {'columnheader'}, roles
-            assert roles['cells'] and set(roles['cells']) == {'cell'}, roles
             # An issue's lines read as whole sentences: nothing in them is cut or ellipsised.
             said = page.locator('.rt-iline .rs-text').evaluate_all(UNCLIPPED)
             assert said and not [x for x in said if x['clipped'] or x['outside'] or x['covered']], said

@@ -894,9 +894,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       const hit=!q||(normalSearch(v.search_options)?[e?.name,KINDS[shownKind(x)]?.label,what(x)].some(q.name):q.name([e?.name,KINDS[shownKind(x)]?.label,what(x)].join(' ')))||!!e&&linesOf(e).some(l=>x.line_ids.includes(l.id)&&q.line(e,l));
       return hit&&(!t||holds(t,k=>f[k]||[],choice));})};
   }
+  /** Its days and hours, '' for every day. */
+  const whenOf=(l:RuleLine)=>{const said=daysText(l),all=daysText({} as RuleLine);return said.startsWith(all)?said.slice(all.length).trim():said;};
   /** A line of an issue, as its block says it: its numbers, and apart whom, where and when. */
   const fixLine=(e:Entry,l:RuleLine):FixLine=>({asks:glances({e,lines:[{line:l,n:0}]} as unknown as Shown)[0].asks,who:scopeWords(l.who,'who',names,false,1).replace(/^everyone$/i,''),
-    where:l.where?.conditions?.length?scopeWords(l.where,'where',names,false,1):'',when:daysText(l)==='Every day'?'':daysText(l),lock:lockedLine(e,l)});
+    where:l.where?.conditions?.length?scopeWords(l.where,'where',names,false,1):'',when:whenOf(l),lock:lockedLine(e,l)});
   function drawAttention(){
     const {shown,list}=issuesShown();issueActs.clear();
     // The Fix list's level words (DESIGN.md), from each kind's level (KINDS), never its badge tone.
@@ -909,13 +911,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     let at=0;
     const sections=FIX_SECTIONS.map(sec=>({...sec,groups:groups.filter(g=>g.section===sec.key)})).filter(x=>x.groups.length).map(sec=>el('section',{class:'tf-section','data-section':sec.key,'aria-labelledby':'tf-'+sec.key},
       el('h3',{id:'tf-'+sec.key},sec.label,' ',el('span',{},String(sec.groups.reduce((n,g)=>n+g.issues.length,0)))),
-      el('ul',{class:'tf-groups'},...sec.groups.map(g=>{const id=String(at++),acts=groupActions(g),n=g.issues.length,open=isOpen(g);
-        const row=fixRow({title:kindOf(g.kind).label,tone:g.section,id,count:n,open,about:[g.rule?byId.get(g.rule)?.name||'':plural(n,g.kind==='blocks'?'rule':'line'),g.kind==='both'?'the tighter holds':''].filter(Boolean).join(' · '),
+      el('ul',{class:'tf-groups'},...sec.groups.map(g=>{const id=String(at++),n=g.issues.length,open=isOpen(g),acts=n===1&&open?[]:groupActions(g);  // one opened issue: its own actions stand below
+        
+        const row=fixRow({title:kindOf(g.kind).label,tone:g.section,id,count:n,open,about:g.rule?byId.get(g.rule)?.name||'':plural(n,g.kind==='blocks'?'rule':'line'),
           picture:fixPicture(g,{ruleName:id=>byId.get(id)?.name||id,says:what,place:placeOf,who:x=>{const e=byId.get(x.catalogue_id),l=e&&linesOf(e).find(y=>y.id===x.line_ids[0]);return l?scopeWords(l.who,'who',names,true,1):e?.name||'';}}),
-          actions:acts,toggle:()=>{openGroups.set(g.key,!open);draw();},items:()=>g.issues.map(issueItem)});
-        const cell=row.querySelector<HTMLElement>('.tf-acts')!;for(const x of g.issues)issueActs.set(x.id,[...(issueActs.get(x.id)||[]),cell]);
+          actions:acts,toggle:()=>{openGroups.set(g.key,!open);draw();},items:()=>g.issues.map(x=>issueItem(x,!g.rule||n===1))});
+        const cell=row.querySelector<HTMLElement>('.tf-acts')!;if(acts.length)for(const x of g.issues)issueActs.set(x.id,[...(issueActs.get(x.id)||[]),cell]);
         return row;}))));
-    body.replaceChildren(...notices,list.length?el('div',{class:'rt-scroll tf',tabindex:0,role:'region','aria-label':'Issues'},...sections)
+    body.replaceChildren(...notices,list.length?el('div',{class:'table-scroll rt-scroll tf',tabindex:0,role:'region','aria-label':'Issues'},...sections)
       :shown.length?empty('No matching issues','Clear the search or a filter.',null,'check')
       :s.mode==='acknowledged'?empty('Nothing acknowledged','Issues someone acknowledged show here for everyone, with who and when, until their lines change.',null,'check')
       :notices.length?'':empty('Nothing needs attention',applied.size?'The remaining fixes are staged locally. Propose them for approval; the rules in force have not changed.':'No outstanding issues. Acknowledged issues remain in the Acknowledged view.',null,'check'),
@@ -928,7 +931,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** Where a pair of lines meets: the place either of them names, else the rule. */
   function placeOf(x:Issue):string{const e=byId.get(x.catalogue_id),ls=e?x.line_ids.flatMap(id=>linesOf(e).find(l=>l.id===id)||[]):[],named=ls.find(l=>l.where?.conditions?.length);
-    return named?[scopeWords(named.where,'where',names,false,1),daysText(named)==='Every day'?'':daysText(named)].filter(Boolean).join(' · '):e?.name||'';}
+    return named?[scopeWords(named.where,'where',names,false,1),whenOf(named)].filter(Boolean).join(' · '):e?.name||'';}
   /** What one can do about every issue of a group at once. Keeping is remembered for everyone until a line changes; a
    *  removal is a proposal another person approves, and says so. */
   function groupActions(g:FixGroup):Child[]{
@@ -945,6 +948,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(g.kind==='nobody')return [keep('Keep')];
     if(removals(xs))return g.kind==='duplicate'?[remove(),keep('Keep')]:[keep('Keep'),remove()];
     if(n===1)return [small(fixWords(xs[0],xs[0].fixes[0]||{kind:'keep',ops:[],recommended:true},true),()=>void fix(xs[0],xs[0].fixes[0]||{kind:'keep',ops:[],recommended:true}))];
+    // Every one of them recommends leaving it as it is: one acknowledgement for all, in the words of that choice.
+    if(xs.every(x=>x.fixes[0]&&!x.fixes[0].ops.length))return [small(`${{ending:`Let all ${n} end`,ended:`Leave all ${n} ended`}[g.kind]||`Keep all ${n}`} · acknowledge…`,()=>acknowledge(xs))];
     return xs.every(x=>x.fixes[0]?.recommended)?[small(`Apply recommended to ${n}…`,()=>applyRecommended(xs))]:[];
   }
   /** The line each issue would lose: the one without effect, or the second copy. Null when one of them offers no removal. */
@@ -1012,8 +1017,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const outcome={both:'Keep both',ending:'Let it end',ended:'Leave it ended',nobody:'Keep',duplicate:'Keep both'}[shownKind(x)]||'Keep';
     return action?`${outcome} · acknowledge…`:outcome;
   }
-  /** One issue of an opened group: its lines as sentences, what happens, and every fix it has. */
-  function issueItem(x:Issue):HTMLElement{
+  /** One issue of an opened group: its lines as sentences, what happens, and every fix it has. `named`: with its rule,
+   *  where the group does not say it for all of them. */
+  function issueItem(x:Issue,named:boolean):HTMLElement{
     const e=byId.get(x.catalogue_id),live=e?linesOf(e):[],[best={kind:'keep',ops:[],recommended:true} as unknown as Fix,...rest]=x.fixes;
     const isOverlap=(x.kind==='both'||x.kind==='duplicate')&&x.lines.length>=2;
     const lineCell=el('div',{class:isOverlap?'rt-ilines rt-ilines-side':'rt-ilines',...(isOverlap?{'data-overlap-layout':'side-by-side'}:{})},...x.lines.map(n=>live[n]&&e?el('div',{class:isOverlap?'rt-iline rt-iline-card':'rt-iline'},el('span',{class:'rt-n'},String(n+1)),
@@ -1043,7 +1049,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         :extraFixes.length?el('div',{class:'rt-fixes'},...extraFixes):'');
     issueActs.set(x.id,[...(issueActs.get(x.id)||[]),acts]);
     return el('li',{class:'rt-issue','data-issue':x.id},el('div',{class:'rt-issue-say'},
-      e?captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):'',x.lines.length?lineCell:'',el('p',{class:'rt-what-text'},description)),acts);
+      e&&named?captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):'',x.lines.length?lineCell:'',el('p',{class:'rt-what-text'},description)),acts);
   }
   /** A fix goes into the rule's draft (the same proposal as every other change); keeping is an acknowledgement. */
   function fix(x:Issue,f:Fix,say=true){

@@ -11,6 +11,7 @@ from .test_browser_audit_rules_layout import populated_catalogue
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 from .test_browser_rule_catalogue_v2 import line as v2_line, v2_rule
 from .test_browser_rule_filter_builder import pick
+from .test_browser_rules_database import open_issues
 from .test_rule_catalogue_conflicts import tag_people
 
 pytestmark = pytest.mark.browser
@@ -85,6 +86,7 @@ def test_rules_page_rule_attention_is_line_scoped_and_rule_rows_never_say_overla
         for ident in (ranked['id'], tagged['id']):
             expect(rule.locator(f'li.rt-ln[data-line="{ident}"] .rt-ln-flags')).to_contain_text('Overlaps')
         view(page, 'Needs attention')
+        open_issues(page)
         # Both issues of this rule are listed (both apply, ending soon); none says a line gives way.
         expect(page.locator('.rt-issue')).to_have_count(2)
         expect(page.locator('.rt-issue').filter(has_text='gives way to')).to_have_count(0)
@@ -233,18 +235,16 @@ def test_shadowed_attention_is_grouped_searchable_and_removes_the_right_line(bro
         page.route(re.compile(r'/api/rules/catalogue\?version=2&include_hidden=true$'), add_future_kind)
         navigate(page, 'rules')
         view(page, 'Needs attention')
-        row = page.locator(f'tr.rt-issue[data-issue="{shadowed["id"]}"]')
-        expect(row.locator('xpath=preceding-sibling::tr[contains(@class,"rt-kind")][1]')).to_have_text('Applies to no one 1')
+        open_issues(page)
+        row = page.locator(f'li.rt-issue[data-issue="{shadowed["id"]}"]')
+        kind = 'xpath=ancestor::li[contains(@class,"tf-group")]//div[contains(@class,"tf-what")]/strong'
+        expect(row.locator(kind)).to_have_text('Applies to no one')
         words = f'Line 1 applies to no one today: line 2 and line 3 replace every number it sets (max), for all {len(h.seed["people"])} people'
-        expect(row.locator('td[data-col=issue-what]')).to_have_text(words)
-        future = page.locator('tr.rt-issue[data-issue="future-issue-fixture"]')
-        expect(future.locator('xpath=preceding-sibling::tr[contains(@class,"rt-kind")][1]')).to_have_text('Future issue 1')
-        expect(future.locator('td[data-col=issue-what]')).to_have_text('Future issue')
+        expect(row.locator('.rt-what-text')).to_have_text(words)
+        future = page.locator('li.rt-issue[data-issue="future-issue-fixture"]')
+        expect(future.locator(kind)).to_have_text('Future issue')
+        expect(future.locator('.rt-what-text')).to_have_text('Future issue')
 
-        page.get_by_role('button', name=re.compile(r'^Group\b')).click()
-        page.get_by_role('menuitemradio', name='No grouping').click()
-        expect(page.locator('tr.dt-group.rt-kind')).to_have_count(0)
-        expect(row.locator('td[data-col=issue-what]')).to_have_text(words)
         search = page.get_by_role('searchbox', name='Search issues')
         search.fill('Synthetic nonmatching text')
         search.press('Enter')

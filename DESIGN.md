@@ -747,10 +747,15 @@ and a desktop window narrowed below it gets the same rule at once.
       marked, with its reach and its effect on the rotas being planned.
   - **The list is scanned, not read** (`rule_glance.ts`): the four built-in views as tabs with counts (All rules · Safety ·
     Needs attention · Waiting for approval), the shared toolbar, then one short row per rule by question: icon, name, a lock
-    where a line is locked, the number that holds for everyone, up to two groups with a number of their own, "+N", and small
-    marks for what to fix or decide. No sentence, no strength word: a solid chip must hold, a dashed one is preferred.
-    - A number or chip stands only for a line it tells in full: whom, where, when and nothing else. Any other line is counted,
-      so number, chips and "+N" are always every line. No usual limit is shown where there is none.
+    where a line is locked, up to six number blocks from tight to loose, "+N", and small marks for what to fix or decide. No
+    sentence, no strength word: a filled block must hold, a round outlined one says "prefer". A unit they share is said once,
+    before them. Where the room is short, long names give way before short ones. A rule whose lines all begin later stands
+    under its day ("From 1 Mar 2027"), never under "Not in force".
+    - **Green means one thing**: a stronger green is a tighter number, among numbers that compare (one unit, all "at most" or
+      all "at least"). The scale is the rule's, so the same number is the same green everywhere on its page. Where nothing
+      compares, and in a week grid, blocks are one flat tint. Only red speaks of a fault.
+    - A block stands only for a line it tells in full: whom, where, when and nothing else. Any other line is counted, so
+      blocks and "+N" are always every line.
     - The sentences are the row's accessible name and tips, and what it opens to. Each is followed there by its strength
       ("must hold", "only preferred", or that some are each), as are the lines only counted: a meaning is never carried by a
       look alone. The name says that opening the row reads every line. An open rule says a repeated who or where
@@ -765,14 +770,24 @@ and a desktop window narrowed below it gets the same rule at once.
     lines locked", the lock then on each locked line; "Safety · preferences only"). A line of an always-mandatory kind offers no strength, and
     a rule in force that holds one has no off switch here (the selection bar skips it); Retire, with its second approval,
     is how it ends. A cover target alone is Advisory and says so.
-  - **A rule's page** opens In words: the same sentences, each the button that opens its line; Table (kept per device) is
-    the line database with in-place edits, groups, filters and bulk changes. Search from nine lines; 200 lines are drawn,
+  - **A rule's page** has three layouts, kept per device: Picture (from four lines on), In words (the same sentences, each the
+    button that opens its line) and Table, the line database with in-place edits, groups, filters and bulk changes.
+    - **Picture** (`rule_picture.ts`): a week grid, duties by days, where lines set numbers for one duty at one clinic; lanes
+      of blocks across the week for everything else. Clinics that say the same are drawn once ("Clinic 1–8, the same") and a
+      block then asks which one is meant. Every line is in one part of the picture, by what it says itself. Which line
+      counts is never worked out here: "no effect" and "cannot be met" are the server's words. A grid is one Tab stop:
+      arrows, Home and End move in it, Enter opens a line. Lines of other dates are counted below, never drawn as in force.
+    - Search from nine lines; 200 lines are drawn,
     the rest counted behind one press. People on the list and the page are one figure, today's (`reach`).
   - **Add rule** asks "What do you want to control?": every kind with its description and first sentence, found by typing.
     It is a docked panel; the rule then opens there on a new line. No rules yet: the common ones, as those sentences.
-  - Needs attention lists every issue by kind, real problems first, each with its recommended fix; an issue naming two lines
-    shows beside both, in the server's own words when it sends them. Lines for other dates match no one today: they are one
-    quiet count under the list, never a fault. Acknowledged ones keep who, when and why.
+  - **Needs attention** (`rule_to_fix.ts`) is three sections: Must fix · Worth a look · Nothing to do, only to know. Issues that
+    say the same about the same rule are one row (the same two limits at eleven clinics are one question, not eleven): what is
+    wrong, its picture, and what one can do about all of them. Its single issues open in place, each with its lines as
+    sentences, the server's own words when it sends them, and every fix it has. Of two limits that both apply, the one
+    that decides says "holds". Removing several is a proposal and says so ("Propose to remove 11…"); keeping is as easy, and
+    is remembered for everyone until a line changes. Lines for other dates match no one today: they are one quiet count
+    under the list, never a fault. Acknowledged ones keep who, when and why.
 - Filters (`conditionBuilder` in `conditions.ts`, the one builder; the approved rule line panel and reach popover mockups):
   Notion-style rows `[Where | And/Or menu] [icon field menu] [part menu] [operator menu] [value picker] … [⋯]`. The joiner column is a fixed
   76px (64px inside a group; 56px on a narrow condition box, so "And"/"Or" stay whole); "Where" is plain text. Every chip is bordered, 30px and sized to its content (native

@@ -42,7 +42,7 @@ def test_rule_numbers_read_in_one_style_everywhere(browser, live_server, h, sche
         # An ending issue names its line and carries the same number style.
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        issue = main.locator('tr.rt-issue').first
+        issue = main.locator('li.rt-issue').first
         expect(issue.locator('.rs-text').first).to_contain_text('between 1 and 20 duties')
         # A rule's lines table and the line panel's title.
         navigate(page, 'rules/duties_per_month')

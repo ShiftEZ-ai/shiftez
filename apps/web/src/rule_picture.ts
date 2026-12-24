@@ -63,8 +63,14 @@ export type PictureOptions={open:(ids:{id:string;place:string}[],at:HTMLElement)
 const LANES_SHOWN=12;
 const dayName=(d:number)=>WEEKDAYS[d].slice(0,3);
 const askWords=(l:PicLine)=>l.asks.map(a=>a.text).join(' ');
-const placesWords=(ps:readonly string[])=>ps.length>1&&ps.every(p=>/^(.*\D)\d+$/.test(p)&&p.replace(/\d+$/,'')===ps[0].replace(/\d+$/,''))
-  ?`${ps[0]}${ps.slice(1).map(p=>', '+p.match(/\d+$/)![0]).join('')}`:ps.join(', ');
+/** Places whose names differ in one number are said once: "Clinic 1–8", "Clinic 1, 2, 5". */
+export function placesWords(places:readonly string[]):string{
+  const parts=places.map(p=>/^(\D*)(\d+)(.*)$/.exec(p));
+  if(places.length<2||parts.some(m=>!m||m[1]!==parts[0]![1]||m[3]!==parts[0]![3]))return places.join(', ');
+  const ns=parts.map(m=>m![2]).sort((a,b)=>Number(a)-Number(b)),runs:string[][]=[];
+  for(const n of ns){const run=runs.at(-1);if(run&&Number(n)===Number(run.at(-1))+1)run.push(n);else runs.push([n]);}
+  return parts[0]![1]+runs.map(r=>r.length>2?`${r[0]}–${r.at(-1)}`:r.join(', ')).join(', ')+parts[0]![3];
+}
 
 export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
   const order=weekOrder();
@@ -83,13 +89,15 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
       el('ul',{'aria-label':label},...shown.map(x=>el('li',{class:'pic-lane'},el('span',{class:'pic-who'},x.who||'Everyone',x.who&&x.reach?el('small',{class:'muted'},' ',String(x.reach)):''),track(x,week,tint,twins,place)))),
       rest?button(`Show ${plural(rest,'more row')}`,o.showAll,'',{class:'link-button'}):'');};
   function track(x:Lane,week:boolean,tint:Map<PicLine,number>,twins:(l:PicLine)=>{id:string;place:string}[],place:string):HTMLElement{
-    const draw=(l:PicLine,days:boolean)=>block(l,tint.get(l)||0,[l.where,days?daysWords(l):l.hours].filter(Boolean).join(' · '),twins(l),place);
+    const draw=(l:PicLine,days:boolean)=>block(l,tint.get(l)||0,[l.where===place?'':l.where,days?daysWords(l):l.hours].filter(Boolean).join(' · '),twins(l),place);
     if(!week)return el('div',{class:'pic-track'},...x.lines.map(l=>draw(l,true)));
     return el('div',{class:'pic-track'},...x.lines.map(l=>{const run=dayRun(l.days,order),b=draw(l,!run);b.style.setProperty('--at',String((run?.at??0)+1));b.style.setProperty('--len',String(run?.len??7));return b;}));
   }
+  // One scale for the whole rule: the same number is the same green at every clinic.
+  const tint=shade([...p.grids.flatMap(g=>g.also),...p.sections.flatMap(x=>x.lanes),...p.own].flatMap(x=>x.lines));
   const parts:Child[]=[];
   for(const g of p.grids){
-    const under=g.also.flatMap(x=>x.lines),tint=shade(under),bad=g.rows.some(r=>r.cells.some(c=>c.some(l=>l.miss)))||under.some(l=>l.miss);
+    const under=g.also.flatMap(x=>x.lines),bad=g.rows.some(r=>r.cells.some(c=>c.some(l=>l.miss)))||under.some(l=>l.miss);
     const twinCell=(r:number,c:number,i:number)=>[...g.twins].flatMap(([place,rows])=>{const t=rows[r]?.[c]?.[i];return t?[{id:t.id,place}]:[];});
     const table=el('table',{class:'pic-grid'},el('caption',{class:'sr-only'},`${g.places.join(', ')}: people for each duty and day`),
       el('thead',{},el('tr',{},el('td',{}),...g.days.map(d=>el('th',{scope:'col'},el('span',{'aria-hidden':'true'},dayName(d)),el('span',{class:'sr-only'},WEEKDAYS[d]))))),
@@ -101,9 +109,9 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
   // A place's lines in the order its lanes hold them, so the same position is the same line at each of the places.
   const inLanes=(ls:readonly PicLine[])=>lanesOf(ls).flatMap(l=>l.lines);
   for(const x of p.sections){const all=x.lanes.flatMap(l=>l.lines),twins=new Map([...x.twins].map(([place,ls])=>[place,inLanes(ls)])),name=x.places[0]?placesWords(x.places):'Everywhere';
-    parts.push(el('section',{class:'pic-card'},el('h3',{},name,x.places.length>1?el('small',{class:'muted'},' the same'):''),laneList(x.lanes,shade(all),l=>twinsOf(twins,all,l),x.places[0],name)));}
-  if(p.own.length){const all=p.own.flatMap(l=>l.lines);
-    parts.push(el('section',{class:'pic-card'},el('h3',{},'Own numbers ',el('small',{class:'muted'},plural(p.own.length,'person','people'))),laneList(p.own,shade(all),()=>[],'','Lines for one person')));}
+    parts.push(el('section',{class:'pic-card'},el('h3',{},name,x.places.length>1?el('small',{class:'muted'},' the same'):''),laneList(x.lanes,tint,l=>twinsOf(twins,all,l),x.places[0],name)));}
+  if(p.own.length)
+    parts.push(el('section',{class:'pic-card'},el('h3',{},'Own numbers ',el('small',{class:'muted'},plural(p.own.length,'person','people'))),laneList(p.own,tint,()=>[],'','Lines for one person')));
   return el('div',{class:'pic'},...parts);
 }
 const daysText=(days:readonly number[],order:readonly number[])=>{const run=dayRun(days,order);

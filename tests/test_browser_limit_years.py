@@ -86,7 +86,7 @@ def test_after_its_end_it_is_said_everywhere_and_renewed_it_counts_again(browser
     expect(dialog).to_contain_text(said)
     expect(dialog.get_by_role('button', name='Submit for review', exact=True)).to_be_enabled()
     dialog.get_by_role('button', name=re.compile('^Open')).click()
-    row = page.locator('tr.rt-issue')
+    row = page.locator('li.rt-issue')
     expect(row).to_contain_text('Ended 1 Oct 2026. No longer checked')
     expect(row).not_to_contain_text('Recommended')
     expect(row.get_by_role('button')).to_have_text(['Workload limit', 'Renew for a year from 2 Oct 2026', 'Leave it ended · acknowledge…'])

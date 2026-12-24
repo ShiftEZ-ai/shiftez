@@ -44,11 +44,12 @@ const DOTS=24;
 /** One square per place, so eleven looks like eleven; the words beside it carry the count. */
 const dots=(n:number)=>el('span',{class:'tf-dots','aria-hidden':'true'},...Array.from({length:Math.min(n,DOTS)},()=>el('i',{})));
 
-/** A line as a block. `tint`: 1 tight, 5 loose, 0 where the two cannot be compared; `idle`: it changes nothing today. */
-function block(l:FixLine,tint:number,idle:boolean):HTMLElement{
+/** A line as a block. `tint`: 1 tight, 5 loose, 0 where the two cannot be compared; `idle`: it changes nothing today;
+ *  `holds`: of two that both apply, the one whose number decides. */
+function block(l:FixLine,tint:number,idle:boolean,holds:boolean):HTMLElement{
   const pref=l.asks.length>0&&l.asks.every(a=>a.pref===true),unit=l.asks.length===1?l.asks[0].unit.trim():'';
   return el('span',{class:'rg-step tf-block'+(pref?' is-pref':'')+(idle?' is-idle':'')+(l.lock?' is-lock':''),...(tint&&!idle&&!pref?{'data-tint':String(tint)}:{})},
-    pref?el('small',{},'prefer'):'',el('b',{},l.asks.map(a=>a.text).join(' ')),unit?el('small',{},unit):'',el('span',{class:'rg-name'},[l.who||'everyone',l.when].filter(Boolean).join(' · ')));
+    pref?el('small',{},'prefer'):'',el('b',{},l.asks.map(a=>a.text).join(' ')),unit?el('small',{},unit):'',el('span',{class:'rg-name'},[l.who||'everyone',l.when].filter(Boolean).join(' · ')),holds?el('small',{class:'tf-holds'},'holds'):'');
 }
 /** The tighter of two one-sided limits of one unit is dark. Anything else is flat: no order is claimed. */
 export function tints(lines:readonly FixLine[]):number[]{
@@ -84,7 +85,7 @@ export function fixPicture(g:FixGroup,o:Picture):HTMLElement{
   }
   if(!g.lines.length)return el('p',{class:'tf-say'},o.says(g.issues[0]));
   const tint=tints(g.lines),idle=idleLines(g),n=g.issues.length,facts=[n>1?plural(g.places.length>1?g.places.length:n,g.places.length>1?'place':'time'):g.places[0]||'',peopleWords(g.issues)].filter(Boolean).join(' · ');
-  return el('div',{class:'tf-pair'},...g.lines.map((l,i)=>block(l,tint[i],idle[i])),facts?el('span',{class:'tf-where'},n>1?dots(g.places.length>1?g.places.length:n):'',el('span',{class:'muted'},facts)):'');
+  return el('div',{class:'tf-pair'},...g.lines.map((l,i)=>block(l,tint[i],idle[i],g.kind==='both'&&tint[i]===1&&tint.includes(5))),facts?el('span',{class:'tf-where'},n>1?dots(g.places.length>1?g.places.length:n):'',el('span',{class:'muted'},facts)):'');
 }
 /** A choice the server offers for a number that cannot be met, as an ordinary fix of those lines. Null when a line is not
  *  there any more or does not hold the number the choice starts from: then the line is opened instead. */

@@ -308,7 +308,7 @@ def test_needs_attention_renders_overlaps_side_by_side_with_three_choices_and_re
 
         // Coordinator in Needs attention
         const coord = renderTree('coord-1', 'coordinator', 'attention', [overlapIssue]);
-        const row = coord.host.querySelector('tr.rt-issue');
+        const row = coord.host.querySelector('li.rt-issue');
         const sideBySide = !!row.querySelector('.rt-ilines.rt-ilines-side[data-overlap-layout="side-by-side"]');
         const cards = row.querySelectorAll('.rt-iline.rt-iline-card').length;
         const actionButtons = row.querySelector('.rt-rec').querySelectorAll('button').map(b => b.textContent.trim());
@@ -330,7 +330,7 @@ def test_needs_attention_renders_overlaps_side_by_side_with_three_choices_and_re
 
         // Read-only auditor in Acknowledged view preserves 'Keep both' static text and zero buttons.
         const audit = renderTree('audit-1', 'auditor', 'acknowledged', [ackedIssue]);
-        const aRow = audit.host.querySelector('tr.rt-issue');
+        const aRow = audit.host.querySelector('li.rt-issue');
         const auditChoice = aRow.querySelector('.rt-choice')?.textContent || '';
         const auditButtons = aRow.querySelector('.rt-rec').querySelectorAll('button').length;
         audit.host.remove();
@@ -355,5 +355,6 @@ def test_overlap_side_by_side_css_uses_tokens_and_responsive_stacking():
     assert re.search(r'\.rc-overlap-grid\s*\{[^}]*grid-template-columns\s*:\s*repeat\(2,minmax\(0,1fr\)\)', css)
     assert re.search(r'\.rt-ilines-side\s*\{[^}]*grid-template-columns\s*:\s*repeat\(2,minmax\(0,1fr\)\)', css)
     assert re.search(r'@media\(max-width:720px\)\s*\{\s*\.rc-overlap-grid\s*\{\s*grid-template-columns\s*:\s*minmax\(0,1fr\)\s*\}\s*\}', css)
-    assert re.search(r'\.rt-issues\s+\.rt-ilines-side\s*\{\s*grid-template-columns\s*:\s*minmax\(0,1fr\)\s*\}', css)
+    narrow = css[css.index('.tf-row,.rt-issue{'):]
+    assert re.match(r'[^@]*?\.rt-ilines-side\{grid-template-columns:minmax\(0,1fr\)\}', narrow), 'side by side lines stack where a group does'
     assert re.search(r'\.rc-overlap-box\s*\{[^}]*border\s*:\s*2px\s+dashed\s+Highlight', css)

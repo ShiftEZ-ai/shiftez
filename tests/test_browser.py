@@ -275,6 +275,7 @@ def browser(chromium,request):
 
 # Seeded as the neutral copy with no previous-name value (storage_names.ts), which every deployment's page reads.
 RULE_LINES_TABLE="try{if(!localStorage.getItem('rota.rules.lines'))localStorage.setItem('rota.rules.lines','table');}catch(e){}"
+RULE_LINES_WORDS=RULE_LINES_TABLE.replace("'table'","'words'")
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
 
@@ -305,9 +306,9 @@ class Clocked:
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
-        # A rule's page opens in words (DESIGN.md, Rules); Table is one press away and kept per device. The tests of the
-        # line table open it directly; the tests of the page in words pass rule_words=True.
-        if not rule_words:context.add_init_script(RULE_LINES_TABLE)
+        # A rule's page opens as a picture from four lines on, else in words (DESIGN.md, Rules); a choice is kept per device.
+        # The tests of the line table open it directly; those of the page in words pass rule_words=True.
+        context.add_init_script(RULE_LINES_WORDS if rule_words else RULE_LINES_TABLE)
         return context
 
 

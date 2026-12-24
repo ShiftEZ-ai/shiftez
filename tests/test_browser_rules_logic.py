@@ -217,7 +217,7 @@ def test_attention_remove_refuses_to_discard_an_edited_line(browser, live_server
         view(page, 'Needs attention')
         page.get_by_role('button', name='Remove line 2', exact=True).click()
         expect(page.locator('.toast.warning')).to_contain_text('conflicts with unsent edits')
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
         propose_all(page, 'Preserve the edited person line')
         lines = entry(h, 'duties_per_week')['proposed']['definition']['rule']['lines']
         assert len(lines) == 2 and lines[1]['id'] == first['definition']['rule']['lines'][1]['id']
@@ -233,17 +233,17 @@ def test_bulk_acknowledgement_is_explicit_cancelable_and_keeps_the_note(browser,
     try:
         navigate(page, 'rules')
         view(page, 'Needs attention')
-        page.get_by_label('Select every issue shown').check()
-        selection(page).get_by_role('button', name='Apply recommended').click()
-        dialog = page.get_by_role('dialog', name='Apply recommended fixes')
-        expect(dialog).to_contain_text('2 issues will be acknowledged for everyone now')
-        expect(dialog).to_contain_text('No rule change will be proposed')
+        both = page.get_by_role('button', name=re.compile('^Let all 2 end · acknowledge…'))
+        both.click()
+        dialog = page.get_by_role('dialog', name='Acknowledge 2 issues')
+        expect(dialog).to_contain_text('Everyone who opens Rules sees them as acknowledged')
+        expect(dialog).to_contain_text('The rules and rota checks do not change.')
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         assert all(x['acknowledged'] is None for x in h.get('coordinator', '/api/rules/catalogue')['attention'])
-        expect(page.locator('tr.rt-issue')).to_have_count(2)
-        selection(page).get_by_role('button', name='Apply recommended').click()
+        expect(page.locator('li.rt-issue')).to_have_count(2)
+        both.click()
         dialog.get_by_label('Reason', exact=True).fill('Both end with this rota')
-        dialog.get_by_role('button', name='Apply', exact=True).click()
+        dialog.get_by_role('button', name='Acknowledge', exact=True).click()
         expect(page.get_by_role('heading', name='Nothing needs attention')).to_be_visible()
         assert {x['acknowledged']['note'] for x in h.get('coordinator', '/api/rules/catalogue')['attention']} == {'Both end with this rota'}
         expect(page.locator('.toast').filter(has_text='added to the proposal')).to_have_count(0)
@@ -252,7 +252,7 @@ def test_bulk_acknowledgement_is_explicit_cancelable_and_keeps_the_note(browser,
         context.close()
 
 
-def test_resolve_only_bulk_selection_does_not_claim_a_staged_fix(browser, live_server, h):
+def test_a_limit_that_blocks_a_draft_offers_only_the_drafts_fix_list_at_once(browser, live_server, h):
     flag(h)
     catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 1, 'level': 'mandatory'}})])
     workspace = h.workspace(name='Rota requiring attention', start='2026-10-04', end='2026-10-11')
@@ -262,12 +262,13 @@ def test_resolve_only_bulk_selection_does_not_claim_a_staged_fix(browser, live_s
     try:
         navigate(page, 'rules')
         view(page, 'Needs attention')
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
-        page.get_by_label('Select every issue shown').check()
-        selection(page).get_by_role('button', name='Apply recommended').click()
-        expect(page.locator('.toast')).to_contain_text('must be opened individually')
+        expect(page.locator('li.rt-issue')).to_have_count(1)
+        page.locator('.tf-more').click()  # closed again, the group says what one can do about all of it
+        group = page.locator('.tf-group')
+        expect(group.locator('.tf-acts').get_by_role('button')).to_have_text(['Open Fix list'])
+        group.get_by_role('button', name=re.compile('^Open Fix list')).click()
+        expect(page).to_have_url(re.compile(f"#schedule/issues\\?draft={workspace['id']}"))
         expect(page.locator('.toast').filter(has_text='added to the proposal')).to_have_count(0)
-        expect(page.locator('.app-footer')).not_to_contain_text('not yet proposed')
         assert entry(h, 'duties_per_week')['proposed'] is None
         assert all(x['acknowledged'] is None for x in h.get('coordinator', '/api/rules/catalogue')['attention'])
     finally:
@@ -324,13 +325,13 @@ def test_attention_search_finds_the_visible_person_and_clinic(browser, live_serv
         search = page.get_by_role('searchbox', name='Search issues')
         for query in (person['display_name'], clinic['name']):
             search.fill(query)
-            expect(page.locator('tr.rt-issue')).to_have_count(1)
+            expect(page.locator('li.rt-issue')).to_have_count(1)
         page.get_by_role('button', name='Let it end · acknowledge…', exact=True).click()
         page.get_by_role('dialog', name='Acknowledge 1 issue').get_by_role('button', name='Acknowledge', exact=True).click()
         view(page, 'Acknowledged')
         for query in (person['display_name'], clinic['name']):
             search.fill(query)
-            expect(page.locator('tr.rt-issue')).to_have_count(1)
+            expect(page.locator('li.rt-issue')).to_have_count(1)
     finally:
         context.close()
 
@@ -346,11 +347,10 @@ def test_bulk_take_back_undo_restores_each_issues_own_note(browser, live_server,
     try:
         navigate(page, 'rules')
         view(page, 'Acknowledged')
-        page.get_by_label('Select every issue shown').check()
-        selection(page).get_by_role('button', name='Take back', exact=True).click()
+        page.get_by_role('button', name=re.compile('^Take back all 2')).click()
         expect(page.get_by_role('heading', name='Nothing acknowledged')).to_be_visible()
         page.locator('.toast').filter(has_text='2 acknowledgements taken back').get_by_role('button', name='Undo', exact=True).click()
-        expect(page.locator('tr.rt-issue')).to_have_count(2)
+        expect(page.locator('li.rt-issue')).to_have_count(2)  # one group: open from the start
         after = h.get('coordinator', '/api/rules/catalogue')['attention']
         assert {x['fingerprint']: x['acknowledged']['note'] for x in after} == notes
     finally:
@@ -385,14 +385,14 @@ def test_saved_attention_search_survives_acknowledge_take_back_and_resets_explic
         expect(search).to_have_value('Duties')
         expect(saved).to_have_attribute('aria-label', 'Saved views: Ending duties')
         view(page, 'Acknowledged')
-        page.locator('tr.rt-issue').get_by_role('button', name=re.compile('^Take back')).click()
+        page.locator('li.rt-issue').get_by_role('button', name=re.compile('^Take back')).click()
         expect(page.get_by_role('heading', name='Nothing acknowledged')).to_be_visible()
         expect(search).to_have_value('Duties')
         view(page, 'Needs attention')
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
         saved.click()
         page.get_by_role('menuitem', name='Reset to default', exact=True).click()
         expect(search).to_have_value('')
-        expect(page.locator('tr.rt-issue')).to_have_count(2)
+        expect(page.locator('li.rt-issue')).to_have_count(2)
     finally:
         context.close()

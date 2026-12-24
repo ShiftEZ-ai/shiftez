@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_audit_attention_layout import view
+from .test_browser_rules_database import open_issues
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 
 pytestmark = pytest.mark.browser
@@ -104,6 +105,7 @@ def test_a_rank_wears_one_tint_and_the_rule_page_key_covers_its_marks(browser, l
         assert page.evaluate(UNKEYED, '#main') == []
         navigate(page, 'rules')
         view(page, 'Needs attention')
+        open_issues(page)
         expect(main.locator('.rt-ilines .rs-lead', has_text=name).first).to_be_visible()  # named in the line's sentence, untinted
     finally:
         context.close()

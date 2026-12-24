@@ -79,3 +79,20 @@ def test_darker_is_tighter_only_among_numbers_that_compare(client_modules):
 def test_days_side_by_side_depend_on_the_first_day_of_the_week(client_modules):
     runs = "console.log(JSON.stringify([[[0,1,2,3,4],[6,0,1,2,3,4,5]],[[5,6],[0,1,2,3,4,5,6]],[[5,6],[6,0,1,2,3,4,5]],[null,[0,1,2,3,4,5,6]],[[0,2],[0,1,2,3,4,5,6]]].map(x=>P.dayRun(...x))));"
     assert run(client_modules, runs, {}) == [{'at': 1, 'len': 5}, {'at': 5, 'len': 2}, None, {'at': 0, 'len': 7}, None]
+
+
+def test_places_that_differ_in_one_number_are_said_once(client_modules):
+    cases = [['Clinic 1', 'Clinic 2', 'Clinic 3'], ['Clinic 5', 'Clinic 1', 'Clinic 2'], [f'Clinic {n} · Early' for n in (1, 2, 3, 9)],
+             ['Clinic 1', 'Room 2'], ['Clinic 1 · Early', 'Clinic 2 · Late'], ['North', 'South'], ['Clinic 1']]
+    said = run(client_modules, 'console.log(JSON.stringify(payload.map(P.placesWords)));', cases)
+    assert said == ['Clinic 1–3', 'Clinic 1, 2, 5', 'Clinic 1–3, 9 · Early', 'Clinic 1, Room 2', 'Clinic 1 · Early, Clinic 2 · Late', 'North, South', 'Clinic 1']
+
+
+def test_the_same_number_is_the_same_green_at_every_clinic(client_modules):
+    """The scale is the rule's, not a card's; a place named by its card is not said again on its blocks."""
+    lines = [line(str(n), ask(hi=n, unit='/ week')) for n in (1, 4, 6)] + [line('A4', ask(hi=4, unit='/ week'), where='Clinic A'), line('A6', ask(hi=6, unit='/ week'), where='Clinic A')]
+    got = run(client_modules, """const el=P.rulePicture(P.pictureOf(payload,[0,1,2,3,4,5,6]),{open(){},pointed:null,all:true,showAll(){}});
+console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.getAttribute('data-line'),b.getAttribute('data-tint'),b.textContent])));""", lines)
+    tint = {ident: n for ident, n, _ in got}
+    assert tint['A4'] == tint['4'] and tint['A6'] == tint['6'] and tint['1'] == '1'
+    assert not [words for _, _, words in got if 'Clinic A' in words]

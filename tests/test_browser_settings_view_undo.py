@@ -125,7 +125,7 @@ def test_saved_rules_view_update_and_delete_undo_restore_mode_search_and_reload(
         page.locator('.toast').filter(has_text='View updated.').get_by_role('button', name='Undo', exact=True).click()
         expect(search).to_have_value('Duties')
         expect(saved).to_have_attribute('aria-label', 'Saved views: Recovered rule issues')
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
         restored = h.get('coordinator', '/api/table-views?table=rule-tree')['views'][0]
         assert restored['definition'] == original['definition']
         menu = toolbar(page, 'Saved views')
@@ -137,13 +137,13 @@ def test_saved_rules_view_update_and_delete_undo_restore_mode_search_and_reload(
         page.locator('.toast').filter(has_text='View deleted.').get_by_role('button', name='Undo', exact=True).click()
         expect(search).to_have_value('Duties')
         expect(saved).to_have_attribute('aria-label', 'Saved views: Recovered rule issues')
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
         recovered = h.get('coordinator', '/api/table-views?table=rule-tree')['views'][0]
         assert recovered['id'] != original['id'] and recovered['definition'] == original['definition']
         page.reload()
         expect(saved).to_have_attribute('aria-label', 'Saved views: Recovered rule issues')
         expect(search).to_have_value('Duties')
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
     finally:
         context.close()
 
@@ -194,7 +194,7 @@ def test_saved_rules_filter_edits_keep_saved_definition_until_update_and_undo(br
         rules_view(page, 'Needs attention')
         condition(toolbar(page, 'Filter'), 'Rule', ['Duties per week'])  # the shared Filter
         close_popover(page)
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
         toolbar(page, 'Saved views').get_by_role('menuitem', name='New view…', exact=True).click()
         dialog = page.get_by_role('dialog', name='New view', exact=True)
         dialog.get_by_label('View name', exact=True).fill('Saved duty filter')
@@ -207,13 +207,13 @@ def test_saved_rules_filter_edits_keep_saved_definition_until_update_and_undo(br
         rules_view(page, 'Saved duty filter')
         toolbar(page, 'Filter').get_by_role('button', name='Clear all filters', exact=True).click()
         close_popover(page)
-        expect(page.locator('tr.rt-issue')).to_have_count(2)
+        expect(page.locator('li.rt-issue')).to_have_count(2)
         expect(saved).to_have_attribute('aria-label', 'Saved views: Saved duty filter (changed)')
         menu = toolbar(page, 'Saved views')
         expect(menu.get_by_role('menuitem', name='Update “Saved duty filter”', exact=True)).to_be_visible()
         assert h.get('coordinator', '/api/table-views?table=rule-tree')['views'][0]['definition'] == original['definition']
         menu.get_by_role('menuitemradio', name='Saved duty filter', exact=True).click()
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
         expect(saved).to_have_attribute('aria-label', 'Saved views: Saved duty filter')
         toolbar(page, 'Filter').get_by_role('button', name='Clear all filters', exact=True).click()
         close_popover(page)
@@ -222,11 +222,11 @@ def test_saved_rules_filter_edits_keep_saved_definition_until_update_and_undo(br
         expect(toast).to_be_visible()
         assert h.get('coordinator', '/api/table-views?table=rule-tree')['views'][0]['definition']['filters'] == {}
         toast.get_by_role('button', name='Undo', exact=True).click()
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
         expect(saved).to_have_attribute('aria-label', 'Saved views: Saved duty filter')
         assert h.get('coordinator', '/api/table-views?table=rule-tree')['views'][0]['definition'] == original['definition']
         page.reload()
         expect(saved).to_have_attribute('aria-label', 'Saved views: Saved duty filter')
-        expect(page.locator('tr.rt-issue')).to_have_count(1)
+        expect(page.locator('li.rt-issue')).to_have_count(1)
     finally:
         context.close()

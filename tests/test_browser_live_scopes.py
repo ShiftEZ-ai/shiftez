@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate  # noqa: F401
 from .test_browser import route_fetch, wait_held, whole_list
 from .test_browser_audit_rules_layout import populated_catalogue
+from .test_browser_rules_database import open_issues
 
 pytestmark = pytest.mark.browser
 
@@ -202,6 +203,7 @@ def test_your_own_acknowledge_and_undo_never_read_the_rules_again(browser, live_
         navigate(page, 'rules')
         page.locator('#main button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile(r'^Needs attention\b')).click()
+        open_issues(page)
         rows = page.locator('.rt-issue')
         expect(rows).to_have_count(24)
         page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)  # the stream's starting point

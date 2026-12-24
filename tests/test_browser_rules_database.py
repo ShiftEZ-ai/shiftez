@@ -47,13 +47,22 @@ def two_issue_rules(h):
 # viewport and the issue list's visible box, and (actions) not covered at its centre.
 UNCLIPPED = r'''nodes => nodes.map(n => {
   n.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
-  const r=n.getBoundingClientRect(),box=n.closest('.rt-scroll').getBoundingClientRect(),cell=n.closest('td');
+  const r=n.getBoundingClientRect(),box=n.closest('.rt-scroll').getBoundingClientRect(),cell=n.closest('td, .rt-issue');
   const hit=n.matches('button')?document.elementFromPoint(r.left+r.width/2,r.top+r.height/2):n;
   return {text:n.textContent.trim(),
     clipped:n.scrollWidth>n.clientWidth+1||cell.scrollWidth>cell.clientWidth+1,
     outside:r.left<Math.max(0,box.left)-1||r.right>Math.min(innerWidth,box.right)+1||r.top<0||r.bottom>innerHeight+1,
     covered:!(hit&&(hit===n||n.contains(hit)))};
 })'''
+
+
+def open_issues(page):
+    """To fix lists what asks the same as one group: open every group, so each single issue shows."""
+    expect(page.locator('#main .tf-group').first).to_be_visible()
+    closed = page.locator('#main .tf-more[aria-expanded=false]')
+    while closed.count():
+        closed.first.click()
+    expect(page.locator('#main .rt-issue').first).to_be_visible()
 
 
 # Geometry only, no colour is read: these two cases and the Needs attention test below cover both widths in both themes.
@@ -67,7 +76,9 @@ def test_needs_attention_shows_every_action_and_sentence_in_full(browser, live_s
         main = page.locator('#main')
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        rows = main.locator('tr.rt-issue')
+        rows = main.locator('li.rt-issue')
+        expect(main.locator('.tf-group')).to_have_count(2)
+        open_issues(page)
         expect(rows).to_have_count(2)
         expect(rows.nth(0).locator('.rt-what-text')).to_have_text('Line 2 inherits min 1 from line 1, which contradicts its own numbers')
         actions = rows.locator('.rt-recommended-action, .rt-fixes button')
@@ -84,8 +95,8 @@ def test_needs_attention_shows_every_action_and_sentence_in_full(browser, live_s
         if width < 720:
             boxes = rows.evaluate_all('rs=>rs.map(r=>r.getBoundingClientRect()).map(r=>({left:r.left,right:r.right,top:r.top,bottom:r.bottom}))')
             assert boxes[1]['top'] >= boxes[0]['bottom'] - 1, boxes
-            cells = rows.nth(0).locator('td[data-col]').evaluate_all('cs=>cs.map(c=>c.getBoundingClientRect().top)')
-            assert cells == sorted(cells) and len(set(cells)) == 4, cells
+            parts = rows.nth(0).locator('.rt-rule-link, .rt-ilines, .rt-what-text, .rt-rec').evaluate_all('cs=>cs.map(c=>c.getBoundingClientRect().top)')
+            assert parts == sorted(parts) and len(set(parts)) == 4, parts
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         shot(page, f'needs-attention-full-{width}-{scheme}')
     finally:
@@ -245,14 +256,15 @@ def test_needs_attention_applies_recommended_fixes_into_the_proposal(browser, li
         expect(page.locator('.app-footer')).not_to_contain_text('need attention')
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Acknowledged')).click()
-        acked = main.locator('tr.rt-issue')
+        acked = main.locator('li.rt-issue')
         expect(acked).to_have_count(1)
         expect(acked).to_contain_text('End date reviewed')
         acked.get_by_role('button', name=re.compile('^Take back')).click()  # back to Needs attention, for everyone
         expect(main.get_by_role('heading', name='Nothing acknowledged')).to_be_visible()
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        rows = main.locator('tr.rt-issue')
+        rows = main.locator('li.rt-issue')
+        open_issues(page)
         expect(rows).to_have_count(2)
         expect(rows.filter(has_text='gives way')).to_have_count(0)
         conflict = rows.nth(0)
@@ -261,13 +273,13 @@ def test_needs_attention_applies_recommended_fixes_into_the_proposal(browser, li
         expect(conflict).to_contain_text('Give line 2 no min')
         expect(rows.nth(1)).to_contain_text('(10 days)')
         shot(page, f'needs-attention-{width}-{scheme}')
-        # Select all (the header box), Apply recommended: None goes into the draft, the others are acknowledged.
-        main.get_by_label('Select every issue shown').check()
-        selection(page).get_by_role('button', name='Apply recommended').click()
-        dialog = page.get_by_role('dialog', name='Apply recommended fixes')
-        expect(dialog).to_contain_text('1 issue will be acknowledged for everyone now')
-        expect(dialog).to_contain_text('1 fix will be staged locally')
-        dialog.get_by_role('button', name='Apply', exact=True).click()
+        # The recommended fix goes into the draft; letting the other end is acknowledged for everyone, and says so first.
+        conflict.get_by_role('button', name='Give line 2 no min', exact=True).click()
+        expect(rows).to_have_count(1)
+        rows.get_by_role('button', name='Let it end · acknowledge…', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Acknowledge 1 issue')
+        expect(dialog).to_contain_text('Everyone who opens Rules sees them as acknowledged')
+        dialog.get_by_role('button', name='Acknowledge', exact=True).click()
         expect(main.get_by_text('Nothing needs attention')).to_be_visible()
         expect(page.locator('.app-footer')).to_contain_text('1 change not yet proposed')
         propose_all(page, 'No monthly minimum while Staff 01 is on leave')
@@ -345,15 +357,15 @@ def test_read_only_roles_read_the_database_and_needs_attention_without_changing_
         expect(page.locator('.topbar').get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        expect(main.locator('tr.rt-issue')).to_have_count(1)
+        expect(main.locator('li.rt-issue')).to_have_count(1)
         expect(main.locator('.rt-choice')).to_have_text('Let it end')
         expect(main.locator('.rt-recommended-action, .rt-fixes button')).to_have_count(0)
         # A reviewed equal-tier conflict: read with who and when, never taken back from here.
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Acknowledged')).click()
-        expect(main.locator('tr.rt-issue')).to_have_count(1)
-        expect(main.locator('tr.rt-issue')).to_contain_text('★ Recommended')
-        expect(main.locator('tr.rt-issue td.rt-acked')).to_contain_text('Group conflict reviewed')
+        expect(main.locator('li.rt-issue')).to_have_count(1)
+        expect(main.locator('li.rt-issue')).to_contain_text('★ Recommended')
+        expect(main.locator('li.rt-issue .rt-acked')).to_contain_text('Group conflict reviewed')
         expect(main.locator('.rt-choice')).to_have_text('Keep both')
         expect(main.get_by_role('button', name=re.compile('^(Apply|Take back)'))).to_have_count(0)
         expect(main.locator('.rt-recommended-action, .rt-fixes button')).to_have_count(0)
@@ -375,7 +387,8 @@ def test_a_mandatory_line_blocking_a_draft_opens_resolve_issues(browser, live_se
         main = page.locator('#main')
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        blocked = main.locator('tr.rt-issue').filter(has_text='Duties per week')
+        open_issues(page)
+        blocked = main.locator('li.rt-issue').filter(has_text='Duties per week')
         expect(blocked).to_contain_text('Open Fix list')
         expect(blocked).to_contain_text('Make line 1 advisory')
         blocked.get_by_role('button', name=f'Open Fix list ({w["name"]})', exact=True).click()
@@ -410,12 +423,13 @@ def test_an_empty_group_is_kept_one_issue_lists_every_blocked_draft_and_clinics_
         expect(main.locator('li.rt-ln .rs-text')).to_contain_text(re.compile('^Can work at '))
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        nobody = main.locator('tr.rt-issue').filter(has_text='Keep off')
-        expect(nobody.locator('[data-col=issue-what]')).to_have_text('No one matches this line today')
-        expect(nobody.locator('[data-col=issue-lines]')).to_contain_text('Visiting rotation')
+        open_issues(page)
+        nobody = main.locator('li.rt-issue').filter(has_text='Keep off')
+        expect(nobody.locator('.rt-what-text')).to_have_text('No one matches this line today')
+        expect(nobody.locator('.rt-ilines')).to_contain_text('Visiting rotation')
         expect(nobody.locator('.rt-rec')).to_contain_text('Keep')
         expect(nobody.get_by_role('button', name='Remove line 1')).to_be_visible()  # the alternative
-        blocked = main.locator('tr.rt-issue').filter(has_text='Duties per week')
+        blocked = main.locator('li.rt-issue').filter(has_text='Duties per week')
         expect(blocked).to_have_count(1)
         expect(blocked).to_contain_text(re.compile('in Early October, Mid October:'))
         expect(blocked.get_by_role('button', name='Open Fix list (Mid October)')).to_be_visible()
@@ -486,7 +500,7 @@ def test_acknowledgements_are_shared_two_coordinators_see_the_same_state(browser
         theirs = other.locator('#main')
         theirs.locator('button.dt-saved').click()
         other.get_by_role('menuitemradio', name=re.compile(r'^Acknowledged\s*1')).click()
-        row = theirs.locator('tr.rt-issue')
+        row = theirs.locator('li.rt-issue')
         expect(row).to_contain_text(issue['acknowledged']['by'])
         expect(row).to_contain_text('Ends with the winter rota')
         row.get_by_role('button', name=re.compile('^Take back')).click()
@@ -495,7 +509,7 @@ def test_acknowledgements_are_shared_two_coordinators_see_the_same_state(browser
         page.reload()
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        expect(main.locator('tr.rt-issue')).to_have_count(1)
+        expect(main.locator('li.rt-issue')).to_have_count(1)
     finally:
         first.close()
         second.close()
@@ -527,11 +541,14 @@ def test_keyboard_focus_stays_on_the_control_through_redraws(browser, live_serve
         expect(box).to_be_focused()
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
-        pick = main.locator('tr.rt-issue input.bulk-check').first
-        pick.focus()
-        page.keyboard.press('Space')
-        expect(pick).to_be_checked()
-        expect(pick).to_be_focused()
+        open_issues(page)
+        group = main.locator('.tf-group').first
+        details = group.locator('.tf-more')
+        details.focus()
+        page.keyboard.press('Enter')
+        expect(details).to_have_attribute('aria-expanded', 'false')
+        expect(details).to_be_focused()
+        expect(group.locator('li.rt-issue')).to_have_count(0)
     finally:
         context.close()
 

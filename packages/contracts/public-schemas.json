@@ -9845,7 +9845,7 @@
       },
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, or one that the app ends. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -9950,7 +9950,9 @@
               "never_met",
               "every_date",
               "no_effect",
-              "no_number"
+              "no_number",
+              "runs_out",
+              "ran_out"
             ],
             "title": "Effect",
             "type": "string"
@@ -28960,7 +28962,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, or one that the app ends. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -29065,7 +29067,9 @@
               "never_met",
               "every_date",
               "no_effect",
-              "no_number"
+              "no_number",
+              "runs_out",
+              "ran_out"
             ],
             "title": "Effect",
             "type": "string"
@@ -32486,6 +32490,44 @@
       "fingerprint"
     ],
     "title": "RotaCauseSummary",
+    "type": "object"
+  },
+  "WorkerSummary": {
+    "additionalProperties": false,
+    "description": "Small workspace summary projection used by check-worker liveness controls.",
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "worker_liveness": {
+        "enum": [
+          "running",
+          "not_responding",
+          "never_seen"
+        ],
+        "title": "Worker Liveness",
+        "type": "string"
+      },
+      "worker_heartbeat_max_age_seconds": {
+        "maximum": 86400,
+        "minimum": 1,
+        "title": "Worker Heartbeat Max Age Seconds",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "revision",
+      "worker_liveness",
+      "worker_heartbeat_max_age_seconds"
+    ],
+    "title": "WorkerSummary",
     "type": "object"
   },
   "PublishedScheduleSummary": {
@@ -88937,7 +88979,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, or one that the app ends. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -89042,7 +89084,9 @@
               "never_met",
               "every_date",
               "no_effect",
-              "no_number"
+              "no_number",
+              "runs_out",
+              "ran_out"
             ],
             "title": "Effect",
             "type": "string"
@@ -89980,7 +90024,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, or one that the app ends. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -90085,7 +90129,9 @@
               "never_met",
               "every_date",
               "no_effect",
-              "no_number"
+              "no_number",
+              "runs_out",
+              "ran_out"
             ],
             "title": "Effect",
             "type": "string"

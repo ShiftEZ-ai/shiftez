@@ -23,7 +23,7 @@ def page(client_modules, body):
 const {el,icon,note,button,footerStatus,addStepHold}=await loadModule('dom.js');
 const {ApiError,notReadable,transientRead}=await loadModule('api.js');
 const {fixPills,fixGate}=await loadModule('fix_list.js');
-const {errorWords}=await loadModule('dom.js');
+const {errorWords,toLocal,formatDay}=await loadModule('dom.js');
 const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead',ADMIN:'admin'},permits=(...ks)=>ks.includes('coordinator');
 const view='schedule',routeParts=['issues'],NEWER_VERSION='',keep=false,startTick=()=>{};
 let stale=false,staleError=null,freshAt=0,staleBanner=null,pageReadsFrom=-1,refreshFailed=false,drawFailure=null,lostRota=null,unreadRota=null;

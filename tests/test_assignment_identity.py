@@ -45,26 +45,53 @@ def stored(h, sid):
 @contextmanager
 def assignment_writes(h):
     writes = []
+    sqlite_returning_before = {}
+
+    def before_capture(connection, cursor, statement, parameters, context, executemany):
+        if (connection.dialect.name == 'sqlite'
+                and context.compiled is not None
+                and context.compiled.statement.is_delete
+                and context.compiled.statement.table.name == 'assignments'
+                and context.compiled.returning):
+            sqlite_returning_before[id(context)] = {
+                row[0] for row in cursor.connection.execute('SELECT id FROM assignments')
+            }
+
     def capture(connection, cursor, statement, parameters, context, executemany):
         if context.compiled is not None and context.compiled.statement.is_dml and context.compiled.statement.table.name == 'assignments':
-            writes.append((statement, deepcopy(context.compiled_parameters), cursor.rowcount))
+            before_ids = sqlite_returning_before.pop(id(context), None)
+            if before_ids is not None:
+                # SQLite does not populate cursor.rowcount for DELETE ... RETURNING before rows are exhausted;
+                # compare actual stored assignment IDs before and after the statement on the same connection.
+                after_ids = {row[0] for row in cursor.connection.execute('SELECT id FROM assignments')}
+                removed_ids = before_ids - after_ids
+                count = len(removed_ids)
+            else:
+                removed_ids = None
+                count = cursor.rowcount
+            writes.append((statement, deepcopy(context.compiled_parameters), count, removed_ids))
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', before_capture)
     event.listen(h.app.state.engine, 'after_cursor_execute', capture)
     try:
         yield writes
     finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', before_capture)
         event.remove(h.app.state.engine, 'after_cursor_execute', capture)
 
 
 def assert_writes(writes, deleted=(), inserted=()):
     """Inspect executed DML, including bound IDs, so identity coercion cannot satisfy this test."""
     deletes, inserts = [], []
-    for sql, parameters, count in writes:
+    for sql, parameters, count, removed_ids in writes:
         verb = sql.split()[0].upper()
         assert verb != 'UPDATE', (sql, parameters)
         if verb == 'DELETE':
             assert 'assignments.id IN (' in sql, sql
             deletes.extend(pid for values in parameters for pid in values.values())
             assert count == len(deleted)
+            if removed_ids is not None:
+                assert removed_ids == set(deleted)
         else:
             assert verb == 'INSERT', sql
             inserts.extend(values['person_id'] for values in parameters)

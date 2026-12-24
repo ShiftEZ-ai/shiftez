@@ -92,7 +92,7 @@ def test_a_queued_check_nobody_starts_is_taken_over_by_the_page_once(h, browser,
         page.clock.install()
         sent = watch_takeover(page, held.append)  # the page's own check is held: its words can be read while it runs
         with holding(page) as reads:
-            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary'
+            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary?view=worker'
             reads.hold(summary_url)
             navigate(page, 'schedule/week/2026-10-04?edit=' + w['id'])
             footer = page.locator('.app-footer')
@@ -148,7 +148,7 @@ def test_a_check_refused_for_the_persons_own_access_only_says_so(h, browser, liv
         page.on('request', lambda r: checks.append(r.post_data_json['kind']) if r.method == 'POST' and COMMANDS.match(r.url)
                 and (r.post_data_json or {}).get('kind') in ('job.create', 'workspace.validate') else None)
         with holding(page) as held:
-            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary'
+            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary?view=worker'
             status_url = live_server + '/api/jobs/' + job['id'] + '/status'
             held.hold(summary_url)
             held.hold(status_url)
@@ -204,7 +204,7 @@ def test_a_take_over_that_fails_too_says_the_check_has_not_started(h, browser, l
         sent = watch_takeover(page, lambda route: route.fulfill(status=500, content_type='application/json',
             body='{"error":{"code":"INTERNAL","message":"Check unavailable."}}'))
         with holding(page) as held:
-            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary'
+            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary?view=worker'
             status_url = live_server + '/api/jobs/' + job['id'] + '/status'
             held.hold(summary_url)
             held.hold(status_url)

@@ -4,7 +4,7 @@ import {ruleReview} from './rule_review.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
@@ -30,7 +30,7 @@ import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
-import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
+import {goalBuilder,goalPreview,RANKED_OFF,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
@@ -817,7 +817,7 @@ export function defaultNewRotaDates(
  *  "Start" for one month or Schedule's viewed period (`fromView`) gives them (`ends_on` is the day after the last). */
 export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset){
   const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
-  const previous:Row[]=list.workspaces;
+  const previous:Row[]=[...list.workspaces];  // an older rota is added below: never to the kept reply (api.ts `kept`)
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
     // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
     const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
@@ -1128,13 +1128,13 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       for(const wrap of [typ.wrap,services.wrap,location.wrap,start.wrap,end.wrap,timing,customBox])
         for(const c of wrap.querySelectorAll<HTMLInputElement>('input,select,textarea,button')){c.disabled=true;c.setAttribute('aria-describedby','session-define-held');}}
     const participantBody=el('div',{class:'span-2'});
-    const rows:{node:HTMLElement;matchesSeat:(seats:MatchesSeat)=>boolean;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
+    const rows:{node:HTMLElement;matchesSeat:(seats:MatchesSeat)=>boolean;ended:()=>(()=>string)|undefined;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
       inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string})=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
     const supervisorName=(id:string)=>rows.find(r=>r.person()===id)?.name();
     const ordinary=()=>unsupervised(ctx,typ.input.value,shift);
     const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary);
     dispose=reads.dispose;
-    let inspecting:ReturnType<typeof supervisorChoice>|undefined;
+    let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
       service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))});
     const shiftValues=async()=>shiftAt(await times());
@@ -1265,7 +1265,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
           &&typ.input.value===shift?.assignment_type_id&&dayOf(start.input)===initialTimes.start.slice(0,10),replaced,
         matchesSeat);
       // A role or link change directs the next read. Only the service decides who qualifies by rank or role.
-      const inspectHere=()=>{inspecting=decision;};
+      const inspectHere=()=>{inspecting=decision;picked=true;};
       for(const field of [person,participation,supervisor]){
         field.input.addEventListener('input',inspectHere);
         field.input.addEventListener('change',inspectHere);
@@ -1274,7 +1274,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const flags=el('div',{class:'check-grid span-2'},overtime.wrap,fixed.wrap,inspect);
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
       const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);form.removeEventListener('supervisors-stale',suspend);person.dispose();decision.dispose();supervisor.dispose();node.remove();syncLeads();rowsChanged();};
-      const row={node,likely,replaced,matchesSeat,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
+      const row={node,likely,replaced,matchesSeat,ended:supervisor.ended,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
         remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value as ParticipantInput['participation'],
         supervisor_person_id:replaced()?null:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
         // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
@@ -1319,6 +1319,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // The answer expired, but a list redraw with the same local inputs is still the same proposal.
     form.addEventListener('supervisors-stale',()=>{proposal++;});
     function refreshSupervisors(event?:Event){
+      // A person, role or supervisor picked from its list is a complete choice: only typed values wait for more.
+      const typing=event?.type==='input'&&!picked;picked=false;
       // Compare local inputs synchronously, including the choice between repeated clock times.
       // Only the resolved instants from shiftValues go to the server.
       const local=shiftAt({start:dateValue(start.input),end:dateValue(end.input)});
@@ -1327,13 +1329,14 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const changed=key!==inputs||event?.type==='credentials-changed';
       if(event&&!changed)return;
       inputs=key;
-      if(changed){proposal++;reads.clear();}
+      // A local edit sets the answer aside: read() takes it back only when the new values ask the same question.
+      if(changed){proposal++;if(event?.type==='credentials-changed')reads.clear();else reads.setAside();}
       if(!rows.some(row=>row.supervisor===inspecting))inspecting=rows.find(row=>row.person()&&row.likely())?.supervisor;
       // Nobody to check: no answer will come to release Save.
       if(!inspecting&&reads.valid())form.dispatchEvent(new Event('supervisors-ready'));
       for(const row of rows){
         const other=row.supervisor!==inspecting;
-        row.supervisor.refresh({defer:other,typing:event?.type==='input',changed});
+        row.supervisor.refresh({defer:other,typing,changed});
         row.inspect.hidden=!row.supervisor.available();
         if(!row.inspect.hidden){
           row.inspect.setAttribute('aria-label','Check supervisors for '+(row.name()||'this participant'));
@@ -1361,7 +1364,13 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
         :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
-        :'Check supervisors again, then choose an eligible supervisor or clear the link.');
+        :'Check supervisors again, then choose an eligible supervisor or clear the link.',
+      // On another day than the saved one, a duty without supervision rules cannot keep a supervisor who has left.
+      ()=>{
+        if(!reads.unconfigured()||dayOf(start.input)===initialTimes.start.slice(0,10))return undefined;
+        const ended=rows.flatMap(row=>row.ended()??[]);
+        return ended.length?()=>ended.map(say=>say()).join(' '):undefined;
+      });
     let assignNext='';
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
@@ -1487,7 +1496,8 @@ export function availabilityEditForm(ctx:Context,r:Row,done:()=>Promise<void>|vo
   formDialog('Change leave record','Published rotas are not changed automatically.',form=>{  // a behaviour fact, as on Record leave
     const kinds=RECORD_AS.some(k=>k.value===r.kind)?RECORD_AS:[...RECORD_AS,{value:String(r.kind),label:r.kind==='approved_leave'?'Approved leave':String(r.kind).replaceAll('_',' ')}];
     const kind=select('Record as',kinds,String(r.kind)),leaveType=leaveTypePicker(r);
-    const start=field('Unavailable from','datetime-local',toLocal(String(r.start),zone),{required:true}),end=field('Unavailable until','datetime-local',toLocal(String(r.end),zone),{required:true});
+    const was={start:toLocal(String(r.start),zone),end:toLocal(String(r.end),zone)};
+    const start=field('Unavailable from','datetime-local',was.start,{required:true}),end=field('Unavailable until','datetime-local',was.end,{required:true});
     const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
     const checkReason=()=>{const trimmed=reason.input.value.trim();reason.input.setCustomValidity(reason.input.value&&trimmed.length<3?(trimmed?'At least 3 characters':'Add a reason'):'');};
     reason.input.addEventListener('input',checkReason);
@@ -1495,7 +1505,8 @@ export function availabilityEditForm(ctx:Context,r:Row,done:()=>Promise<void>|vo
     const sync=()=>{leaveType.wrap.hidden=!isLeave();leaveType.input.disabled=!isLeave();};kind.input.addEventListener('change',sync);sync();
     form.append(kind.wrap,leaveType.wrap,start.wrap,end.wrap,reason.wrap);
     return async()=>{
-      const [from,until]=await Promise.all([instant(dateValue(start.input)),instant(dateValue(end.input))]);
+      // A time left as it was keeps its stored instant (one that a clock change repeats cannot be read back from its clock).
+      const [from,until]=await Promise.all([dateValue(start.input)===was.start?String(r.start):instant(dateValue(start.input)),dateValue(end.input)===was.end?String(r.end):instant(dateValue(end.input))]);
       const type=isLeave()?leaveType.input.value||null:null;
       const patch:Record<string,unknown>={...(kind.input.value!==r.kind?{kind:kind.input.value}:{}),...(Date.parse(from)!==Date.parse(String(r.start))?{start:from}:{}),
         ...(Date.parse(until)!==Date.parse(String(r.end))?{end:until}:{}),...(type!==(r.leave_type_id||null)?{leave_type_id:type}:{})};
@@ -1538,7 +1549,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       many.wrap.addEventListener('change',showApproval);showApproval();
     }
     // Whole days (most leave): pick dates only; it runs from the first day's start to the end of the last day.
-    const editAllDay=!!edit&&initialStart<initialEnd&&atLocalMidnight(initialStart,edit.start)&&atLocalMidnight(initialEnd,edit.end);
+    const editAllDay=!!edit&&initialStart<initialEnd&&atLocalMidnight(edit.start,zone)&&atLocalMidnight(edit.end,zone);
     const allDay=check('All day',editAllDay);
     // All day swaps the two times for one range of days (the shared date picker), carrying the days across.
     const first=field('First day','date',initialStart.slice(0,10),{required:true});
@@ -1576,7 +1587,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       const from=whole?fDay&&fDay+'T00:00':dateValue(start.input);
       const until=whole?lDay&&nextDay(lDay)+'T00:00':dateValue(end.input);
       const saved=whole===editAllDay?edit:undefined;
-      return {from,until,savedStart:saved&&from===initialStart?String(saved.start):undefined,
+      return {from,until,whole,savedStart:saved&&from===initialStart?String(saved.start):undefined,
         savedEnd:saved&&until===initialEnd?String(saved.end):undefined};
     };
     const fields=()=>({person:String(edit?.person_id||person.input.value),...dates(),
@@ -1598,10 +1609,10 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       await ctx.refresh();};
 }
 
-type RequestDates={from:string;until:string;savedStart?:string;savedEnd?:string};
-const atLocalMidnight=(local:string,instant:string)=>local.endsWith('T00:00')&&instant.slice(16)===':00+00:00';
-async function resolveRequestInterval({from,until,savedStart,savedEnd}:RequestDates){
-  const [start,end]=await Promise.all([savedStart??instant(from),savedEnd??instant(until)]);
+type RequestDates={from:string;until:string;whole:boolean;savedStart?:string;savedEnd?:string};
+const atLocalMidnight=(value:string,zone:string)=>value.slice(16)===':00+00:00'&&startsDay(value,zone);
+async function resolveRequestInterval({from,until,whole,savedStart,savedEnd}:RequestDates){
+  const [start,end]=await Promise.all([savedStart??instant(from,whole),savedEnd??instant(until,whole)]);
   return {start,end};
 }
 
@@ -1663,7 +1674,7 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     const range=interval.data;
     const lo=range?Date.parse(range.start):NaN,hi=range?Date.parse(range.end):NaN;
     if(!range||!(lo<hi)){if(turn===asked&&alive(wrap))wrap.replaceChildren();return false;}
-    const endsAtMidnight=atLocalMidnight(x.until,range.end);
+    const endsAtMidnight=atLocalMidnight(range.end,zone);
     const windows=calendarWindows(x.from,x.until,endsAtMidnight);
     const readCalendar=async():Promise<Row[]|null>=>{
       if(!windows)return null;
@@ -2332,20 +2343,32 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
             balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
           };
         };
+      }else if(value==='balance_goal'&&scope.rule?.aim===RANKED_TURNS&&!ctx.me.candidate_tier_writes){
+        // A saved strict order keeps its severity, tiers and every setting exactly; no strength applies.
+        const stored={...scope.rule};
+        severity.input.value='mandatory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
+        strength.input.value='medium';strength.input.disabled=true;
+        config.append(note(rankedSentence(stored,(kind,id)=>labelOf(lookup(ctx,kind,id)||{name:id}))+' '+RANKED_OFF,'info'),
+          turnSettings(stored,{readOnly:true,weekStart:ctx.me.organisation.week_start,today:departmentToday()}).root);
+        readRule=()=>stored;
       }else if(value==='balance_goal'){
         allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
-        let goal:{root:HTMLElement;read:()=>Record<string,any>}|null=null;
+        // A strict order is mandatory with no strength; only a maximum share may choose; every other aim stays advisory.
+        let goal:ReturnType<typeof goalBuilder>|null=null;
         const syncGoalSeverity=()=>{
           if(!goal)return;
-          const current=goal.read();
-          const canBeMandatory=current.distribution==='share'&&current.share_bound==='maximum';
+          const current:Record<string,any>=goal.read(),strict=goal.ranked();
+          const canBeMandatory=!strict&&current.distribution==='share'&&current.share_bound==='maximum';
           severity.input.disabled=!canBeMandatory;
-          if(!canBeMandatory)severity.input.value='advisory';
+          if(strict)severity.input.value='mandatory';else if(!canBeMandatory)severity.input.value='advisory';
+          if(strict)strength.input.value='medium';
+          strength.input.disabled=strict;
         };
+        // Ranked fair turns are offered only once this version may save them; their tiers name people, never sessions.
         goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields,within:fields},strength.input,
           rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}),
-          syncGoalSeverity);
+          syncGoalSeverity,ctx.me.candidate_tier_writes?{fields:personFields,weekStart:ctx.me.organisation.week_start,today:departmentToday()}:undefined);
         syncGoalSeverity();
         config.append(goal.root,goalPreview(()=>readPolicy().definition,()=>name.input.value,scope.workspace_id));
         readRule=goal.read;

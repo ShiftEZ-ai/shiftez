@@ -20,8 +20,9 @@ from apps.api.db import transaction
 from apps.api.snapshots import fingerprint
 from packages.contracts.schemas import SeriesDefinition
 from packages.domain.recurrence import expand
+from tests import once_a_minute
 from tests.scheduler_departments import START, department
-from tests.test_performance_budget import python_budget
+from tests.test_performance_budget import check_budgets, python_budget
 
 
 def scale_department(h, assigned=True):
@@ -109,13 +110,13 @@ def measure(h, name, operation, monkeypatch=None, target=None):
     # Exclude collection of earlier fixtures in a reused pytest worker, as in scheduler performance tests.
     # GC remains enabled during the request, so its own allocation/collection costs are measured.
     gc.collect()
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     began, cpu = time.perf_counter(), time.process_time()
     try:
         result = operation()
     finally:
         elapsed, cpu_elapsed = time.perf_counter() - began, time.process_time() - cpu
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
         if target:
             for module, attribute, real in originals:
                 monkeypatch.setattr(module, attribute, real)
@@ -370,12 +371,11 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
 
 
 @pytest.mark.cpu_budget
-def test_department_interactive_paths_time(interactive_paths_measurement):
+def test_department_interactive_paths_time(interactive_paths_measurement, record_property):
     _, metrics, cpu_budgets, _ = interactive_paths_measurement
     # Apply: 1.05-1.33 CPU seconds native, 2.48-2.58 traced locally, 10.55 in CI; use the shared tracing allowance.
     # Apply's unchanged native/SQL ceilings and single whole-batch check above still reject duplicated work.
-    for name, measured in metrics.items():
-        assert measured['cpu_seconds'] < python_budget(cpu_budgets[name]), (name, measured)
+    check_budgets(record_property, {name: (measured['cpu_seconds'], cpu_budgets[name]) for name, measured in metrics.items()})
 
 
 @pytest.mark.wall_benchmark

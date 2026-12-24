@@ -1,9 +1,11 @@
 """Real migrated database fixtures. Expected results are asserted independently."""
 from contextlib import closing, contextmanager, ExitStack
 import copy
+import importlib
 import inspect
 import json
 import os
+import pkgutil
 import re
 import sqlite3
 import shutil
@@ -47,7 +49,21 @@ def _load_integration_dependencies():
     make_engine, transaction, m = _make_engine, _transaction, _models
     migrate, demo_data = _migrate, _demo_data
     capture_state, restore_state = _capture_state, _restore_state
+    _load_late_modules()
     _INTEGRATION_LOADED = True
+
+
+def _load_late_modules():
+    """Import every product module now, also those the product imports only when a request needs them.
+
+    Such a module copies names as it is first imported (``from ... import name``). If a test had replaced one of them
+    at that moment, the module would keep the stand-in for the rest of the process, after monkeypatch's undo."""
+    import apps
+    import packages
+    for package in (apps, packages):
+        for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+            importlib.import_module(module.name)
+
 
 TEST_PASSWORD = 'obviously-fake-test-password-123!'
 LISTED_PASSWORD = "synthetic straße password 45!"
@@ -450,6 +466,13 @@ def pytest_collection_modifyitems(items):
             raise pytest.UsageError(f"{item.nodeid}: unit test uses an integration boundary")
 
 
+def pytest_collection_finish(session):
+    """The collected tests and modules live as long as the process: full collections need not walk them again."""
+    import gc
+    gc.collect()
+    gc.freeze()
+
+
 @pytest.fixture
 def score_check_enabled(h):
     """Feature tests opt in explicitly; ordinary harnesses retain the shipped off state."""
@@ -518,11 +541,23 @@ def golden_case(tmp_path_factory, database_template):
 def scenario_cache(tmp_path_factory, database_template):
     """One immutable configured seed per browser scenario/worker; each test still owns its DB and contexts."""
     _load_integration_dependencies()
+    from sqlalchemy import select, true, update
     cached = {}
     def signature(path):
         with closing(sqlite3.connect(path)) as db:
             return tuple(db.iterdump())
     pristine = signature(database_template[0])
+    def keep_ages(engine, passed):
+        """A check waits, and a worker counts as heard from, for minutes only. In a copy both are as old as when the seed
+        was built, however long ago an earlier test built it."""
+        with transaction(engine, write=True) as db:
+            for table, where, columns in (
+                    (m.Job.__table__, m.Job.status.in_(('queued', 'running')), ('created_at', 'started_at', 'heartbeat_at')),
+                    (m.WorkerHeartbeat.__table__, true(), ('started_at', 'last_seen_at'))):
+                key, = table.primary_key
+                for row in db.execute(select(table).where(where)).mappings().all():
+                    db.execute(update(table).where(key == row[key.name]).values(
+                        {name: row[name] + passed for name in columns if row[name] is not None}))
     def restore(harness, build, args=(), kw=None):
         kw = kw or {}
         url = harness.settings.database_url
@@ -537,13 +572,14 @@ def scenario_cache(tmp_path_factory, database_template):
             with closing(sqlite3.connect(url.removeprefix('sqlite:///'))) as source, closing(sqlite3.connect(path)) as destination:
                 source.backup(destination)
             auth = {role: dict(client.cookies) for role, client in harness.clients.items()}
-            cached[key] = path, copy.deepcopy(result), capture_state(harness), auth
+            cached[key] = path, copy.deepcopy(result), capture_state(harness), auth, m.now()
         else:
-            path, _, _, _ = cached[key]
+            path, *_, built = cached[key]
             harness.app.state.engine.dispose()
             with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(url.removeprefix('sqlite:///'))) as destination:
                 source.backup(destination)
-        _, result, state, auth = cached[key]
+            keep_ages(harness.app.state.engine, m.now() - built)
+        _, result, state, auth, _ = cached[key]
         restore_state(harness, state)
         harness.browser_auth = copy.deepcopy(auth)
         return copy.deepcopy(result)
@@ -837,6 +873,20 @@ def release_fastapi_endpoint_caches():
     from fastapi.dependencies import models as dependency_models
     for name in ('_is_gen_callable_cached', '_is_async_gen_callable_cached', '_is_coroutine_callable_cached'):
         getattr(dependency_models, name).cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def dropped_explanations():
+    """An answer leaves out a finding's explanation that does not fit the contract, so readers keep the rest. In a test
+    that is a fault. A test of the leaving-out itself reads this list, then clears it."""
+    import logging
+    dropped, handler = [], logging.Handler()
+    handler.emit = dropped.append
+    log = logging.getLogger('rota.contracts')
+    log.addHandler(handler)
+    yield dropped
+    log.removeHandler(handler)
+    assert not dropped, [(r.part, r.cause_code, r.fields) for r in dropped]
 
 
 @pytest.fixture(autouse=True)

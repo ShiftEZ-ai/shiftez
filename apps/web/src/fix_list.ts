@@ -1,6 +1,6 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
-import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
+import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,forgetInflight,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
 import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
@@ -12,6 +12,7 @@ import type {Row} from './types.js';
 import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
 import {FIX_ACTION_LABELS} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
+import {ruleProblemMark,type RuleNotice} from './rule_notices.js';
 
 /** The Fix list (owner decision D9): ONE server object (packages/domain/rota_summary.py, GET /api/workspaces/{id}/fix-list,
  *  also attached as `fix_list` to rota summaries, lifecycle replies and Home items) drawn on its page, the footer, Home,
@@ -98,12 +99,14 @@ export function forgetFixList(id:string,revision:number){
   forgetInflight(fixPath(id)+'view=lean');
 }
 /** `group`: the scheduling group's effective version the causes are classified for (P2-BE group_version_id). Opens on
- *  the lean view only; details load per cause (loadDetail). */
-export const readFixList=(id:string,group?:string|null):Promise<FixList>=>{
+ *  the lean view only; details load per cause (loadDetail). A list a live update forgot while it was read (forgetFixList:
+ *  an approval's own update, seconds after the page opened) never fails its asker, who pressed Publish or opened the list:
+ *  they get the newer list already held, else it is read again. A rota that keeps changing stops after `again` reads. */
+export const readFixList=(id:string,group?:string|null,again=3):Promise<FixList>=>{
   const path=fixPath(id,group),slot:{list?:FixList}=held.get(id)||{};
   if(!group)held.set(id,slot);
   return get<FixListLean>(path+'view=lean').then(lean=>{
-    if(!group&&slot!==held.get(id))throw new Error(CHANGED);
+    if(!group&&slot!==held.get(id)){const now=held.get(id)?.list;if(now)return now;if(again>0)return readFixList(id,group,again-1);throw new Error(CHANGED);}
     const l=rowFacts(lean);
     const apply=(cause:FixCause,full:FixCause)=>{Object.assign(cause,full);deferredEvidence.delete(cause);};
     for(const cause of l.causes){let pending:Promise<void>|undefined;
@@ -152,6 +155,7 @@ export interface FixHooks{
   act?:(c:FixCause)=>unknown;
   openLine?:(l:FixRuleLine)=>unknown;
   ruleName?:(id:string)=>string;
+  /** Opens the rule a notice is about (rule_notices). */openNotice?:(n:RuleNotice,all?:RuleNotice[])=>unknown;
   /** Names for ids inside evidence rows (person_id → the person). */
   label?:(key:string,id:string)=>string;
   /** A session's start (ISO), for its chip's day and time in the one issue list (causeIssues). */
@@ -395,13 +399,13 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
   }else if(timing||s.checked_at){
     statusNode=el('span',{class:'muted'},timing||checkedAgo(s.checked_at));
   }
-  const tone=blocked?'err':warning?'warn':'ok';
+  const unsure=warning||!!s.rules_note,tone=blocked?'err':unsure?'warn':'ok';
   return el('div',{class:'fix-gate '+tone,...(active&&s.checking_since?{}:{role:'status'}),
-    ...(check&&!results?{...focusKey,tabindex:'-1'}:{})},icon(blocked||warning?'alert':'check'),
-    el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?` · ready to ${step}`:'']),
+    ...(check&&!results?{...focusKey,tabindex:'-1'}:{})},icon(blocked||unsure?'alert':'check'),
+    el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?el('span',{class:'fix-ready'},` · ready to ${step}`):'']),
       scoped?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
       // Who was checked is the server's explanation, not the verdict: contextual help beside it (FIXLIST-UX).
-      s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):''),
+      s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):'',s.rules_note?` · ${s.rules_note}`:''),
     since,statusNode);
 }
 export const byLevel=(l:FixList,level:FixLevel)=>l.causes.filter(c=>c.level===level);
@@ -415,7 +419,7 @@ export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTM
   const levels=[...(must.length?[fixLevel('must',must,h,{primary:true,panel:false})]:[]),
     ...(could.length?[fixLevel('could',could,h,{primary:!must.length,panel:false,collapsed:!!must.length})]:[])];
   // The key follows the rows shown (a collapsed level, a row hidden in place): dom.ts legend `follow`.
-  return [fixGate(list.summary,undefined,undefined,step,gateCheckOf(h,list.summary)),...levels,h.key.follow(levels)];
+  return [fixGate(list.summary,undefined,undefined,step,gateCheckOf(h,list.summary)),...ruleProblemMark(list.rule_notices,h.openNotice),...levels,h.key.follow(levels)];
 }
 
 /** THE rota health in the footer (A2/A7; UIUX-AUDIT C3: one health for a draft and the published rota): "⚠ 3 must fix"
@@ -424,7 +428,7 @@ export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTM
  *  when it opens; where there is no Fix list (the published rota) `lists` draws what each pill opens instead. A phone
  *  shows the numbers only (app.css). */
 export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>FixList|null;open?:()=>void;breakdown?:()=>void;hooks?:FixHooks;step:FixStep;
-  lists?:{must?:(close:()=>void)=>HTMLElement;could?:(close:()=>void)=>HTMLElement};clear?:string;
+  lists?:{must?:(close:()=>void)=>HTMLElement;could?:(close:()=>void)=>HTMLElement};/** null: something else beside these pills is wrong, so none of them says that all is well. */clear?:string|null;
   /** Read before a list first opens (the check's cause groups): never on every draw. */before?:()=>Promise<unknown>}):HTMLElement{
   const wrap=el('div',{class:'health-pills fix-pills',role:'group','aria-label':'Rota health'});
   if(s.submission_issue){wrap.append(el('span',{class:'health-pill neutral',role:'status'},s.submission_issue.message),
@@ -449,7 +453,7 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
     queueMicrotask(()=>adoptPopover(key,b));
     return b;};
   if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix'+(s.added?` · ${s.added} new`:''),mustWords(s.must)+(s.added?` · ${s.added} new`:'')+(o.lists?'':' · open the fix list')));
-  else{const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
+  else if(o.clear!==null){const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
   // Could improve: the issue marker's gold circle (D78), on a draft and the published rota alike.
   if(s.could)wrap.append(pill('warn could','notice',String(s.could),' could improve',couldWords(s.could)));
   return wrap;
@@ -472,8 +476,8 @@ function fixHead(list:FixList,o:{open:()=>void;close:()=>void;score?:number|null
   const body=el('div',{class:'popover-section fix-pop-body'});
   // The score shows beside this popover's pill whenever the rota has one (its own pill, capped and saying so): no
   // "score shows once…" line here reviewed.
-  if(must.length){if(s.population_note)body.append(el('p',{},s.population_note));}
-  else{body.append(fixGate({...s,checked_at:null},undefined,undefined,o.step));
+  if(must.length){if(s.population_note)body.append(el('p',{},s.population_note));if(s.rules_note)body.append(note(s.rules_note,'warning'));}
+  else{body.append(fixGate({...s,checked_at:null},undefined,undefined,o.step),...ruleProblemMark(list.rule_notices,o.hooks?.openNotice&&((n,all)=>{o.close();o.hooks!.openNotice!(n,all);})));
     if(o.score!=null&&!s.submission_issue)body.append(el('p',{class:'score-line'},el('b',{},String(o.score)),el('span',{class:'muted'},'score')));}
   const shown=must.length?must:could;
   if(shown.length)body.append(issueList(causeIssues(shown,o.hooks),{label:must.length?mustWords(must.length):couldWords(could.length),
@@ -554,7 +558,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     const summary=h.checkSummary?.(list.summary)??list.summary;
     const gateState=gateCheckOf(h,summary)??summaryGateCheck(summary);
     const busy=gateBusy(gateState.kind);
-    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState)];
+    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState),...ruleProblemMark(list.rule_notices,h.openNotice)];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}

@@ -804,5 +804,10 @@
     "class": "destructive",
     "sha256": "37e3389d5f13b8b93c534d507c171575e1a6209ce96f9633aeec18ee4ad5e10e",
     "review": "Adds immutable organisation-scoped baseline manifest and dependency evidence tables. The migration is forward-only and changes no existing rows. PostgreSQL row-level security and immutable trigger guards are enabled on the new tables only, so confirm this revision after a verified backup."
+  },
+  "0178_publication_rules": {
+    "class": "destructive",
+    "sha256": "0c053d7761d522f7a5b942147750ce49243d1f33be654cb8ce35b6e54e31a36f",
+    "review": "Creates the empty department-owned publication_rules relation, its immutability guard and, on PostgreSQL, forced row-level security on that new table only, plus one unique index on publications (department_id, id) for its composite foreign key. No existing column or row changes; the class reflects the row-security and trigger statements, which the source classifier does not prove additive."
   }
 }

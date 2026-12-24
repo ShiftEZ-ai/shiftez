@@ -2,7 +2,7 @@
 from datetime import timedelta
 import hashlib
 import json
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
@@ -274,15 +274,20 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
     def age(value):
         return None if value is None else round(max(0, (now - aware(value)).total_seconds()), 3)
 
-    def states(cls, column, known):
-        result = dict.fromkeys(known, 0)
-        result.update(dict(db.execute(select(column, func.count()).where(scoped(cls)).group_by(column)).all()))
-        return result
+    def by_state(cls, column, *measures):
+        return db.execute(select(column, func.count(), *measures).where(scoped(cls)).group_by(column)).all()
 
-    due = (m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= now)
-    due_since = db.scalar(select(func.min(m.Outbox.next_attempt_at)).where(scoped(m.Outbox), *due))
+    def states(rows, known):
+        return dict.fromkeys(known, 0) | {row[0]: row[1] for row in rows}
+
+    # A queue's counts and its oldest age come from one statement, so they always describe the same moment.
+    due = and_(m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= now)
+    outbox_rows = by_state(m.Outbox, m.Outbox.state,
+                           func.count(case((due, 1))), func.min(case((due, m.Outbox.next_attempt_at))))
+    due_since = min((row[3] for row in outbox_rows if row[3] is not None), default=None)
     job_status = reported_job_status(db, now)
-    queued_since = db.scalar(select(func.min(m.Job.created_at)).where(scoped(m.Job), job_status == "queued"))
+    job_rows = by_state(m.Job, job_status, func.min(m.Job.created_at))
+    queued_since = next((row[2] for row in job_rows if row[0] == "queued"), None)
     last_import = db.scalar(select(func.max(m.ImportBatch.created_at)).where(scoped(m.ImportBatch)))
     from .condition_context import evaluation_context, required_tokens
     context = evaluation_context(db, actor, as_of=collection_filter.as_of, table_key="operations",
@@ -329,16 +334,16 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
             "metrics": {
                 "metric_version": "department-operations-v1", "observed_at": json_value(now),
                 "snapshot_consistency": "best_effort",
-                "outbox_states": states(m.Outbox, m.Outbox.state, OUTBOX_STATES),
-                "outbox_due_count": count(m.Outbox, *due),
+                "outbox_states": states(outbox_rows, OUTBOX_STATES),
+                "outbox_due_count": sum(row[2] for row in outbox_rows),
                 "outbox_oldest_due_age_seconds": age(due_since),
-                "job_states": states(m.Job, job_status, JOB_STATES),
+                "job_states": states(job_rows, JOB_STATES),
                 "oldest_queued_job_age_seconds": age(queued_since),
                 "expired_running_job_leases": count(m.Job, m.Job.status == "running", expired_lease(now)),
                 "running_jobs_without_lease_start": count(m.Job, m.Job.status == "running", m.Job.started_at.is_(None)),
                 "job_lease_seconds": JOB_LEASE_SECONDS,
                 "worker_slots": worker_slots.model_dump(),
-                "import_states": states(m.ImportBatch, m.ImportBatch.status, ("preview", "saved_draft")),
+                "import_states": states(by_state(m.ImportBatch, m.ImportBatch.status), ("preview", "saved_draft")),
                 "latest_import_received_at": json_value(last_import),
                 "latest_import_received_age_seconds": age(last_import),
                 **worker_state(db, now),
@@ -347,3 +352,61 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                 "source_completeness": "unqualified",
                 "basis": "Best-effort multi-query observation; queues can change between reads and pages. Worker liveness comes from each job worker's heartbeat and the configured freshness window. Import receipt does not establish source completeness. No service-level threshold is assumed."
             }}
+
+
+def auth_summary(db, actor):
+    """Platform-wide aggregated sign-in outcomes for installation operators only; zero hashes or individual rows."""
+    from datetime import datetime, timezone
+    from sqlalchemy import Date, cast
+
+    require_permission(actor, "system.auth_summary")
+    moment = m.now()
+    cutoff_24h = moment - timedelta(hours=24)
+    cutoff_7d = moment - timedelta(days=7)
+    e = m.AuthLoginEvent
+
+    rows_24h = db.execute(
+        select(e.outcome, func.count())
+        .where(e.created_at >= cutoff_24h)
+        .group_by(e.outcome)
+    ).all()
+    last_24h_outcomes = {outcome: int(count) for outcome, count in sorted(rows_24h, key=lambda r: r[0])}
+
+    if db.bind.dialect.name == "sqlite":
+        db.connection().connection.driver_connection.create_function(
+            "auth_utc_day",
+            1,
+            lambda value: aware(datetime.fromisoformat(value)).astimezone(timezone.utc).date().isoformat(),
+            deterministic=True,
+        )
+        day_expr = func.auth_utc_day(e.created_at)
+    else:
+        day_expr = cast(func.timezone("UTC", e.created_at), Date)
+
+    rows_7d = db.execute(
+        select(day_expr.label("day"), e.outcome, func.count())
+        .where(e.created_at >= cutoff_7d)
+        .group_by(day_expr, e.outcome)
+        .order_by(day_expr.asc(), e.outcome.asc())
+    ).all()
+
+    last_7d_outcomes: dict[str, int] = {}
+    buckets: dict[str, dict[str, int]] = {}
+    for day, outcome, count in rows_7d:
+        n = int(count)
+        day_key = day.isoformat() if hasattr(day, "isoformat") else str(day)
+        last_7d_outcomes[outcome] = last_7d_outcomes.get(outcome, 0) + n
+        buckets.setdefault(day_key, {})[outcome] = n
+
+    daily = [
+        {"date": day_key, "total": sum(counts.values()), "outcomes": dict(sorted(counts.items()))}
+        for day_key, counts in sorted(buckets.items())
+    ]
+    return {
+        "observed_at": json_value(moment),
+        "last_24h_total": sum(last_24h_outcomes.values()),
+        "last_24h_outcomes": last_24h_outcomes,
+        "last_7d_total": sum(last_7d_outcomes.values()),
+        "last_7d_outcomes": dict(sorted(last_7d_outcomes.items())),
+        "daily": daily,
+    }

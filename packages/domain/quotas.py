@@ -23,11 +23,11 @@ from .recurrence import active_absence_closure_policies, counts_in_workload_targ
 from .participation import presence_intervals
 from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
-                         has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
+                         freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
                          quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
-from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours
+from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
 
 METRIC_VERSION = "block-quota-v6"
 _ALL_PARTICIPATION = frozenset(get_args(ParticipationKind))
@@ -444,7 +444,7 @@ def duty_witness(data, scope, person_id, a, b, department_id, *, budget=None):
     clocks = ('weekdays', 'start_time', 'end_time')
     if every_day_all_day({k: canonical[k] for k in clocks if k in canonical}):
         canonical = {k: v for k, v in canonical.items() if k not in clocks}
-    key = (department_id, person_id, a, b, json.dumps(canonical, sort_keys=True))
+    key = (department_id, person_id, a, b, freeze_key(canonical))
     if key not in cache:
         cache[key] = scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget)
     return cache[key]
@@ -481,8 +481,9 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
             for day in days:
                 reasons.setdefault(day, reason)
 
+    tz = zone_info(zone)
     for start, end in zip(points, points[1:] + [b]):
-        first_day, last_day = start.astimezone(ZoneInfo(zone)).date(), end.astimezone(ZoneInfo(zone)).date()
+        first_day, last_day = start.astimezone(tz).date(), end.astimezone(tz).date()
         segment = [first_day + timedelta(days=n) for n in range((last_day - first_day).days)]
         held = rule_holds(data, person_id, None, start, end)
         categories = held('category_ids')
@@ -1127,8 +1128,29 @@ def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *,
         **({'planned_days': horizon[0], 'window_days': horizon[1]} if horizon else {})}
 
 
+_VAL_MOD = None
+_GEN_MOD = None
+
+
+def _val():
+    global _VAL_MOD
+    if _VAL_MOD is None:
+        from . import validation as mod
+        _VAL_MOD = mod
+    return _VAL_MOD
+
+
+def _gen():
+    global _GEN_MOD
+    if _GEN_MOD is None:
+        from . import generation as mod
+        _GEN_MOD = mod
+    return _GEN_MOD
+
+
 def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False, original=None, can_lead=None):
-    from .validation import _effective_type_definition_view, participation_for
+    v = _val()
+    _effective_type_definition_view, participation_for = v._effective_type_definition_view, v.participation_for
 
     rule = policy['definition']['rule']
     participant = {'id': 'opportunity', 'person_id': pid or subject, 'start': shift['start'], 'end': shift['end'],
@@ -1142,7 +1164,7 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
     credit = quota_contribution(data, policy, pid, shift, participant, [], a, b)
     # Nominal calendar demand and session selectors are independent of a person's current offers.
     if credit and participant['overtime'] and not nominal and pid is not None:
-        from .generation import allocation_overtime_allowed
+        allocation_overtime_allowed = _gen().allocation_overtime_allowed
         if not allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': False}):
             if not (can_lead and can_lead(pid, shift) and allocation_overtime_allowed(
                     data, shift, pid, participant={**participant, 'team_lead': True})):
@@ -1160,7 +1182,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     Returns None when not counted. Invalid planned presence raises InvalidQuotaPresence so
     callers cannot accidentally treat malformed source data as zero contribution.
     """
-    from .validation import ancestor_ids
+    ancestor_ids = _val().ancestor_ids
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     # An explicit per-bound policy counts every bound like a legacy minimum: this rota's days, plus published work and
     # the context draft across the window, so both bounds of an exact line measure the same period.
@@ -1452,7 +1474,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             if not counts_in_workload_targets(data, shift, policies=closure_policies) or data["types"][shift["assignment_type_id"]]["department_id"] != dept:
                 continue
             for participant in shift["participants"]:
-                by_person[participant["person_id"]].append((shift, participant))
+                if requested is None or participant["person_id"] in requested:
+                    by_person[participant["person_id"]].append((shift, participant))
     else:
         for pid in requested:
             by_person[pid] = [(shift, p) for shift in person_shifts(pid)
@@ -1792,17 +1815,18 @@ def quota_csv(report, publication_id, sequence):
                "assignment_type_ids", "participation", "scope", "exception_id"]
     if any('count_bucket' in row for row in report['rows']):
         columns.append('count_bucket')
+    note = [report['rules_note']] if report.get('rules_note') else []
     calculation_columns = ['default_amount', 'reference_days', 'department_days', 'calculated_amount', 'rounding', 'override_amount', 'override_reason']
     # Explicit-policy provenance, the same values the row and its finding carry; absent rows keep the legacy columns.
     explicit = any((row.get('proration') or {}).get('status') is not None for row in report['rows'])
     proration_columns = EXPLICIT_PRORATION_COLUMNS if explicit else ()
     writer.row(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns,
-                *(f'proration_{k}' for k in proration_columns)])
+                *(f'proration_{k}' for k in proration_columns), *(['rules_note'] if note else [])])
     for row in report["rows"]:
         proration = row.get('proration') or {}
         writer.row([publication_id, sequence, report["metric_version"], report["timezone"], report["basis"], report["complete"],
                     *[row.get(k, '') for k in columns], *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns],
-                    *(_csv_proration(proration, k) for k in proration_columns)])
+                    *(_csv_proration(proration, k) for k in proration_columns), *note])
     return writer.take()
 
 

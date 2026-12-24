@@ -54,3 +54,22 @@ def test_open_is_lean_only_and_each_cause_detail_is_read_once(client_modules):
     assert out['expand'] == ['detail:c1@1'] and out['again'] is None and out['evidence'] == ['Why c1 at 1']
     assert out['rebuilt'] == ['lean']  # no second detail read for the same cause at the same revision
     assert out['stale'] == ['detail:c2@1', 'lean', 'detail:c2@2'] and out['staleEvidence'] == ['Why c2 at 2']
+
+
+def test_a_list_forgotten_while_it_is_read_is_read_again_for_the_same_asker(client_modules):
+    """A live update that names the rota (its approval's own, seconds after the page opened) forgets its Fix list while
+    Publish reads it: the reader still gets a list, read after the change, and the page holds that one. A rota that keeps
+    changing stops after a few reads and says so."""
+    fix = (client_modules / 'fix_list.js').as_uri()
+    script = (GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};" + SERVER +
+              f"const m=await import({json.dumps(fix)});const out={{}},real=globalThis.fetch;let changes=0;"
+              # Each answer lands just after a live update forgot the list, `changes` times.
+              "globalThis.fetch=async p=>{const r=await real(p);if(changes>0){changes--;R++;m.forgetFixList('w',Infinity);}return r;};"
+              "changes=1;const l=await m.readFixList('w');out.once={revision:l.revision,sent:sent.splice(0),held:m.lastFixList('w')===l};"
+              "changes=99;out.always=await m.readFixList('w').then(()=>'read',e=>e.message);out.reads=sent.splice(0).length;"
+              "console.log(JSON.stringify(out));")
+    done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout)
+    assert got['once'] == {'revision': 2, 'sent': ['lean', 'lean'], 'held': True}, got
+    assert got['always'].startswith('The Fix list changed') and got['reads'] == 4, got

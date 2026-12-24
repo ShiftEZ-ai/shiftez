@@ -91,7 +91,8 @@ export interface EditDelta {
 
 export interface CompleteCheckDelta {
   kind:'complete_check';workspace_id:string;revision:number;stale?:boolean;partial?:boolean;
-  current_fingerprint?:string;validation:Row;health?:WorkspaceData['health']|null;
+  current_fingerprint?:string;current_input_revision?:number;current_availability_revision?:number;
+  validation:Row;health?:WorkspaceData['health']|null;
 }
 
 /** A stamp's fraction past the millisecond, in microseconds: `.654129` gives 129; `.654`, `.654000` or none give 0. */
@@ -126,18 +127,40 @@ export function keepNewerDraft(held:WorkspaceData|undefined,incoming:WorkspaceDa
   return compareCheckedAt(heldV?.evaluated_at,nextV?.evaluated_at)>0?held:incoming;
 }
 
+/** A finished check's envelope when it is the complete, current check of this whole copy's revision, never older than the
+ *  check the copy holds; else null. Whose content and inputs it checked is the caller's to compare (by fingerprint). */
+function finishedCheck(copy:WorkspaceData|null|undefined,reply:Row|null|undefined):CompleteCheckDelta|null{
+  const d=reply?.delta as CompleteCheckDelta|undefined;
+  if(!copy||copy.partial||!d||d.kind!=='complete_check'||d.stale!==false||d.partial||!d.validation||!d.health?.summary
+    ||String(d.workspace_id)!==String(copy.workspace.id)||Number(d.revision)!==Number(copy.workspace.revision)
+    ||!Array.isArray(d.validation.findings)||!Array.isArray(d.validation.coverage))return null;
+  const previous=copy.workspace.validation,fingerprint=d.current_fingerprint??d.validation.fingerprint;
+  if(!fingerprint||d.validation.fingerprint!==fingerprint
+    ||previous?.evaluated_at&&(!d.validation.evaluated_at||compareCheckedAt(d.validation.evaluated_at,previous.evaluated_at)<0))return null;
+  return d;
+}
 /** Applies a terminal complete-check envelope to the held full rota. A partial,
  * stale or missing envelope must use the authoritative workspace read. */
 export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
-  const d=reply?.delta as CompleteCheckDelta|undefined;
-  if(!held||held.partial||!d||d.kind!=='complete_check'||d.stale!==false||d.partial||!d.validation||!d.health?.summary
-    ||String(d.workspace_id)!==String(held.workspace.id)||Number(d.revision)!==Number(held.workspace.revision)
-    ||!Array.isArray(d.validation.findings)||!Array.isArray(d.validation.coverage))return null;
-  const previous=held.workspace.validation,fingerprint=d.current_fingerprint??d.validation.fingerprint;
-  if(!fingerprint||fingerprint!==held.current_fingerprint||d.validation.fingerprint!==fingerprint
-    ||previous?.evaluated_at&&(!d.validation.evaluated_at||compareCheckedAt(d.validation.evaluated_at,previous.evaluated_at)<0))return null;
+  const d=finishedCheck(held,reply);
+  if(!held||!d||d.validation.fingerprint!==held.current_fingerprint)return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
-  return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health};
+  return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health??undefined};
+}
+/** What a finished check says about the rota on screen (`shown`). Only `current` proves the screen; `newer`: the rota's
+ *  inputs moved on from what is drawn. A copy drawn from this page's own save has no fingerprint of its own to compare:
+ *  none, or the reply's provisional one while its check is pending. Its revision and both input revisions name it. */
+export function checkOfShown(shown:WorkspaceData|null|undefined,reply:Row|null|undefined):'current'|'newer'|'unproven'{
+  const d=reply?.delta as CompleteCheckDelta|undefined;
+  if(!shown||d?.kind!=='complete_check'||String(d.workspace_id)!==String(shown.workspace.id)
+    ||Number(d.revision)!==Number(shown.workspace.revision))return 'unproven';
+  const inputs=(x:{current_input_revision?:unknown;current_availability_revision?:unknown})=>
+    [x.current_input_revision,x.current_availability_revision].every(n=>typeof n==='number')?`${x.current_input_revision}:${x.current_availability_revision}`:'';
+  const fingerprint=d.current_fingerprint??d.validation?.fingerprint;
+  const own=!shown.current_fingerprint||shown.workspace.validation?.scope==='command_changes';
+  const [mine,its]=own?[inputs(shown),inputs(d)]:[shown.current_fingerprint,fingerprint];
+  if(d.stale===true||shown.inputs_behind||mine&&its&&mine!==its)return 'newer';
+  return mine&&its&&finishedCheck(shown,reply)?'current':'unproven';
 }
 
 function patchSessions(held:WorkspaceData,rows:Row[],removed:string[]){
@@ -218,13 +241,17 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
   // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
   const summary=(w.validation||reply!.validation||{}) as Row;
-  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,...base}=old;
-  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
+  // A save checked at once leaves nothing of the earlier score: the reply's own, or none until the rota is read again.
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,score:earlier,...base}=old;
+  const validation={...base,...(summary.scope==='command_changes'&&earlier!==undefined?{score:earlier}:{}),...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
   const current=summary.scope==='command_changes'?false
     :typeof w.validation_current==='boolean'?w.validation_current
     :Boolean(summary.fingerprint&&summary.fingerprint===d.current_fingerprint&&!summary.scope);
-  return {...held,workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
+  // The reply names the inputs the save met. Ones that moved before it are not in this copy, whatever revision it now names.
+  const behind=held.inputs_behind||([[d.current_input_revision,held.current_input_revision],[d.current_availability_revision,held.current_availability_revision]] as const)
+    .some(([now,was])=>typeof now==='number'&&now!==was);
+  return {...held,...(behind?{inputs_behind:true}:{}),workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
 }
 

@@ -1,5 +1,5 @@
 import type {QuotaReport} from './quotas.js';
-import type { TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession } from './generated.js';
+import type { TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
 /** A named date on a day (date_set_markers of the schedule and calendar reads). */
 export type {DateSetMarker};
 
@@ -26,6 +26,8 @@ export interface Me {
   catalogue_version: 1 | 2;
   /** Whether new supervision formats may be written in this release (reader-first stage sets false). */
   supervision_writes?: boolean;
+  /** Whether ranked fair turns may be written in this release (reader-first stage sets false). */
+  candidate_tier_writes?: boolean;
   /** Whether separate overtime limits for each line may be written in this release (reader-first stage sets false). */
   overtime_line_limit_writes?: boolean;
   /** Actions this person may currently decide for themselves (a self-approval permission covers them). */
@@ -42,7 +44,7 @@ export interface Finding {code: string; message: string; severity: string; shift
   outside_rota?: boolean; window?: {start: string; end: string}; reach?: 'before' | 'after'}
 export interface Evaluation {valid: boolean; error_count: number; warning_count: number; findings: Finding[]; coverage: Row[]; fingerprint?: string; quota_report?: QuotaReport}
 export type PlannerSession = ScheduleSession & {context?: boolean; approvedLeaveFor?: string; leave_status_unknown?: boolean};
-export interface WorkspaceData {/** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; /** The rota's compact health from a window or a newer check or edit. */ health?: {fresh?: boolean; summary?: Row}; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; review_items?: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean;
+export interface WorkspaceData {/** An edit's reply named newer scheduling inputs than this copy was read with: they are not drawn until it is read again (edit_delta.ts). */ inputs_behind?: boolean; /** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; /** The rota's compact health from a window or a newer check or edit. */ health?: {fresh?: boolean; summary?: Row}; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; review_items?: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean;
     can_decide?:boolean;can_decide_as_self?:boolean;decision_delegations?:{id:string;expires_at:string}[];decision_reason?:string|null};
   /** Schedule: a draft drawn inside the published layer. Days outside the draft are read-only context; sessions with
    *  `context: true` are published ones (grey, read-only). `published`: the days [from, until) a publication is in force. */
@@ -51,6 +53,8 @@ export interface WorkspaceData {/** Only the days in view (app.ts readWindow): n
   participantsFiltered?: boolean;
   /** The server's contributor test for the viewer (any edit, swap party or alias): approving is self-approval. */
   reviewer_involved?: boolean;
+  /** For whoever can publish it: rules changed since its review, and rules in force that its check does not use. */
+  rule_changes?: ReviewedRuleChanges | null;
   /** The swap this amendment carries out; its check's scope is `published_changes`. */
   swap_id?: string | null;
   /** The department's named dates in view, by day (date_sets.ts dateMarks): from the published window's read. */

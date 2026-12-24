@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -1252,12 +1253,13 @@ def _run_step(job: dict, name: str, cwd: Path, **env: str) -> subprocess.Complet
                           capture_output=True, text=True, check=False)
 
 
-def test_ci_calls_the_release_only_for_a_verified_push_to_main():
+def test_ci_calls_the_release_only_for_a_verified_push_to_main_or_a_hotfix_branch():
     ci, release = _workflow("ci.yml"), _workflow("release.yml")
     job = ci["jobs"]["release"]
     assert job["needs"] == ["ci-gate"]
     assert job["if"] == (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'")
+        "github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) "
+        "&& needs.ci-gate.result == 'success'")
     assert job["uses"] == "./.github/workflows/release.yml"
     assert job["with"] == {"ci_run_id": "${{ github.run_id }}", "ci_head_sha": "${{ github.sha }}"}
     assert job["secrets"] == "inherit"
@@ -1277,6 +1279,19 @@ def test_ci_calls_the_release_only_for_a_verified_push_to_main():
     assert ci["jobs"]["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
 
 
+def test_a_hotfix_push_is_built_and_attested_but_only_main_moves_the_lkgr():
+    jobs = _workflow("release.yml")["jobs"]
+    either = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))"
+    for name in ("plan-release", "build-and-publish"):
+        assert either in jobs[name]["if"] and "github.sha == inputs.ci_head_sha" in jobs[name]["if"], name
+    assert "github.ref == 'refs/heads/main' &&" in jobs["record-lkgr"]["if"]
+    assert "release/" not in jobs["record-lkgr"]["if"]
+    # The scan and both attestations run for every build, whatever its branch.
+    build = {step.get("name"): step for step in jobs["build-and-publish"]["steps"]}
+    for name in ("Scan image with Trivy", "Generate SPDX SBOM with Trivy", "Attest build provenance", "Attest SBOM"):
+        assert "if" not in build[name] and "continue-on-error" not in build[name], name
+
+
 def test_private_deploy_target_and_token_are_read_only_from_secrets():
     text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     jobs = _workflow("release.yml")["jobs"]
@@ -1292,8 +1307,8 @@ def test_private_deploy_target_and_token_are_read_only_from_secrets():
 
 def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions():
     assert sorted(path.name for path in (ROOT / ".github/workflows").iterdir()) == [
-        "ci.yml", "dependency-review.yml", "release.yml"]
-    for name in ("ci.yml", "dependency-review.yml", "release.yml"):
+        "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
+    for name in ("ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"):
         workflow = _workflow(name)
         assert workflow["permissions"] == {"contents": "read"}, name
         for job_name, job in workflow["jobs"].items():
@@ -1307,24 +1322,24 @@ def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions(
 
 
 @pytest.mark.parametrize(
-    "missing,hit,downloads",
+    "missing,matched,downloads",
     [
-        (None, "true", False),
-        (None, "false", True),
+        (None, "synthetic-key", False),
         (None, "", True),
-        ("chromium-1255/chrome-linux64/chrome", "true", True),
-        ("chromium-1255/INSTALLATION_COMPLETE", "true", True),
-        ("chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell", "true", True),
-        ("ffmpeg-1013/ffmpeg-linux", "true", True),
+        ("chromium-1255/chrome-linux64/chrome", "synthetic-key", True),
+        ("chromium-1255/INSTALLATION_COMPLETE", "synthetic-key", True),
+        ("chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell", "synthetic-key", True),
+        ("ffmpeg-1013/ffmpeg-linux", "synthetic-key", True),
     ],
 )
-def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missing, hit, downloads):
+def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missing, matched, downloads):
     job = _workflow("ci.yml")["jobs"]["browser"]
     cache = next(step for step in job["steps"] if step.get("id") == "chromium_cache")
     assert "~/.cache/ms-playwright" in cache["with"]["path"]
     install = next(step for step in job["steps"] if step.get("name") == "Install Chromium")
-    assert install["env"] == {"CHROMIUM_CACHE_HIT": "${{ steps.chromium_cache.outputs.cache-hit }}"}
+    assert install["env"] == {"CHROMIUM_CACHE_MATCHED_KEY": "${{ steps.chromium_cache.outputs.cache-matched-key }}"}
     browsers, tools, log = tmp_path / ".cache/ms-playwright", tmp_path / "bin", tmp_path / "log"
+    output = tmp_path / "output"
     for name in ("chromium-1255/chrome-linux64/chrome", "chromium-1255/INSTALLATION_COMPLETE",
                  "chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
                  "chromium_headless_shell-1255/INSTALLATION_COMPLETE",
@@ -1339,12 +1354,72 @@ def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missi
     for name in ("sudo", "python"):
         (tools / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n', encoding="utf-8")
         (tools / name).chmod(0o755)
-    result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), CHROMIUM_CACHE_HIT=hit,
-                       PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+    result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), CHROMIUM_CACHE_MATCHED_KEY=matched,
+                       GITHUB_OUTPUT=str(output), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
     assert result.returncode == 0, result.stderr
     ran = log.read_text(encoding="utf-8").splitlines()
-    assert ran[0].startswith("sudo dpkg -i")
-    assert ran[1:] == (["python -m playwright install chromium"] if downloads else [])
+    assert ran[0] == "sudo tee /etc/apt/apt.conf.d/99ci-timeouts"
+    assert ran[1].startswith("sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version ")
+    assert ran[2:] == (["python -m playwright install chromium"] if downloads else [])
+    assert ("Chromium is already in the cache, so nothing is downloaded" in result.stdout) == (not downloads)
+    assert output.read_text(encoding="utf-8") == f"save_cache={str(downloads).lower()}\n"
+
+
+@pytest.mark.parametrize("job_name,cached,downloads", [("red-main-guard", False, 1), ("browser", True, 3)])
+def test_stalled_chromium_downloads_give_up_before_github_stops_them(tmp_path: Path, job_name, cached, downloads):
+    """The longest path: each download stalls until its last try. The times are added up, not waited for."""
+    job = _workflow("ci.yml")["jobs"][job_name]
+    step = next(step for step in job["steps"] if step.get("name") == "Install Chromium")
+    limits = {name: value for name, value in step.get("env", {}).items() if "${{" not in value}
+    assert all(name in step["run"] for name in limits)
+    tools, spent = tmp_path / "bin", tmp_path / "spent"
+    tools.mkdir()
+    if cached:
+        (tmp_path / ".cache/playwright-debs").mkdir(parents=True)
+        (tmp_path / ".cache/playwright-debs/one_1_all.deb").touch()
+    # A command succeeds on its last try only when a longer path follows it.
+    stalls = """grace=${1#*=}; limit=$2; shift 2; echo "$((grace + limit))" >> "$SPENT"
+key=$(echo "$*" | tr -c 'a-z\\n' _); tries=$(cat "$SPENT.$key" 2> /dev/null || echo 0); echo $((tries + 1)) > "$SPENT.$key"
+[[ -n "$CACHED" && "$*" != *--reinstall* && $tries == 2 ]] || exit 124"""
+    for name, body in {"sudo": '[[ "$1 $2" != "dpkg -i" ]]', "timeout": stalls, "sleep": 'echo "$1" >> "$SPENT"',
+                       "python": "", "cp": ""}.items():
+        (tools / name).write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), SPENT=str(spent), CACHED="yes" if cached else "",
+                       GITHUB_OUTPUT=str(tmp_path / "output"), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", **limits)
+    assert result.returncode == (0 if cached else 1), result.stderr
+    assert len(list(tmp_path.glob("spent.*"))) == downloads
+    # A minute or more is left for package repairs, and on a shard five for the steps before this one.
+    room = 300 if cached else 60
+    assert sum(map(int, spent.read_text().split())) + room <= 60 * step.get("timeout-minutes", job["timeout-minutes"])
+
+
+def test_only_the_stalled_try_is_stopped_never_another_apt_get(tmp_path: Path):
+    """Real processes: an apt-get that outlives its try is killed, and one started by anything else keeps running."""
+    job = _workflow("ci.yml")["jobs"]["browser"]
+    tools, survivor = tmp_path / "bin", tmp_path / "survivor"
+    tools.mkdir()
+    shutil.copy(shutil.which("sleep"), tools / "apt-get")
+    for name, body in {
+        "sudo": 'case "$1" in pkill) exec "$@";; esac',
+        "sleep": "",
+        # Like sudo's child, it is not ended by the time limit, only its parent is.
+        "python": f"trap '' TERM\n'{tools}/apt-get' 60 > /dev/null 2>&1 &\necho $! > '{survivor}'\ntrap - TERM\nwait",
+    }.items():
+        (tools / name).write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    unrelated = subprocess.Popen([str(tools / "apt-get"), "60"])
+    try:
+        result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), GITHUB_OUTPUT=str(tmp_path / "output"),
+                           CHROMIUM_ATTEMPT_SECONDS="1", CHROMIUM_MAX_ATTEMPTS="1",
+                           PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+        assert result.returncode == 1 and "Try 1 of 1 failed" in result.stdout, result.stderr
+        stopped = subprocess.run(["ps", "-o", "stat=", "-p", survivor.read_text().strip()], capture_output=True, text=True)
+        assert stopped.stdout.strip()[:1] in ("", "Z")
+        assert unrelated.poll() is None
+    finally:
+        unrelated.kill()
+        unrelated.wait()
 
 
 def _gate_report(tmp_path: Path, jobs: list[dict] | None, event: str, attempt: str = "1") -> str:

@@ -29,8 +29,8 @@ def budget_h(h):
     return h
 
 
-def start(h, options=None):
-    workspace = h.shift(h.workspace(), people=[])['workspace']
+def start(h, options=None, workspace=None):
+    workspace = workspace or h.shift(h.workspace(), people=[])['workspace']
     payload = {'workspace_id': workspace['id'], 'kind': 'generation'}
     if options is not None:
         payload['generation_options'] = options

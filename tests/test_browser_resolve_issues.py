@@ -2,9 +2,11 @@
 resolved in batches (Replace with a preview, Remove sessions with a same-button confirm) that patch the table in place,
 each with one Undo; read-only for reviewers, closed to staff; desktop and phone (dark)."""
 import re
+from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
+from .governance_support import identity
 from .test_browser import auto_setup, route_fetch, browser, live_server, sign_in, navigate, open_rota, open_scheduling, wait_held, press_escape, choose, wait_run_created  # noqa: F401
 from .test_browser_qa_planner_a2 import settled, cp_server  # noqa: F401
 
@@ -489,6 +491,68 @@ def test_reviewers_read_the_issues_without_changing_them(browser, live_server, h
         expect(page.get_by_role('toolbar', name='Bulk actions')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_details(browser, live_server, h):
+    """Issue 2263: a programme lead reads a checked draft. Every reply the page gets is searched, not only what it draws."""
+    from .test_leave_disclosure import setting
+    alex = h.seed['people'][0]
+    record = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == alex)
+    # Letters that no id, hash, time or number holds: digits alone occur in them by chance.
+    hidden = {'work_email': 'synthetic.private@example.org', 'work_extension': 'zqx-extension', 'staff_number': 'zqx-staff-number'}
+    directory = {'work_phone': 'zqx-phone', 'pager': 'zqx-pager'}  # Everyone may read these, but only there.
+    h.configure('people', {'display_name': record['display_name'], **hidden, **directory}, alex, record['revision'])
+    w, _ = conflicted_with_gap(h)
+    setting(h, 'type')  # the default: planners read the leave's type and dates, not its note
+    identity(h, 'lead', ['programme_lead'])
+    private = [*hidden.values(), 'Family medicine congress']
+    decide = re.compile(r'^(Apply|Accept|Fix(?! list)|Undo|Replace|Remove|Assign|Allow once|Approve|Submit)\b')
+    context, page = sign_in(browser, live_server, 'lead')
+    replies = []
+
+    def keep(route):  # before the page gets it: the browser drops an answer that the page stops waiting for
+        replies.append(reply := [urlsplit(route.request.url).path, None])
+        answer = route_fetch(route)
+        reply[1] = answer.text()
+        route.fulfill(response=answer)
+    page.route(re.compile(r'/api/(?!events)'), keep)
+    try:
+        page.reload(wait_until='domcontentloaded')  # so every answer is kept, from the first one on
+        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
+        main = issues_page(page)
+        expect(main.locator('tbody tr[data-row]').first).to_be_visible()
+        expect(group(main, 'On leave or away')).to_be_visible()
+        expect(main.get_by_role('checkbox')).to_have_count(0)
+        expect(main.get_by_role('cell').get_by_role('button', name=decide)).to_have_count(0)  # not the "Fix" column's heading
+        expect(page.get_by_role('toolbar', name='Bulk actions')).to_have_count(0)
+
+        open_rota(page, w['id'])
+        page.get_by_role('button', name=re.compile(r'^1 open place on .*\b7 Oct 2026')).click()
+        page.get_by_role('tab', name='Why', exact=True).click()
+        expect(page.get_by_role('region', name=re.compile(r'^Could work here'))).to_be_visible()
+        expect(page.get_by_role('button', name=decide)).to_have_count(0)
+        for text in private:
+            expect(page.get_by_text(text)).to_have_count(0)
+        page.unroute_all(behavior='wait')
+        assert '/api/planner/why' in [path for path, _ in replies], replies
+        assert not [path for path, body in replies if body is None], 'every answer must be read'
+        assert any(path.endswith('/parts') for path, _ in replies), [path for path, _ in replies]
+        found = [(path, text, body[max(0, body.index(text) - 40):body.index(text) + len(text) + 40])
+                 for path, body in replies for text in (*private, *directory.values()) if text in body
+                 and not (text in directory.values() and path in ('/api/directory', '/api/catalogues'))]
+        assert not found, found
+    finally:
+        context.close()
+    current = h.detail(w)['workspace']
+    for kind in ('workspace.submit', 'workspace.publish'):
+        h.command('lead', kind, {'reason': 'Not a programme lead decision'}, w['id'], current['revision'], status=403)
+    # A lead can hold a review step, so approving is refused by the step: tried where it could count, on a submitted rota.
+    ready = h.shift(h.workspace('Submitted rota', '2026-11-01', '2026-11-08'), '2026-11-01T08:00:00+02:00', '2026-11-01T12:00:00+02:00')
+    ready = h.lifecycle(ready['workspace'], 'submit')['workspace']
+    refused = h.command('lead', 'workspace.approve', {'reason': 'Not a programme lead decision'}, ready['id'], ready['revision'], status=403)
+    assert refused['error']['code'] == 'REVIEW_STEP_ROLE' and h.detail(ready)['workspace']['status'] == 'submitted'
+    h.command('lead', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=current['revision'], status=403)
+    assert h.detail(w)['workspace']['revision'] == current['revision']
 
 
 def test_staff_cannot_open_rota_issues(browser, live_server, h):

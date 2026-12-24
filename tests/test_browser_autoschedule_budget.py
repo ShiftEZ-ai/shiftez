@@ -40,8 +40,11 @@ def _continue_during_redraw(page, cp_server, panel, workspace, other, reason):
     jobs = cp_server + '/api/jobs?workspace_id=' + workspace['id']
     reads = []
     mounted = panel.locator('.automatic-scheduling')
-    opener = mounted.element_handle()
     panel.get_by_role('button', name='Continue for 3 min', exact=True).click()
+    # The opener is the panel under the open dialog. The last check's own redraw may land after its row says Checked, so
+    # a panel taken before the press can already be gone. An open dialog holds such a redraw (app.ts holdPlanner).
+    expect(page.get_by_role('dialog', name='Continue auto-schedule', exact=True)).to_be_visible()
+    opener = mounted.element_handle()
     with holding(page) as held:
         held.hold(commands)
 
@@ -111,8 +114,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
     workspace = h.shift(h.workspace('Minutes and continuation'), people=[])['workspace']
     capture = f'{width}-{scheme}' + (f'-{redraw}' if redraw else '')
     before = h.detail(workspace)['shifts']
-    if width != 390:
-        worker_up(h)  # The page must leave both checks queued for this test's worker.
+    worker_up(h)  # The page must leave both checks queued for this test's worker: without one it runs them itself.
     context, page = sign_in(browser, cp_server, 'coordinator',
                             viewport={'width': width, 'height': 900}, color_scheme=scheme)
     try:
@@ -181,10 +183,9 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(panel.get_by_role('button', name='Cancel check', exact=True)).to_have_count(0)
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_have_count(0)
-        if width != 390:
-            check_id = check_one.value.json()['job']['id']
-            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
-            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
+        check_id = check_one.value.json()['job']['id']
+        pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+        assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         checked = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
         assert checked['kind'] == 'validation' and checked['status'] == 'succeeded'
@@ -201,16 +202,15 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         if width != 390:
             footer_working(page, 'Waiting to check')  # queued: the one wording rule (DL D-063, kept by DL-018 + Master 10 Nov)
-            check_id = check_two.value.json()['job']['id']
-            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
-            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
+        check_id = check_two.value.json()['job']['id']
+        pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+        assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(more).to_have_value(minutes_words(3))  # kept across the redraw, written as the app writes times (83ae3d14b)
         shot(page, f'autoschedule-continue-{capture}')
         if redraw:
-            # Isolate the controlled replacement from validation's own redraw. The
-            # original cases still continue at the first opportunity on both widths.
+            # Both checks have ended. The original cases still continue at the first opportunity on both widths.
             expect(panel.locator('.run-list li').filter(has_text='Full rota check')
                    .filter(has_text='Checked')).to_have_count(2)
         attempts = []
@@ -281,6 +281,112 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
                 (resumed['id'], 'job.add_time', 'Allow four more search minutes'),
                 (resumed['id'], 'job.add_time', 'Use the remaining search minute'),
                 (resumed['id'], 'job.stop_keep_best', 'Keep all prepared work')}.issubset(events)
+    finally:
+        context.close()
+
+
+def needs_more_time_run(h, name):
+    """A draft whose latest auto-schedule run needs more search time, with a worker up for its checks."""
+    workspace = h.shift(h.workspace(name), people=[])['workspace']
+    worker_up(h)
+    engine = h.app.state.engine
+    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, None, workspace['revision'])
+    job = retry_write(engine, claim_job)
+    prepare_deferred_generation(engine, job, h.settings)
+    with transaction(engine) as db:
+        result = needs_more_time(db.get(m.Job, job['id']))
+    assert retry_write(engine, lambda db: finish_job(db, job, result, None))
+    return workspace, job
+
+
+def test_continue_shows_its_run_when_a_redraw_read_the_jobs_before_it(browser, cp_server, h):
+    """A redraw reads the job list, Continue starts a run, then the redraw reads the earlier run: superseded by now. The
+    panel shows the new run's progress and Cancel, never the setup form in their place."""
+    workspace, first = needs_more_time_run(h, 'Continue during a redraw')
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        open_rota(page, workspace['id'])
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        go = panel.locator('[data-run-continue]')
+        expect(go).to_be_visible()
+        sessions = re.compile(r'/api/schedule/sessions')
+        earlier, jobs = cp_server + '/api/jobs/' + first['id'], cp_server + '/api/jobs?workspace_id=' + workspace['id']
+        with holding(page) as held:
+            panel.get_by_role('button', name='Check the whole rota', exact=True).click()
+            footer_working(page, 'Waiting to check')
+            held.hold(sessions)
+            assert process_one(h.app.state.engine)
+            wait_held(page, held[sessions])
+            # The redraw has its job list. Its new panel now asks for the earlier run, and waits for it.
+            held.hold(earlier)
+            held.release(sessions)
+            wait_held(page, held[earlier])
+            go.click()
+            dialog = page.get_by_role('dialog', name='Continue auto-schedule', exact=True)
+            dialog.get_by_label('Reason', exact=True).fill('More time for the prepared run')
+            held.hold(jobs)
+            dialog.get_by_role('button', name='Continue', exact=True).click()
+            wait_held(page, held[jobs])  # the new run exists; the panel on screen is reading the list with it
+            reading = len(held[jobs])
+            with page.expect_response(lambda r: r.url == earlier) as superseded:
+                held.release(earlier)
+            assert superseded.value.json()['job']['currency'] == 'superseded'
+            # That redraw was built from the older list and gave way to the save. The next one asks for the list again.
+            wait_held(page, held[jobs], count=reading + 1)
+            held.release(jobs)
+        expect(dialog).to_have_count(0)
+        expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
+        expect(panel.get_by_role('button', name='Cancel auto-schedule', exact=True)).to_be_visible()
+        expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+    finally:
+        context.close()
+
+
+def test_a_finished_check_keeps_the_readers_place_in_the_panel(browser, cp_server, h):
+    """A finished rota check draws the page again with a new panel. The person reading it keeps their scroll, their
+    focus and the minutes they typed; opened over that redraw, the Continue dialog keeps its own panel."""
+    workspace, _ = needs_more_time_run(h, 'Reading the panel')
+    engine = h.app.state.engine
+    # A short window, so the panel scrolls.
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 520})
+    try:
+        open_rota(page, workspace['id'])
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        more = panel.get_by_role('textbox', name='More search time', exact=True)
+        more.fill('3')
+        sessions = re.compile(r'/api/schedule/sessions')
+        for dialog_open in (False, True):
+            with holding(page) as held:
+                panel.get_by_role('button', name='Check the whole rota', exact=True).click()
+                footer_working(page, 'Waiting to check')
+                held.hold(sessions)
+                assert process_one(engine)
+                wait_held(page, held[sessions])  # the page's redraw has begun and waits for its sessions
+                review = panel.locator('.run-list').get_by_role('button').last
+                review.focus()
+                label = review.get_attribute('aria-label')
+                body = panel.locator('.auto-body')
+                top = body.evaluate('n => {n.scrollTop = n.scrollHeight; return n.scrollTop}')
+                assert top > 40, 'the panel scrolls'
+                shown = panel.locator('.automatic-scheduling').element_handle()
+                if dialog_open:
+                    panel.get_by_role('button', name='Continue for 3 min', exact=True).click()
+                    dialog = page.get_by_role('dialog', name='Continue auto-schedule', exact=True)
+                    dialog.get_by_label('Reason', exact=True).fill('Still writing')
+                    held.release(sessions)
+                    # The redraw has read everything and given way: the page says it is loaded again.
+                    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+                    assert shown.evaluate('n => n.isConnected')
+                    expect(dialog.get_by_label('Reason', exact=True)).to_have_value('Still writing')
+                    expect(dialog.get_by_label('Reason', exact=True)).to_be_focused()
+                else:
+                    held.release(sessions)
+                    page.wait_for_function('n => !n.isConnected', arg=shown)
+                    expect(more).to_have_value(minutes_words(3))
+                    expect(panel.locator('.run-list').get_by_role('button', name=label, exact=True)).to_be_focused()
+            assert abs(body.evaluate('n => n.scrollTop') - top) <= 1
     finally:
         context.close()
 

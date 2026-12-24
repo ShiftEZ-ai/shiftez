@@ -3886,7 +3886,13 @@ function clearRotaWorkerTimer(id:string){const t=rotaWorkerTimers.get(id);if(t){
 // control: asked now (api.ts freshBackground), never a kept reply or a read already on its way, and not tied to the
 // page, so a joined job's proof is not lost with a page left meanwhile. Keeps no session or people data.
 function workerEvidence(w:Row){
-  return freshBackground<WorkerSummary>('/api/workspaces/'+encodeURIComponent(String(w.id))+'/summary?view=worker');
+  const workerPath='/api/workspaces/'+encodeURIComponent(String(w.id))+'/summary?view=worker';
+  const fullPath='/api/workspaces/'+encodeURIComponent(String(w.id))+'/summary';
+  return freshBackground<WorkerSummary>(workerPath).catch(e=>{
+    // During a rolling deploy, an older server knows only full and causes for this endpoint.
+    if(e instanceof ApiError&&e.status===422)return freshBackground<WorkerSummary>(fullPath);
+    throw e;
+  });
 }
 function workerSummary({workspace_id,revision,worker_liveness,worker_heartbeat_max_age_seconds}:WorkerSummary){
   return {workspace_id,revision,worker_liveness,worker_heartbeat_max_age_seconds};

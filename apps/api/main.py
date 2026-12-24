@@ -2698,7 +2698,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary | s.WorkerSummary)
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,
-                              view: str | None = None):
+                              view: Literal["full", "causes", "worker"] = "full"):
         from .services.rota_summary import workspace_cause_summary, workspace_summary
         from .services.conditional_reads import conditional_response
         from .services.workspace_reads import summary_etag, worker_summary_etag

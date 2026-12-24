@@ -189,9 +189,15 @@ def test_worker_summary_is_lean_and_matches_full_summary(h, monkeypatch):
     assert counts['lean'] < counts['full']
     assert full_response.status_code == 200
 
-    unknown = h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=other")
-    assert {key: unknown[key] for key in ('workspace_id', 'revision', 'fingerprint', 'fix_list', 'sessions')} == \
-        {key: full[key] for key in ('workspace_id', 'revision', 'fingerprint', 'fix_list', 'sessions')}
+    assert h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=other", status=422)
+    omitted = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+    explicit = h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=full")
+    stable = ('workspace_id', 'revision', 'fingerprint', 'fix_list', 'sessions')
+    assert {key: omitted[key] for key in stable} == {key: full[key] for key in stable}
+    assert {key: explicit[key] for key in stable} == {key: full[key] for key in stable}
+    causes = h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=causes")
+    assert set(causes) == {'workspace_id', 'revision', 'fingerprint', 'observations', 'repair_tasks', 'cause_groups'}
+    assert causes['workspace_id'] == full['workspace_id']
 
     h.get('staff', f"/api/workspaces/{w['id']}/summary?view=worker", status=403)
 

@@ -135,7 +135,7 @@ def test_unstarted_check_shows_warning_without_spinner_and_rechecks_from_panel_a
             body='{"error":{"code":"INTERNAL","message":"Check unavailable."}}',
         ))
         with holding(page) as held:
-            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary'
+            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary?view=worker'
             status_url = live_server + '/api/jobs/' + job['id'] + '/status'
             held.hold(summary_url)
             held.hold(status_url)

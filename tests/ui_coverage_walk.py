@@ -25,11 +25,11 @@ ROLE_SCREENS = [(role, key) for role in ROLE_NAMES for key in PAGES if key in RO
 
 
 def walk_popups(browser, page, role):
-    """Open each toolbar control and row action. One that says it opens something (aria-haspopup) must do so; other
-    buttons may open a form too, and are only tried. These probes are read-only."""
+    """Press each toolbar control and row action. One that says it opens something (aria-haspopup) must do so, and one that
+    opens something must say it. These probes are read-only."""
     address = page.url
     current = page.locator('#main').get_attribute('data-loaded-view')
-    closed = []
+    closed, unsaid = [], []
 
     def capture():
         snapshot(browser, page, role)
@@ -44,29 +44,46 @@ def walk_popups(browser, page, role):
             page.reload(wait_until='domcontentloaded')
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', current)
 
-    declared = opener_keys(page)
     for key in opener_keys(page, TOOLBAR):
         if key not in opener_keys(page, TOOLBAR):
             page.reload(wait_until='domcontentloaded')  # e.g. a side panel, which covers the whole page on a phone
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', current)
+        said = says_it_opens(page, key, TOOLBAR)
         if not opens(page, key, TOOLBAR):
-            if key in declared and not expanded(page, key):
+            if said and not expanded(page, key):
                 closed.append(name(key))
             if page.url != address:
                 restore()
             continue
+        if not said:
+            unsaid.append(name(key))
         capture()
         row_items = ROW_ITEMS if page.get_by_role('menu', name='Row actions', exact=True).count() else ''
-        children, declared_children = opener_keys(page, row_items, popup=True), opener_keys(page, popup=True)
+        children = opener_keys(page, row_items, popup=True)
         restore()
         for child in children:
             if opens(page, key, TOOLBAR):
+                said = says_it_opens(page, child, row_items, popup=True)
                 if opens(page, child, row_items, popup=True):
+                    if not said:
+                        unsaid.append(f'{name(key)} > {name(child)}')
                     capture()
-                elif child in declared_children and not expanded(page, child):
+                elif said and not expanded(page, child):
                     closed.append(f'{name(key)} > {name(child)}')
             restore()
-    assert not closed, f"{role}, {page.viewport_size['width']} px, {address.partition('#')[2]}: these did not open: {closed}"
+    where = f"{role}, {page.viewport_size['width']} px, {address.partition('#')[2]}"
+    assert not closed, f'{where}: these did not open: {closed}'
+    assert not unsaid, f'{where}: these open something without aria-haspopup (formButton, or form: true): {unsaid}'
+
+
+def says_it_opens(page, key, extra='', popup=False):
+    """Whether the control says so when it is reached: a choice field takes its mark with the focus (picker.ts)."""
+    return page.evaluate('''([key, extra, popup]) => {
+        const ui = window.__uiCoverage, root = popup ? ui.popups().at(-1) : document;
+        const find = extra => root && ui.openers(root, extra).find(node => ui.key(node) === key);
+        find(extra)?.focus({preventScroll: true});
+        return !!find('');
+    }''', [key, extra, popup])
 
 
 def opens(page, key, extra='', popup=False):

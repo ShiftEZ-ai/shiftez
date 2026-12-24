@@ -139,7 +139,7 @@ const backLink=(b:{label:string;go:()=>void})=>{const n=el('button',{type:'butto
  *  guard) and setHead (a title or subtitle known only once the item has loaded; `back`: a step inside the panel, e.g.
  *  Replace inside a session, offers "‹ Back to <it>"; null removes it) and clean (a step left without saving, e.g. Keep
  *  session after typing a cancel reason: nothing unsaved remains). */
-export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void};
+export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void;/** It opens with values that are not saved: closing asks about them. */touched:()=>void};
 export type DockOptions={key:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
   /** A message action can disappear before its panel opens. Only that exact control may take focus back. */
   trigger?:WeakRef<HTMLElement>;
@@ -339,7 +339,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     if(sub===undefined)return;
     const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{...(subId?{id:subId}:{})},sub);if(old)old.replaceWith(next);else text.append(next);
     if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
-  o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset()});
+  o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset(),touched:()=>g.touch()});
   if(scrollTop)body.scrollTop=scrollTop;
   markOpen(document,!o.refresh);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;

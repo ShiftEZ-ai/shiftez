@@ -1027,6 +1027,9 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
       restoreFocus();}});
   return b;
 }
+/** The button opens a form or another dialog, which a screen reader then says. (A menu or popover: opens, below.) */
+export const opensForm=<T extends HTMLElement>(b:T):T=>{b.setAttribute('aria-haspopup','dialog');return b;};
+export const formButton=(...made:Parameters<typeof button>)=>opensForm(button(...made));
 /** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
 /** A text button with a leading icon (the one way buttons get icons). */
 export const withIcon=(node:HTMLButtonElement,name:IconName)=>{node.prepend(icon(name));return node;};
@@ -1635,7 +1638,7 @@ export function roleMenuAction(item:MenuItem,may:boolean,stake:boolean,why:strin
 }
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
-export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean};
+export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean;/** It opens a form or another dialog. */form?:boolean};
 export type MenuEntry=MenuItem|HTMLElement|'separator'|{group:string;items:(MenuItem|HTMLElement)[]};
 let childMenu:{node:HTMLElement;anchor:HTMLElement;close:(back:boolean)=>void}|null=null,openAtEnd=false;
 const menuSources=new WeakMap<Element,(anchor:HTMLElement,close:()=>void)=>MenuEntry[]>();
@@ -1701,7 +1704,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   }:undefined;
   const item=(x:MenuItem,close:()=>void,group='')=>{
     const m:HTMLElement=menuItem(x.label,x.icon,()=>{
-      close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{})},x.hint||'');
+      close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{}),...(x.form?{'aria-haspopup':'dialog'}:{})},x.hint||'');
     return x.armed?armed(m,'Confirm?',undefined,armPrefix?`${armPrefix}${group}\0${x.label}`:undefined):m;};
   // A group is named in words above its items (role=group; the visible name is its accessible name).
   const list=(close:()=>void)=>(typeof items==='function'?items(close):items).map(x=>
@@ -2802,7 +2805,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
     bar = made.bar; root.append(bar); made.keep.focus();
   }
   root.dataset.guarded='';guarded.set(root,dirty);
-  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose};
+  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose, touch:()=>{touched.add(root);}};
 }
 /** The one unsaved-changes choice, for a dialog or panel (guard) and for leaving a page (leaveGuard): "Not saved." and
  *  what happens, Keep editing (first, focused) and Discard changes — or Leave, when what is unsaved is kept anyway. */

@@ -28,7 +28,7 @@ import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
-import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,opens,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
 import {about,ruleProblemWords,rulesOf,type RuleNotice,runsOut,whatToDo} from './rule_notices.js';
@@ -173,11 +173,11 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   const showToday=glance||phone&&can(CAPABILITY.COORDINATOR);
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
-  const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(button('New rota',()=>workspaceForm(ctx),'primary'),'plus')
+  const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(formButton('New rota',()=>workspaceForm(ctx),'primary'),'plus')
     :canCreateRequest(ctx)&&hooks.allowed('requests')?(phone||phoneQuery.matches
       // A phone: one icon in the title row, in reading order before the bell, instead of a row of its own.
-      ?iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'})
-      :withIcon(button('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
+      ?opensForm(iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'}))
+      :withIcon(formButton('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
   const head=sectionHead('Home','',...(primary?[primary]:[]));target.append(head);
   // A rota cannot be planned before duty types and places exist: say what is missing instead of offering New rota (H-20).
   // Duty types and locations are boot lists: no deferred list is read for this (S7).
@@ -267,7 +267,7 @@ export function setupCard(ctx:Context,counts:Record<string,number>,rotas:number|
   const asked=next.id==='hours'&&needs.has('no_hours');
   if(asked&&next.count>0&&done===steps.length-1)return null;
   // The first rota opens its form here too (on a phone the top bar has no New rota).
-  const action=next.id==='rota'?button('New rota',()=>void workspaceForm(ctx),'secondary')
+  const action=next.id==='rota'?formButton('New rota',()=>void workspaceForm(ctx),'secondary')
     :asked?button('Continue setup',()=>ctx.navigate('configuration/setup'),'secondary')
     :button(next.goLabel,next.go,'secondary');
   (bar.firstChild as HTMLElement).style.setProperty('width',Math.round(done/steps.length*100)+'%');

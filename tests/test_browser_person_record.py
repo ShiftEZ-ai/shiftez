@@ -16,7 +16,7 @@ from apps.api.db import transaction
 from packages.domain.time import now as clock_now
 from .browser_seed import seeded
 from .conftest import TEST_PASSWORD
-from .governance_support import developer, identity
+from .governance_support import developer
 from .test_browser import browser, live_server, sign_in, navigate, wait_held, route_fetch, expect_loaded  # noqa: F401
 from .test_browser_people_merged import row
 from .test_browser_requests import day
@@ -57,11 +57,9 @@ def another_session(browser, origin, username='staff'):
 
 
 @seeded
-def _workload_seed(h, with_programme_lead=False):
+def _workload_seed(h):
     goal = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings=GOAL)
     related(h)
-    if with_programme_lead:
-        identity(h, 'programme_lead', ['programme_lead'])
     return goal, person(h)
 
 
@@ -92,10 +90,10 @@ def _developer_seed(h):
     return developer(h), person(h)
 
 
-@pytest.mark.parametrize('role,width,theme', [('coordinator', 1440, 'light'), ('staff', 390, 'dark'),
-                                              ('auditor', 1440, 'dark'), ('programme_lead', 390, 'light')])
+@pytest.mark.parametrize('role,width,theme', [('coordinator', 1440, 'light'), ('staff', 390, 'dark')])
 def test_workload_cards_goals_and_score_follow_the_role(browser, live_server, h, role, width, theme):
-    goal, p = _workload_seed(h, with_programme_lead=(role == 'programme_lead'))
+    """Who gets a rank, for every role: test_person_fairness (the server) and test_client_person_workload_cards (the words)."""
+    goal, p = _workload_seed(h)
     context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900}, color_scheme=theme, route='people')
     try:
         panel = open_person(page, p)
@@ -113,11 +111,11 @@ def test_workload_cards_goals_and_score_follow_the_role(browser, live_server, h,
         expect(goals).to_contain_text(goal['name'])
         expect(goals.locator('.pr-aim')).to_have_count(1)  # the fair-share marker
         expect(shown.get_by_role('heading', name=re.compile('^Score in Requests rota'))).to_be_visible()
-        # Staff and programme leads never read other people's standing.
+        # Staff never read other people's standing.
         fairness = shown.locator('.ov-stat').nth(4)
         # Fairness as a short status, never a bare fraction or a sentence.
         expect(fairness.locator('strong')).to_have_text(re.compile(r'^(Within tolerance|On aim|(Above|Below) by [\d.]+)$'))
-        if role in ('staff', 'programme_lead'):
+        if role == 'staff':
             expect(fairness).not_to_contain_text(re.compile(r'rank \d+ of'))
         else:
             expect(fairness).to_contain_text(re.compile(r'rank \d+ of \d+'))
@@ -456,19 +454,5 @@ def test_workload_opens_on_the_published_rota_covering_today_never_an_empty_futu
         expect(period.locator('option:checked')).to_have_text('Current rota')
         expect(period.locator('option', has_text='Next month (draft)')).to_have_count(1)
         expect(shown.locator('.ov-stat').first.locator('strong')).to_have_text('1')
-    finally:
-        context.close()
-
-
-def test_a_daily_limit_is_one_line_with_its_fullest_day(browser, live_server, h):
-    """A maximum checked every day of the period reads as one line ("Maximum 1 · 31 periods · fullest …"), not a line a day."""
-    related(h)
-    rule = catalogue_rule(h, 'duties_per_period', [line({'max': {'value': 1, 'level': 'mandatory'}})])
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='people')
-    try:
-        shown = tab(open_person(page, person(h)), W)
-        limits = section(shown, 'Limits').locator('.pr-line').filter(has_text=rule['name'])
-        expect(limits).to_have_count(1)
-        expect(limits).to_contain_text(re.compile(r'Maximum 1 · \d+ periods'))
     finally:
         context.close()

@@ -19,7 +19,7 @@ import {theme} from './theme.js';
 import {parseRoute} from './routes.js';
 import {personName,personRef} from './person_label.js';
 import type {Me} from './types.js';
-import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {segmented,formButton} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {alive,readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 
 type Kind=typeof FEEDBACK_KINDS[number];type Status=typeof FEEDBACK_STATUSES[number];
@@ -361,7 +361,7 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   });
   function redraw(resetScroll=false){table.refresh(resetScroll);paintMore();}
   paintMore();
-  target.append(o.mine?sectionHead('My feedback','',button('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
+  target.append(o.mine?sectionHead('My feedback','',formButton('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
     el('section',{class:'panel fb-panel'},table.root,more));
   const open=o.query.get('open');
   if(open){

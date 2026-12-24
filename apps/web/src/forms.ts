@@ -2,6 +2,7 @@ import {skeleton,working} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
+import {choiceBox,compareSessions,typedText} from './duty_choice.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
@@ -1043,12 +1044,13 @@ export const unrestrictedEdits=(data:EditAuthority|null|undefined)=>data?.can_ch
 export const sessionsHeld=(data:WorkspaceData|null|undefined)=>unrestrictedEdits(data)===false;
 /** `like` starts a new session from an existing one (same duty, place, services and times) on `day`. Every Add session
  *  comes here: on a rota whose sessions are held (sessionsHeld) it says why instead of opening a form the server refuses. */
-export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift?:Row;day?:string}){
+/** `typed`: the values to go on with after the session changed (duty_choice.ts), `shift` being the session as saved now. */
+export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift?:Row;day?:string},typed?:Row){
   if(!shift&&sessionsHeld(data)){notify(onlyRotaCoordinator('add'),'info');return;}
   const ws=data.workspace;
   let dispose:()=>void;
   dockPanel({key:'session-edit',onClose:()=>dispose?.(),rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
-    const base=shift||like?.shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
+    const base=typed||shift||like?.shift,filled=typed||shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
     // A template keeps its clock times and day offset, moved to the chosen day.
     const moved=(value:string)=>{const local=toLocal(value,zone);if(shift||!like?.day)return local;const shiftBy=(Date.parse(local.slice(0,10))-Date.parse(toLocal(like.shift!.start,zone).slice(0,10)));return new Date(Date.parse(day)+shiftBy).toISOString().slice(0,10)+local.slice(10);};
     const typ=select('Duty type',options(all(ctx,'assignment_types')),base?.assignment_type_id||'');
@@ -1073,6 +1075,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
     const typeTiming=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;
     const initialTimes=base?{start:moved(base.start),end:moved(base.end)}:defaultSessionTiming(day,typeTiming())||{start:`${day}T08:00`,end:`${day}T12:00`};
+    const savedDay=shift?toLocal(shift.start,zone).slice(0,10):initialTimes.start.slice(0,10);
     const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60,zone});
     const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60,zone});
     // Each finished people list, a retry included, checks the draft again (participants-changed).
@@ -1082,7 +1085,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // Exact instants, with a choice on clock-change days; the end must come after the start, said on the end field.
     const times=clockRange(start,end,shift&&{start:shift.start,end:shift.end},!!shift&&sessionsHeld(data));
     const customBox=el('div',{class:'span-2'});let attrs=()=>({} as Record<string,unknown>);
-    function renderAttrs(){const type=lookup(ctx,'assignment_types',typ.input.value);const controls=attributesForm(type?.definition?.fields||[],shift?.attributes||{});customBox.replaceChildren(controls.wrap);attrs=controls.read;}
+    function renderAttrs(){const type=lookup(ctx,'assignment_types',typ.input.value);const controls=attributesForm(type?.definition?.fields||[],filled?.attributes||{});customBox.replaceChildren(controls.wrap);attrs=controls.read;}
     const useDefaultTiming=()=>{
       const range=defaultSessionTiming(dayOf(start.input)||day,typeTiming());if(!range)return false;
       shiftingEnd=true;
@@ -1133,14 +1136,41 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string})=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
     const supervisorName=(id:string)=>rows.find(r=>r.person()===id)?.name();
     const ordinary=()=>unsupervised(ctx,typ.input.value,shift);
-    const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary);
+    const known=new Set(data.shifts.map(s=>String(s.id)));
+    // As typed, times that are not complete yet included: nothing is judged here.
+    const asTyped=async()=>{
+      const at=await times().catch(()=>({start:'',end:''})),mine={...shift,...shiftAt(at)} as unknown as Row;
+      mine.participants=(mine.participants as Row[]).filter(p=>p.person_id);return mine;
+    };
+    const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary,{
+      opened:()=>shift?[shift]:[],
+      ask:shift?(now,workspace)=>void (async()=>{
+        const mine=await asTyped();
+        if(!form.isConnected)return;
+        const go=(session?:Row)=>{d.clean();shiftForm(ctx,{...data,workspace:{...ws,...workspace} as WorkspaceData['workspace'],
+          shifts:data.shifts.map(s=>s.id===now.id?{...s,...now}:s)},now,undefined,session);};
+        const {differences,kept}=compareSessions(ctx,shift,mine,now);
+        // Somebody who types is left where they are: no redraw, no move of the focus.
+        const typing=form.contains(document.activeElement)&&!!document.activeElement?.matches('input,select,textarea,[contenteditable=true]');
+        if(!typing&&!kept.length&&!differences.some(x=>x.both)){go();notify('This session changed meanwhile. You see it as it is now.','info');return;}
+        const box=choiceBox(ctx,shift,mine,now,go);
+        const top=()=>{box.scrollIntoView({block:'nearest'});box.querySelector('h3')?.focus({preventScroll:true});};
+        form.prepend(box);if(!typing){top();return;}
+        announce('This session changed. Nothing of yours is saved yet.');
+        const view=box.closest('.dock-body')?.getBoundingClientRect(),at=box.getBoundingClientRect();
+        if(view&&at.bottom<=view.top)notify('This session changed. Choose at the top of the form what to keep.','warning',{label:'Show',run:top});
+      })():undefined,
+      adds:shift?undefined:()=>{
+        const from=dateValue(start.input),to=dateValue(end.input),type=typ.input.value,place=location.input.value;
+        return !from||!to||!type||!place?null:{from,to,same:s=>!known.has(String(s.id))&&s.assignment_type_id===type&&s.location_id===place&&toLocal(s.start,zone)===from&&toLocal(s.end,zone)===to};
+      }});
     dispose=reads.dispose;
     let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
       service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))});
     const shiftValues=async()=>shiftAt(await times());
     const leadGroup='team-lead-'+Math.random().toString(36).slice(2);
-    const noLead=el('input',{type:'radio',name:leadGroup,value:'',checked:!(shift?.participants||[]).some((p:Row)=>p.team_lead)}) as HTMLInputElement;
+    const noLead=el('input',{type:'radio',name:leadGroup,value:'',checked:!(filled?.participants||[]).some((p:Row)=>p.team_lead)}) as HTMLInputElement;
     const leadSyncs:(()=>void)[]=[],leadInputs:HTMLInputElement[]=[];
     const noLeadWrap=el('label',{class:'checkbox span-2'},noLead,el('span',{class:'check-text'},el('span',{},'No team lead'),el('span',{class:'hint'},'Or choose “Team lead” on one person below.')));
     const manyHint=el('p',{class:'hint span-2'});
@@ -1187,8 +1217,12 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     };
     form.addEventListener('supervisors-stale',()=>{
       if(!reads.valid()){leadAsk++;leadNow=null;previousNeed=undefined;syncLeads();}
+      else if(reads.refreshing()){leadAsk++;leadNow=null;syncLeads();}
     });
-    form.addEventListener('credentials-changed',()=>void askLead());
+    // Another session of the rota does not change who may lead this one. After news alone it is asked again with the next check.
+    let leadDue=false;
+    form.addEventListener('credentials-changed',()=>{leadDue=reads.byNews();if(!leadDue)void askLead();});
+    form.addEventListener('impact-calculated',()=>{if(leadDue){leadDue=false;void askLead();}});
     // A removed button is already detached by the time its click reaches the panel guard.
     const rowsChanged=()=>{
       if(!form.isConnected)return;
@@ -1262,8 +1296,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       },supervisor.closePicker,who=>relationshipForm(ctx,'grant',who,reads.granted),supervisorName,
         // An unrelated edit keeps a saved link, even when its other seat was removed. A new day,
         // duty, trainee or supervisor needs its own decision. The server checks every retained link.
-        ()=>person.input.value===prior?.person_id&&supervisor.input.value===prior?.supervisor_person_id
-          &&typ.input.value===shift?.assignment_type_id&&dayOf(start.input)===initialTimes.start.slice(0,10),replaced,
+        ()=>{const kept=(shift?.participants as Row[]|undefined)?.find(p=>p.person_id===person.input.value);
+          return !!kept&&person.input.value===prior?.person_id&&supervisor.input.value===kept.supervisor_person_id
+            &&typ.input.value===shift?.assignment_type_id&&dayOf(start.input)===savedDay;},replaced,
         matchesSeat);
       // A role or link change directs the next read. Only the service decides who qualifies by rank or role.
       const inspectHere=()=>{inspecting=decision;picked=true;};
@@ -1288,7 +1323,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       flags.append(button('Remove participant',remove,'ghost'));participantBody.append(node);
       rowsChanged();
     }
-    (shift?.participants||[]).forEach(addParticipant);
+    (filled?.participants||[]).forEach(addParticipant);
     // Said only when the session's new times cut someone's partial attendance or presence segments, naming them,
     // before saving; an edit that leaves the times alone keeps everyone's attendance as it is (keptAttendance).
     const cutNote=el('p',{class:'hint','aria-live':'polite'});cutNote.hidden=true;form.append(cutNote);
@@ -1348,7 +1383,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     form.addEventListener('supervision-unconfigured',()=>refreshSupervisors());
     refreshSupervisors();
     const save=draftImpact(form,ctx,async comparingRefusal=>{
-      reads.requireAccess();
+      await reads.settled();
       if(rows.length)people.requireReady(sessionDay());
       if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
       const started=proposal;
@@ -1368,11 +1403,20 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         :'Check supervisors again, then choose an eligible supervisor or clear the link.',
       // On another day than the saved one, a duty without supervision rules cannot keep a supervisor who has left.
       ()=>{
-        if(!reads.unconfigured()||dayOf(start.input)===initialTimes.start.slice(0,10))return undefined;
+        if(!reads.unconfigured()||dayOf(start.input)===savedDay)return undefined;
         const ended=rows.flatMap(row=>row.ended()??[]);
         return ended.length?()=>ended.map(say=>say()).join(' '):undefined;
       });
+    // Nothing more can be saved here: what was typed can be taken along, unless its names are no longer this account's to see.
+    form.addEventListener('session-stopped',event=>void (async()=>{
+      const text=typedText(ctx,shift||{id:'',revision:0},await asTyped());
+      if(!text||!reads.canCheckReceipt())return;
+      (event as CustomEvent<HTMLElement>).detail.append(el('div',{class:'actions'},button('Copy what you typed',async()=>{
+        try{await navigator.clipboard.writeText(text);notify('Copied.');}catch{notify('Copying is blocked here. Select the text in the form instead.','warning');}},'secondary small')));
+    })());
     let assignNext='';
+    // What was chosen is checked before it can be saved, also by a press that comes sooner than the check.
+    if(typed){d.touched();form.dispatchEvent(new Event('rota-moved'));}
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
     return async()=>{if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)

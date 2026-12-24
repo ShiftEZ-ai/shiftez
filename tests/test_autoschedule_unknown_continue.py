@@ -1657,6 +1657,11 @@ def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budge
                 expire(controls[-1])
         return decoded
 
+    def stored(shown):
+        """The receipt behind a shown one: only whether the baseline's rows are intact is worked out on reading."""
+        assert shown['baseline']['manifest_state'] == 'intact'
+        return {**shown, 'baseline': {key: value for key, value in shown['baseline'].items() if key != 'manifest_state'}}
+
     def manifest(job, predecessor, state):
         view = generation_views(h, workspace['id'], job['id'])[-1]
         receipt = view['result']['generation_manifest']
@@ -1666,7 +1671,7 @@ def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budge
         if state == 'cancelled':
             with transaction(engine) as db:
                 row = db.get(m.Job, job['id'])
-                assert row.input_snapshot['generation_manifest'] == receipt
+                assert row.input_snapshot['generation_manifest'] == stored(receipt)
                 assert receipt['job']['completed_at'] == aware(row.completed_at).isoformat()
                 assert receipt['input_fingerprint'] == row.input_fingerprint
         evidence = h.get('coordinator', f"/api/jobs/{job['id']}/evidence")
@@ -1725,7 +1730,7 @@ def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budge
             settled = next(row for row in history if row['id'] == third['id'])
             assert settled['status'] == 'cancelled'
             if 'result' in change:
-                assert settled['result']['generation_manifest'] == launch
+                assert stored(settled['result']['generation_manifest']) == launch
             else:
                 assert settled['result'] is None
     else:

@@ -14150,6 +14150,7 @@ onUndone(async(done:Undone)=>{
       const definition=restoredView.definition as PlannerSaved;
       applyPlannerView(definition.planner,definition.conditions);setTableColumns('planner-list',definition);
       plannerViewId=restoredView.id;plannerPreset='';plannerMemo=null;
+      plannerViewsLast=plannerViewsLast.filter(x=>x.id!==restoredView.id);  // on screen as it is now: nobody else changed it (keepShown)
     }
   }
   if(!current())return;

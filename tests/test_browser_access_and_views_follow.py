@@ -122,3 +122,22 @@ def test_shared_schedule_views_follow_without_moving_what_is_on_screen(browser, 
     finally:
         context.close()
         other.close()
+
+
+def test_a_link_opens_a_view_shared_since_the_list_was_read(browser, live_server, h):
+    context, page, other, colleague = two(browser, live_server, 'coordinator', 'schedule/week/2026-10-05?edit=none')
+    try:
+        reads = []
+        page.on('request', lambda r: reads.append(r) if VIEWS.search(r.url) else None)
+        stream_away(page)
+        command(colleague, 'table_view.create', {'table_key': 'planner', 'scope': 'department', 'name': 'Ward month',
+                                                 'definition': {'planner': {'mode': 'month', 'range': 'month'}}})
+        view, = h.get('admin', '/api/table-views?table=planner')['views']
+        settle(page)
+        navigate(page, f"schedule/v.{view['id']}/2026-10-05?edit=none")
+        expect(page.get_by_role('button', name='Saved views: Ward month', exact=True)).to_be_visible()
+        expect(page.locator('#schedule-view')).to_have_attribute('aria-label', re.compile('^Month'))
+        assert len(reads) == 1
+    finally:
+        context.close()
+        other.close()

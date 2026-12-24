@@ -2057,6 +2057,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     lines = definition["rule"]["lines"]
     counting = counting_attention({'definition': definition, 'ends_on': policy_ends_on})
     from packages.domain.rule_lines import duplicates as same_lines
+    from packages.domain.rule_no_effect import without_effect
     issues = ended + definition_issues(value, stored_quota=stored)
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
@@ -2239,6 +2240,15 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                         warnings.append({"kind": "weaker", "line": n, "line_id": line["id"], "broader": k, "other": k, "other_id": other["id"],
                                          "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
                                                     f"safety lines all apply, so line {k + 1} still binds"})
+        # A line that a must of the same rule always comes before, such as an exception that never helps.
+        said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _ in both for pair in ((k, n), (n, k))}
+        for n, first in without_effect(row, would, {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()}).items():
+            behind = sorted({k for ks in first.values() for k in ks})
+            if not any((n, k) in said for k in behind):
+                holds = ' and '.join(f"line {k + 1} ({_numbers_text({'numbers': {key: lines[k]['numbers'][key] for key in first if k in first[key]}})})" for k in behind)
+                warnings.append({'kind': 'no_effect', 'line': n, 'line_id': lines[n]['id'], 'other': behind[0], 'other_id': lines[behind[0]]['id'],
+                                 'behind': [lines[k]['id'] for k in behind], 'numbers': sorted(first),
+                                 'message': f"Line {n + 1} ({_numbers_text(lines[n])}) has no effect today: {holds} already {'holds' if len(behind) == 1 else 'hold'} wherever it does"})
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],

@@ -38,6 +38,14 @@ def test_other_marks_keep_their_words_and_tones(client_modules):
     assert (from_other, from_own) == ('b', 'a')
 
 
+def test_a_line_without_effect_names_the_tighter_one(client_modules):
+    warning = {'kind': 'no_effect', 'line': 1, 'line_id': 'b', 'other': 0, 'other_id': 'a', 'numbers': ['max'], 'message': 'Line 2 has no effect today'}
+    mark, other, words = run(client_modules, '[m.issueMark(i.w.kind),m.otherLineOf(i.w,"b"),m.checkWords(i.entry,()=>[{id:"a",numbers:{}},{id:"b",numbers:{}}],names).warn(i.w)]',
+                             {'w': warning, 'entry': ENTRY})
+    assert (mark, other) == ({'text': '⚠ No effect', 'tone': 'warn'}, 'a')
+    assert 'has no effect today' in words and 'already holds wherever it does' in words
+
+
 def test_a_split_placement_order_is_a_warning_in_the_servers_words(client_modules):
     warning = {'kind': 'split_order', 'line': 0, 'line_id': 'a', 'message': 'Positions are only compared within one rule'}
     out = run(client_modules, '[m.issueMark(i.w.kind),m.otherLineOf(i.w,"a"),'

@@ -134,7 +134,7 @@ if(!moving){
   first.shift.participants[0].supervisor_person_id='s2';
 }
 assert.deepEqual(again,first);
-const issued0=async()=>{for(let i=0;i<400&&options.length<3;i++)await settle();await settle();};
+const issued0=()=>until(()=>options.length>=3);
 const blocked=()=>{
   assert.ok(form.isConnected&&link.disabled);
   assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]|Grant skill/);

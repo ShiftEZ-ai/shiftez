@@ -212,6 +212,8 @@ const unread=(response:Response)=>{void response.body?.cancel().catch(()=>{});};
 export const SAVE_OUTCOME={saved:'The change you were saving was saved.',refused:'The change you were saving was not saved.',
   unknown:'It is not known whether the change you were saving was saved. Check the page.',
   unsent:'The change you were saving was not sent, so it was not saved.'} as const;
+/** While that is not known yet. */
+export const SAVE_UNDER_WAY='The change you were saving is still being saved.';
 /** For the same person on a page started again (app.ts sayEnded); nobody else listens. */
 const saveOutlived=(e:unknown)=>typeof window!=='undefined'&&window.dispatchEvent(new CustomEvent('rota-save-outlived',{detail:{message:(e as Error).message}}));
 function csrf():string {
@@ -267,6 +269,14 @@ type RequestOptions=RequestInit & {question?:true};
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
 const readMethod=(method?:string)=>!method||method==='GET'||method==='HEAD';
+/** `stop` ends with `own` (the page's, or a form's) until the request is over: a page's signal lives as long as the page,
+ *  so a listener left on it would keep every finished request's options and reply path. */
+function endsWith(own:AbortSignal|null|undefined,stop:AbortController):()=>void{
+  if(!own)return ()=>{};
+  if(own.aborted){stop.abort();return ()=>{};}
+  const end=()=>stop.abort();own.addEventListener('abort',end,{once:true});
+  return ()=>own.removeEventListener('abort',end);
+}
 function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:SessionProbe):Promise<T> {
   // DL-045: every read ends. One with no answer by READ_TIMEOUT is aborted (the server stops sending) and rejects
   // READ_TIMEOUT, which readFailed shows as "Didn’t load in 1:00." with Retry. Slow is not down: no health change.
@@ -276,10 +286,10 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
   const health=(down:boolean|null,waiting?:boolean)=>{if(down!==null){serverDown=down;sayHealth();}if(waiting!==undefined)arm(!waiting);};
   if(!options.question&&!readMethod(options.method))return sent<T>(path,options,health,0,false,onSession);
   arm(true);
-  if(own){if(own.aborted)stop.abort();else own.addEventListener('abort',()=>stop.abort(),{once:true});}
+  const release=endsWith(own,stop);
   return sent<T>(path,{...options,signal:stop.signal},health,0,false,onSession)
     .catch(e=>{if(late&&!own?.aborted&&e instanceof ApiError&&e.code==='PAGE_LEFT')throw new ApiError('READ_TIMEOUT',timedOutWords(limit),0);throw e;})
-    .finally(()=>clearTimeout(timer));
+    .finally(()=>{clearTimeout(timer);release();});
 }
 export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
   const method=String(options.method||'GET').toUpperCase();
@@ -777,7 +787,7 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   const finish=()=>{if(!pendingSaves.delete(token))return;inFlight=Math.max(0,inFlight-1);ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));};
   const stop=new AbortController();let timedOut=false;
   const timer=setTimeout(()=>{timedOut=true;stop.abort();},SAVE_TIMEOUT_MS);
-  if(options.signal){if(options.signal.aborted)stop.abort();else options.signal.addEventListener('abort',()=>stop.abort(),{once:true});}
+  const release=endsWith(options.signal,stop);
   // The server refuses a write without a key; the live update of this one names it (ownChange), as a command's does.
   const headers=new Headers(options.headers);headers.set('Idempotency-Key',key);
   return sendRequest<T>(path,{...options,headers,signal:stop.signal}).then(result=>{sentSaves.delete(token);ownKey(key);finish();return announceSave(detail.kind,detail.payload,result,false,rota,key);},error=>{
@@ -789,7 +799,7 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
     const unknown=generation!==sessionGeneration||unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
     finish();window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:unknown?'SAVE_UNCONFIRMED':(cause as ApiError)?.code,message:unknown?UNCONFIRMED_CHANGE_MESSAGE:(cause as Error)?.message}}));
     throw unknown?new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0):cause;
-  }).finally(()=>clearTimeout(timer));
+  }).finally(()=>{clearTimeout(timer);release();});
 }
 type SessionPendingSettlement={pending:boolean;converted:boolean};
 function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{
@@ -1621,6 +1631,9 @@ export const freshBackground=<T=any>(path:string):Promise<T>=>{
   return read<T>(path,'app');
 };
 export const readAfresh=()=>inflight.clear();
+/** A page was refused (app.ts drawPage): what was asked before that says nothing after it. Its reads still on their way
+ *  are stopped, nobody joins one, and no reply is kept from before. */
+export const dropEarlierReads=()=>{leavePage();readAfresh();forgetReads(null);};
 setRetryAfresh(readAfresh);
 
 /* Kept answers (maintenance/118): a page rebuilt while its slow reads are on their way or answered (a live pulse that cannot

@@ -681,6 +681,48 @@ def test_drop_shows_the_preview_before_the_reason(browser, live_server, h):
         context.close()
 
 
+def test_a_drop_beside_the_names_of_a_cell_opens_the_move_or_says_why_not(browser, live_server, h):
+    """The whole cell takes the drop: with an open place the move opens for that session, without one a word says why."""
+    a, b, c = h.seed['people']
+    typ = needing_type(h, 'One or two people')
+    w = h.shift(h.workspace('Free space week rota'), people=[a], typ=typ)['workspace']
+    opened = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[], typ=typ)
+    w = h.shift(opened['workspace'], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b, c], typ=typ)['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    full = next(s['id'] for s in h.detail(w)['shifts'] if len(s['participants']) == 2)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+
+    def beside_the_names(shift):
+        """A point of the cell that is on no name and no other control."""
+        cell = page.locator(f".wk-grid .wk-cell[data-session~='{shift}']")
+        point = cell.evaluate("""c => {const r = c.getBoundingClientRect();
+          for (let y = r.bottom - 3; y > r.top; y -= 3) for (let x = r.right - 3; x > r.left; x -= 3) {
+            const at = document.elementFromPoint(x, y);
+            if (at && c.contains(at) && !at.closest('button, a, [data-move-target]')) return {x: x - r.left, y: y - r.top};}
+          return null;}""")
+        assert point, 'the cell has free space'
+        return cell, point
+
+    try:
+        chip = page.locator(f".wk-grid {draft_chip(a)}").first
+        chip.evaluate("c => c.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: new DataTransfer()}))")
+        expect(page.locator('.toast.info')).to_contain_text('Whole rota loaded · drag again')
+        cell, point = beside_the_names(full)
+        chip.drag_to(cell, target_position=point)
+        expect(page.locator('.toast').filter(has_text='No open place here. Drop on a person to exchange.')).to_be_visible()
+        expect(page.get_by_role('dialog')).to_have_count(0)
+        cell, point = beside_the_names(opened['shift_id'])
+        chip.drag_to(cell, target_position=point)
+        dialog = page.get_by_role('dialog').filter(has=page.get_by_label('Move to session', exact=True))
+        expect(dialog.get_by_label('Move to session', exact=True)).to_have_value(opened['shift_id'])
+        # Checked by itself, and said as one line: who, from and to.
+        expect(dialog.locator('.fx-move')).to_have_count(1, timeout=20000)
+        expect(dialog.get_by_role('button', name='Calculate draft impact')).to_be_hidden()
+        assert h.detail(w)['workspace']['revision'] == w['revision']
+    finally:
+        context.close()
+
+
 def test_names_carry_no_drag_listeners_of_their_own(browser, live_server, h):
     """RESP-REVIEW: dragging is handled once by the document, not by five listeners on every name: a department week
     redraws thousands of names on every edit. A drag still starts, outlines the other names and ends cleanly."""

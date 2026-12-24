@@ -880,6 +880,8 @@ def dropped_explanations():
     """An answer leaves out a finding's explanation that does not fit the contract, so readers keep the rest. In a test
     that is a fault. A test of the leaving-out itself reads this list, then clears it."""
     import logging
+    from packages.contracts.schemas import explanation_drops_logged
+    explanation_drops_logged.clear()  # each kind is logged once per process
     dropped, handler = [], logging.Handler()
     handler.emit = dropped.append
     log = logging.getLogger('rota.contracts')

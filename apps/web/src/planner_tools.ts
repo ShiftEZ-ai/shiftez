@@ -318,7 +318,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>(v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id) as Row[];
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current);
     const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
-    const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||state==='Not fully covered'||/^\d+ places? open$/.test(state)?'warn':'';
+    const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
     const placesById=byId(ctx.catalogues.locations),servicesById=byId(ctx.catalogues.services),peopleById=byId(ctx.catalogues.people);

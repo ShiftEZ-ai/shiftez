@@ -1,5 +1,5 @@
 """The Schedule List's Status for a staff member's own published duties: the cover the server sends them (GET
-/api/publications/{id}/coverage: rows for their duties, rule findings withheld), and Unknown only without a current one."""
+/api/publications/{id}/coverage: rows for their duties, rule findings withheld), and Unknown without a current one or when only a rule could explain it."""
 import json
 
 import pytest
@@ -17,7 +17,7 @@ ROLE = {'shift_id': 's', 'status': 'gap', 'required': 1, 'available_eligible': 1
     ('short', [SHORT], {}, True, '2 places open', 'warn'),
     ('one short', [ONE], {}, True, '1 place open', 'warn'),
     ('worst part of the duty', [FULL, ONE], {}, True, '1 place open', 'warn'),
-    ('a gap with every place filled', [ROLE], {}, True, 'Not fully covered', 'warn'),
+    ('a gap with every place filled: a rule or a colleague, not theirs to read', [ROLE], {}, True, 'Unknown', ''),
     ('missing: nothing read', None, {}, True, 'Unknown', ''),
     ('missing: no row for this duty', [{**FULL, 'shift_id': 'other'}], {}, True, 'Unknown', ''),
     ('out of date', [FULL], {}, False, 'Unknown', ''),

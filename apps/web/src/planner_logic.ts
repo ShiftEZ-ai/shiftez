@@ -215,12 +215,12 @@ export function coverageProjection(rows:readonly Row[],findings:readonly Row[],c
 }
 export const coverageText=(projection:CoverageProjection)=>projection.labels.join(' | ');
 /** What someone who may not read the team's checks sees of a duty of theirs: only the cover the server sends them (its
- *  rows, never its rule findings, which it withholds). "Covered" is about places and people, not rules; a gap the open
- *  places do not explain is said as no more than that. Unknown while that cover is missing or not current. */
+ *  rows, never its rule findings, which it withholds). It speaks of places only. A gap with every place filled comes from a
+ *  rule or from someone else on the duty, which is not theirs to read: Unknown, as while the cover is missing or not current. */
 export function ownDutyCoverage(rows:readonly Row[],current:boolean):string{
   const c=coverageProjection(rows,[],current),open=Math.max(c.headcount,...rows.map(r=>Math.max(0,Number(r.places_open)||0)));
-  if(!current||!c.known)return 'Unknown';
-  return open?`${open} place${open===1?'':'s'} open`:c.qualification?'Not fully covered':'Covered';
+  if(!current||!c.known||!open&&c.qualification)return 'Unknown';
+  return open?`${open} place${open===1?'':'s'} open`:'Covered';
 }
 /** What a Coverage cell leads with. A gap says it in words ("1 open", "Role gap", "Advisory gap"); a covered cell and one
  *  whose check is not current say nothing beyond their count (`lead` ''), so the gaps are what stands out. The full words

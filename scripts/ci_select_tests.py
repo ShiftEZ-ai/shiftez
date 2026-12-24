@@ -1,9 +1,10 @@
 """Choose the tests a CI run needs and plan its shards. Standard library only, so planning needs no installation.
 
 Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
-changes, and then the browser and Python tests closest to its changed code until its workers are full. A change to a
-web file that much of the client depends on gets every browser test. The full-ci label, or a change to one of
-FULL_CI_PATHS, gives a pull request every test file. main runs everything after merge.
+changes, the client tests that name a changed client module, and then the browser and Python tests closest to its
+changed code until its workers are full. A change to a web file that much of the client depends on gets every browser
+test. The full-ci label, or a change to one of FULL_CI_PATHS, gives a pull request every test file. main runs everything
+after merge.
 """
 import argparse
 import ast
@@ -45,6 +46,10 @@ WEB_SOURCE, WEB_PUBLIC = f"{WEB}src/", f"{WEB}public/"
 WEB_BLAST_THRESHOLD, FULL_WEB_WORKERS = 0.25, 60
 # A static import or re-export of a client module, types included. The sources can hold several on one line.
 WEB_IMPORT = re.compile(r"(?:^|;)[ \t]*(?:import|export)\b(?:[^'\"`;=()]*?\bfrom)?\s*(['\"])(\.[^'\"\n]*)\.js\1", re.M)
+# A client test runs the compiled modules in Node, outside Python's own file reads, so only its text says which it uses.
+CLIENT_TEST = "test_client_"
+MODULE_NAME = re.compile(r"([\w-]*\w)\.[jt]s\b")
+COMPUTED_NAME, QUOTED_NAME = re.compile(r"\}\.[jt]s\b"), re.compile(r"[\"'](\w+)[\"']")  # f"{name}.js" for name in ("api", "dom")
 # The closest browser and Python tests always get these shares. The required tests of a large change can use the whole
 # budget, and such a change needs its closest tests most. CI_PR_BROWSER_FLOOR replaces the first.
 BROWSER_FLOOR, DIRECT_SHARE = 1 / 16, 1 / 4
@@ -227,6 +232,7 @@ class Repository:
                      for top in CODE for path in sorted((root / top).rglob("*.py")) if "node_modules" not in path.parts}
         self.tests = [path for path in self.text if path.startswith("tests/") and Path(path).name.startswith("test_")]
         self.modules = {self.module(path): path for path in [*removed, *self.text]}
+        self.web_modules = {path.stem for path in (root / WEB_SOURCE).rglob("*.ts")}
         self.imports = {path: self.resolve(path) for path in self.text}
         self.importers = defaultdict(set)
         for path, targets in self.imports.items():
@@ -302,6 +308,32 @@ class Repository:
             required = Path(path).name.startswith("test_web_") or uses(WEB_REQUIRED)
             return need("postgres", POSTGRES), required or need("web", WEB_POSSIBLE)
         return answer
+
+
+def client_tests(changed, repository):
+    """The client tests a change to apps/web/src/ always runs: those that name a changed module, and those that name none.
+
+    Only a test's own text counts, and that of helper modules it imports. A module that a named module imports does not,
+    nor does another test file: most client tests share a few of those, so nearly every change would run them all."""
+    stems = {Path(path).stem for path in changed if path.startswith(WEB_SOURCE)}
+    if not stems:
+        return set()
+    known = repository.web_modules | stems  # A deleted module is no longer in the checkout. "Node.js" never was.
+    found = set()
+    for test in repository.tests:
+        if not Path(test).name.startswith(CLIENT_TEST):
+            continue
+        helpers = {path for path in repository.imports[test] if path.startswith("tests/") and path != CONFTEST
+                   and not Path(path).name.startswith("test_")}
+        named = set()
+        for text in (repository.text[path] for path in {test, *helpers}):
+            named.update(MODULE_NAME.findall(text))
+            if COMPUTED_NAME.search(text):
+                named.update(QUOTED_NAME.findall(text))
+        named &= known
+        if not named or named & stems or Path(test).stem.removeprefix(CLIENT_TEST) in stems:
+            found.add(test)
+    return found
 
 
 def relevance(tests, sources, edited, repository, users, cost):
@@ -392,6 +424,9 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
                 for name in names:
                     if f"tests/test_{name}.py" in repository.text:
                         chosen.setdefault(f"tests/test_{name}.py", "unit")
+    # Whatever the budget, and last: they must neither be left out nor push out a test chosen above. plan_shards() gives
+    # them their share of the workers.
+    chosen.update(dict.fromkeys(client_tests(changed, repository), "full"))
     skipped = sum(test not in chosen for test in rank)
     print(f"{len(chosen)} test files for {len(changed)} changed files; {skipped} distant matches left to main")
     return chosen

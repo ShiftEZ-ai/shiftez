@@ -2122,12 +2122,16 @@ def inherited(policy, would=None):
 def contradictions(policy, would=None):
     """[(line index, the inherited numbers at fault, inherited(…) of that line)]: a blank number taken from a broader
     line that contradicts the line's own, min ≤ target ≤ max read on effective numbers (a "max 0" taking a minimum).
-    The one reading, for Needs attention and the check as you edit."""
+    The one reading, for Needs attention and the check as you edit. Safety numbers are never taken over: every line holds
+    as it stands, so "no maximum" on one changes nothing (rule_conflicts.cannot_be_met names the pairs that clash)."""
     from packages.contracts.rule_catalogue import number_range_errors
-    lines, out = policy['definition']['rule'].get('lines') or [], []
+    rule = policy['definition']['rule']
+    entry, lines, out = _entry(rule), rule.get('lines') or [], []
+    by_id = {line['id']: line for line in lines}
     got_all = inherited(policy, would)
     for n, line in enumerate(lines):
-        got = got_all.get(line['id'], {})
+        got = {k: v for k, v in got_all.get(line['id'], {}).items()
+               if _slot(entry, k, rule, by_id[v['from']], list(by_id[v['from']]['numbers']))['kind'] not in NEVER_OVERRIDDEN}
         numbers = {**{k: v['value'] for k, v in got.items()}, **{k: v['value'] for k, v in line['numbers'].items() if has_value(line, k)}}
         bad = sorted(k for k in got if k in ('min', 'target', 'max'))
         if bad and number_range_errors(numbers):
@@ -2525,7 +2529,7 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None, *, prepare
 
 # Needs attention: what the checks above find in the rules in force, with fixes. ------
 
-ATTENTION = ('inherits', 'shadowed', 'both', 'duplicate', 'ending', 'counting_ends', 'nobody', 'blocks')
+ATTENTION = ('impossible', 'inherits', 'shadowed', 'both', 'duplicate', 'ending', 'counting_ends', 'nobody', 'blocks')
 
 
 def counting_attention(policy):
@@ -2564,10 +2568,11 @@ def ending_facts(line, day):
     return {'last_day': str(last), 'days': (last - date.fromisoformat(str(day))).days}
 
 
-def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
+def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, data=None):
     """Issues in the catalogue rules in force, each with a recommended fix and alternatives, in a stable order (kind,
     then the rule's catalogue order, then its lines). Read through the same checks as propose: `both_apply`,
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
+    impossible (two staffing lines no session can meet together; `data`: the places and date sets they name),
     shadowed (every number replaced for everyone today), both (equal tiers both apply), duplicate,
     ending (its last day within `soon` days; also a mandatory limit the app ends that is over, or that a rota being
     planned outlasts: `planned`, the day after the last of them), nobody (valid today, holds for no one: keep, as dated memberships may change),
@@ -2575,6 +2580,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
     the drafts inside: `findings` carry `workspace_id`, `workspace` and the validator's `rule_id`, `detail.line`).
     Words are the client's: an issue carries facts and line ids only."""
     from datetime import date, timedelta
+    from .rule_conflicts import cannot_be_met
     from .validation import finding_observations
     order = {e: n for n, e in enumerate(CATALOGUE_BY_ID)}
     today = date.fromisoformat(str(today))
@@ -2595,6 +2601,13 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
             return {'id': f"{kind}:{row['id']}:{key or '+'.join(ids[n] for n in at)}", 'kind': kind, 'rule_id': row['id'],
                     'catalogue_id': rule['id'], 'lines': list(at), 'line_ids': [ids[n] for n in at], 'people': count,
                     'facts': facts or {}, 'fixes': _ranked(list(fixes))}
+        for x in cannot_be_met(row, data or {}, today):
+            # A person decides which number is right, so neither is recommended.
+            at = [x['line'], *(o['line'] for o in x['others'])]
+            out.append(issue('impossible', at, {'number': x['number'], 'need': x['need'], 'limits': [o['limit'] for o in x['others']]}, fixes=[
+                _fix(c['kind'], False, [{'line_id': ids[l['line']], 'numbers': l['numbers']} for l in c['lines']],
+                     lines=[{'line_id': ids[l['line']], **{k: l[k] for k in ('number', 'from', 'to')}} for l in c['lines']])
+                for c in x['choices']] or [_fix('change', line_id=ids[x['line']])]))
         for n, bad, got in contradictions(row, would):
             line = lines[n]
             none = {**line['numbers'], **{k: {'value': None, 'level': got[k].get('level', 'mandatory')} for k in bad}}

@@ -1,0 +1,408 @@
+"""Staffing lines no session can meet together: said only when it is proven, with the two numbers that settle it, and never
+more than a warning."""
+from copy import deepcopy
+from datetime import date
+from itertools import product
+from random import Random
+from uuid import NAMESPACE_URL, uuid5
+
+import pytest
+
+from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
+from packages.contracts.schemas import NEVER_OVERRIDDEN, PolicyDefinition
+from packages.domain.rule_conflicts import cannot_be_met
+from packages.domain.rule_lines import attention, outranking_by_number
+from packages.domain.validation import evaluate, finding_observations
+from tests.golden_checks import place
+from tests.test_rule_catalogue_api import approve, propose
+
+TODAY = date(2026, 10, 1)
+uid = lambda name: str(uuid5(NAMESPACE_URL, 'rule-conflict:' + name))
+SITE, ROOM, ANNEX = uid('site'), uid('room'), uid('annex')
+DATA = {'organisation': {'timezone': 'UTC', 'week_start': 0},
+        'locations': {SITE: {'parent_id': None}, ROOM: {'parent_id': SITE}, ANNEX: {'parent_id': None}}}
+
+
+def is_(field, *names, op='any', **more):
+    return {'field': field, 'op': op, 'values': [name if '-' in name else uid(name) for name in names], **more}
+
+
+def on(op, value):
+    return {'field': 'date', 'op': op, 'value': value}
+
+
+def tree(*lines, match='all'):
+    return {'match': match, 'conditions': list(lines)}
+
+
+def line(name, least=None, most=None, *, settings=None, **scope):
+    numbers = {key: {'value': value, 'level': 'mandatory'} for key, value in (('min', least), ('max', most)) if value is not None}
+    return {'id': uid(name), 'numbers': numbers, **({'settings': settings} if settings else {}), **scope}
+
+
+def rule(*lines, entry='people_per_session', **more):
+    definition = PolicyDefinition.model_validate({'rule': {'kind': 'catalogue', 'id': entry, 'catalogue_version': 2,
+                                                          'lines': list(lines), **more}}).model_dump(mode='json')
+    return {'id': uid('rule'), 'name': 'Staffing', 'kind': 'catalogue', 'status': 'active', 'active': True,
+            'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition}
+
+
+def found(*lines, data=DATA, **more):
+    policy = rule(*lines, **more)
+    before = deepcopy((policy, data))
+    result = cannot_be_met(policy, data, TODAY)
+    assert (policy, data) == before  # a reader never changes what it is given
+    return [(x['line'], other['line']) for x in result for other in x['others']]
+
+
+BOTH = [(0, 1)]
+WARD, CLINIC, SENIOR, JUNIOR = is_('assignment_type_ids', 'ward'), is_('service_ids', 'clinic'), is_('category_ids', 'senior'), is_(
+    'category_ids', 'junior')
+
+PROVEN = {
+    'the same duty type': ({'where': tree(WARD)}, {'where': tree(WARD)}),
+    'everywhere against one duty type': ({}, {'where': tree(WARD)}),
+    'one duty type against everywhere': ({'where': tree(WARD)}, {}),
+    'a room against the site around it': ({'where': tree(is_('location_ids', ROOM))}, {'where': tree(is_('location_ids', SITE))}),
+    'one rank against everyone': ({'who': tree(SENIOR)}, {}),
+    'one rank against two ranks': ({'who': tree(SENIOR)}, {'who': tree(is_('category_ids', 'senior', 'junior'))}),
+    'a rank with a tag against the rank': ({'who': tree(SENIOR, {'field': 'tags', 'op': 'any', 'values': ['part-time']})}, {'who': tree(SENIOR)}),
+    'either rank against both listed': ({'who': tree(SENIOR, JUNIOR, match='any')}, {'who': tree(is_('category_ids', 'senior', 'junior'))}),
+    'everyone but two ranks against everyone but one': ({'who': tree(is_('category_ids', 'senior', 'junior', op='none'))},
+                                                       {'who': tree(is_('category_ids', 'senior', op='none'))}),
+    'days that meet on Monday': ({'weekdays': [0, 1]}, {'weekdays': [0, 6]}),
+    'hours that meet for an hour': ({'start_time': '08:00', 'end_time': '12:00'}, {'start_time': '11:00', 'end_time': '18:00'}),
+    'a night against the early morning after it': ({'weekdays': [4], 'start_time': '22:00', 'end_time': '06:00'},
+                                                   {'weekdays': [5], 'start_time': '05:00', 'end_time': '09:00'}),
+    'dates that share one day': ({'ends_on': '2026-11-11'}, {'starts_on': '2026-11-10'}),
+    'date conditions that share a day': ({'where': tree(on('between', ['2026-12-01', '2026-12-10']))},
+                                         {'where': tree(on('on_or_after', '2026-12-10'))}),
+}
+NOT_PROVEN = {
+    'two duty types': ({'where': tree(WARD)}, {'where': tree(is_('assignment_type_ids', 'theatre'))}),
+    'two ranks': ({'who': tree(SENIOR)}, {'who': tree(JUNIOR)}),
+    'everyone against one rank': ({}, {'who': tree(SENIOR)}),
+    'two ranks against one of them': ({'who': tree(is_('category_ids', 'senior', 'junior'))}, {'who': tree(SENIOR)}),
+    'a clinic against a duty type, which may never meet': ({'where': tree(CLINIC)}, {'where': tree(WARD)}),
+    'the site against a room in it, for a room elsewhere': ({'where': tree(is_('location_ids', ROOM))}, {'where': tree(is_('location_ids', ANNEX))}),
+    'different days': ({'weekdays': [0]}, {'weekdays': [1]}),
+    'a night against the next evening': ({'weekdays': [4], 'start_time': '22:00', 'end_time': '06:00'},
+                                         {'weekdays': [5], 'start_time': '06:00', 'end_time': '22:00'}),
+    'hours that only touch': ({'start_time': '08:00', 'end_time': '12:00'}, {'start_time': '12:00', 'end_time': '18:00'}),
+    'dates that only touch': ({'ends_on': '2026-11-10'}, {'starts_on': '2026-11-10'}),
+    'an ended line': ({'ends_on': '2026-10-01'}, {}),
+    'dates that meet on no Monday': ({'weekdays': [0], 'where': tree(on('between', ['2026-12-01', '2026-12-04']))}, {}),
+    'date conditions apart': ({'where': tree(on('is', '2026-12-01'))}, {'where': tree(on('is', '2026-12-02'))}),
+    'a date inside a group': ({'where': tree(tree(on('is', '2026-12-01'), WARD, match='any'))}, {}),
+    'a count for each rank': ({'who': tree(is_('category_ids', 'senior', 'junior', count='each'))}, {}),
+    'a pooled minimum': ({'where': tree(CLINIC), 'settings': {'minimum_cover': {'aggregation': 'service_group'}}}, {'where': tree(CLINIC)}),
+    'two duty types at once': ({'where': tree(WARD, is_('assignment_type_ids', 'theatre'))}, {}),
+    'two places at once': ({'where': tree(is_('location_ids', ROOM), is_('location_ids', ANNEX))}, {}),
+    'days outside a set this read does not know': ({'where': tree(is_('date_set_ids', 'holidays', op='none'))}, {}),
+}
+
+
+@pytest.mark.parametrize('name', PROVEN)
+def test_a_minimum_above_a_maximum_on_the_same_sessions_is_named(name):
+    first, second = PROVEN[name]
+    assert found(line('least', least=3, **first), line('most', most=2, **second)) == BOTH
+    assert found(line('least', least=2, **first), line('most', most=2, **second)) == []  # equal numbers can be met
+
+
+@pytest.mark.parametrize('name', NOT_PROVEN)
+def test_nothing_is_said_when_both_can_be_met_or_it_is_not_proven(name):
+    first, second = NOT_PROVEN[name]
+    assert found(line('least', least=3, **first), line('most', most=2, **second)) == []
+
+
+def test_the_sentence_names_both_lines_and_their_numbers():
+    [one] = cannot_be_met(rule(line('least', least=3, starts_on='2027-01-01'), line('most', most=1)), DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 3; line 2 at most 1'
+    assert (one['need'], one['others'], one['first_day']) == (3, [{'line': 1, 'limit': 1}], '2027-01-01')
+
+
+def changes(choice):
+    return choice['kind'], [(x['line'], x['number'], x['from'], x['to']) for x in choice['lines']]
+
+
+def test_a_line_that_needs_people_is_said_once_and_a_choice_changes_every_line_it_must():
+    """Clinic 3 allows 2 at any time, and Monday, Wednesday and Friday each say so again: raising one line changes nothing."""
+    early = {'where': tree(CLINIC, is_('assignment_type_ids', 'early'))}
+    days = [line(f'day {day}', most=2, where=tree(CLINIC), weekdays=[day]) for day in (0, 2, 4)]
+    policy = rule(line('any time', most=2, where=tree(CLINIC)), line('enough', most=4), *days, line('early', least=3, **early),
+                  line('elsewhere', most=1, where=tree(is_('service_ids', 'another clinic'))))
+    [one] = cannot_be_met(policy, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 6 at least 3; lines 1, 3, 4, 5 at most 2'
+    assert [changes(c) for c in one['choices']] == [
+        ('raise', [(n, 'max', 2, 3) for n in (0, 2, 3, 4)]), ('lower', [(5, 'min', 3, 2)])]
+    [issue] = attention([policy], {x['id']: {'a'} for x in policy['definition']['rule']['lines']}, TODAY, data=DATA)
+    assert issue['lines'] == [5, 0, 2, 3, 4] and issue['facts'] == {'number': 'min', 'need': 3, 'limits': [2, 2, 2, 2]}
+    assert [len(f['ops']) for f in issue['fixes']] == [4, 1]
+
+
+def test_different_maximums_and_extra_places():
+    least = line('least', least=3)
+    [one] = cannot_be_met(rule(least, line('two', most=2), line('one', most=1), line('five', most=5)), DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 3; line 3 at most 1, line 2 at most 2'
+    assert [changes(c) for c in one['choices']] == [('raise', [(1, 'max', 2, 3), (2, 'max', 1, 3)]), ('lower', [(0, 'min', 3, 1)])]
+    extra = {'maximum_participants': {'overflow_maximum': 1, 'overflow_category_ids': [uid('junior')]}}
+    assert found(least, line('two', most=2, settings=extra)) == []
+    [one] = cannot_be_met(rule(least, line('one', most=1, settings=extra)), DATA, TODAY)
+    assert [changes(c) for c in one['choices']] == [('raise', [(1, 'max', 1, 2)]), ('lower', [(0, 'min', 3, 2)])]  # 2 and 1 extra
+    many = cannot_be_met(rule(least, *(line(f'most {n}', most=2) for n in range(9))), DATA, TODAY)
+    assert many[0]['message'] == 'Cannot be met: line 1 at least 3; lines 2, 3, 4, 5, 6, 7 and 3 more at most 2' and len(many[0]['others']) == 9
+
+
+def test_a_choice_is_not_offered_while_another_line_may_still_stand_in_its_way():
+    """At most 1 for a duty type: a session of that type at the clinic is possible, so 3 there may still not be allowed."""
+    least, two = line('least', least=3, where=tree(CLINIC)), line('two', most=2, where=tree(CLINIC))
+    kinds = lambda one: [c['kind'] for c in one['choices']]
+    [one] = cannot_be_met(rule(least, two, line('ward', most=1, where=tree(WARD))), DATA, TODAY)
+    assert [x['line'] for x in one['others']] == [1] and kinds(one) == []
+    [one] = cannot_be_met(rule(least, two, line('ward', most=2, where=tree(WARD))), DATA, TODAY)
+    assert kinds(one) == ['lower']
+    for apart in ({'where': tree(WARD), 'who': tree(SENIOR)}, {'where': tree(WARD), 'ends_on': '2026-10-01'},
+                  {'where': tree(is_('service_ids', 'another clinic'), WARD)}):
+        [one] = cannot_be_met(rule(least, two, line('ward', most=1, **apart)), DATA, TODAY)
+        assert kinds(one) == ['raise', 'lower'], apart
+    policy = rule(least, two, line('ward', most=1, where=tree(WARD)))
+    [issue] = attention([policy], {x['id']: {'a'} for x in policy['definition']['rule']['lines']}, TODAY, data=DATA)
+    assert [(f['kind'], f['line_id'], f['ops']) for f in issue['fixes']] == [('change', uid('least'), [])]  # opens the line
+
+
+def test_a_preferred_number_a_switched_off_rule_and_team_leads():
+    target = {'id': uid('target'), 'numbers': {'target': {'value': 5, 'level': 'high'}}}
+    [one] = cannot_be_met(rule(target, line('most', most=2)), DATA, TODAY)
+    assert (one['number'], one['message']) == ('target', 'Cannot be met: line 1 prefers 5; line 2 at most 2')
+    assert found(line('least', least=3), line('most', most=2), on=False) == []
+    assert found(line('least', least=2), line('most', most=1), entry='team_leads') == BOTH
+    shared = {'team_lead_requirement': {'count_scope': 'concurrent_duties'}}
+    assert found(line('least', least=2, settings=shared), line('most', most=1), entry='team_leads') == []
+
+
+def test_a_date_set_proves_a_conflict_only_where_its_days_are_known():
+    """The days outside a set: every day when nobody loaded the set, so nothing is said without it."""
+    outside = {'where': tree(is_('date_set_ids', 'holidays', op='none'), on('is', '2026-12-25'))}
+    pair = line('least', least=3, **outside), line('most', most=2)
+    on_the_day = lambda *days: {**DATA, 'date_sets': {uid('holidays'): {'id': uid('holidays'), 'name': 'Synthetic holidays', 'entries': [
+        {'id': uid(day), 'name': day, 'first_day': day, 'last_day': day, 'recurrence': 'none', 'overrides': []} for day in days]}}}
+    assert found(*pair) == [] and found(*pair, data={**DATA, 'date_sets': {}}) == []
+    assert found(*pair, data=on_the_day('2026-12-25')) == []
+    assert found(*pair, data=on_the_day('2026-12-26')) == BOTH
+
+
+def fixed(policy, fix):
+    """The rule with one offered fix, as the proposal would store it."""
+    changed = deepcopy(policy)
+    lines = changed['definition']['rule']['lines']
+    for op in fix['ops']:
+        next(x for x in lines if x['id'] == op['line_id'])['numbers'] = op['numbers']
+    changed['definition'] = PolicyDefinition.model_validate(changed['definition']).model_dump(mode='json')
+    return changed
+
+
+def test_needs_attention_offers_the_two_numbers_and_no_way_to_hide_the_pair():
+    """The seniors' line leaves its maximum blank. "No maximum" there silenced the warning, and every head count still failed."""
+    policy = rule(line('least', least=3, who=tree(SENIOR)), line('most', most=2))
+    everyone = {uid('least'): {'a'}, uid('most'): {'a', 'b'}}
+    [issue] = attention([policy], everyone, TODAY, data=DATA)
+    assert (issue['kind'], issue['lines'], issue['facts']) == ('impossible', [0, 1], {'number': 'min', 'need': 3, 'limits': [2]})
+    assert [(f['kind'], f['lines'], f['recommended']) for f in issue['fixes']] == [
+        ('raise', [{'line_id': uid('most'), 'number': 'max', 'from': 2, 'to': 3}], False),
+        ('lower', [{'line_id': uid('least'), 'number': 'min', 'from': 3, 'to': 2}], False)]
+    for fix in issue['fixes']:
+        assert attention([fixed(policy, fix)], everyone, TODAY, data=DATA) == []
+    # A line cannot ask for nobody: beside "at most 0" only the maximum can move.
+    [issue] = attention([rule(line('least', least=1), line('most', most=0))], everyone, TODAY, data=DATA)
+    assert [(f['kind'], f['lines'][0]['to']) for f in issue['fixes']] == [('raise', 1)]
+
+
+def test_everyone_at_least_three_beside_seniors_at_most_two_is_no_conflict():
+    """Others can fill the third place, so neither line takes the other's number."""
+    policy = rule(line('least', least=3), line('most', most=2, who=tree(SENIOR)))
+    assert attention([policy], {uid('least'): {'a', 'b'}, uid('most'): {'a'}}, TODAY, data=DATA) == []
+
+
+def test_every_fix_offered_for_an_inherited_number_replaces_it():
+    """In every rule with a minimum, target or maximum: "no maximum" and the like are offered only where the line's own
+    number really replaces the broader one, never for numbers that all apply."""
+    offered = set()
+    for version, catalogue in ((1, RULE_CATALOGUE), (2, RULE_CATALOGUE_V2)):
+        for entry in catalogue:
+            keys = [k for k in ('min', 'target', 'max') if k in entry['numbers']]
+            for (low, high), broad_low, level in product([(a, b) for n, a in enumerate(keys) for b in keys[n + 1:]], (True, False),
+                                                         ('mandatory', 'medium')):
+                numbers = {low: {'value': 4}, high: {'value': 2}}
+                for key, number in numbers.items():
+                    advisory = all(slot['advisory'] for slot in entry['numbers'][key])
+                    number['level'] = 'medium' if advisory else level if level in entry['levels'] else 'mandatory'
+                broad, own = (low, high) if broad_low else (high, low)
+                dates = {'starts_on': '2026-09-01', 'ends_on': '2027-01-01'}
+                made = [{'id': uid('broad'), 'numbers': {broad: numbers[broad]}, 'settings': {}, **dates},
+                        {'id': uid('own'), 'numbers': {own: numbers[own]}, 'who': tree(SENIOR), 'settings': {}, **dates}]
+                policy = {'id': uid('rule'), 'name': entry['name'], 'kind': 'catalogue', 'status': 'active', 'active': True, 'starts_on': '2020-01-01',
+                          'ends_on': None, 'definition': {'rule': {'kind': 'catalogue', 'id': entry['id'], 'catalogue_version': version,
+                                                                  'settings': {}, 'lines': made}}}
+                for issue in attention([policy], {uid('broad'): {'a', 'b'}, uid('own'): {'a'}}, TODAY, data=DATA):
+                    for fix in issue['fixes']:
+                        if fix['kind'] != 'none':
+                            continue
+                        changed = deepcopy(policy)
+                        changed['definition']['rule']['lines'][1]['numbers'] = fix['ops'][0]['numbers']
+                        assert outranking_by_number(changed).get((0, broad)) == [1], (entry['id'], version, broad, level)
+                        assert not any(slot['kind'] in NEVER_OVERRIDDEN for slot in entry['numbers'][broad]), entry['id']
+                        offered.add((version, entry['id']))
+    assert len(offered) > 5
+
+
+def rota(h):
+    """A week with sessions of two duty types, at two places and two clinics, at several hours, and nobody at work."""
+    draft, zone = h.workspace(start='2026-10-04', end='2026-10-11'), '+02:00'
+    nobody = {'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 0}], 'maximum_duration_minutes': 960}}
+    kinds = [h.configure('assignment_types', {'name': f'Synthetic {n}', **nobody})['record']['id'] for n in ('one', 'two')]
+    for n, (day, start, end) in enumerate((('05', '08', '12'), ('06', '10', '18'), ('09', '09', '13'), ('10', '14', '20'))):
+        for m, kind in enumerate(kinds):
+            draft = h.shift(draft, f'2026-10-{day}T{start}:00:00{zone}', f'2026-10-{day}T{end}:00:00{zone}', people=[], typ=kind,
+                            location=(n + m) % 2, service=n % 2)['workspace']
+    return h.snapshot(draft), h.seed['people'], kinds
+
+
+def broken_lines(base, policy, people):
+    """{(session, moment): {head count: the lines that fail}} of the real rota check, with 0, 1, 2 … of `people` at work."""
+    broken = {}
+    for count in range(len(people) + 1):
+        data = {**deepcopy(base), 'policies': [policy]}
+        for shift in data['shifts']:
+            place(data, shift['id'], people[:count])
+        for finding in finding_observations(evaluate(data)):
+            if finding.get('rule_id') == policy['id']:
+                broken.setdefault((finding['shift_id'], finding['start']), {}).setdefault(count, set()).add(finding['detail']['line'])
+    return broken
+
+
+def never_met(broken, people):
+    """The moments of a session that no head count satisfies: too few for the first line, too many for another."""
+    return [at for at, counts in broken.items() if len(counts) == len(people) + 1 and {0} < set().union(*counts.values())]
+
+
+def after(policy, choice):
+    changed = deepcopy(policy)
+    for x in choice['lines']:
+        changed['definition']['rule']['lines'][x['line']]['numbers'] = x['numbers']
+    return changed
+
+
+def can_be_met(base, policy, people):
+    """Whether the first line's number is reached at every moment it holds, beside every other line. None: too few people count."""
+    least = policy['definition']['rule']['lines'][0]
+    [chosen] = (least.get('who') or {}).get('conditions') or [{'op': 'none', 'values': []}]
+    counted = [p for p in people if (p in chosen['values']) == (chosen['op'] == 'any')]
+    if len(counted) < least['numbers']['min']['value']:
+        return None
+    first = [*counted, *(p for p in people if p not in counted)]
+    return not never_met(broken_lines(base, policy, first), first)
+
+
+def test_what_is_said_agrees_with_the_rota_check(h):
+    """Every head count from nobody to everyone: a pair named here fails them all in a session both lines cover, and
+    a session some head count satisfies is under no named pair."""
+    base, people, kinds = rota(h)
+    pick = lambda rnd, field, values: rnd.choice([None, None, *({'field': field, 'op': op, 'values': [value]}
+                                                                for value in values for op in ('any', 'none'))])
+    named = met = settled = 0
+    for seed in range(60):
+        rnd, lines = Random(seed), []
+        for name in ('least', 'most'):
+            where = [x for x in (pick(rnd, 'assignment_type_ids', kinds), pick(rnd, 'location_ids', h.seed['locations']),
+                                 pick(rnd, 'service_ids', h.seed['services'])) if x]
+            who = pick(rnd, 'person_ids', people) if rnd.random() < .5 else None
+            start, end = rnd.choice([('00:00', '24:00'), ('00:00', '24:00'), ('08:00', '11:00'), ('11:00', '15:00'), ('20:00', '09:30')])
+            lines.append(line(name, **{name: rnd.randint(2, 3) if name == 'least' else rnd.randint(0, 2)}, start_time=start, end_time=end,
+                              weekdays=sorted(rnd.sample(range(7), rnd.choice([4, 7, 7]))),
+                              **({'where': tree(*where)} if where else {}), **({'who': tree(who)} if who else {})))
+        if seed % 2:  # the same sessions and people, on days and hours of their own
+            lines[1].update({key: lines[0][key] for key in ('where', 'who') if key in lines[0]})
+        policy = {**rule(*lines), 'department_id': h.seed['department_id'], 'revision': 1}
+        pair = cannot_be_met(policy, base, date(2026, 10, 4))
+        said = bool(pair)
+        named += said
+        broken = broken_lines(base, policy, people)
+        stuck = never_met(broken, people)
+        met += not stuck
+        if stuck and lines[0].get('who') == lines[1].get('who') and lines[0].get('where') == lines[1].get('where'):
+            assert said, (seed, lines)
+        if said and any({0, 1} <= set().union(*counts.values()) for counts in broken.values()):
+            assert stuck, (seed, lines)
+        for choice in pair[0]['choices'] if said else ():
+            changed = after(policy, choice)
+            assert cannot_be_met(changed, base, date(2026, 10, 4)) == [], (seed, choice)
+            outcome = can_be_met(base, changed, people)
+            assert outcome is not False, (seed, choice)
+            settled += outcome is True
+    assert named > 10 and met > 10 and settled > 10
+
+
+def test_after_any_offered_choice_the_number_can_be_met_everywhere_it_holds(h):
+    """One line that needs people beside two to four that allow fewer, against the real rota check: a choice that leaves one
+    session where the need cannot be met is never offered."""
+    base, people, kinds = rota(h)
+    several = kept = settled = 0
+    for seed in range(60):
+        rnd = Random(seed)
+        lines = [line('least', least=rnd.randint(2, 3), where=tree({'field': 'service_ids', 'op': 'any', 'values': [h.seed['services'][0]]}))]
+        for n in range(rnd.randint(2, 4)):
+            where = [{'field': field, 'op': 'any', 'values': [rnd.choice(values)]} for field, values, share in (
+                ('service_ids', h.seed['services'], .7), ('assignment_type_ids', kinds, .3), ('location_ids', h.seed['locations'], .15)) if rnd.random() < share]
+            lines.append(line(f'most {n}', most=rnd.randint(1, 2), weekdays=sorted(rnd.sample(range(7), rnd.choice([1, 3, 7]))),
+                              **({'where': tree(*where)} if where else {})))
+        policy = {**rule(*lines), 'department_id': h.seed['department_id'], 'revision': 1}
+        for one in cannot_be_met(policy, base, date(2026, 10, 4)):
+            several += len(one['others']) > 1
+            kept += len(one['choices']) < 2
+            for choice in one['choices']:
+                outcome = can_be_met(base, after(policy, choice), people)
+                assert outcome is not False, (seed, choice, lines)
+                settled += outcome is True
+    assert several > 10 and kept > 3 and settled > 20
+
+
+def test_the_pair_is_said_in_the_check_to_the_approver_in_needs_attention_and_in_the_explained_view_and_blocks_nothing(h):
+    here = tree({'field': 'assignment_type_ids', 'op': 'any', 'values': [h.seed['type']]})
+    draft = h.shift(h.workspace())['workspace']
+    lines = [line('least', least=3, where=here), line('most', most=2, where=here)]
+    ids = [x['id'] for x in lines]
+    checked = h.client('coordinator').post('/api/rules/catalogue/people_per_session/check', json={'catalogue_version': 2, 'lines': lines}).json()
+    [said] = [x for x in checked['warnings'] if x['kind'] == 'impossible']
+    assert [said['line_id'], said['other_id'], said['message']] == [*ids, 'Cannot be met: line 1 at least 3; line 2 at most 2']
+    assert said['others'] == [{'line_id': ids[1], 'limit': 2}]
+    assert said['choices'] == [{'kind': 'raise', 'lines': [{'line_id': ids[1], 'number': 'max', 'from': 2, 'to': 3}]},
+                               {'kind': 'lower', 'lines': [{'line_id': ids[0], 'number': 'min', 'from': 3, 'to': 2}]}]
+    assert not checked['issues'] and not checked['duplicates']
+    waiting = propose(h, 'people_per_session', lines, catalogue_version=2)['record']
+    asked = next(e for e in h.get('approver', '/api/rules/catalogue?version=2')['entries'] if e['id'] == 'people_per_session')['proposed']
+    assert [x['message'] for x in asked['check']['warnings'] if x['kind'] == 'impossible'] == [said['message']]
+    record = approve(h, waiting)
+    assert record['status'] == 'active' and [x['id'] for x in record['definition']['rule']['lines']] == ids
+
+    page = h.get('coordinator', '/api/rules/catalogue?version=2')
+    [issue] = [x for x in page['attention'] if x['kind'] == 'impossible']
+    assert (issue['rule_id'], issue['line_ids'], [f['kind'] for f in issue['fixes']]) == (record['id'], ids, ['raise', 'lower'])
+
+    for url in (f"/api/rules-explained?at={page['day']}", f"/api/workspaces/{draft['id']}/rules-explained"):
+        view = h.get('coordinator', url)
+        [conflict] = [x for x in view['conflicts'] if x['kind'] == 'cannot_be_met']
+        assert conflict['sentence'].endswith(': cannot be met: line 1 at least 3; line 2 at most 2.')
+        assert conflict['line_refs'] == [1, 2] and conflict['rule_ids'] == [record['id']] * 2
+        if draft['id'] in url:
+            assert conflict['reach']['sessions_count'] == 1
+
+
+def test_a_rule_of_many_lines_compares_each_two_conditions_once(monkeypatch):
+    from packages.domain.rule_conflicts import _Rule
+    asked, real = [], _Rule._implies
+    monkeypatch.setattr(_Rule, '_implies', lambda self, left, right: asked.append((id(left), id(right))) or real(self, left, right))
+    kinds = [is_('assignment_type_ids', f'kind {n}') for n in range(5)]
+    lines = [line(f'{name} {n}', **{name: 3 if name == 'least' else 2}, where=tree(kinds[n % 5]), who=tree(SENIOR))
+             for n in range(100) for name in ('least', 'most')]
+    assert len(found(*lines)) == 100
+    assert len(asked) == len(set(asked)) <= 100  # 5 duty types and 1 rank, not 10,000 pairs of lines

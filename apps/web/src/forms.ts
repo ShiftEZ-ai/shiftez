@@ -765,7 +765,7 @@ function draftContextField(startsOn:()=>string,value=''){
       if(id!==request||sessionChanged(error)||!alive(context.wrap))return;
       loadedDay='';problem=error;
       failure=unavailableNote('earlier drafts',error,{what:'earlier drafts',retry:load,compact:true});
-      context.wrap.append(failure);
+      failure.setAttribute('data-list-failed','');context.wrap.append(failure);
     }
   };
   context.input.addEventListener('change',()=>{value=context.input.value;});

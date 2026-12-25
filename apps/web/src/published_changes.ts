@@ -29,9 +29,9 @@ const LIVE=new Set(['draft','submitted','approved']);
 const hasLive=(set:ChangeSet)=>set.changes.some(c=>LIVE.has(c.status));
 const setOf=(pub:string)=>outcomeData(sets.get(pub))||{workspace:null,changes:[],urgent_route:{active:false,approver_count:0}};
 const live=(pub:string)=>setOf(pub).changes.filter(c=>LIVE.has(c.status));
-const keep=(pub:string,reply:{workspace?:Row|null;changes?:PublishedChange[];urgent_route?:ChangeSet['urgent_route']})=>{
+const keep=(pub:string,reply:{workspace?:Row|null;changes?:PublishedChange[];urgent_route?:ChangeSet['urgent_route'];sending?:ChangeSet['sending']})=>{
   const was=outcomeData(sets.get(pub));
-  const next:ChangeSet={workspace:reply.workspace??was?.workspace??null,changes:reply.changes??was?.changes??[],urgent_route:reply.urgent_route??was?.urgent_route??{active:false,approver_count:0}};
+  const next:ChangeSet={workspace:reply.workspace??was?.workspace??null,changes:reply.changes??was?.changes??[],urgent_route:reply.urgent_route??was?.urgent_route??{active:false,approver_count:0},sending:reply.sending??was?.sending};
   sets.set(pub,{status:hasLive(next)?'loaded':'empty',data:next});
 };
 /** Read the change lists of these publications once (each redraw after reads draws the chip and marks). */
@@ -278,18 +278,18 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     // not made twice) and the way back to the list; the footer's save state alone is not enough.
     catch(e){if(!offline(e)){show(el('div',{class:'pc-step'},failure(e,'This change was not made.'),el('div',{class:'actions'},
       button('Choose someone else',()=>pick(leaving,!leaving,absent),'ghost small'),el('span',{class:'grow'}),button('Try again',()=>review(cmd,c,leaving,absent),'primary small'))));return;}}
-    const v=reply?.validation,errors=v?.error_count||0,found=((reply?.change as {findings?:Row[]}|undefined)?.findings||reply?.issues?.added||[]) as Row[];
+    const v=reply?.validation,sending=reply?.sending,blocked=!!sending?.blocked,found=((reply?.change as {findings?:Row[]}|undefined)?.findings||reply?.issues?.added||[]) as Row[];
     const route=set().urgent_route;let urgency:Urgency=route.active&&urgentFirst(s,zone)?'urgent':'routine';
-    const check=!reply?'':errors||v?.warning_count?el('div',{class:'pc-check'},...findingGroups(found,hooks),
-        errors?note(`${plural(errors,'must-fix finding')}: fix these findings before sending the changes.`,'error'):'')
-      :el('div',{class:'wk-flash',role:'status'},icon('check'),el('span',{},'Passes every check'),
+    const older=found.filter(f=>f.already_published),rest=found.filter(f=>!f.already_published&&f.severity!=='error');
+    const check=!reply?'':blocked||rest.length?el('div',{class:'pc-check'},...stoppedBy(sending,hooks),...findingGroups(rest,hooks),...olderFindings(older,hooks))
+      :el('div',{class:'pc-check'},el('div',{class:'wk-flash',role:'status'},icon('check'),el('span',{},v?.error_count?'Adds nothing that must be fixed':'Passes every check'),
         el('button',{type:'button',class:'icon-button bare','aria-label':'What was checked','data-help':'',
-          'data-tip':'This checks the sessions you changed and any duty that current availability, eligibility, required skills, supervision, team lead or cover rules now affect. It also checks published findings for the people affected and rules that span their duties. All other sessions keep their published checks.'},icon('help')));
+          'data-tip':'This checks the sessions you changed and any duty that current availability, eligibility, required skills, supervision, team lead or cover rules now affect. It also checks published findings for the people affected and rules that span their duties. All other sessions keep their published checks.'},icon('help'))),...olderFindings(older,hooks));
     const why=el('p',{class:'pc-why muted',id:'pc-send-why'}),sendFailed=el('div',{class:'pc-failed'});
     const send=withIcon(button(sendLabel(urgency,1),()=>go(),'primary small',{'aria-describedby':'pc-send-why'}),'send');
     const unsent=()=>live(pub).filter(x=>x.status==='draft').length||1;
     const paint=()=>{send.lastChild!.textContent=sendLabel(urgency,unsent());
-      const off=!navigator.onLine||!reply;send.disabled=off||errors>0;
+      const off=!navigator.onLine||!reply;send.disabled=off||blocked;
       why.textContent=off?'Offline. Your change is kept here; send it when the connection is back.':'';why.hidden=!why.textContent;
       reach.replaceChildren(...(counts&&urgency==='urgent'?reachWords(counts):[]));reach.hidden=!reach.childNodes.length;};
     // Only the pending-changes read carries `reach` (counts, for those who may send): read once the change is made, kept
@@ -409,6 +409,12 @@ const returnedWords=(r:NonNullable<PublishedChange['returned']>,zone:string)=>`$
 const failure=(e:unknown,lead:string)=>note(`${lead} ${(e as Error).message||''}`.trim(),'error',e);
 /** F6: the scoped check's findings in the Fix list's two levels, each line naming its person, the same line once with
  *  its count; at most six lines, then how many more. */
+/** What stops the changes from being sent, by the server's word: each finding named, and a button to its session. */
+const stoppedBy=(sending:ChangeSet['sending'],hooks:PublishedHooks):HTMLElement[]=>sending?.blocked
+  ?[note(`Fix ${plural(sending.findings.length||1,'finding')} before sending`,'error'),...findingGroups(sending.findings,hooks)]:[];
+/** Findings the published rota has already: shown folded, as they stop nothing here. */
+const olderFindings=(found:Row[],hooks:PublishedHooks):HTMLElement[]=>found.length
+  ?[el('details',{class:'pc-older'},el('summary',{},`${found.length} already in the published rota`),...findingGroups(found.map(f=>({...f,shift_id:null})),hooks))]:[];
 function findingGroups(found:Row[],hooks:PublishedHooks):HTMLElement[]{
   // The one issue list (issue_marker.ts): maintenance findings carry their level, person, day and rule names; older replies
   // only severity and ids. The same words on several people or days are one item with them as chips.
@@ -469,7 +475,7 @@ export function openChanges(pub:string,hooks:PublishedHooks){
       const isUnavail=outcome?.status==='unavailable';
       const hasConfirmed=outcome?.status!=='unavailable'||outcome.last!==undefined;
       setHead(title,isUnavail&&!all.length?'Published rota · unavailable':isUnavail?`Published rota · ${plural(all.length,'change')} (may be out of date)`:`Published rota · ${plural(all.length,'change')}`);
-      const unsent=all.filter(c=>c.status==='draft'),errors=Number(set().workspace?.validation?.error_count||0);
+      const unsent=all.filter(c=>c.status==='draft'),sending=set().sending;
       const fixes=all.filter(c=>c.must_fix?.length),places=fixes.some(c=>c.kind==='absence'||c.kind==='move');
       const row=(c:PublishedChange)=>{const s=byId.get(c.shift_id),what=changeWhat(c,hooks,byId);
         const where=s?`${sessionWhen(s,hooks.zone)} · ${hooks.place(s)}${c.kind==='cancel'?` · ${plural(s.participants.length,'person','people')} freed`:''}`:'A session outside this view';
@@ -484,7 +490,7 @@ export function openChanges(pub:string,hooks:PublishedHooks){
         return el('li',{},el('span',{class:'role-chip duty-slate home-kind'},el('span',{class:'chip-text'},KIND[c.kind]||c.kind)),
           needText(what,where),closes?badge('Nobody left','warn'):'',state,fix,
           c.status==='draft'?iconButton(`Undo this change: ${what}`,'undo',async()=>{after(await undoChange(pub,c.id,set()));draw();},{class:'bare',once:true}):el('span',{class:'pc-undo-gap','aria-hidden':'true'}));};
-      const blocked=fixes.length?(places?'Fill the open place to send':`Fix ${plural(fixes.length,'change')} with a must fix to send`):errors?`Fix ${plural(errors,'must-fix finding')} to send`:'';
+      const blocked=fixes.length?(places?'Fill the open place to send':`Fix ${plural(fixes.length,'change')} with a must fix to send`):sending?.blocked?`Fix ${plural(sending.findings.length||1,'finding')} to send`:'';
       const why=el('span',{class:'muted',id:'pc-list-why'},!navigator.onLine?'Offline. Send when the connection is back.':blocked);
       const send=withIcon(button(`Send ${plural(unsent.length,'change')} for approval`,async()=>{await sendChanges(pub,{urgency:'routine',reason:`Changes to ${month||'the published rota'}`},hooks);draw();
         notify('Sent for approval.');},'primary small',{'aria-describedby':'pc-list-why'}),'send');
@@ -496,7 +502,7 @@ export function openChanges(pub:string,hooks:PublishedHooks){
         notify('Back in the list, not sent. Change or undo them, then send again.');},'primary small'):null;
       const unavailBanner=isUnavail?[unavailableNote('published changes',outcome.error,{retry:reload,what:'published changes',stale:outcome.last!==undefined,compact:true,after:outcome.last!==undefined?'Showing the last confirmed changes.':undefined})]:[];
       body.replaceChildren(...unavailBanner,...(ret?[note(`Returned by ${ret.by_name||'an approver'} · ${returnedWords(ret,hooks.zone)}`,'warning')]:[]),
-        all.length?el('ul',{class:'home-needs-list pc-changes'},...all.map(row)):hasConfirmed&&!isUnavail?emptyLine('No changes.'):'',
+        all.length?el('ul',{class:'home-needs-list pc-changes'},...all.map(row)):hasConfirmed&&!isUnavail?emptyLine('No changes.'):'',...(unsent.length&&sending?.blocked?findingGroups(sending.findings,hooks):[]),
         ...(unsent.length?[el('footer',{class:'rc-lp-foot pc-list-foot'},why,el('span',{class:'grow'}),send)]:edit?[el('footer',{class:'rc-lp-foot pc-list-foot'},el('span',{class:'grow'}),edit)]:[]));};
     reload();
   }});

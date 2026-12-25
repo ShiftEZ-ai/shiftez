@@ -49,7 +49,7 @@ class FakeChanges:
     """maintenance in the documented shapes: one hidden change list, its revision, the urgent route and the commands sent."""
     def __init__(self, h, urgent=False, closes=False, reach=None):
         self.h, self.changes, self.revision, self.sent, self.prepared, self.closes = h, [], 1, [], 0, closes
-        self.error_count = 0
+        self.error_count, self.sending = 0, {'blocked': False, 'findings': []}
         self.reach = reach  # the counts the read gives a role that may send; None: omitted, as for any other role
         self.route = {'active': urgent, 'approver_count': 3}
         a, b, c = h.seed['people']
@@ -65,7 +65,8 @@ class FakeChanges:
 
     def set(self):
         return {'workspace': {'id': 'hidden', 'revision': self.revision, 'validation': {'error_count': self.error_count}} if self.changes else None,
-                'changes': [{**c, 'reach': self.reach} for c in self.changes] if self.reach else self.changes, 'urgent_route': self.route}
+                'changes': [{**c, 'reach': self.reach} for c in self.changes] if self.reach else self.changes, 'urgent_route': self.route,
+                'sending': self.sending}
 
     def install(self, page):
         self.shifts = self.copies()  # read now: a route callback only fulfils (conftest Harness.route_json)
@@ -106,7 +107,7 @@ class FakeChanges:
                                            'open_places': 1, 'replace_available': True}]
             self.changes = [*self.changes, change]
             reply = {'change': change, 'validation': {'error_count': self.error_count, 'warning_count': 0,
-                     'scope': 'published_changes'}, 'issues': {'added': []}}
+                     'scope': 'published_changes'}, 'issues': {'added': []}, 'sending': self.sending}
         else:
             ids = ([c['id'] for c in self.changes if c['status'] == 'submitted'] if kind == 'publication.changes.withdraw'
                    else payload.get('change_ids') or ([payload['change_id']] if payload.get('change_id') else [c['id'] for c in self.changes if c['status'] == 'draft']))
@@ -216,17 +217,66 @@ def test_replace_review_names_must_fix_findings_and_blocks_sending(browser, live
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         fake = FakeChanges(h)
-        fake.error_count = 2
         fake.install(page)
         panel = open_session(page, h, tomorrow)
+        # The rota has four errors; the server says which two of them stop the change, each by its published session.
+        fake.error_count = 4
+        fake.sending = {'blocked': True, 'findings': [
+            {'severity': 'error', 'level': 'must', 'code': 'MIN_REST', 'message': 'Too little rest between duties',
+             'person_name': 'Staff 03(test)', 'starts_on': tomorrow.isoformat(), 'shift_id': fake.shifts[0]['id']},
+            {'severity': 'error', 'level': 'must', 'code': 'COVERAGE_GAP', 'message': '1 place open on this session',
+             'starts_on': tomorrow.isoformat(), 'shift_id': fake.shifts[0]['id']}]}
         panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
         page.get_by_role('menuitem', name='Replace…').click()
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
-        expect(panel.get_by_text('2 must-fix findings: fix these findings before sending the changes.', exact=True)).to_be_visible()
+        expect(panel.get_by_text('Fix 2 findings before sending', exact=True)).to_be_visible()
+        for words in ('Too little rest between duties · Staff 03(test)', 'Fewer people than the minimum'):
+            expect(panel.get_by_role('button', name=words)).to_be_visible()  # it shows the session
         expect(panel.get_by_role('button', name='Send for approval')).to_be_disabled()
         expect(panel.get_by_text('Passes every check')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_an_older_absence_does_not_stop_a_replacement_and_the_approver_still_sees_it(browser, live_server, h):
+    """The real server: leave approved after the publication, on another day than the change."""
+    tomorrow, later = published(h)
+    away = h.command('coordinator', 'request.create', {'person_id': h.seed['people'][2], 'kind': 'leave',
+        'start': f'{later.isoformat()}T00:00:00+02:00', 'end': f'{(later + timedelta(days=1)).isoformat()}T00:00:00+02:00',
+        'private_reason': 'Private synthetic leave note'})['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve synthetic leave'}, away['id'], away['revision'])
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        panel = open_session(page, h, tomorrow)
+        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
+        page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('button', name='Assign Staff 03(test)').click()
+        older = panel.locator('details.pc-older')
+        expect(older.locator('summary')).to_have_text(re.compile(r'^\d+ already in the published rota$'))
+        older.locator('summary').click()
+        shot(page, 'older-finding', 'desktop', 'light')
+        send = panel.get_by_role('button', name='Send for approval')
+        expect(send).to_be_enabled()
+        send.click()
+        expect(page.locator('.pc-chip')).to_have_text('1 change waiting')
+    finally:
+        context.close()
+    with transaction(h.app.state.engine) as db:
+        sent = db.scalar(select(m.Workspace.id).where(m.Workspace.status == 'submitted'))
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    try:
+        show(page, f'schedule/week/{tomorrow.isoformat()}?rota={sent}')
+        page.get_by_role('button', name=re.compile('^Approve')).first.click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog.get_by_role('heading', name='Already in the published rota')).to_be_visible()
+        expect(dialog.get_by_text('Nothing new since it was submitted')).to_be_visible()
+        shot(page, 'older-finding-approver', 'desktop', 'light')
+        dialog.get_by_role('button', name='Approve changes').click()
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, sent).status == 'approved'
 
 
 def test_the_change_list_undoes_and_waits_for_the_open_place_before_sending(browser, live_server, h):

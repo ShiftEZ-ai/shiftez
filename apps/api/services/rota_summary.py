@@ -573,7 +573,7 @@ def lean_fix_list(value):
             'comparison': rule.get('comparison'), 'catalogue_id': rule.get('catalogue_id'),
             'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
             'attribution': attribution(cause),
-            'acknowledgement': cause.get('acknowledgement'),
+            'acknowledgement': cause.get('acknowledgement'), 'already_published': cause.get('already_published', False),
         }
 
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},

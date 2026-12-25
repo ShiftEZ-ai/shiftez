@@ -39,6 +39,21 @@ def finding_key(finding):
     return digest(finding_substance(finding))
 
 
+def observation_key(finding):
+    """`finding_key` of one checked constraint, without the candidate list a comparison leaves out."""
+    return finding_key({k: v for k, v in finding.items() if k not in {'candidates', 'change'}})
+
+
+def already_published(check):
+    """Tells of a finding of this check whether the published rota has it already: every part of it, as bad or worse.
+
+    The server's one answer (planning.revalidate): the gates, the Fix list and the page read it here. A check without it,
+    from before or of any other rota, has none."""
+    known = set(check.get('already_published') or ())
+    return lambda finding: bool(known) and all(
+        observation_key(row) in known for row in finding_observations({'findings': [finding]}) if row.get('severity') == 'error')
+
+
 # Which of these broke the order of turns is not told to staff, so they are one finding to everyone.
 DUTY_TURN_CODES = frozenset({'DUTY_ALTERNATION_PRIORITY', 'DUTY_ALTERNATION_SPLIT', 'DUTY_ALTERNATION_ORDER'})
 

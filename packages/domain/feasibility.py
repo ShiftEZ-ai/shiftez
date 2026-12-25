@@ -13,7 +13,7 @@ from packages.contracts.schemas import RuleCheckComparison
 from .cp_sat import generate
 from .solver_rules import COMPILER_VERSION
 from .validation import evaluate, finding_observations
-from .finding_identity import finding_index, finding_key, finding_substance, recited_findings
+from .finding_identity import finding_index, finding_key, finding_substance, observation_key, recited_findings
 from .generation import citation_finding_key
 from .input_manifest import digest
 
@@ -280,6 +280,38 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                                comparison_complete=complete, no_new_problems=complete and not new,
                                recited=[*recited_findings(*indexes),
                                         *recited_findings(recited_sources, indexes[1])]).model_dump()
+
+
+def _place(row):
+    """Whose finding it is and where. The comparison of amounts leaves some of it out (a limit cites one of its duties)."""
+    return (row.get('code'), row.get('rule_id'), row.get('person_id'), row.get('shift_id'),
+            tuple(sorted((row.get('detail') or {}).get('affected_shift_ids') or ())))
+
+
+def _same_holders(old, new):
+    """The trainees behind a supervisor's overload are the same, or there are fewer of them."""
+    if old.get('supervision_population') == new.get('supervision_population'):
+        return True
+    counts = [(row.get('detail') or {}).get('scheduled') for row in (old, new)]
+    return all(type(count) is int for count in counts) and counts[1] < counts[0]
+
+
+def unworsened_observations(before, after, comparable):
+    """Keys of the errors of `after` that `before` has as well: the same person and session, and no amount worse.
+
+    What has no such match counts as new, also where only the total stayed the same. `comparable` says for which errors
+    `before` can answer at all."""
+    worse = {observation_key(row) for row in compare_findings(before, after)['new_or_worse_findings']}
+    places = defaultdict(list)
+    for row in finding_observations(before):
+        if row.get('severity') == 'error':
+            places[_place(row)].append(row)
+    rows = [row for row in finding_observations(after) if row.get('severity') == 'error']
+    unworsened = {id(row): observation_key(row) not in worse and comparable(row)
+                  and any(_same_holders(old, row) for old in places[_place(row)]) for row in rows}
+    # Equal rows have one key: one that is new speaks for all.
+    return sorted({observation_key(row) for row in rows if unworsened[id(row)]}
+                  - {observation_key(row) for row in rows if not unworsened[id(row)]})
 
 
 def unchanged_input_issues(checks):

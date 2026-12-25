@@ -382,7 +382,7 @@ export function fixRow(c:FixCause,h:FixHooks,o:{primary?:boolean;extra?:Child;de
   h.key?.mark(mark,c.level==='must'?'issue:error':'issue:warning',issueGlyph(c.level==='must'?'error':'warning'),LEVEL_WORDS[c.level]);
   const place=h.act?h.place?.(c)||null:null,meta=place?.line||fixLine(c);
   // Every safety cause says so (it changes what may be done: no waiver), at both levels and on every surface.
-  const text=needText([c.sentence,c.new?badge('New','info','fix-tag'):'',c.safety?safetyTag():''],meta,{id,cls:'fix-meta',tip:meta});  // SW-22: one line; cut, the shared hover card says it all, and focus in the row unclamps it
+  const text=needText([c.sentence,c.new?badge('New','info','fix-tag'):'',c.already_published?badge('Already published','neutral','fix-tag',{tip:'The published rota has this already. The change does not add it or make it worse, so it does not stop the change.'}):'',c.safety?safetyTag():''],meta,{id,cls:'fix-meta',tip:meta});  // SW-22: one line; cut, the shared hover card says it all, and focus in the row unclamps it
   const focus=h.act?h.fill?.(c)||null:null,assign=h.act&&!focus?h.assign?.(c)||null:null;
   const replace=h.act&&!focus&&!assign&&!place?h.replace?.(c)||null:null;
   const own=place?place.run?formButton('Edit session',place.run,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):null

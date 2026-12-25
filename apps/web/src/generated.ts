@@ -2795,6 +2795,7 @@ export type FixListCause = {
   "eligible_people"?: number | null;
   "group"?: FixListGroup | null;
   "evidence": Array<Record<string, unknown>>;
+  "already_published"?: boolean;
   "score_gain"?: number | null;
   "score_gain_estimated"?: boolean;
   "rule_lines": Array<Record<string, unknown>>;
@@ -2896,6 +2897,7 @@ export type FixListLeanCause = {
   "adjustable"?: boolean | null;
   "exception_allowed"?: boolean | null;
   "acknowledgement"?: Record<string, unknown> | null;
+  "already_published"?: boolean;
   "attribution"?: FixListLeanAttribution | null;
 };
 

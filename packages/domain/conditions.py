@@ -2364,10 +2364,9 @@ def _parts(copies):
     return [x for role in ('minimum', 'maximum', 'target') for c in copies if (x := part(c, role)) is not None]
 
 
-def _listed_throughout(rule, rows):
-    """The people whose own quota lines cover the rule's whole block, alone or one after the other."""
-    first, last = str(rule.get('starts_on') or ''), str(rule.get('ends_on') or '\uffff')
-    spans = {}
+def _listed_throughout(days, rows):
+    """The people whose own quota lines cover all of these `days` (first, last), alone or one after the other."""
+    (first, last), spans = days, {}
     for row in rows:
         if row.get('person_id'):
             spans.setdefault(row['person_id'], []).append((str(row.get('starts_on') or first), str(row.get('ends_on') or last)))
@@ -2377,6 +2376,7 @@ def _listed_throughout(rule, rows):
 def _copies(p, replaced_by, line_field, line_rule):
     """A rule as the copies its lines and overrides make (each keeps the rule's id)."""
     from packages.contracts.schemas import safety_rule
+    from .rule_lines import _held_days
     out = []
     d = p['definition']
     rows = d.get('per_person') or []
@@ -2390,7 +2390,7 @@ def _copies(p, replaced_by, line_field, line_rule):
              if key not in ('_legacy_shadow_rows', '_quota_template_people', '_quota_line_indices')}
     replaced = [{'field': OVERRIDDEN, 'op': 'none', 'values': replaced_by[p['id']]}] if p['id'] in replaced_by else []
     # A line replaces the rule's number on the line's dates, and the rule's own number still holds for them on other dates.
-    # Whoever has quota lines for the whole block follows only those.
+    # Whoever has quota lines for the whole block, as long as the rule itself is in force, follows only those.
     # A rule for its listed people only has no copy for anyone else.
     listed = (template_people if template_people is not None
               else sorted({r['person_id'] for r in [*rows, *shadows] if r.get('person_id')}))
@@ -2398,7 +2398,7 @@ def _copies(p, replaced_by, line_field, line_rule):
     approved = p.get('_v2_source_lines') or {}
     held = [{**r, 'starts_on': entry.get('starts_on'), 'ends_on': entry.get('ends_on')} if (entry := approved.get(n, approved.get(str(n)))) else r
             for n, r in enumerate(rows)]
-    whole = (listed if template_people is not None else _listed_throughout(d['rule'], [*held, *shadows])) if d['rule']['kind'] == 'block_quota' else []
+    whole = (listed if template_people is not None else _listed_throughout(_held_days(p, d['rule']), [*held, *shadows])) if d['rule']['kind'] == 'block_quota' else []
     others = [] if not listed or safety_rule(d) else [
         *([{'field': 'person_ids', 'op': 'none', 'values': whole}] if whole else []),
         *([{'field': OWN_LINE, 'op': 'none', 'values': [p['id']]}] if len(whole) < len(listed) else [])]

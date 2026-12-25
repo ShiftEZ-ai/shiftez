@@ -296,3 +296,16 @@ def test_a_number_that_is_cleared_after_the_conversion_reads_the_same_in_every_s
                 assert not [f for f in evaluate(state)['findings'] if f['code'].startswith('QUOTA')], name
             else:
                 assert told_of(state) == judged(WEEKLY, 1, [(None, 7, 21)], days), name
+
+
+@pytest.mark.parametrize('kind', [WEEKLY, 'a quota each calendar month', 'a quota of the whole block'])
+@pytest.mark.parametrize('row', [(4, None, None), (4, 0, DAYS)], ids=['without dates', 'for the whole block'])
+def test_everyones_number_does_not_come_back_after_the_rule_has_ended(row, kind):
+    """Everyone 1, the person 4 for as long as the rule holds. The rule ends on day 22, inside its block, and three duties lie
+    on both sides of that day. A conversion gives the entry the rule's own end: still nobody returns to everyone's number."""
+    days, policy = [18, 22, 23], {**older(1, [row], kind), 'ends_on': on(22)}
+    for name, state in states(world(days), policy):
+        assert told_of(state) == {}, name
+    for name, state in states(world(days, placed=False), policy):
+        for engine in (cp_sat, basic):
+            assert len(engine(copy.deepcopy(state), 5, deterministic=True).get('additions') or ()) == 3, (name, engine.__module__)

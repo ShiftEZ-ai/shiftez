@@ -384,6 +384,37 @@ def test_the_basic_scheduler_counts_turns_once_beside_a_counted_closure(h, first
     assert len(calls) == excluded
 
 
+def test_a_new_lead_takes_over_the_turn_it_displaces_under_least_used_lead(h):
+    """One person covers half of each of two sessions at the same time and leads the second. Naming them on the first
+    moves their one shared turn there. The next day shows the count: it is a tie, not one turn more."""
+    lead, other = sorted(h.seed['people'][:2])
+    typ = h.configure('assignment_types', {'name': 'Synthetic shared duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'maximum': 3}]}})['record']['id']
+    made = [h.shift(h.workspace(), '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', typ=typ, people=[other])]
+    for start, end, people, service in ((START, END, [lead], 0), (START, END, [lead], 1), (
+            '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', [lead, other], 0)):
+        made.append(h.shift(made[-1]['workspace'], start, end, typ=typ, people=people if service == 0 else [], service=service))
+    data = h.snapshot(made[-1]['workspace'])
+    before, first, second, after = (row['shift_id'] for row in made)
+    data = renamed(data, {first: LOW, second: HIGH})
+    data['shifts'].sort(key=lambda row: (aware(row['start']), row['id']))
+    half = '2026-10-05T10:00:00+02:00'
+    [seat] = session(data, LOW)['participants']
+    session(data, HIGH)['participants'] = [{**seat, 'id': 'second-half', 'shift_id': HIGH, 'start': half, 'team_lead': True}]
+    seat['end'] = half
+    name_lead(data, before)
+    with_rule(data, typ, [lead, other], maximum=None)
+    goal = policy(data, {'kind': 'balance_goal', 'metric': 'lead_turns', 'aim': 'least_used_lead',
+                         'tolerance_percent': 0, 'tolerance_units': 0}, severity='advisory')
+    goal['id'] = '00000000-0000-4000-8000-000000000097'
+    data['policies'].append(goal)
+    data['generation_options'] = {'mode': 'fill_gaps'}
+    result = greedy(data, 5)
+    assert 'required_cover_repair' not in result
+    named = [(row['shift_id'], row['participant']['person_id']) for row in result['additions'] if row['participant'].get('team_lead')]
+    assert named == [(LOW, lead), (after, lead)]
+
+
 def governed_pair(h):
     """An approved shared rule and a draft whose first session holds the only lead."""
     lead, other, _ = h.seed['people']

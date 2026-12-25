@@ -2209,7 +2209,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             # Adding a flag can displace credit only inside the shared groups it joins.
             duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(view, shift)
                           for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
-            lost = [row for sid, row in duplicates.items() if (sid, pid) in turns]
+            lost = [displaced for sid, displaced in duplicates.items() if (sid, pid) in turns]
             turns.difference_update((duty['id'], pid) for duty, _ in lost)
             gained = shift['id'] not in duplicates
             if gained:

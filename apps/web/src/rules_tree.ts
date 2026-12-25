@@ -686,7 +686,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const state=saved===undefined?'New':saved!==JSON.stringify(l)?'Changed':'';
     return [state?badge(state,'info'):'',at==='future'?ruleMark(quiet('Starts later'),'starts_later'):at==='ended'?ruleMark(quiet('Ended'),'ended'):'',
       ...(own?issues().filter(x=>x.line_ids.includes(l.id)&&!['both','ending','nobody'].includes(x.kind)):[]).map(x=>badge(kindOf(x.kind).label,kindOf(x.kind).level==='must'?'err':'warn','rt-problem',{icon:'alert',tip:what(x)})),
-      own&&(e.line_overlaps?.[l.id]||[]).some(ov=>isActionableOverlap(e,l,ov,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('Overlaps','warn','',{icon:'alert'}):'',
+      own&&(e.line_overlaps?.[l.id]||[]).some(ov=>isActionableOverlap(e,l,ov,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('Overlaps','neutral'):'',
       days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`Ends in ${plural(days,'day')}`,'warn','',{icon:'alert'}):'',at==='active'&&reached===0?reachNode(reached,l,data.day):''].filter(Boolean);
   }
   /** An opened rule's lines: each sentence, an exception under the line it changes (placedLines); a chosen line sort keeps

@@ -4932,6 +4932,9 @@ b.tl-more{color:var(--accent-text)}
 /* One compact bar for every issue of a rule's lines (never a banner per issue). */
 .rc-checkbar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-3);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);box-shadow:inset 0 0 0 1px var(--warn-line);font-size:var(--text-sm)}
 .rc-checkbar:empty{display:none}
+/* Only to know, nothing to decide: a grey line, never the yellow of a warning. */
+.rc-checkbar.is-quiet{padding-inline:0;background:none;box-shadow:none;color:var(--muted)}
+.rc-checkbar>.rc-know{margin-left:auto}
 button.rc-overlap{border:0;cursor:pointer;font:inherit;font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);white-space:nowrap}
 button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-migration{display:grid;gap:var(--space-1-5)}.rc-migration p{margin:0}

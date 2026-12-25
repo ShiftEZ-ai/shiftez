@@ -839,7 +839,7 @@ and a desktop window narrowed below it gets the same rule at once.
     wrong, its picture, and what one can do about all of them. Its single issues open in place, each with its lines as
     sentences, the server's own words when it sends them, and every fix it has. The tab, the footer and each rule's
     marks on the list count only what needs a decision, red for Must fix and amber for Worth a look; what is only to know marks
-    nothing. Of two limits that both apply, the one
+    nothing, and on a rule's page it is one grey line, never in the yellow bar; its lines carry a grey "Both apply". Of two limits that both apply, the one
     that decides says "holds". Only copies are removed several at once, as a proposal that says so ("Propose to
     remove 11…"): a covered line was judged beside the others, so it goes alone, with the words that it can count
     again if people change group. Keeping is as easy, and is remembered for everyone until a line changes. Lines for other dates match no one today: they are one quiet count

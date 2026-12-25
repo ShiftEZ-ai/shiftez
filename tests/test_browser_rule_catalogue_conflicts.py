@@ -42,11 +42,11 @@ def test_the_page_says_what_the_check_says_and_propose_asks_what_the_server_woul
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
         bar, row = main.locator('.rc-checkbar'), lambda note: main.locator('tbody tr').filter(has_text=note)  # noqa: E731
-        expect(bar).to_contain_text('⚠ 1 pair of lines both apply')
+        expect(bar).to_contain_text('1 pair of lines both apply')
         expect(bar).not_to_contain_text('overlaps')
         expect(row('Everyone line').locator('.rc-overlap')).to_have_count(0)
         for label in ('Rank line', 'Tag line'):
-            expect(row(label).locator('.rc-overlap[data-rule-mark=both]')).to_have_text('⚠ Both apply')
+            expect(row(label).locator('.rc-overlap[data-rule-mark=both]')).to_have_text('Both apply')
         row('Rank line').locator('.rc-overlap[data-rule-mark=both]').click()
         pop = page.get_by_role('dialog', name='Both apply')
         expect(pop).to_contain_text('both apply to 1 person today')
@@ -107,7 +107,8 @@ def test_the_page_says_what_the_check_says_and_propose_asks_what_the_server_woul
         held[-1].continue_()
         page.unroute('**/api/rules/catalogue/duties_per_week/check')
         # The ordered exceptions stay quiet after a fresh check.
-        expect(bar).to_have_text(re.compile('^⚠ 1 pair of lines both apply'))
+        expect(bar).to_have_text(re.compile('^1 pair of lines both apply'))  # only to know: no sign
+        expect(bar).to_have_class(re.compile('is-quiet'))
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog', name=re.compile('^Propose'))
         expect(dialog.get_by_label('I have read which lines give way and that is intended')).to_have_count(0)
@@ -132,7 +133,7 @@ def test_ordered_overrides_need_no_acknowledgement_and_the_approver_sees_conflic
         row.get_by_label(re.compile('^Max: ')).click()
         page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).fill('6')
         page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).press('Enter')
-        expect(main.locator('.rc-checkbar')).to_contain_text('⚠ 1 pair of lines both apply')
+        expect(main.locator('.rc-checkbar')).to_contain_text('1 pair of lines both apply')
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog', name=re.compile('^Propose'))
         expect(dialog).not_to_contain_text('Lines that give way to more specific ones')
@@ -206,7 +207,7 @@ def test_a_failed_proposal_can_be_retried_without_acknowledging_ordered_override
         row.get_by_label(re.compile('^Max: ')).click()
         page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).fill('6')
         page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).press('Enter')
-        expect(main.locator('.rc-checkbar')).to_contain_text('⚠ 1 pair of lines both apply')
+        expect(main.locator('.rc-checkbar')).to_contain_text('1 pair of lines both apply')
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog', name=re.compile('^Propose'))
         dialog.get_by_label('Reason', exact=True).fill('A busier winter')

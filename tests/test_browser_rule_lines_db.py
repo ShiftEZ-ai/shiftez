@@ -296,7 +296,7 @@ def test_the_check_bar_reads_on_one_line_counts_in_words_and_the_rule_reaches_ea
         main = page.locator('#main')
         expect(main).to_contain_text('reaches 3 people')
         bar = main.locator('.rc-checkbar')
-        expect(bar).to_contain_text('⚠ 1 pair of lines both apply')
+        expect(bar).to_contain_text('1 pair of lines both apply')
         words, show = bar.locator('span').first.bounding_box(), bar.get_by_role('button', name='Show these lines').bounding_box()
         assert show['x'] > words['x'] + words['width'] and abs(show['y'] + show['height'] / 2 - words['y'] - words['height'] / 2) < 4
         check = main.get_by_role('columnheader', name='Check', exact=True)
@@ -324,7 +324,7 @@ def test_the_check_bar_reads_on_one_line_counts_in_words_and_the_rule_reaches_ea
         panel.get_by_label('Maximum', exact=True).fill('5')  # a new line starts without numbers
         panel.get_by_role('button', name='Keep change').click()
         expect(page.locator('.app-footer')).to_contain_text('1 change not yet proposed')
-        expect(bar).to_contain_text('⚠ 1 pair of lines both apply')
+        expect(bar).to_contain_text('1 pair of lines both apply')
         expect(bar).not_to_contain_text('overlap')
     finally:
         context.close()

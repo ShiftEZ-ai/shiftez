@@ -33,7 +33,7 @@ def test_other_marks_keep_their_words_and_tones(client_modules):
                'both': {'kind': 'both', 'line_id': 'b', 'other_id': 'a'}})
     marks, from_other, from_own = out
     assert marks == [{'text': '⚠ Refused', 'tone': 'err'}, {'text': '⚠ Same line', 'tone': 'err'},
-                     {'text': '⚠ Both apply', 'tone': 'warn'}, {'text': '⚠ Inherits a conflict', 'tone': 'err'},
+                     {'text': 'Both apply', 'tone': 'neutral'}, {'text': '⚠ Inherits a conflict', 'tone': 'err'},
                      {'text': '⚠ Weaker', 'tone': 'warn'}]
     assert (from_other, from_own) == ('b', 'a')
 

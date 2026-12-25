@@ -1,5 +1,6 @@
 """One line's people on many duties at once are exactly the people `scope_applies` finds one duty at a time."""
 from datetime import date, timedelta
+import json
 import random
 
 import pytest
@@ -63,6 +64,9 @@ LINES = [{'field': field, 'op': op, 'values': values} for field, choices in {
     {'field': 'date', 'op': 'on_or_after', 'value': '2027-03-05'},
     {'field': 'date', 'op': 'is', 'value': {'kind': 'relative', 'token': 'duty_day'}},
     {'field': 'date', 'op': 'between', 'value': ['2027-03-03', '2027-03-04']},
+    # An internal line is asked once for each duty: what it reads stays inside its own value.
+    {'field': conditions.COUNT_BUCKET, 'op': 'any', 'values': [json.dumps([{'match': 'all', 'conditions': [
+        {'field': 'service_ids', 'op': 'any', 'values': ['c0', 'c1'], 'count': 'each'}]}, [['0:service_ids', 'c1']]])]},
 ]
 FLAT = [{}, {'service_ids': ['c0']}, {'assignment_type_id': 't1'}, {'location_id': 'site'}, {'category_ids': ['r1']},
         {'programme_id': 'g0'}, {'rotation_type_id': 'x0'}, {'person_ids': ['p1', 'p3']}, {'capability_ids': ['k0']},

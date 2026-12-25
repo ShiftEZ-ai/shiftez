@@ -665,6 +665,9 @@ ABOUT_ONE = (
     ('title', 'New availability for overtime request from {a}'), ('title', "{a} can't make this duty"), ('title', '{a} decided their own work'),
     ('message', '{a} sent it back to draft. Open Schedule to change it, check it and submit it again.'),
     ('message', '{a} sent it back to draft: “Synthetic”. Open Schedule to change it, check it and submit it again.'),
+    ('message', '{a} answered your open offer. Your duty: Clinic · Tue 20 Oct 2026 08:00–12:00. You need to confirm by Mon 19 Oct 2026 08:00.'),
+    ('message', '{a} answered your open offer. Your duty: Clinic · Tue 20 Oct 2026 08:00–12:00. In return: Clinic · Wed 21 Oct 2026 08:00–12:00. '
+                'You need to confirm by Mon 19 Oct 2026 08:00.'),
     ('message', '2 published duties affected for {a}. Clinic · Tue 20 Oct 2026 08:00–12:00. Open Schedule to arrange cover.'))
 
 
@@ -682,7 +685,7 @@ def test_a_new_sentence_about_a_person_is_listed_above():
     places = [ast.unparse(node) for node in ast.walk(ast.parse(inspect.getsource(worker.describe)))
               if isinstance(node, ast.Call) and getattr(node.func, 'id', '') == '_name'
               or isinstance(node, ast.Attribute) and node.attr == 'display_name' or isinstance(node, ast.Constant) and node.value == 'by_name']
-    assert len(places) == 14, 'Add the new sentence to ABOUT_ONE and names.NAMED, then count it here'
+    assert len(places) == 15, 'Add the new sentence to ABOUT_ONE and names.NAMED, then count it here'
 
 
 def test_a_sentence_that_can_be_read_in_two_ways():

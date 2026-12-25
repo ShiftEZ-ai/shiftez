@@ -31,6 +31,7 @@ from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.hand_over import entry_of as handed_over_entry, handed_over_since, noted as with_hand_over
+from apps.api.services.notifications import answer_due, asks_answer
 from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
@@ -264,6 +265,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         open_step = event.payload.get("open_offer_step")
         if open_step:
             label = "give-away" if row and row.kind == "give" else "swap"
+            if open_step == "taken" and asks_answer(event.payload, getattr(identity, "id", None)):
+                from apps.api.services.notification_names import OPEN_ANSWER
+                zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
+                by = aware(event.payload["answer_by"]).astimezone(ZoneInfo(zone))
+                duties = zip(("Your duty: ", "In return: "), (duty_text(duty, zone) for duty in event.payload["duties"]))
+                return "Your open offer has an answer", notification_summary(
+                    OPEN_ANSWER.format(_name(db, row.recipient_person_id)), list(duties),
+                    f" You need to confirm by {by:%a %d %b %Y %H:%M}.")
             if open_step == "taken":
                 return f"Open {label} offer taken", "A colleague responded first. Confirmation from the proposer is still needed."
             response = ("accept without offering a duty in return" if label == "give-away" else
@@ -559,7 +568,8 @@ def recipients_of(db, event, publication, roles, identities=None):
             or ((event.kind == "review" or event.payload.get("review_route")) and "programme_lead" in roles[iid])
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or
-                staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))}
+                staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))
+            } - {iid for iid in identities if not answer_due(event.payload, iid)}
 
 
 def publication_labels(db, publication):

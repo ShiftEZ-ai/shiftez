@@ -55,13 +55,16 @@ def swap_text(text, a, b):
     return _earlier_swap_text(text, a, b).replace("Confirmation from you is still needed.", "You need to confirm.")
 
 
+# The answer to an open offer, for whoever made it (worker.describe). The one name stands first.
+OPEN_ANSWER = "{} answered your open offer. "
 # The one name in the other sentences of worker.describe: (field, what stands before it, the name, what follows).
 NAMED = tuple((field, re.compile(pattern, re.DOTALL)) for field, pattern in (
     ("title", r"(Absence approved for |Leave or absence (?:removed|recorded) for |Weekly unavailability to approve for "
               r"|New [^\n]+? request from )(.+)()"),
     ("title", r"()(.+)( can't make this duty| decided their own work"
               r"|'s (?:weekly unavailability was (?:approved|declined)|[^']+ request was [^']+))"),
-    ("message", r"()(.+?)( sent it back to draft(?:\. |: “).*)")))
+    ("message", r"()(.+?)( sent it back to draft(?:\. |: “).*)"),
+    ("message", r"()(.+?)(" + re.escape(OPEN_ANSWER.format("")) + r"Your duty: .*)")))
 
 
 def _swap(message, kind, step, pair, names, gone, reader):
@@ -122,5 +125,8 @@ def current_labels(db, rows, reader):
     meant = {ident: row for ident, row in meant.items() if row[0] & gone.keys()}
     others = set().union(*(row[0] for row in meant.values())) - gone.keys()
     names = {**gone, **(dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(others))).all()) if others else {})}
-    return {ident: _swap(note.message, swap_kind, step, pair, names, gone, reader) if pair else _one_name(note, kind, payload, gone[one])
+    def of_pair(note, kind, payload, pair, swap_kind, step):
+        shown = _swap(note.message, swap_kind, step, pair, names, gone, reader)
+        return shown or (_one_name(note, kind, payload, gone[pair[1]]) if pair[1] in gone else {})
+    return {ident: of_pair(note, kind, payload, pair, swap_kind, step) if pair else _one_name(note, kind, payload, gone[one])
             for ident, (_, note, kind, payload, pair, swap_kind, step, one) in meant.items()}

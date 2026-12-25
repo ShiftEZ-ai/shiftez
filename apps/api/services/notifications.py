@@ -1,6 +1,6 @@
 """Opening inbox items and explicitly acknowledging required messages are separate commands."""
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import and_, case, func, or_, select, update
 from apps.api import models as m
@@ -9,6 +9,7 @@ from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
 from . import audiences, duty_reminders, event_delivery, former_staff, published_cover_alerts
 from .common import expected
+from packages.domain.time import aware
 
 
 def _scope(db, actor):
@@ -40,12 +41,40 @@ def _scope(db, actor):
 NOTICE_KINDS: ContextVar[frozenset] = ContextVar('notice_kinds', default=frozenset())
 
 
+def instant(value):
+    """A moment as text whose order is the order in time, as it always has the same length: a payload keeps it, and a
+    query compares it."""
+    return aware(value).astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def asks_answer(payload, identity_id):
+    """Whether this notice is the one that asks this sign-in to confirm the answer to its open swap offer."""
+    return payload.get("answer_identity_id") is not None and payload["answer_identity_id"] == identity_id
+
+
+def answer_due(payload, identity_id):
+    """False for that notice once they confirmed, the swap ended (swaps.settle_answer) or the deadline passed. One without a
+    deadline asks for nothing: a damaged row must not take the Inbox down."""
+    return not asks_answer(payload, identity_id) or (
+        not payload.get("answered") and str(payload.get("answer_by") or "") > instant(m.now()))
+
+
+def answer_due_clause():
+    """answer_due() for a query over notifications and their outbox rows (a comparison with a missing deadline is no match)."""
+    asked = m.Outbox.payload["answer_identity_id"].as_string()
+    return or_(asked.is_(None), asked != m.Notification.identity_id, and_(
+        m.Outbox.payload["answered"].as_boolean().is_not(True),
+        m.Outbox.payload["answer_by"].as_string() > instant(m.now())))
+
+
 def shown(notice_kinds=None):
     """A predecessor tab would put an Inbox row's text on a lock screen unchecked, so it never receives a kind it
     cannot project safely. Current tabs name such kinds in NOTICE_KINDS_HEADER. Every list, count, badge and
-    mark-all-read a tab sees uses this one filter, so they agree; ownership checks by ID ignore it."""
+    mark-all-read a tab sees uses this one filter, so they agree; ownership checks by ID ignore it.
+
+    A notice that asks for a step which is done, or too late, is not listed either."""
     kinds = NOTICE_KINDS.get() if notice_kinds is None else notice_kinds
-    return () if duty_reminders.KIND in kinds else (m.Outbox.kind != duty_reminders.KIND,)
+    return (answer_due_clause(), *(() if duty_reminders.KIND in kinds else (m.Outbox.kind != duty_reminders.KIND,)))
 
 
 def notice_kinds(header):

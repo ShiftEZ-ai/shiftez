@@ -23,6 +23,7 @@ from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts
                                 inactive_series_shift_ids, shift_records)
 from .access import SWAP_AUTOMATION_ISSUER
 from .leave_disclosure import staff_overlap_labels
+from .notifications import instant
 from .organisation_pause import not_paused
 from . import former_staff
 from .common import scoped, expected, outbox, supersede_outbox, neutral_rota_name
@@ -1812,8 +1813,13 @@ def event(db, actor, row, action, reason, detail=None, *, notify=True, repeated=
             kind="swap_audience", input_snapshot=inputs, input_fingerprint=snapshot_hash(inputs)))
     elif row.open_offer and action in {"accept", "counteroffer"}:
         audience = set(db.scalars(select(m.SwapOfferAudience.person_id).where(m.SwapOfferAudience.swap_id == row.id)))
+        publication = db.get(m.Publication, row.publication_id)
+        duties = [summary(publication, a) for a in (row.first_assignment_id, row.second_assignment_id) if a]
         payload.update(person_ids=sorted(set(payload["person_ids"]) | audience),
-                       open_offer_step="taken")
+                       open_offer_step="taken",
+                       # Whoever made the offer has the next step: their copy says so, until it is done or too late.
+                       answer_identity_id=row.proposer_id, answer_by=instant(row.expires_at),
+                       duties=[{key: duty[key] for key in ("type", "location", "start", "end")} for duty in duties])
     if action == "superseded":
         payload["people_only"] = True  # nothing for a planner to do
     if action == "reopened":
@@ -1821,6 +1827,31 @@ def event(db, actor, row, action, reason, detail=None, *, notify=True, repeated=
     notice = outbox(db, actor, key, "swap", payload, undoable=action in UNDOABLE)
     if not notify:
         notice.state = "superseded"
+    if action in ANSWER_SETTLED:
+        settle_answer(db, row)
+
+
+ANSWER_SETTLED = {"confirm", "withdraw", "reject", "ended", "superseded"}
+
+
+def settle_answer(db, row):
+    """Nobody is asked any more to confirm the answer to this open offer: the notice leaves their Inbox, and a push or
+    email of it that has not gone out is not sent (notifications.answer_due). A publication that carried the swap on kept
+    the notice of the earlier form, so that one is meant too. What the colleagues read of it stays."""
+    if not row.open_offer:
+        return
+    keys = [f"swap:{form.id}:{revision}:{'accept' if row.kind == 'give' else 'counteroffer'}"
+            for form in (row, *continued_offers(db, row)) for revision in range(1, form.revision + 1)]
+    for notice in db.scalars(select(m.Outbox).where(m.Outbox.department_id == row.department_id, m.Outbox.event_key.in_(keys))):
+        asked = notice.payload.get("answer_identity_id")
+        if asked is None or notice.payload.get("answered"):
+            continue
+        notice.payload = {**notice.payload, "answered": True}
+        notice.revision += 1
+        for copy_ in db.scalars(select(m.Notification).where(m.Notification.outbox_id == notice.id,
+                m.Notification.identity_id == asked, m.Notification.read_at.is_(None))):
+            copy_.read_at = copy_.acknowledged_at = m.now()
+            copy_.revision += 1
 
 
 def semantic_content(shifts):
@@ -2266,6 +2297,7 @@ def undo(db, actor, row, reason):
                                     recipient_id=recipient_person_id) if later else
                          preview.recipient(again.first_assignment_id, recipient_person_id, aware(again.expires_at), again.kind))
     notice_key = f"swap:{row.id}:{row.revision}:{last.action}"
+    settle_answer(db, row)  # a colleague took the answer back
     if row.status in OPEN_STATES:  # an offer in return or a confirmation: this swap closes forward
         row.status = "withdrawn"
         row.revision += 1

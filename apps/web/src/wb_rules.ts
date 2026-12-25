@@ -35,7 +35,7 @@ let off=()=>{},watch:AbortController|undefined;
 const narrow=matchMedia('(max-width: 1199px)');
 
 const stateOf=(v:RulesView):State=>{const sort=v.sort.filter(x=>x.key!=='own').map(x=>[x.key,x.dir] as [string,'asc'|'desc']),c=structuredClone(v.columnsShown);
-  return {mode:v.mode,q:v.search,search_options:v.searchOptions||undefined,filters:v.mode==='rules'&&v.quick.includes('waiting')?{state:[WAITING]}:{},conditions:structuredClone(v.filter),group:v.mode==='rules'?GROUP[v.group]:'kind',sort:sort[0]||null,then_sort:sort.slice(1),
+  return {mode:v.mode,q:v.search,search_options:v.searchOptions||undefined,filters:v.mode==='rules'&&v.quick.includes('waiting')?{state:[WAITING]}:{},conditions:structuredClone(v.filter),group:v.mode==='rules'?GROUP[v.group]:v.group==='none'?'':'kind',sort:sort[0]||null,then_sort:sort.slice(1),
     open:[...v.open],wrap:c.wrap||[],hidden:c.hidden||[],order:c.order||[],widths:{...(c.widths||{})}};};
 
 export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){

@@ -115,6 +115,15 @@ def test_every_settings_page_opens_and_keeps_the_keyboard(browser, live_server, 
         page.evaluate("views.open('size')")
         page.get_by_role('radio', name='Large').click()
         expect(page.get_by_role('radio', name='Large')).to_be_focused()
+        if kind == 'rules':  # what there is to settle is grouped by its issue or not at all, in one order
+            page.evaluate("views.store.change(v => {v.mode = 'attention';}); views.open('group')")
+            groups = page.get_by_role('radiogroup', name='Group by').get_by_role('radio')
+            expect(groups).to_have_text(['Issue', 'None'])
+            expect(groups.first).to_have_attribute('aria-checked', 'true')
+            expect(page.locator('.wb-tool[data-page=group]')).to_have_accessible_name('Group: Issue')
+            expect(page.locator('.wb-tool[data-page=sort]')).to_be_hidden()
+            groups.last.click()
+            assert page.evaluate('views.store.view.group') == 'none'
         if kind == 'schedule':  # Month: rows for everybody, and what its days hold as names, codes or counts
             page.evaluate("views.store.change(v => {v.layout = 'month'; v.monthShow = 'names';}); views.open('main')")
             days, cells = page.get_by_role('radiogroup', name='Each day shows'), page.get_by_role('radiogroup', name='Cells show')

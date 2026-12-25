@@ -339,8 +339,8 @@ def password_problems(password, account=None, *, settings):
     """Without an account, only the rules that read no account data (the sign-in name check needs the account)."""
     lowered = password.casefold()
     problems = []
-    if len(password) < 12:
-        problems.append("Use at least 12 characters")
+    if len(password) < s.PASSWORD_LIMITS["min"]:
+        problems.append(f"Use at least {s.PASSWORD_LIMITS['min']} characters")
     if account and lowered in {account.username.casefold(), account.email.casefold(), account.email.split("@")[0].casefold()}:
         problems.append("Do not use your sign-in name or email address as the password")
     if len(set(password)) < 4:

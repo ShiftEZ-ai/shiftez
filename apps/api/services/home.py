@@ -17,7 +17,7 @@ from apps.api.auth import can_read_rules, department_person, require_role
 from apps.api.serialization import record
 from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
 from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
-from packages.contracts.schemas import PERMISSIONS
+from packages.contracts.schemas import PERMISSIONS, SELF_APPROVED_RECENT_DAYS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
 from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
@@ -443,7 +443,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     E = m.AuditEvent
     # Audit readers count the department's self-approved decisions; anyone else their own (what /api/audit lets them read).
     own = () if can(*PERMISSIONS["audit.read"]) else (E.actor_id == actor.identity_id,)
-    add(90, "self_approved", count(E, E.created_at > now - timedelta(days=30), E.detail["self_approved"].as_string().is_not(None), *own))
+    add(90, "self_approved", count(E, E.created_at > now - timedelta(days=SELF_APPROVED_RECENT_DAYS), E.detail["self_approved"].as_string().is_not(None), *own))
     if can(*PERMISSIONS["audit.read"]):
         # Each command is one change, even when a batch writes one event per request. Separate later Undos of the
         # same batch by correlation; single-record events keep their own row. Count before taking the latest 40.

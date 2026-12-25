@@ -437,5 +437,51 @@ def test_a_session_outside_the_hours_or_days_shown_is_counted_where_the_sheet_do
             page.keyboard.press('Escape')
             expect(dialog).to_have_count(0)
         assert not errors, errors
+
+
+@pytest.mark.parametrize('shared', ['the first', 'the second'])
+def test_of_two_equal_views_only_the_open_one_is_written(browser, live_server, h, shared):
+    """One is shared with everyone. From the first to the second nothing is drawn differently: print settings, a new name,
+    the default and deleting still concern the second alone, and the address names it."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export, press_print
+    _, d = october(h)
+    first, second = (h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': f'{n.capitalize()} print',
+        'definition': {'planner': {'mode': 'week', 'range': 'week'}}, **({'scope': 'department'} if shared.endswith(n) else {})})['view']['id']
+        for n in ('first', 'second'))
+
+    def stored():
+        read = h.get('coordinator', '/api/table-views?table=planner')
+        return ({v['id']: (v['name'], v['scope'], (v['definition'].get('print') or {}).get('paper')) for v in read['views']},
+                read['defaults'].get('personal_view_id'))
+    scopes = ['department', 'personal'] if shared == 'the first' else ['personal', 'department']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    run = lambda call: page.evaluate(f"async () => {{await {STORE}.{call};}}")
+    try:
+        show_new(page, f"schedule/v.{first}/2026-10-14?edit={d['id']}&look=new")
+        expect(page).to_have_url(re.compile('#schedule/v[.]' + first + '/'))
+        open_tab(page, 'Second print')
+        page.evaluate('() => {window.print = () => {};}')
+        dialog, _ = open_export(page)
+        dialog.get_by_label('Paper', exact=True).select_option('a3')
+        with page.expect_response(lambda r: '/api/commands' in r.url and 'table_view.update' in (r.request.post_data or '')) as kept:
+            press_print(page, dialog.get_by_role('button', name=re.compile('^Print')).last)
+        assert kept.value.ok
+        assert stored()[0] == {first: ('First print', scopes[0], None), second: ('Second print', scopes[1], 'a3')}
+        if dialog.count():
+            page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(page).to_have_url(re.compile('#schedule/v[.]' + second + '/'))
+
+        run("rename('Wide print')")
+        run("setDefault('personal')")
+        views, default = stored()
+        assert views == {first: ('First print', scopes[0], None), second: ('Wide print', scopes[1], 'a3')} and default == second
+        expect(page).to_have_url(re.compile('#schedule/v[.]' + second + '/'))
+        run('remove()')
+        assert stored()[0] == {first: ('First print', scopes[0], None)}
+        open_tab(page, 'First print')
+        expect(page).to_have_url(re.compile('#schedule/v[.]' + first + '/'))
     finally:
         context.close()

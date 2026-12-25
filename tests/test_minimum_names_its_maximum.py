@@ -155,7 +155,10 @@ def test_the_same_is_said_before_the_search_and_the_search_relaxes_nothing(cause
     assert row['maximum'] == cause_of(data)[0]['maximum']
     result = generate(data, time_budget_seconds=10, workers=1, feasibility_only=True, deterministic=True)
     assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
-    [issue] = [i for i in result['precheck_issues'] if i['code'] == 'MINIMUM_ABOVE_MAXIMUM']
+    # A rule check has no progress to show. A run says it while it prepares.
+    run = generate(data, time_budget_seconds=10, workers=1, deterministic=True)
+    assert run['solver_status'] == 'INFEASIBLE'
+    [issue] = [i for i in run['precheck_issues'] if i['code'] == 'MINIMUM_ABOVE_MAXIMUM']
     assert issue['classification'] == 'blocking'
     assert issue['samples'] == [{'person_id': pid, 'rule_id': minimum['id'], 'maximum_rule_id': maximum['id']}]
 

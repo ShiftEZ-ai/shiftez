@@ -17,7 +17,7 @@ from apps.api.auth import can_read_rules, department_person, require_role
 from apps.api.serialization import record
 from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
 from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
-from packages.contracts.schemas import PERMISSIONS
+from packages.contracts.schemas import PERMISSIONS, SELF_APPROVED_RECENT_DAYS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
 from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
@@ -26,6 +26,31 @@ from .common import neutral_rota_name, rota_names
 from .conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
 from apps.api.settings import Settings
 from packages.domain.input_manifest import digest
+
+def _recent_change_groups(db, scope, limit):
+    """{newest event id: number of events} for the latest changes, reading back only until there are enough of them."""
+    E = m.AuditEvent
+    group = (func.coalesce(E.detail["batch_id"].as_string(), E.id), E.correlation_id, E.actor_id)
+    size = 500
+    while True:
+        rows = db.execute(select(E.id, E.detail["batch_id"].as_string(), *group).where(*scope)
+                          .order_by(E.created_at.desc(), E.seq.desc()).limit(size)).all()
+        found = {}
+        for ident, batch, *key in rows:
+            found.setdefault(tuple(key), (ident, batch))
+        if len(found) >= limit or len(rows) < size:
+            break
+        size *= 8
+    found = dict(list(found.items())[:limit])
+    batches = {key: ident for key, (ident, batch) in found.items() if batch is not None}
+    counts = {}
+    if batches:
+        # A batch can reach further back than the events read above, so its events are counted, not assumed.
+        columns = [set(values) for values in zip(*batches)]
+        counts = {tuple(key): count for *key, count in db.execute(select(*group, func.count()).where(
+            *scope, *(column.in_(values) for column, values in zip(group, columns))).group_by(*group))}
+    return {ident: counts.get(key, 1) for key, (ident, _) in found.items()}
+
 
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
@@ -95,7 +120,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     rows = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
         W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues,
         W.context_draft_id, W.submitted_fingerprint, W.archived_at)).where(
-        W.department_id == actor.department_id, W.archived_at.is_(None),
+        W.department_id == actor.department_id, W.archived_at.is_(None), schedule.own_rota(),
         W.status.in_((*schedule.LIVE, 'published')), W.starts_on < end, W.ends_on > start)
         .order_by(W.starts_on, W.id).offset(offset).limit(limit + 1)))
     workspaces = []
@@ -179,7 +204,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             W.revision, W.content_revision, W.base_publication_id, W.submitted_fingerprint, W.submitted_at, W.review_snapshot,
             W.return_note, W.context_draft_id,
             W.archived_at, W.department_id, W.accepted_issues)).where(W.department_id == dept, W.archived_at.is_(None),
-            W.status.in_(schedule.LIVE), ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
+            W.status.in_(schedule.LIVE), schedule.own_rota(),
             or_(W.status.in_(('submitted', 'approved')),
                                               and_(W.ends_on > near_since, W.starts_on < near_until)))
             .order_by(W.starts_on, W.id)))
@@ -418,29 +443,24 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     E = m.AuditEvent
     # Audit readers count the department's self-approved decisions; anyone else their own (what /api/audit lets them read).
     own = () if can(*PERMISSIONS["audit.read"]) else (E.actor_id == actor.identity_id,)
-    add(90, "self_approved", count(E, E.created_at > now - timedelta(days=30), E.detail["self_approved"].as_string().is_not(None), *own))
+    add(90, "self_approved", count(E, E.created_at > now - timedelta(days=SELF_APPROVED_RECENT_DAYS), E.detail["self_approved"].as_string().is_not(None), *own))
     if can(*PERMISSIONS["audit.read"]):
         # Each command is one change, even when a batch writes one event per request. Separate later Undos of the
         # same batch by correlation; single-record events keep their own row. Count before taking the latest 40.
-        group = (func.coalesce(E.detail["batch_id"].as_string(), E.id), E.correlation_id, E.actor_id)
-        grouped = select(E.id,
-            func.count().over(partition_by=group).label("count"),
-            func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
-            .where(E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
-                   audit_log.authentication_read_scope(actor),
-                   or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
+        newest = _recent_change_groups(db, (E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
+            audit_log.authentication_read_scope(actor),
+            or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))), 40)
         actor_person = aliased(m.Person)
-        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "actor_person_id": pid, "count": count,
+        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "actor_person_id": pid, "count": newest[e.id],
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
-                             if e.detail.get('batch_id') else e.action} for e, name, pid, count in db.execute(
-            select(E, audit_log.actor_display_name(E, actor_person), audit_log.actor_person_id(E, actor_person), grouped.c.count)
-            .join(grouped, grouped.c.id == E.id)
+                             if e.detail.get('batch_id') else e.action} for e, name, pid in db.execute(
+            select(E, audit_log.actor_display_name(E, actor_person), audit_log.actor_person_id(E, actor_person))
             .outerjoin(m.Identity, m.Identity.id == E.actor_id)
             .outerjoin(actor_person, and_(
                 actor_person.id == m.Identity.person_id,
                 department_person(actor.organisation_id, actor.department_id, person=actor_person)))
-            .where(grouped.c.position == 1)
-            .order_by(E.created_at.desc(), E.seq.desc()).limit(40))]
+            .where(E.id.in_(newest))
+            .order_by(E.created_at.desc(), E.seq.desc()))]
 
     mine = []
     if actor.person_id and can("staff", "coordinator", "approver"):

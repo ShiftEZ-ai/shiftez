@@ -91,6 +91,8 @@ const gridLook=(b:Board|null):GridLook=>{
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };
   return look;};
+/** The stylesheets every layout of the new Schedule needs. */
+export const scheduleStyles=()=>Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
 /** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. `data`: a
  *  table of data, one row for each session and no headings between them. */
 export const dressPaper=(board:Board,data=false)=>{weekView.look=gridLook(board);if(data)weekView.look.list=(columns,sessions)=>{const l=listLook(board,columns,sessions);return {...l,arrange:{...l.arrange,state:{...l.arrange.state,group:'',then:''}}};};};
@@ -102,7 +104,7 @@ export function dressSchedule(panel:HTMLElement,board:Board|null=null):Promise<v
   for(const k of ['place','time'] as const)panel.classList.toggle('wg-no-'+k,v?.rowHead[k]===false);
   for(const k of ['count','trouble'] as const)panel.classList.toggle('wg-no-'+k,v?.head[k]===false);
   if(v?.size.text)panel.style.setProperty('--wg-text',v.size.text+'px');else panel.style.removeProperty('--wg-text');
-  return Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
+  return scheduleStyles();
 }
 /** A grid only this look can draw: names in rows or columns the Week grid does not have, or a dimension today's page has
  *  not. Today's grids keep the rest, with everything they can do. */

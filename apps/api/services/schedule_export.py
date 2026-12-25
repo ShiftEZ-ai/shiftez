@@ -19,7 +19,7 @@ from .common import neutral_rota_name, scoped
 from .workspace_access import access_record
 
 
-MAX_ROWS = 25_000
+MAX_ROWS = s.SCHEDULE_EXPORT_MAX_ROWS
 TOO_LARGE = "Choose a shorter date range or fewer sessions for this download"
 
 

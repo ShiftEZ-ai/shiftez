@@ -74,7 +74,7 @@ def test_a_step_without_news_keeps_the_page_and_the_change(browser, live_server,
         page.locator('.wr').evaluate("n => { n.dataset.same = '1'; }")
         with page.expect_response(re.compile('/api/rules/catalogue')) as reply:
             side(page).get_by_role('button', name=re.compile('^Days in a row,')).click()
-        assert reply.value.ok
+        assert reply.value.status in (200, 304), reply.value.status  # 304: nothing changed since the last read
         expect(page.locator('.wr-head h2')).to_have_text('Days in a row')
         expect(page.locator('.wr[data-same]')).to_have_count(1)
         expect(page.get_by_role('button', name=re.compile('^Propose 1 change'))).to_be_enabled()

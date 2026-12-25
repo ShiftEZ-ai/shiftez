@@ -70,7 +70,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "department.leave_balance_settings", "department.sessions", "department.settings",
         "email.settings", "event_types.import_defaults", "identity.bind", "identity.disable",
         "identity.enable", "identity.link_person", "notification.policy.undo",
-        "notification.policy.update", "person.anonymise", "planning.settings",
+        "notification.policy.update", "organisation.settings", "person.anonymise", "planning.settings",
         "planning.settings.rollback", "planning_group.create", "planning_group.rollback",
         "planning_group.update", "review_route.create", "review_route.update",
         "score.settings", "score.settings.rollback", "self_approval.grant",
@@ -202,6 +202,8 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/score-imports/{import_id}/sources"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"import_id": "score_import_id"}),
     ("POST", "/api/series/preview"): WriteRouteSpec(roles("admin", "coordinator", "approver"), csrf=False, mutates=False),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
+    **dict.fromkeys((("POST", "/api/platform/organisations"), *(("POST", "/api/platform/organisations/{organisation_id}/" + step)
+                      for step in ("pause", "reactivate", "invitation"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
     ("PUT", "/api/system/monitor-integration"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("POST", "/api/tags/{tag_id}/preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/time/resolve"): WriteRouteSpec(ALL, csrf=True, mutates=False),

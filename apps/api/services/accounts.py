@@ -7,7 +7,7 @@ Every change is audited (command bus, or an audit event written here for the pub
 """
 import secrets
 from datetime import timedelta
-from sqlalchemy import case, select, update
+from sqlalchemy import case, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -18,13 +18,12 @@ from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
-from .access import (department_identities, has_protected_explicit_role, organisation_identities,
-                     require_role_change, require_sign_in, require_unlinked_person)
+from .access import (department_identities, has_protected_explicit_role, in_department_only, organisation_identities,
+                     require_role_change, require_sign_in, require_sign_in_manager, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 from .test_classification import write_classification
 
-LINK_HOURS = {"invite": 72, "reset": 24}
 LOCAL_ISSUER = "local-development"
 PENDING = "pending:"  # subject prefix until the first sign-in through the provider binds the real subject
 
@@ -78,17 +77,24 @@ def issue_link(db, actor, identity_id, purpose, settings):
     # Future grants also protect credentials: a recovered account could wait for its access to start.
     if has_protected_explicit_role(db, identity_id, today(db, actor.department_id)):
         require_permission(actor, "access.system_roles")
+        # Developer access reaches one department: a link would hand over what the sign-in holds in another.
+        require(in_department_only(list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity_id,
+            m.RoleBinding.role.in_(s.EXPLICIT_ROLES)))), actor.department_id), "FORBIDDEN",
+            "Ask a Developer of the department where this sign-in has protected access", 403)
     account = lock_link_account(db, identity_id)
     require(account is not None, "ACCOUNT_NOT_MANAGED", "This sign-in is not managed by this app", 409)
     if purpose == "invite":
         require(account.accepted_at is None, "ALREADY_ACCEPTED",
                 "This invitation was already accepted; send a password reset link instead", 409)
+    from .organisation_settings import effective
+    chosen = effective(db, actor.organisation_id)
+    lasts = {"invite": timedelta(days=chosen.invitation_days), "reset": timedelta(hours=chosen.password_reset_hours)}
     moment = m.now()
     for old in open_links(db, identity_id, purpose):
         old.revoked_at, old.revision = moment, old.revision + 1
     token = secrets.token_urlsafe(32)
     link = m.AccountLink(department_id=actor.department_id, identity_id=identity_id, purpose=purpose,
-                         token_hash=digest(token), expires_at=moment + timedelta(hours=LINK_HOURS[purpose]),
+                         token_hash=digest(token), expires_at=moment + lasts[purpose],
                          created_by=actor.identity_id)
     db.add(link)
     db.flush()
@@ -128,14 +134,12 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None,
     return counted
 
 
-def managed(db, actor, identity_id, need_account=True):
-    """The identity (and account) an admin of this department may manage."""
+def managed(db, actor, identity_id, need_account=True, *, organisation_wide=True):
+    """The identity (and account) an admin of this department, or of its whole organisation, may manage."""
     identity = db.scalar(select(m.Identity).where(m.Identity.id == identity_id, organisation_identities(actor)))
     require(identity is not None, "NOT_FOUND", "Sign-in not found", 404)
     require_sign_in(identity)
-    bindings = list(db.scalars(select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id == identity_id)))
-    require(all(d == actor.department_id for d in bindings), "OPERATOR_REQUIRED",
-            "Cross-department sign-in changes require the institutional operator", 403)
+    bindings = require_sign_in_manager(db, actor, identity_id, organisation_wide=organisation_wide)
     require(bindings or db.scalar(select(m.Identity.id).where(m.Identity.id == identity_id, department_identities(actor))),
             "NOT_FOUND", "Sign-in not found", 404)
     account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
@@ -162,8 +166,9 @@ def account_command(db, actor, command, settings):
         previous = write_classification(db, identity, value.is_test)
         if previous != value.is_test:
             identity.revision += 1
-            # An author's classification changes what everyone in this department can read.
-            db.execute(update(m.Department).where(m.Department.id == actor.department_id)
+            # An author's classification changes what everyone in their departments can read.
+            db.execute(update(m.Department).where(or_(m.Department.id == actor.department_id, m.Department.id.in_(
+                select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id == identity.id))))
                        .values(catalogue_revision=m.Department.catalogue_revision + 1))
         return {"record": {**record(identity, exclude=("password_hash",)), "is_test": value.is_test},
                 "previous_is_test": previous}
@@ -186,6 +191,8 @@ def account_command(db, actor, command, settings):
     require(not identity.disabled, "IDENTITY_DISABLED", "Enable sign-in first", 409)
     if kind == "account.resend":
         require(account.accepted_at is None, "ALREADY_ACCEPTED", "This invitation was already accepted; send a password reset link instead", 409)
+        from .organisation_settings import require_invitable
+        require_invitable(db, actor.organisation_id, account.email)
         return {"record": record(identity, exclude=("password_hash",)), "link": issue_link(db, actor, identity.id, "invite", settings)}
     if kind == "account.reset_link":
         require(account.accepted_at is not None, "NOT_ACCEPTED", "The invitation has not been accepted yet; resend it instead", 409)
@@ -198,6 +205,8 @@ def invite(db, actor, value, settings):
     for role in set(value.roles):
         require_role_change(db, actor, role, grant=True)
     users = store(settings)
+    from .organisation_settings import require_invitable
+    require_invitable(db, actor.organisation_id, value.email)
     from .independence import today
     day = today(db, actor.department_id)
     if value.person_id:
@@ -339,8 +348,8 @@ def password_problems(password, account=None, *, settings):
     """Without an account, only the rules that read no account data (the sign-in name check needs the account)."""
     lowered = password.casefold()
     problems = []
-    if len(password) < 12:
-        problems.append("Use at least 12 characters")
+    if len(password) < s.PASSWORD_LIMITS["min"]:
+        problems.append(f"Use at least {s.PASSWORD_LIMITS['min']} characters")
     if account and lowered in {account.username.casefold(), account.email.casefold(), account.email.split("@")[0].casefold()}:
         problems.append("Do not use your sign-in name or email address as the password")
     if len(set(password)) < 4:

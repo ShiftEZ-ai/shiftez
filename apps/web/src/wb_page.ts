@@ -10,7 +10,9 @@ type Definition=Partial<TableViewDefinition>;
 export interface PageState{
   /** The page's state as a saved view's. */read:()=>Definition;
   /** Shows a view. `id`: the saved view it is ('' for one that came with the product). `first`: the page's address wins. */
-  show:(definition:Definition,id:string,first:boolean)=>void}
+  show:(definition:Definition,id:string,first:boolean)=>void;
+  /** The saved view that is open, when what is shown stays as it is: its address and print settings are that view's. */
+  opened:(id:string)=>void}
 
 type Values=Record<string,unknown>;
 /** `view` with each option that differs between two readings of the page; what the page cannot say stays as it is. */
@@ -63,7 +65,8 @@ export class PageView{
     if(first){this.#show(true);address?.();}
     this.keep(!!link);
     if(link?.reveal)this.quietly(v=>{const {filter}=v;unhide(v);v.filter=filter;},true);
-    if(canonical(this.view)!==this.#shown)this.#show(first||!!link);
+    // Two views may look the same: which of them is open is said also when nothing has to be drawn.
+    if(canonical(this.view)!==this.#shown)this.#show(first||!!link);else this.#page.opened(this.#id());
   }
   /** Opens the view an address names, with what else the address asks for; what the page held for the address before is
    *  no change to either view. */
@@ -97,6 +100,8 @@ export class PageView{
     this.#busy=true;try{this.#store.change(edit,{showing:true});}finally{this.#busy=false;}if(shown&&!redrawn)this.#shown=canonical(this.view);}
   /** The groups drawn closed, by the view's rule; opened or closed from here on, each is a change by hand. */
   fold(shut:readonly string[]){collapsed.clear();for(const g of shut)collapsed.add(g);this.#read=canonical(this.#page.read());}
-  #show(first:boolean){const m=this.#store.meta;this.#page.show(toSaved('schedule',this.view).definition,m.builtin?'':m.id,first);
+  /** A view deleted elsewhere stays on screen, but has no address and keeps nothing any more. */
+  #id(){const m=this.#store.meta;return m.builtin||m.gone?'':m.id;}
+  #show(first:boolean){this.#page.show(toSaved('schedule',this.view).definition,this.#id(),first);
     this.#read=canonical(this.#page.read());this.#shown=canonical(this.view);}
 }

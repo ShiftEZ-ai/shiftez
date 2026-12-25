@@ -292,6 +292,7 @@ const busyLabel=s=>s+'…',confirmingNow=()=>false,forgetSchedule=()=>{calls.pus
 const ownSavingNow=()=>saveState?.kind==='saving';
 const ownUnconfirmedNow=id=>saveState?.kind==='unconfirmed'&&(!id||id===saveState.id||saveState.id==='*');
 const unconfirmedRotaIds=()=>[...unconfirmedIds],unconfirmedMark=()=>0;
+const unconfirmedReceipts=()=>false,settleUnconfirmed=async()=>({saved:0,unsaved:0});
 const clearUnconfirmedSave=id=>{calls.push(['clearUnconfirmed',id??'ALL']);if(!id||saveState?.id===id||saveState?.id==='*'){saveState=null;unconfirmedIds=[];}};
 const stepSaveBlock=id=>saveState&&(saveState.kind==='saving'||saveState.id===id||saveState.id==='*')?{kind:saveState.kind,words:saveState.words}:null;
 const notify=(msg,tone,act)=>{calls.push(['notify',msg,tone,act?.label||null]);return ()=>calls.push(['closed',msg]);};
@@ -941,7 +942,7 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
 
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
-const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,sessionChanged,ApiError}=api;
+const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,unconfirmedReceipts,settleUnconfirmed,sessionChanged,ApiError}=api;
 let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,bootAttempt=0,workspaceId='X',during=()=>{},reads=0,unreadable=false;
 const checkViewDraft=()=>workspaceId,forgetSchedule=()=>{},paintSave=()=>{},settleRefusal=()=>{},releaseSteps=()=>{},holdSteps=()=>{};
 const notify=()=>{},couldntLoad=x=>x,readsDone=()=>reads,refresh=async()=>{await null;if(!workspaceId)during();reads++;};

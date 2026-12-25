@@ -3,13 +3,13 @@ import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from 
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
+import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,foundMeanwhile,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
-import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
@@ -282,6 +282,11 @@ export const departmentTimeZone=()=>departmentZone||'UTC';
 export const departmentToday=()=>departmentZone?toLocal(new Date().toISOString(),departmentZone).slice(0,10):new Date().toISOString().slice(0,10);
 /** Weekday numbers in the department's display order (Sunday first here). */
 export const weekOrder=()=>Array.from({length:7},(_,i)=>(firstWeekday+i)%7);
+/** Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice. */
+export function timeZoneChoices(saved:string):Choice[]{
+  const known=(Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone')||[];
+  return [...new Set([saved,...known,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z}));
+}
 export const weekdayOptions=()=>weekOrder().map(i=>({value:String(i),label:WEEKDAYS[i]}));
 /** Chosen weekdays (server numbers) named in the department's week order, whatever order they were stored in
  *  ("Sunday, Monday" for a Sunday-first week); `short` gives "Sun, Mon". */
@@ -290,6 +295,13 @@ export const weekdayNames=(days:readonly number[],short=false)=>weekOrder().filt
  *  One array, updated in place, so every calendar that shades weekends reads the same setting. */
 export const WEEKEND_DAYS=[4,5];
 export function setWeekend(days:number[]|undefined){if(days)WEEKEND_DAYS.splice(0,WEEKEND_DAYS.length,...days);}
+/** The department's weekend as a rule's first day and length, for a new rule or goal (packages/domain/weekends.py
+ *  `weekend_shape`): days that are not one run of up to three keep the contract's defaults. */
+export function departmentWeekend(minimum=1,days:readonly number[]=WEEKEND_DAYS):{weekend_start:number;weekend_days:number}{
+  const starts=days.filter(d=>!days.includes((d+6)%7));
+  return starts.length!==1||days.length>3?{weekend_start:WEEKEND_START_DEFAULT,weekend_days:WEEKEND_DAYS_DEFAULT}
+    :{weekend_start:starts[0],weekend_days:Math.max(days.length,minimum)};
+}
 /** Duty type colours, the one assignment every view and key reads (typeColour): a chosen colour stays; the others
  *  get the hues no chosen colour uses, one each in creation order, so a department's duty types are told apart (they
  *  repeat only when there are more types than free hues). Types not in the list (old snapshots) fall back to colourOf. */
@@ -3845,7 +3857,8 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
       const first=unsure,kind=first&&maybeSavedKind(first.error);
       if(!first||!kind){unsure=undefined;return false;}  // none, or a refusal of the same values has settled it since
       const edited=touched||values()!==first.values;
-      if(!edited&&kind!=='bulk.apply')return false;
+      // Found by the page meanwhile (api.ts settleUnconfirmed), its key is spent: the same values would be a second record.
+      if(!edited&&kind!=='bulk.apply'&&!foundMeanwhile(first.error))return false;
       unsure=undefined;  // asked once: the next press is the person's answer
       if(!await savedAfterAll(first.error)){error.replaceChildren(note(STILL_UNCONFIRMED,'warning'));return true;}
       const said=edited?SAVED_WITHOUT_EDITS:SAVED_AFTER_ALL;

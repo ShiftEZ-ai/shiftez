@@ -42,8 +42,6 @@ ROLE_PLACES = {'coordinator': [DRAFT, SUBMITTED, APPROVED, *VIEWS, *LISTS], 'app
                'staff': VIEWS, 'programme_lead': LISTS}
 # Red controls stay out: they delete, archive or withdraw. So do the links to a page's other sections, each a case of its own.
 CONTROLS = ':is(.topbar,#main,.page-status) button:not(.danger,[role=tab],.config-nav *)'
-# The same on every page, so pressed on Home alone.
-FRAME = '.sidebar,.topbar>.actions,.mobile-menu,.service-status'
 LOCAL_TABS = '#main [role=tab]:not([id^=page-tab-])'
 # In a side panel also not its main action: a panel is opened, read and closed, never sent.
 PANEL_CONTROLS = 'button:not(.danger,.primary,[type=submit],[role=tab])'
@@ -77,7 +75,7 @@ def walk_popups(browser, page, role, place, reached):
     closed, unsaid = [], []
 
     def capture(opened):
-        reads_settled(page)
+        drawn(page)
         snapshot(browser, page, role, place)
         walk_tabs(page.locator('.side-panel' if opened == 'panel' else 'dialog[open],.popover'), lambda: snapshot(browser, page, role, place))
 
@@ -122,12 +120,10 @@ def walk_popups(browser, page, role, place, reached):
                                              'result': result or 'gone', 'said': said})
 
     toolbar = opener_keys(page, TOOLBAR)
-    seen = set() if place == 'home' else set(map(kind, page.evaluate('''([extra, frame]) => {
-        const ui = window.__uiCoverage;
-        return ui.openers(document, extra).filter(node => node.closest(frame)).map(ui.key);
-    }''', [CONTROLS, FRAME])))
+    seen = set()
     for key in opener_keys(page, CONTROLS):
-        if kind(key) in seen:
+        # The frame is the same on every page, so its controls are pressed on Home alone.
+        if kind(key) in seen or (place != 'home' and json.loads(key)['frame']):
             continue
         seen.add(kind(key))
         if key not in opener_keys(page, CONTROLS):
@@ -207,9 +203,16 @@ def kind(key):
     return re.sub(r'\b(?:[0-9a-f]{8}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*|\d+)\b', '#', key)
 
 
+def drawn(page):
+    """Every answer has come and is drawn: a card shows its placeholder for a moment longer, and it has controls too."""
+    reads_settled(page)
+    expect(page.locator(':visible > .loading')).to_have_count(0)  # Itself it is hidden at first.
+    reads_settled(page)
+
+
 def walk_local_tabs(browser, page, role, place, reached):
     def capture():
-        reads_settled(page)  # A card that arrives late has controls too.
+        drawn(page)
         snapshot(browser, page, role, place)
         reached['pages'] += 1
         walk_popups(browser, page, role, place, reached)

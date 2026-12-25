@@ -856,7 +856,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         {label:'Valid dates…',icon:'calendar' as const,run:()=>datesDialog(chosen(),after)},
         {label:'Duplicate…',icon:'copy' as const,more:true,run:()=>datesDialog(chosen(),after,true)},
         {label:'Remove lines',icon:'trash' as const,danger:true,armed:true,run:()=>{for(const g of chosen()){g.draft.lines=g.draft.lines.filter(l=>!g.ids.has(l.id));keepDraft(g.e,g.draft);for(const id of g.ids)selected.delete('l:'+id);}redraw();}}]:[])];
-    bar.show(count?{count,noun:['item','items'],detail:[plural(rules.length,'rule'),lineCount?plural(lineCount,'line'):'',hidden?`${hidden} more hidden, left out`:''].filter(Boolean).join(' · '),actions,clear:()=>{selected.clear();syncSelection();}}:null);
+    bar.show(count?{count,noun:['item','items'],key:[...selected].filter(isPicked).sort().join(),detail:[plural(rules.length,'rule'),lineCount?plural(lineCount,'line'):'',hidden?`${hidden} more hidden, left out`:''].filter(Boolean).join(' · '),actions,clear:()=>{selected.clear();syncSelection();}}:null);
   }
 
   // ---- Needs attention ----
@@ -899,11 +899,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       :notices.length?'':empty('Nothing needs attention',applied.size?'The remaining fixes are staged locally. Propose them for approval; the rules in force have not changed.':'No outstanding issues. Acknowledged issues remain in the Acknowledged view.',null,'check'));
     if(body.isConnected)closeOrphanPopover();
     // Every issue picked, also one a search or filter hides now: the bar's count and its actions agree.
-    const chosenIssues=()=>shown.filter(x=>picked.has(x.id)),tally=()=>countOf(chosenIssues());
+    const chosenIssues=()=>shown.filter(x=>picked.has(x.id)),tally=()=>countOf(chosenIssues()),key=chosenIssues().map(x=>x.id).sort().join();
     const detail=[...new Set(chosenIssues().map(x=>KINDS[shownKind(x)]?.label))].join(' · ');
-    if(s.mode==='acknowledged'){bar.show(picked.size&&canEdit?{count:tally(),noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
+    if(s.mode==='acknowledged'){bar.show(picked.size&&canEdit?{count:tally(),noun:['issue','issues'],key,detail,clear:()=>{picked.clear();draw();},actions:[
       {label:'Take back',icon:'reset',run:()=>void ack(chosenIssues(),false)}]}:null);return;}
-    bar.show(picked.size&&canEdit?{count:tally(),noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
+    bar.show(picked.size&&canEdit?{count:tally(),noun:['issue','issues'],key,detail,clear:()=>{picked.clear();draw();},actions:[
       {label:'Apply recommended',icon:'check',primary:true,run:()=>applyRecommended(chosenIssues())},
       {label:'Acknowledge',icon:'shield',run:()=>acknowledge(chosenIssues())}]}:null);
   }

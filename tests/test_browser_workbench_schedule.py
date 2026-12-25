@@ -1,4 +1,4 @@
-"""The new Schedule (`?look=new`): today's Week grid in its new headings. It stays off until asked for, keeps every
+"""The new Schedule (`?look=new`): today's Week grid in its new headings. The Schedule opens in it; it keeps every
 control of the grid, and names a closed group's sessions that have a problem."""
 import re
 
@@ -13,6 +13,30 @@ pytestmark = pytest.mark.browser
 def show(page, route):
     from .test_browser_schedule import show
     show(page, route)
+
+
+def test_the_schedule_opens_in_the_new_look_and_a_phone_in_todays(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    route = f"schedule/week/2026-10-14?edit={d['id']}"
+    for size, new in (({'width': 1440, 'height': 900}, True), ({'width': 390, 'height': 844}, False)):
+        context, page = sign_in(browser, live_server, 'coordinator', size, todays_look=False)
+        try:
+            page.goto(f'{live_server}/#{route}')
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+            expect(page.locator('#schedule-view .loading')).to_have_count(0)
+            expect(page.locator('#schedule-view [data-session]').first).to_be_visible()
+            expect(page.locator('.wb-bar')).to_have_count(int(new))
+            if not new:
+                continue
+            page.goto(f'{live_server}/#{route}&look=today')
+            expect(page.locator('.wb-bar')).to_have_count(0)
+            page.goto(f'{live_server}/#{route}')
+            page.reload()
+            expect(page.locator('#schedule-view [data-session]').first).to_be_visible()
+            expect(page.locator('.wb-bar')).to_have_count(0)
+        finally:
+            context.close()
 
 
 def test_new_look_is_asked_for_kept_and_left(browser, live_server, h):

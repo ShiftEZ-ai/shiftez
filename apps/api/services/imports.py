@@ -206,7 +206,7 @@ def preview_import(db, actor, command):
             "UNKNOWN_COLUMN", "Unknown columns are not silently ignored")
     rows = []
     for index, data in enumerate(reader, 2):
-        require(index <= 1001, "IMPORT_TOO_LARGE", "CSV imports are limited to 1,000 rows")
+        require(index <= s.CSV_IMPORT_LIMITS["rows"] + 1, "IMPORT_TOO_LARGE", f"CSV imports are limited to {s.CSV_IMPORT_LIMITS['rows']:,} rows")
         require(None not in data and all(v is not None for v in data.values()), "MALFORMED_ROW", f"Row {index} has an incorrect column count")
         errors = []
         try:

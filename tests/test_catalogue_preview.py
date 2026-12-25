@@ -323,6 +323,32 @@ def test_current_publications_included_without_rewriting_frozen_snapshot(h):
     assert h.get('coordinator','/api/publications/'+pub['publication_id'])['snapshot']==old
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_published_rota_is_read_once_unless_an_unsent_change_waits_in_its_copy(h):
+    """The working copy stays after a discard and repeats the published rota (#4573)."""
+    cal = calendar(h); attach(h, cal)
+    pub = fast_publish(h, fast_shift(h, fast_workspace(h))['workspace'])['publication_id']
+    cmd = {'kind': 'catalogue.update', 'target_id': cal['id'], 'expected_revision': cal['revision'],
+           'payload': {'catalogue': 'operating_calendars', 'value': {'name': cal['name'], 'starts_on': cal['starts_on'],
+               'definition': {'timezone': 'Etc/GMT-2', 'week': []}}, 'reason': 'Propose closed opening'}}
+    def read():
+        found = preview(h, cmd)
+        assert found['workspace_count'] == len(found['impacts'])
+        return found['source_fingerprint'], sorted(row['status'] for row in found['impacts'])
+    shift = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts'][0]
+    h.command('coordinator', 'publication.changes.prepare', {'reason': 'Look at a replacement'}, pub)
+    before, rotas = read()
+    assert rotas == ['published']
+    revision = h.get('coordinator', f'/api/publications/{pub}/pending-changes')['workspace']['revision']
+    changed = h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': shift['id'],
+        'assignment_id': shift['participants'][0]['id'], 'person_id': h.seed['people'][2], 'reason': 'Arrange cover'}, pub, revision)
+    during, rotas = read()
+    assert rotas == ['draft', 'published'] and during != before  # a preview read before the change is stale
+    h.command('coordinator', 'publication.change.undo', {'change_id': changed['change']['id'], 'reason': 'Keep it as issued'},
+              pub, changed['workspace']['revision'])
+    assert read()[1] == ['published']
+
+
 def test_archived_published_rota_is_outside_preview_until_restore(h):
     cal=calendar(h);attach(h,cal)
     w=fast_shift(h,fast_workspace(h))['workspace'];fast_publish(h,w)

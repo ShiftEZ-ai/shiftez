@@ -20,7 +20,7 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
 from packages.contracts import duty_reminder_settings as reminder_store
-from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED, duty_reminders_active
+from packages.contracts.notification_audiences import COVER_ALERT_EVENT_ID, TIMED_DUTY_UNCONFIRMED, duty_reminders_active
 from packages.domain.time import aware
 from . import branding, notifications, pwa_transport as transport
 from .common import expected, history
@@ -477,6 +477,46 @@ def detail_cap(policy_value, pref):
     return min([policy_value['lock_screen_detail'], pref['detail'] or policy_value['lock_screen_detail']], key=DETAIL.get)
 
 
+def _alert_date(db, source, identity, note):
+    """Only structured duty dates are eligible; never project arbitrary source strings."""
+    if not source or not identity:
+        return None
+    if source.kind == COVER_ALERT_EVENT_ID:
+        return source.payload['duty_date']
+    structured = None
+    if source.kind == s.DUTY_REMINDER_EVENT_ID:
+        structured = source.payload['duty_start']
+    elif source.kind == 'request' and source.payload.get('request_id'):
+        row = db.get(m.RequestRecord, source.payload['request_id'])
+        structured = row.start if row else None
+    elif source.kind == 'event':
+        row = db.get(m.EventOccurrence, note.source_id) if note and note.source_id else None
+        structured = row.start if row else None
+    if structured:
+        from zoneinfo import ZoneInfo
+        department = db.get(m.Department, source.department_id)
+        zone = db.get(m.Organisation, department.organisation_id).timezone
+        return aware(structured).astimezone(ZoneInfo(zone)).date().isoformat()
+    changes = (source.payload.get('person_changes') or {}).get(identity.person_id) or {}
+    duties = changes.get('added') or changes.get('removed') or []
+    if duties and isinstance(duties[0], dict):
+        from datetime import datetime
+        try:
+            value = datetime.fromisoformat(duties[0]['start'])
+            return value.date().isoformat()
+        except (ValueError, KeyError, TypeError):
+            pass
+    return None
+
+
+def alert_words(db, policy_value, detail, event_id, source, identity, note):
+    """The title and text of an alert at a lock-screen level: one wording for a push and for a tab's desktop alert."""
+    if detail == 'generic' or event_id not in CATALOGUE:
+        return branding.settings(db)['short_name'], policy_value['generic_message']
+    date = _alert_date(db, source, identity, note) if detail == 'event_date' else None
+    return CATALOGUE[event_id]['label'], (date + ' · ' if date else '') + policy_value['generic_message']
+
+
 def queue_for_event(db, event):
     value, policy_row = policy(db, event.department_id)
     if not value['push_enabled'] or not system(db)[0].enabled or not push_enabled_at_enqueue(db, event):
@@ -653,16 +693,21 @@ def destination(db, actor, notification_id, *, kinds=None):
     require(bool(rows), 'NOT_FOUND', 'Notification not found in this department', 404)
     note = db.get(m.Notification, notification_id)
     require(notification_reaches(db, note, viewer=actor), 'NOT_FOUND', 'This notification destination is no longer available', 404)
+    source = db.get(m.Outbox, note.outbox_id)
+    value, alerts = policy(db, actor.department_id)[0], True
     if rows[0]['kind'] == s.DUTY_REMINDER_EVENT_ID:
         # A tab raises a toast or desktop alert without a push subscription. Only a reminder whose original start,
         # lead and consent still hold is due; a desktop alert also needs this person's push choice for it.
         due = notification_reaches(db, note)
         rows[0]['reminder_due'] = due
-        source = db.get(m.Outbox, note.outbox_id)
-        value = policy(db, actor.department_id)[0]
-        if (due and value['push_enabled'] and system(db)[0].enabled and push_enabled_at_enqueue(db, source)
-                and channel_allowed(db, actor.department_id, actor.identity_id, source.kind, 'push', policy_value=value)):
-            rows[0]['tab_alert'] = value['generic_message']
+        alerts = (due and value['push_enabled'] and system(db)[0].enabled and push_enabled_at_enqueue(db, source)
+                  and channel_allowed(db, actor.department_id, actor.identity_id, source.kind, 'push', policy_value=value))
+    if alerts:
+        # What a tab's desktop alert says, at the level this person allows now.
+        identity = db.get(m.Identity, actor.identity_id)
+        detail = detail_cap(value, preferences(db, actor.department_id, actor.identity_id)[0])
+        rows[0]['tab_alert_title'], rows[0]['tab_alert'] = alert_words(
+            db, value, detail, classify_event(source, identity, actor.roles), source, identity, note)
     # Reuse the inbox's access-redacted link projection; the frontend already routes these links.
     return {'notification_id': notification_id, 'department_id': actor.department_id, 'url': '/#inbox', 'notification': rows[0]}
 

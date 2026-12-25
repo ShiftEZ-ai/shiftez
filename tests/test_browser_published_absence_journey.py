@@ -141,11 +141,13 @@ def test_published_unavailability_home_schedule_amendment_preserves_issued_appro
             replace.first.click()
         assert prepared_reply.value.ok, prepared_reply.value.text()
         expect(page.locator('.dock-panel').get_by_role('heading', name=re.compile('^Replace '))).to_be_visible()
-        # Opening Replace prepares the publication's one change list (D12), a draft amendment of it: from now on every
-        # entry point continues that amendment. The issued publication is untouched.
+        # Opening Replace prepares the publication's one change list (D12). Its working copy is no rota of its own (#4573):
+        # the warning still leads to the published duty. The issued publication is untouched.
         assert frozen(h, case['publication_id']) == case['issued']
         prepared, = attention(h)
-        amendment = h.get(role, '/api/workspaces/' + prepared['action']['amendment_workspace_id'])['workspace']
+        assert prepared['action']['amendment_workspace_id'] is None
+        # An amendment of the whole rota is one: from now on every entry point continues it.
+        amendment = h.workspace('Amendment of the issued rota', base=case['publication_id'])
         assert amendment['base_publication_id'] == case['publication_id']
         assert frozen(h, case['publication_id']) == case['issued']
         team, = attention(h)
@@ -383,9 +385,10 @@ def test_home_replace_opens_duty_day_and_assignment_across_month_end_without_ame
         expect(page.locator('.dock-panel .wk-cands')).to_contain_text('Can take over')
         expect(page.locator('.toast').filter(has_text=re.compile(r'not shown|not on this week'))).to_have_count(0)
 
-        # Once the amendment exists, Home continues to open the duty's own local day (2026-10-31).
+        # Once an amendment exists, Home continues to open the duty's own local day (2026-10-31).
+        amendment = h.workspace('Amendment of the month-end duty', '2026-10-25', '2026-11-08', base=pub)
         updated, = attention(h, 'admin')
-        amendment = h.get('admin', '/api/workspaces/' + updated['action']['amendment_workspace_id'])['workspace']
+        assert updated['action']['amendment_workspace_id'] == amendment['id']
         navigate(page, 'home')
         row.get_by_role('button', name='Open amendment', exact=True).click()
         expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-31\?'))

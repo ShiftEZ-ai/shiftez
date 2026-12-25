@@ -98,11 +98,21 @@ def operational_day(db, actor, *, now=None):
     return (now or m.now()).astimezone(ZoneInfo(org.timezone)).date()
 
 
+def _unchanged_copies(db, actor, day):
+    """The working copies of published rotas with no unsent change in them, after a discard: each only repeats its
+    published rota, which is read already. With an unsent change the copy says what that change would meet."""
+    lists = db.execute(select(m.PublicationChangeList.workspace_id, m.PublicationChangeList.changes).join(
+        m.Workspace, m.Workspace.id == m.PublicationChangeList.workspace_id).where(
+        m.PublicationChangeList.department_id == actor.department_id, m.Workspace.ends_on > day,
+        m.Workspace.archived_at.is_(None)))
+    return [ident for ident, changes in lists if not any(change['status'] == 'draft' for change in changes)]
+
+
 def _candidate_query(db, actor, day):
     current = current_publications(db, [actor.department_id], as_query=True).with_only_columns(
         m.Publication.workspace_id).order_by(None)
     return select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id,
-        m.Workspace.ends_on > day,
+        m.Workspace.ends_on > day, m.Workspace.id.not_in(_unchanged_copies(db, actor, day)),
         or_(and_(m.Workspace.archived_at.is_(None), m.Workspace.status.in_(LIVE)), m.Workspace.id.in_(current)))
 
 

@@ -3,6 +3,7 @@ import {get,command,download,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {lostLetters,lostQuestion,textFile} from './text_file.js';
 import {bulkWords} from './bulk_change.js';
+import {CSV_IMPORT_LIMITS} from './generated.js';
 import {pillList} from './table_menu.js';
 import {dockPanel} from './side_panel.js';
 import type {Context} from './forms.js';
@@ -44,7 +45,7 @@ const STATUS:Record<string,[string,Tone|'']>=Object.fromEntries(Object.entries({
 export async function staffImportSection(target:HTMLElement,ctx:Context):Promise<Row[]>{
   const data=await get<{batches:Row[]}>('/api/staff-imports');
   const upload=()=>formDialog('Upload staff spreadsheet','A CSV with one person per row. You see every match and change before anything is saved.',form=>{
-    const file=textFile('CSV file',{accept:'.csv,text/csv',limit:1_000_000,tooLarge:'The file is over the 1 MB limit.',later:true}),source=field('Name for this import','text','',{required:true,maxlength:160});
+    const file=textFile('CSV file',{accept:'.csv,text/csv',limit:CSV_IMPORT_LIMITS.characters,tooLarge:`The file is over the ${CSV_IMPORT_LIMITS.characters/1e6} MB limit.`,later:true}),source=field('Name for this import','text','',{required:true,maxlength:160});
     file.input.addEventListener('change',()=>{const f=file.input.files?.[0];if(f&&!source.input.value)source.input.value=f.name.replace(/\.csv$/i,'');});
     form.append(file.wrap,source.wrap,note('Separate several clinics, skills or tags with a semicolon (;). Dates look like 2026-10-01. Blank cells leave what is already recorded.'));
     return async()=>{const csv_text=await file.text(),said=file.said();

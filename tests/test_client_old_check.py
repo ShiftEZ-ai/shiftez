@@ -32,7 +32,8 @@ SETUP = """
     coverage:shifts.map(s=>full(s.id)),...(input.changed?{scope:'command_changes',stale_since:at(days[0],1),stale_shift_ids:['broke','fine']}:{})}},shifts,wishes:[],leave:[]};
   if(input.never)data.workspace.validation=null;
   if(input.locked)shifts[0].locked=true;
-  if(input.short){data.workspace.validation.findings=[{code:'SUPERVISION_GAP',severity:'error',message:'No supervisor',shift_id:'broke'}];Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});}
+  if(input.short){data.workspace.validation.findings=[{code:'SUPERVISION_GAP',severity:'error',message:'No supervisor',shift_id:'broke'}];Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});
+    if(input.short==='and a rule')data.workspace.validation.findings.push({code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'});}
   // The two changed sessions with cover of their own: numbers no other session here has.
   if(input.cover){const [need,on]={open:[3,1],filled:[3,3],over:[2,3]}[input.cover],v=data.workspace.validation;v.findings=[];
     for(const s of shifts.slice(0,2)){s.participants=staff.slice(0,on).map(p=>({id:s.id+p.id,person_id:p.id,start:s.start,end:s.end,participation:'staff'}));
@@ -322,6 +323,9 @@ def test_every_filter_on_a_check_asks_the_shared_rule():
 
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):
     said = drawn(client_modules, ['list', 'agenda', 'matrix'], short=True)
-    assert 'Mandatory qualification gap · 1 more' in said['list']['said'] and 'Covered · ' not in said['list']['said']
+    # The place a missing supervisor leaves open is that gap: named once, not counted as one more.
+    assert 'Mandatory qualification gap' in said['list']['said'] and ' more' not in said['list']['said'] and 'Covered · ' not in said['list']['said']
+    # A broken rule beside it is a second problem.
+    assert 'Mandatory qualification gap · 1 more' in drawn(client_modules, ['list'], short='and a rule')['list']['said']
     assert '1 open' in said['agenda']['said'] and said['agenda']['marks'] > drawn(client_modules, ['agenda'], cover='open')['agenda']['marks']
     assert '1 open place, choose who' in said['matrix']['said'] and 'Supervisor to choose' in said['matrix']['said']

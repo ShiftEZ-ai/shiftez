@@ -781,4 +781,6 @@ def test_the_schedule_is_as_good_as_without_the_stop(h, two, monkeypatch, moment
     assert stop.asked.is_set() and (row['status'], row['attempts'], row['worker_id']) == ('running', 1, None)
     two('new')
     row, stopped = finish(job_id)
-    assert stopped == whole and row['attempts'] == 2 and row['error_code'] is None
+    # A finished schedule was stored before the stop: the next worker takes it as it is and does not search again.
+    attempts = 1 if moment == 'storing the result' else 2
+    assert stopped == whole and (row['attempts'], row['error_code']) == (attempts, None)

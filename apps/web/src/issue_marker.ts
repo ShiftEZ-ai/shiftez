@@ -165,16 +165,20 @@ export function issueList(xs:readonly Issue[],o:{limit?:number;expand?:boolean;l
     :live&&nav!.canFix(xs)?button(`Open all in Fix list (${xs.length})`,()=>{o.done?.();nav!.fixList(xs);},'link-button iss-all'):null;
   const cards=all.some(g=>isCard(g[0])),ul=el('ul',{class:cards?'issue-list':'iss-lines',...(o.label?{'aria-label':o.label}:{})},...shown.map(item));
   // The rest is never only a number: it opens in place, unless the list ends in the Fix list that holds it.
-  const more=rest<=0?null:(o.expand??(o.interactive!==false&&!open))?button(`Show all ${all.length}`,()=>{ul.append(...all.slice(shown.length).map(item));more?.remove();},'ghost small iss-more')
+  const more=rest<=0?null:(o.expand??(o.interactive!==false&&!open))?button(`Show all ${all.length}`,()=>{const added=all.slice(shown.length).map(item);ul.append(...added);more?.remove();focusShown(added[0]);},'ghost small iss-more')
     :el('p',{class:'muted iss-more'},`${rest} more`);
   return el('div',{class:'iss-list'},ul,more,open);
+}
+/** After "Show all", the keyboard is on the first row that was not there: on its own control, else on the row. */
+export function focusShown(row:HTMLElement|undefined){
+  const control=row?.querySelector<HTMLElement>('button:not([disabled]),a[href],select');
+  if(row&&!control)row.tabIndex=-1;(control||row)?.focus({preventScroll:true});
 }
 /** A long list's first `first` rows, then "Show all N", which opens the rest in place: a list of people, places or
  *  issues never ends in a number alone. The rows left out are built when asked for. */
 export function allRows(rows:readonly (()=>HTMLElement)[],first:number,cls:string):HTMLElement{
   const ul=el('ul',{class:cls},...rows.slice(0,first).map(row=>row()));
-  if(rows.length>first){const more:HTMLElement=el('li',{},button(`Show all ${rows.length}`,()=>{const rest=rows.slice(first).map(row=>row());more.replaceWith(...rest);
-    rest[0].tabIndex=-1;rest[0].focus({preventScroll:true});},'link-button'));ul.append(more);}
+  if(rows.length>first){const more:HTMLElement=el('li',{},button(`Show all ${rows.length}`,()=>{const rest=rows.slice(first).map(row=>row());more.replaceWith(...rest);focusShown(rest[0]);},'link-button'));ul.append(more);}
   return ul;
 }
 /** The marker: a button (its popover on click or tap), or with `inside` a drawn mark the enclosing control opens. */

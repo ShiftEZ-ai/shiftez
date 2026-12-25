@@ -1,8 +1,12 @@
-import {el,button,badge,segmented,select,table,spanLabel,download,formatDate,formatTime} from './dom.js';
+import {el,button,note,sectionHead,badge,segmented,select,table,spanLabel,download,formatDate,formatTime} from './dom.js';
 import {LEVEL_WORDS,SEVERITY_WORDS} from './issue_marker.js';
 import {causeText,issueKey} from './findings.js';
 import {renderPager} from './table_view.js';
 import {csvText} from './schedule_export.js';
+import {quotaPanel} from './quotas.js';
+import {currency} from './planning_context.js';
+import {CHECK_AGAIN} from './rule_check_api.js';
+import {TERMS} from './terms.js';
 import type {Evaluation,Finding,Row} from './types.js';
 
 /** Every issue of one check, a page at a time (issue 4639): must fix first, then by strength, in the same order each
@@ -11,8 +15,9 @@ export const CHECK_PAGE_SIZE=40;
 export type CheckLevel='all'|'must'|'could'|'note';
 /** `code`: an issue's kind by its code, for one that names no rule (never its own message: a list of kinds stays short). */
 export interface CheckHooks{person:(id:string)=>string;rule:(id:string)=>string|undefined;code:(f:Finding)=>string;zone:()=>string}
-/** What the file says it is of: the rota, its revision where the check names one, and the check's own fingerprint. */
-export interface CheckSource{rota?:string;revision?:number|null;fingerprint?:string|null;checkedAt?:string|null}
+/** What the file says it is of: the rota, its revision where the check names one, and the check's own fingerprint.
+ *  `age`: said when the check is not known to be of the rota as it stands (checkAge). */
+export interface CheckSource{age?:string;rota?:string;revision?:number|null;fingerprint?:string|null;checkedAt?:string|null}
 
 const levelOf=(f:Finding):Exclude<CheckLevel,'all'>=>f.severity==='error'?'must':f.severity==='warning'?'could':'note';
 const LEVELS=['must','could','note'] as const,LEVEL_NAMES={must:LEVEL_WORDS.must,could:LEVEL_WORDS.could,note:'Note'};
@@ -36,7 +41,7 @@ const kindOf=(f:Finding,h:CheckHooks)=>f.rule_id&&h.rule(f.rule_id)||h.code(f);
 export function checkCsv(ordered:readonly Finding[],h:CheckHooks,source:CheckSource,filter:{words:string;shows:(f:Finding)=>boolean}|null):string{
   const zone=h.zone(),count=(l:CheckLevel)=>ordered.filter(f=>levelOf(f)===l).length;
   const at=(iso?:string|null)=>iso?`${formatDate(iso,zone)} ${formatTime(iso,zone)}`:'';
-  const head:[string,string][]=[['Rota',source.rota||''],['Rota revision',source.revision==null?'':String(source.revision)],['Checked',at(source.checkedAt)],['Check',source.fingerprint||'']];
+  const head:[string,string][]=[['Rota',source.rota||''],['Rota revision',source.revision==null?'':String(source.revision)],['Checked',at(source.checkedAt)],['Check',source.fingerprint||''],['Note',source.age||'']];
   return '\uFEFF'+csvText([...head.filter(([,v])=>v),['Issues',String(ordered.length)],[SEVERITY_WORDS.error,String(count('must'))],[SEVERITY_WORDS.warning,String(count('could'))],
     ...(count('note')?[['Note',String(count('note'))]]:[]),['Filter on screen',filter?`${filter.words} · ${ordered.filter(filter.shows).length} of ${ordered.length}`:'None'],[],
     ['No.','Level','Issue','Cause','Person','When','Rule','Code',...(filter?['On screen']:[])],
@@ -82,3 +87,18 @@ export function checkIssues(findings:readonly Finding[],h:CheckHooks,source:Chec
 }
 export const checkCounts=(e:Evaluation)=>{const notes=e.findings.filter(f=>levelOf(f)==='note').length;
   return `${e.error_count} must fix · ${e.warning_count} could improve${notes?` · ${notes} ${notes===1?'note':'notes'}`:''}`;};
+/** Whether a stored check is still of the rota as it stands, by the server's fingerprints: '' when it is; else what to
+ *  say. One that cannot be compared never claims that the rota changed. */
+export const checkAge=(job:Row,fingerprint:string|null|undefined):string=>{const fits=fingerprint?currency(job,fingerprint):'unknown';
+  return !fits?'':fits==='rota'?'Changed since this check.':'This check could not be compared with the rota as it is now.';};
+/** A check as one section: its totals, whether it is out of date with the way to a new one (`again`, for who may ask),
+ *  every issue, and the workload targets. */
+export function checkSection(evaluation:Evaluation|null|undefined,h:CheckHooks,source:CheckSource={},again?:()=>unknown):HTMLElement{
+  if(!evaluation)return note('Check the rota to see open places and issues.','warning');
+  const issues=evaluation.findings.length?checkIssues(evaluation.findings,h,{fingerprint:evaluation.fingerprint,...source}):null;
+  const section=el('section',{class:'panel'},sectionHead(TERMS.rotaCheck,checkCounts(evaluation),...(issues?[issues.exportButton]:[])));
+  if(source.age){const old=note(source.age,'warning');old.classList.add('actions');if(again)old.append(button(CHECK_AGAIN,again,'secondary small'));section.append(old);}
+  section.append(issues?issues.root:note('No scheduling issues found.','success'));
+  if(evaluation.quota_report)section.append(quotaPanel(evaluation.quota_report,!source.age,'quotas-check'));
+  return section;
+}

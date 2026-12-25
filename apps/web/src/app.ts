@@ -153,7 +153,7 @@ import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,rest
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
 import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
-import {checkIssues,checkCounts,type CheckHooks,type CheckSource} from './check_issues.js';
+import {checkIssues,checkSection,checkAge,type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
@@ -3341,16 +3341,7 @@ async function pageTabs(target:HTMLElement,build:Record<string,(t:HTMLElement)=>
 /** Every issue of a check, paged (check_issues.ts). */
 const checkHooks:CheckHooks={person:id=>name('people',id),rule:id=>find('policies',id)?.name,code:f=>findingCodeLabel(f as unknown as Row),zone};
 const findingsTable=(findings:Finding[])=>checkIssues(findings,checkHooks).root;
-function findingsBlock(evaluation:Evaluation|null|undefined,fresh=true,source:CheckSource={}){
-  if(!evaluation)return note('Check the rota to see open places and issues.','warning');
-  // A visible section with one table row per finding (was a collapsed <details>): nothing important is hidden.
-  const issues=evaluation.findings.length?checkIssues(evaluation.findings,checkHooks,{fingerprint:evaluation.fingerprint,...source}):null;
-  const section=el('section',{class:'panel'},sectionHead(fresh?TERMS.rotaCheck:TERMS.needsCheck,checkCounts(evaluation),...(issues?[issues.exportButton]:[])));
-  if(!fresh)section.append(note('The rota or its rules have changed. Check the rota again before submitting it for review.','warning'));
-  section.append(issues?issues.root:note('No scheduling issues found.','success'));
-  if(evaluation.quota_report)section.append(quotaPanel(evaluation.quota_report,fresh,'quotas-check'));
-  return section;
-}
+const findingsBlock=(evaluation:Evaluation|null|undefined,source:CheckSource={},again?:()=>unknown)=>checkSection(evaluation,checkHooks,source,again);
 
 // Drag one person onto another to exchange (draft.swap), or onto an open place to move (draft.move), draft only.
 let dragWorkspace:WorkspaceData|null=null;
@@ -9904,7 +9895,7 @@ function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,posit
     // approved and switched on or off, and without the versions the restore retires again): each rota it changes,
     // compared before and after, with the issues it adds and those it clears.
     if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))foot.append(compact(button('Preview impact',async()=>{const result=await get<{impact:Row[];restoration?:{active:boolean;retiring:string[]}}>('/api/policies/'+policy.id+'/impact');const after=result.restoration;showDialog('What this rule changes',after?'Rotas being planned that restoring this rule would change. Published rotas keep the rules they were approved under.':'Rotas being planned that this rule would affect. Published rotas keep the rules they were approved under.',b=>{if(after)b.append(note([applies({active:after.active,definition:policy.definition})?'Restored, it applies again as it was approved.':'Restored, it comes back without applying to rotas, as it was before it was retired.',after.retiring.length?`The ${after.retiring.length===1?'version':plural(after.retiring.length,'version')} in force now ${after.retiring.length===1?'is':'are'} retired again, as shown.`:''].filter(Boolean).join(' ')));if(!result.impact.length)b.append(note(after?'Restoring it changes nothing in the rotas being planned.':'It changes nothing in the rotas being planned.'));for(const i of result.impact)b.append(el('h3',{},i.workspace_name+' · '+i.status),...(after?[note([`Restoring it adds ${plural(i.findings.length,'issue')} and clears ${plural((i.cleared||[]).length,'issue')}.`,'The full check below is the rota after the restore.'].join(' ')),...(i.findings.length?[el('h4',{},'Added'),findingsTable(i.findings)]:[]),...((i.cleared||[]).length?[el('h4',{},'Cleared'),findingsTable(i.cleared)]:[])]
-      :[note(`${plural(i.findings.length,'issue')} from this rule. The full check below also lists open places and the rota's other issues.`)]),findingsBlock(i.evaluation,true,{rota:i.workspace_name}));});},'secondary'),'chart'));
+      :[note(`${plural(i.findings.length,'issue')} from this rule. The full check below also lists open places and the rota's other issues.`)]),findingsBlock(i.evaluation,{rota:i.workspace_name}));});},'secondary'),'chart'));
     if(review)foot.prepend(button('Review…',review,'primary'));
     if(canEdit)foot.append(compact(button('Change…',change,'ghost'),'edit'));
     foot.append(el('span',{class:'grow'}));
@@ -11685,7 +11676,10 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   if(!r){if(!result.error_code)body.append(outcome('neutral',result.status==='cancelled'?'This run was cancelled':'No completed result is available',result.status==='cancelled'?'No completed result is available.':''));body.append(details);return;}
   const receipt=solverReceipt(result);
   if(receipt)body.append(receipt);
-  if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation,true,checkOf),details);return;}
+  if(result.kind==='validation'){
+    // Every issue is read here, so an older check never reads like today's. A new one is asked here and read on the Fix list.
+    const again=()=>{const id=rota!.workspace.id;close();if(!directCheck(rota!.workspace,'Checked again from an older check',()=>openIssues(id)))openIssues(id);};
+    body.append(findingsBlock(r as unknown as Evaluation,{...checkOf,age:checkAge(result,rota?.current_fingerprint)},currentDraft?again:undefined),details);return;}
   const reviewable=!sequenceStepResult(result)&&!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
   if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close)):'');}
   else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',result.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
@@ -11859,7 +11853,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
     ...(r.objective_approximations||[]).map((a:Row)=>el('p',{},`${name('policies',a.rule_id)}: ${a.searched_opportunities} of ${a.opportunities} pairing opportunities searched.`)));
   if(r.redistribution?.attempted)details.append(el('p',{},r.redistribution.improved?'Reconsidering new suggestions reduced the remaining gaps.':'Reconsidering new suggestions did not reduce the remaining gaps.'));
   if(r.candidate_evidence_count)details.append(el('div',{class:'actions'},formButton('View candidates considered',()=>candidateReview(result.id,name,zone(),undefined,undefined,undefined,reviewBinding(result)),'secondary small')));
-  if(r.validation)details.append(findingsBlock(r.validation,true,checkOf));
+  if(r.validation)details.append(findingsBlock(r.validation,checkOf));
   body.append(details);
 } );}
 

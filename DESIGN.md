@@ -366,6 +366,8 @@ and a desktop window narrowed below it gets the same rule at once.
   the check, `CHECK_PAGE_SIZE` a page ("201–240 of 912"), must fix first, then by strength and day, in one order however the
   check is read. Level and Kind narrow a check longer than a page; their numbers stay the whole check's. **Export** is
   always the whole check, each issue once, and names the filter on screen.
+  A check older than the rota says **Changed since this check.** with **Check again** for who may ask (it leads to the Fix
+  list); one that cannot be compared says that, and never claims a change.
 - **Fix list beside the Planner** (the approved Fix list mockup): on a desktop the Fix list is the Planner's docked side
   panel (`dockPanel` key `fix-list`), opened by the footer's health, Rota tools, Home, the run card and a must-fix marker's
   **Fix** (the same item). Must fix is open, Could improve collapsed (Show), grouped by what to do when the server
@@ -1254,7 +1256,7 @@ and a desktop window narrowed below it gets the same rule at once.
     - **Items go to their session**: an item on one session, and each chip, is a button. It shows its session, moving
       the schedule to that week or day when needed (as a `?shift=` link does), focused and highlighted (`markShift`).
     - **Nothing left out in silence**: a list cut short ends in **Show all N** (`issueList`, `allRows`), which opens the
-      rest in place, or in **Open all** below. Never only "N more".
+      rest in place and puts the keyboard on its first row, or in **Open all** below. Never only "N more".
     - **Open all**: the list ends with **Open all in Fix list (N)** where the reader has a Fix list (a coordinator on a
       desktop draft). It opens the Fix list panel at exactly those causes ("Showing k of M · Show all").
     - **Other actions**: a must fix's old **Fix** button gives way to Open all; **Why** stays for could improve. Issues

@@ -73,7 +73,7 @@ const problems=(r:Row,group:string)=>GROUPS[group].filter(c=>r.errors[c]).map(c=
  *  file just uploaded was read, when not as UTF-8. */
 export async function staffImportReview(ctx:Context,batchId:string,said=''){
   // 820px leaves the import list its room beside the panel (the grip widens it); each row says how it was matched.
-  dockPanel({key:'staff-import',className:'staff-import',title:'Staff import',width:820,build:({body,close})=>{
+  dockPanel({key:'staff-import',className:'staff-import',title:'Staff import',width:820,build:({body,close,clean})=>{
     // Apply sends the fingerprint of the review on screen (Command.expected_fingerprint): the server applies only that
     // plan. While a review reloads, the one on screen cannot be applied; a refused stale review is read again, never re-sent.
     let applying:HTMLButtonElement|null=null,stale=false;
@@ -101,6 +101,7 @@ export async function staffImportReview(ctx:Context,batchId:string,said=''){
         const result=await command('staff_import.apply',{reason:'Staff import: '+batch.source_name},batch.id,batch.revision,view.source_fingerprint)
           .catch(async(e:unknown)=>{if(!(e instanceof ApiError&&REVIEW_AGAIN.has(e.code)))throw e;stale=true;await draw();return null;});
         if(!result)return;
+        clean();  // the answer about unreadable letters is used: leaving asks nothing
         notify(String(result.message));await ctx.refresh();await draw();},'primary',{disabled:Boolean(errors)||!mine,why:errors?'Fix the rows with errors first.':'Nothing here you can apply.'});
       applying=apply;
       // Letters that could not be read, in a sheet uploaded by anyone at any time: applied only after an answer.

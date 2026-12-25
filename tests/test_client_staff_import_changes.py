@@ -19,7 +19,7 @@ console.log(JSON.stringify(JSON.parse(process.argv[1]).map(c=>{const n=m.personC
     assert out.returncode == 0, out.stderr[-3000:]
     fields, added, long, none = json.loads(out.stdout.strip().splitlines()[-1])
     assert fields[0][0] == 'Title: Resident → Fellow' and fields[0][1].endswith(': — → S-100') and fields[0][2].endswith(': No → Yes')
-    assert added == [['Tags: + #oak'], []] or added == [['Tags: + oak'], []]
+    assert added == [['Tags: + oak'], []]
     assert long[1] and 'and 3 more' in long[1][0] and 'a3' not in long[1][0] and 'a6' in long[1][0]
     assert none == ''
     assert not any(c in json.dumps([fields, added, long], ensure_ascii=False) for c in ('["#', '\\"'))

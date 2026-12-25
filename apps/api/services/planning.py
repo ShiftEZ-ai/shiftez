@@ -3960,7 +3960,14 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
         snapshot['_person_rows'] = index_person_rows(snapshot)
         snapshot['_template_bookings'] = template_bookings(snapshot)
     a, b = occurrence['start'], occurrence['end']
-    participants, skipped = occurrence_participants(definition, occurrence, snapshot, snapshot['_template_bookings'])
+    bookings = snapshot['_template_bookings']
+    if b > snapshot.get('_template_bookings_until', local_midnight(workspace.ends_on, snapshot['organisation']['timezone'])):
+        # A last night ends after the rota: whoever is booked by then counts too. What this batch booked stays.
+        for pid, rows in template_bookings(snapshot, until=b).items():
+            held = {row[0] for row in bookings.get(pid, ())}
+            bookings.setdefault(pid, []).extend(row for row in rows if row[0] not in held)
+        snapshot['_template_bookings_until'] = b
+    participants, skipped = occurrence_participants(definition, occurrence, snapshot, bookings)
     row = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=series.assignment_type_id,
         location_id=series.location_id, service_ids=definition.service_ids, attributes=definition.attributes,
         participants=participants, start=a, end=b), series_id=series.id, batch=batch, source='recurring',

@@ -38,7 +38,7 @@ def test_a_week_of_nights_is_added_whole_undone_and_redone(h):
     assert starts(h, w) == nights
     # Undo of a later edit restores sessions across the end as well.
     last = next(r for r in h.detail(w)['shifts'] if r['start'].startswith('2026-10-10'))
-    closed = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [last['id']], 'action': 'delete',
+    closed = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [last['id']], 'action': 'remove',
                                                        'reason': REASON}, revision=redone['revision'])['workspace']
     h.command('coordinator', 'workspace.undo', {'reason': REASON}, w['id'], closed['revision'])
     assert starts(h, w) == nights

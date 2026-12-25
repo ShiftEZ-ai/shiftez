@@ -28482,6 +28482,10 @@
         "title": "Can Plan",
         "type": "boolean"
       },
+      "can_enrol": {
+        "title": "Can Enrol",
+        "type": "boolean"
+      },
       "can_note": {
         "title": "Can Note",
         "type": "boolean"
@@ -28514,6 +28518,7 @@
       "leave",
       "changes",
       "can_plan",
+      "can_enrol",
       "can_note",
       "note_person_ids"
     ],
@@ -33288,6 +33293,19 @@
         "bulk": true,
         "default": null,
         "title": "Ends On"
+      },
+      "department_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Department Id"
       },
       "reason": {
         "maxLength": 500,
@@ -69531,6 +69549,37 @@
         "title": "CollectionConditions",
         "type": "object"
       },
+      "ColourRule": {
+        "additionalProperties": false,
+        "description": "Sessions that match take this colour; the first rule that matches wins.",
+        "properties": {
+          "hue": {
+            "enum": [
+              "teal",
+              "sky",
+              "violet",
+              "amber",
+              "slate",
+              "indigo",
+              "pink",
+              "green",
+              "brown",
+              "magenta"
+            ],
+            "title": "Hue",
+            "type": "string"
+          },
+          "when": {
+            "$ref": "#/$defs/CollectionConditions"
+          }
+        },
+        "required": [
+          "hue",
+          "when"
+        ],
+        "title": "ColourRule",
+        "type": "object"
+      },
       "Condition": {
         "additionalProperties": false,
         "description": "One line of a condition: \"rank is any of Consultant, Resident\" or \"tag is none of locum\".",
@@ -70015,6 +70064,370 @@
           }
         },
         "title": "FairnessViewSettings",
+        "type": "object"
+      },
+      "LayoutAxes": {
+        "additionalProperties": false,
+        "description": "What each other layout was left with, so going back to it finds it again.",
+        "properties": {
+          "grid": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "people": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "hours": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "month": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "year": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "board": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "list": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "LayoutAxes",
+        "type": "object"
+      },
+      "LookAxes": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "team",
+              "part",
+              "status",
+              "date",
+              "duty",
+              "none"
+            ],
+            "title": "Rows",
+            "type": "string"
+          },
+          "columns": {
+            "enum": [
+              "day",
+              "week",
+              "weekday",
+              "month",
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "team",
+              "part",
+              "status",
+              "date",
+              "duty"
+            ],
+            "title": "Columns",
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "team",
+              "part",
+              "status",
+              "date",
+              "duty",
+              "none"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "then": {
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "team",
+              "part",
+              "status",
+              "date",
+              "duty",
+              "none"
+            ],
+            "title": "Then",
+            "type": "string"
+          },
+          "cells": {
+            "enum": [
+              "names",
+              "codes",
+              "counts"
+            ],
+            "title": "Cells",
+            "type": "string"
+          },
+          "range": {
+            "enum": [
+              "day",
+              "3days",
+              "week",
+              "2weeks",
+              "month",
+              "custom",
+              "year",
+              "rota"
+            ],
+            "title": "Range",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rows",
+          "columns",
+          "group",
+          "then",
+          "cells",
+          "range"
+        ],
+        "title": "LookAxes",
+        "type": "object"
+      },
+      "LookLayers": {
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "default": true,
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "leave": {
+            "default": true,
+            "title": "Leave",
+            "type": "boolean"
+          },
+          "mine": {
+            "default": false,
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "mode": {
+            "default": "edit",
+            "enum": [
+              "edit",
+              "side",
+              "overlay"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
+          },
+          "wishes": {
+            "default": true,
+            "title": "Wishes",
+            "type": "boolean"
+          },
+          "onlyDiff": {
+            "default": true,
+            "title": "Onlydiff",
+            "type": "boolean"
+          }
+        },
+        "title": "LookLayers",
+        "type": "object"
+      },
+      "LookSort": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "pattern": "^(?:[a-z0-9_.-]{1,40}|person\\.[a-z_]{1,33}(?::[A-Za-z0-9_-]{1,40})?)$",
+            "title": "Key",
+            "type": "string"
+          },
+          "dir": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "title": "Dir",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "dir"
+        ],
+        "title": "LookSort",
+        "type": "object"
+      },
+      "PeoplePanelLook": {
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "enum": [
+              "always",
+              "auto",
+              "off"
+            ],
+            "title": "On",
+            "type": "string"
+          },
+          "pos": {
+            "enum": [
+              "bottom",
+              "right"
+            ],
+            "title": "Pos",
+            "type": "string"
+          },
+          "height": {
+            "exclusiveMinimum": 0,
+            "maximum": 2000,
+            "title": "Height",
+            "type": "number"
+          },
+          "width": {
+            "exclusiveMinimum": 0,
+            "maximum": 2000,
+            "title": "Width",
+            "type": "number"
+          },
+          "sort": {
+            "enum": [
+              "few",
+              "name",
+              "rank"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "rank",
+              "fit",
+              "none"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "show": {
+            "enum": [
+              "all",
+              "can"
+            ],
+            "title": "Show",
+            "type": "string"
+          },
+          "follow": {
+            "title": "Follow",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on",
+          "pos",
+          "height",
+          "width",
+          "sort",
+          "group",
+          "show",
+          "follow"
+        ],
+        "title": "PeoplePanelLook",
         "type": "object"
       },
       "PersonLabel": {
@@ -71028,6 +71441,276 @@
         "title": "RelativeOperand",
         "type": "object"
       },
+      "RulesLook": {
+        "additionalProperties": false,
+        "properties": {
+          "layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ladder",
+                  "table",
+                  "week"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Layout"
+          },
+          "quick": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "safety",
+                    "advisory",
+                    "recent",
+                    "waiting"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Quick"
+          },
+          "ownOrder": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ownorder"
+          },
+          "hiddenGroups": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hiddengroups"
+          },
+          "shut": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shut"
+          },
+          "show": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesShown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "nav": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesSideList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesSidePanel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "RulesLook",
+        "type": "object"
+      },
+      "RulesShown": {
+        "additionalProperties": false,
+        "properties": {
+          "reach": {
+            "title": "Reach",
+            "type": "boolean"
+          },
+          "when": {
+            "title": "When",
+            "type": "boolean"
+          },
+          "strength": {
+            "title": "Strength",
+            "type": "boolean"
+          },
+          "replaces": {
+            "title": "Replaces",
+            "type": "boolean"
+          },
+          "note": {
+            "title": "Note",
+            "type": "boolean"
+          },
+          "question": {
+            "title": "Question",
+            "type": "boolean"
+          },
+          "where": {
+            "title": "Where",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reach",
+          "when",
+          "strength",
+          "replaces",
+          "note",
+          "question",
+          "where"
+        ],
+        "title": "RulesShown",
+        "type": "object"
+      },
+      "RulesSideList": {
+        "additionalProperties": false,
+        "properties": {
+          "width": {
+            "exclusiveMinimum": 0,
+            "maximum": 2000,
+            "title": "Width",
+            "type": "number"
+          },
+          "icon": {
+            "title": "Icon",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "boolean"
+          },
+          "warn": {
+            "title": "Warn",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "width",
+          "icon",
+          "count",
+          "warn"
+        ],
+        "title": "RulesSideList",
+        "type": "object"
+      },
+      "RulesSidePanel": {
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          },
+          "width": {
+            "exclusiveMinimum": 0,
+            "maximum": 2000,
+            "title": "Width",
+            "type": "number"
+          }
+        },
+        "required": [
+          "on",
+          "width"
+        ],
+        "title": "RulesSidePanel",
+        "type": "object"
+      },
+      "RulesSize": {
+        "additionalProperties": false,
+        "properties": {
+          "density": {
+            "enum": [
+              "compact",
+              "cosy",
+              "roomy"
+            ],
+            "title": "Density",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 2000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "density"
+        ],
+        "title": "RulesSize",
+        "type": "object"
+      },
       "RulesViewSettings": {
         "additionalProperties": false,
         "description": "Rules-only view state; search, filters and columns use the shared definition.",
@@ -71053,6 +71736,728 @@
           }
         },
         "title": "RulesViewSettings",
+        "type": "object"
+      },
+      "ScheduleHeadings": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "boolean"
+          },
+          "trouble": {
+            "title": "Trouble",
+            "type": "boolean"
+          },
+          "away": {
+            "title": "Away",
+            "type": "boolean"
+          },
+          "wish": {
+            "title": "Wish",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "count",
+          "trouble",
+          "away",
+          "wish"
+        ],
+        "title": "ScheduleHeadings",
+        "type": "object"
+      },
+      "ScheduleLook": {
+        "additionalProperties": false,
+        "properties": {
+          "layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "grid",
+                  "people",
+                  "hours",
+                  "month",
+                  "year",
+                  "coverage",
+                  "board",
+                  "list"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Layout"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "enum": [
+                  "day",
+                  "3days",
+                  "week",
+                  "2weeks",
+                  "month",
+                  "custom",
+                  "year",
+                  "rota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Range"
+          },
+          "days": {
+            "anyOf": [
+              {
+                "maximum": 62,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Days"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "team",
+                  "part",
+                  "status",
+                  "date",
+                  "duty",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rows"
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "enum": [
+                  "day",
+                  "week",
+                  "weekday",
+                  "month",
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "team",
+                  "part",
+                  "status",
+                  "date",
+                  "duty"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Columns"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "team",
+                  "part",
+                  "status",
+                  "date",
+                  "duty",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group"
+          },
+          "then": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "team",
+                  "part",
+                  "status",
+                  "date",
+                  "duty",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Then"
+          },
+          "cells": {
+            "anyOf": [
+              {
+                "enum": [
+                  "names",
+                  "codes",
+                  "counts"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cells"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "breaks",
+                    "open",
+                    "improve",
+                    "away",
+                    "overtime",
+                    "locked",
+                    "staffed"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "statusMatch": {
+            "anyOf": [
+              {
+                "enum": [
+                  "any",
+                  "all"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Statusmatch"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/LookSort"
+                },
+                "maxItems": 11,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sort"
+          },
+          "groupOrder": {
+            "anyOf": [
+              {
+                "enum": [
+                  "own",
+                  "az",
+                  "trouble",
+                  "most"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grouporder"
+          },
+          "groupDir": {
+            "anyOf": [
+              {
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Groupdir"
+          },
+          "thenDir": {
+            "anyOf": [
+              {
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thendir"
+          },
+          "ownOrder": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ownorder"
+          },
+          "hiddenGroups": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hiddengroups"
+          },
+          "hideEmpty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hideempty"
+          },
+          "open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "all",
+                  "trouble",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open"
+          },
+          "flipped": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Flipped"
+          },
+          "closed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "quiet",
+                  "marks",
+                  "counts",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Closed"
+          },
+          "rankMark": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "letter",
+                  "icon"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rankmark"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleHeadings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rowHead": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleRowHeadings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "colour": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "part",
+                  "rank",
+                  "person",
+                  "tag",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Colour"
+          },
+          "colourRules": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ColourRule"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Colourrules"
+          },
+          "palette": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ViewPalette"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "bench": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PeoplePanelLook"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "shadeWeekends": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shadeweekends"
+          },
+          "layers": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookLayers"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "axes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LayoutAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "monthShow": {
+            "anyOf": [
+              {
+                "enum": [
+                  "names",
+                  "diff",
+                  "marks",
+                  "rows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Monthshow"
+          },
+          "teamRows": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Teamrows"
+          },
+          "yearShow": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fix",
+                  "fill",
+                  "away"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Yearshow"
+          }
+        },
+        "title": "ScheduleLook",
+        "type": "object"
+      },
+      "ScheduleRowHeadings": {
+        "additionalProperties": false,
+        "properties": {
+          "icon": {
+            "title": "Icon",
+            "type": "boolean"
+          },
+          "time": {
+            "title": "Time",
+            "type": "boolean"
+          },
+          "place": {
+            "title": "Place",
+            "type": "boolean"
+          },
+          "load": {
+            "title": "Load",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "icon",
+          "time",
+          "place",
+          "load"
+        ],
+        "title": "ScheduleRowHeadings",
+        "type": "object"
+      },
+      "ScheduleSize": {
+        "additionalProperties": false,
+        "properties": {
+          "density": {
+            "enum": [
+              "compact",
+              "cosy",
+              "roomy"
+            ],
+            "title": "Density",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 2000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 2000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Column"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 2000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Head"
+          },
+          "row": {
+            "enum": [
+              "fit",
+              "same"
+            ],
+            "title": "Row",
+            "type": "string"
+          }
+        },
+        "required": [
+          "density",
+          "row"
+        ],
+        "title": "ScheduleSize",
         "type": "object"
       },
       "SearchOptions": {
@@ -71213,6 +72618,222 @@
           }
         },
         "title": "TimelineViewSettings",
+        "type": "object"
+      },
+      "ValueLook": {
+        "additionalProperties": false,
+        "properties": {
+          "hue": {
+            "anyOf": [
+              {
+                "enum": [
+                  "teal",
+                  "sky",
+                  "violet",
+                  "amber",
+                  "slate",
+                  "indigo",
+                  "pink",
+                  "green",
+                  "brown",
+                  "magenta"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hue"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon"
+          }
+        },
+        "title": "ValueLook",
+        "type": "object"
+      },
+      "ViewLook": {
+        "additionalProperties": false,
+        "description": "`basis`: a digest of the fields above as this was saved; once an earlier page has changed them, what this says\nof the same options no longer holds. `replaces`: the built-in view this one stands in for.",
+        "properties": {
+          "icon": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replaces"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{1,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
+          },
+          "schedule": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleLook"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rules": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesLook"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "ViewLook",
+        "type": "object"
+      },
+      "ViewPalette": {
+        "additionalProperties": false,
+        "description": "Colours and icons chosen in the view for single values, by what they are a value of.",
+        "properties": {
+          "type": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Type"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rank"
+          },
+          "part": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Part"
+          }
+        },
+        "title": "ViewPalette",
         "type": "object"
       },
       "ViewProperty": {
@@ -71593,6 +73214,17 @@
           }
         ],
         "default": null
+      },
+      "look": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ViewLook"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "title": "TableViewDefinition",
@@ -71880,6 +73512,37 @@
           "conditions"
         ],
         "title": "CollectionConditions",
+        "type": "object"
+      },
+      "ColourRule": {
+        "additionalProperties": false,
+        "description": "Sessions that match take this colour; the first rule that matches wins.",
+        "properties": {
+          "hue": {
+            "enum": [
+              "teal",
+              "sky",
+              "violet",
+              "amber",
+              "slate",
+              "indigo",
+              "pink",
+              "green",
+              "brown",
+              "magenta"
+            ],
+            "title": "Hue",
+            "type": "string"
+          },
+          "when": {
+            "$ref": "#/$defs/CollectionConditions"
+          }
+        },
+        "required": [
+          "hue",
+          "when"
+        ],
+        "title": "ColourRule",
         "type": "object"
       },
       "Condition": {
@@ -72366,6 +74029,370 @@
           }
         },
         "title": "FairnessViewSettings",
+        "type": "object"
+      },
+      "LayoutAxes": {
+        "additionalProperties": false,
+        "description": "What each other layout was left with, so going back to it finds it again.",
+        "properties": {
+          "grid": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "people": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "hours": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "month": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "year": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "board": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "list": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "LayoutAxes",
+        "type": "object"
+      },
+      "LookAxes": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "team",
+              "part",
+              "status",
+              "date",
+              "duty",
+              "none"
+            ],
+            "title": "Rows",
+            "type": "string"
+          },
+          "columns": {
+            "enum": [
+              "day",
+              "week",
+              "weekday",
+              "month",
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "team",
+              "part",
+              "status",
+              "date",
+              "duty"
+            ],
+            "title": "Columns",
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "team",
+              "part",
+              "status",
+              "date",
+              "duty",
+              "none"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "then": {
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "team",
+              "part",
+              "status",
+              "date",
+              "duty",
+              "none"
+            ],
+            "title": "Then",
+            "type": "string"
+          },
+          "cells": {
+            "enum": [
+              "names",
+              "codes",
+              "counts"
+            ],
+            "title": "Cells",
+            "type": "string"
+          },
+          "range": {
+            "enum": [
+              "day",
+              "3days",
+              "week",
+              "2weeks",
+              "month",
+              "custom",
+              "year",
+              "rota"
+            ],
+            "title": "Range",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rows",
+          "columns",
+          "group",
+          "then",
+          "cells",
+          "range"
+        ],
+        "title": "LookAxes",
+        "type": "object"
+      },
+      "LookLayers": {
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "default": true,
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "leave": {
+            "default": true,
+            "title": "Leave",
+            "type": "boolean"
+          },
+          "mine": {
+            "default": false,
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "mode": {
+            "default": "edit",
+            "enum": [
+              "edit",
+              "side",
+              "overlay"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
+          },
+          "wishes": {
+            "default": true,
+            "title": "Wishes",
+            "type": "boolean"
+          },
+          "onlyDiff": {
+            "default": true,
+            "title": "Onlydiff",
+            "type": "boolean"
+          }
+        },
+        "title": "LookLayers",
+        "type": "object"
+      },
+      "LookSort": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "pattern": "^(?:[a-z0-9_.-]{1,40}|person\\.[a-z_]{1,33}(?::[A-Za-z0-9_-]{1,40})?)$",
+            "title": "Key",
+            "type": "string"
+          },
+          "dir": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "title": "Dir",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "dir"
+        ],
+        "title": "LookSort",
+        "type": "object"
+      },
+      "PeoplePanelLook": {
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "enum": [
+              "always",
+              "auto",
+              "off"
+            ],
+            "title": "On",
+            "type": "string"
+          },
+          "pos": {
+            "enum": [
+              "bottom",
+              "right"
+            ],
+            "title": "Pos",
+            "type": "string"
+          },
+          "height": {
+            "exclusiveMinimum": 0,
+            "maximum": 2000,
+            "title": "Height",
+            "type": "number"
+          },
+          "width": {
+            "exclusiveMinimum": 0,
+            "maximum": 2000,
+            "title": "Width",
+            "type": "number"
+          },
+          "sort": {
+            "enum": [
+              "few",
+              "name",
+              "rank"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "rank",
+              "fit",
+              "none"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "show": {
+            "enum": [
+              "all",
+              "can"
+            ],
+            "title": "Show",
+            "type": "string"
+          },
+          "follow": {
+            "title": "Follow",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on",
+          "pos",
+          "height",
+          "width",
+          "sort",
+          "group",
+          "show",
+          "follow"
+        ],
+        "title": "PeoplePanelLook",
         "type": "object"
       },
       "PersonLabel": {
@@ -73379,6 +75406,276 @@
         "title": "RelativeOperand",
         "type": "object"
       },
+      "RulesLook": {
+        "additionalProperties": false,
+        "properties": {
+          "layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ladder",
+                  "table",
+                  "week"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Layout"
+          },
+          "quick": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "safety",
+                    "advisory",
+                    "recent",
+                    "waiting"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Quick"
+          },
+          "ownOrder": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ownorder"
+          },
+          "hiddenGroups": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hiddengroups"
+          },
+          "shut": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shut"
+          },
+          "show": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesShown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "nav": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesSideList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesSidePanel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "RulesLook",
+        "type": "object"
+      },
+      "RulesShown": {
+        "additionalProperties": false,
+        "properties": {
+          "reach": {
+            "title": "Reach",
+            "type": "boolean"
+          },
+          "when": {
+            "title": "When",
+            "type": "boolean"
+          },
+          "strength": {
+            "title": "Strength",
+            "type": "boolean"
+          },
+          "replaces": {
+            "title": "Replaces",
+            "type": "boolean"
+          },
+          "note": {
+            "title": "Note",
+            "type": "boolean"
+          },
+          "question": {
+            "title": "Question",
+            "type": "boolean"
+          },
+          "where": {
+            "title": "Where",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reach",
+          "when",
+          "strength",
+          "replaces",
+          "note",
+          "question",
+          "where"
+        ],
+        "title": "RulesShown",
+        "type": "object"
+      },
+      "RulesSideList": {
+        "additionalProperties": false,
+        "properties": {
+          "width": {
+            "exclusiveMinimum": 0,
+            "maximum": 2000,
+            "title": "Width",
+            "type": "number"
+          },
+          "icon": {
+            "title": "Icon",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "boolean"
+          },
+          "warn": {
+            "title": "Warn",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "width",
+          "icon",
+          "count",
+          "warn"
+        ],
+        "title": "RulesSideList",
+        "type": "object"
+      },
+      "RulesSidePanel": {
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          },
+          "width": {
+            "exclusiveMinimum": 0,
+            "maximum": 2000,
+            "title": "Width",
+            "type": "number"
+          }
+        },
+        "required": [
+          "on",
+          "width"
+        ],
+        "title": "RulesSidePanel",
+        "type": "object"
+      },
+      "RulesSize": {
+        "additionalProperties": false,
+        "properties": {
+          "density": {
+            "enum": [
+              "compact",
+              "cosy",
+              "roomy"
+            ],
+            "title": "Density",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 2000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "density"
+        ],
+        "title": "RulesSize",
+        "type": "object"
+      },
       "RulesViewSettings": {
         "additionalProperties": false,
         "description": "Rules-only view state; search, filters and columns use the shared definition.",
@@ -73404,6 +75701,728 @@
           }
         },
         "title": "RulesViewSettings",
+        "type": "object"
+      },
+      "ScheduleHeadings": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "boolean"
+          },
+          "trouble": {
+            "title": "Trouble",
+            "type": "boolean"
+          },
+          "away": {
+            "title": "Away",
+            "type": "boolean"
+          },
+          "wish": {
+            "title": "Wish",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "count",
+          "trouble",
+          "away",
+          "wish"
+        ],
+        "title": "ScheduleHeadings",
+        "type": "object"
+      },
+      "ScheduleLook": {
+        "additionalProperties": false,
+        "properties": {
+          "layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "grid",
+                  "people",
+                  "hours",
+                  "month",
+                  "year",
+                  "coverage",
+                  "board",
+                  "list"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Layout"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "enum": [
+                  "day",
+                  "3days",
+                  "week",
+                  "2weeks",
+                  "month",
+                  "custom",
+                  "year",
+                  "rota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Range"
+          },
+          "days": {
+            "anyOf": [
+              {
+                "maximum": 62,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Days"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "team",
+                  "part",
+                  "status",
+                  "date",
+                  "duty",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rows"
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "enum": [
+                  "day",
+                  "week",
+                  "weekday",
+                  "month",
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "team",
+                  "part",
+                  "status",
+                  "date",
+                  "duty"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Columns"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "team",
+                  "part",
+                  "status",
+                  "date",
+                  "duty",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group"
+          },
+          "then": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "team",
+                  "part",
+                  "status",
+                  "date",
+                  "duty",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Then"
+          },
+          "cells": {
+            "anyOf": [
+              {
+                "enum": [
+                  "names",
+                  "codes",
+                  "counts"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cells"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "breaks",
+                    "open",
+                    "improve",
+                    "away",
+                    "overtime",
+                    "locked",
+                    "staffed"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "statusMatch": {
+            "anyOf": [
+              {
+                "enum": [
+                  "any",
+                  "all"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Statusmatch"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/LookSort"
+                },
+                "maxItems": 11,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sort"
+          },
+          "groupOrder": {
+            "anyOf": [
+              {
+                "enum": [
+                  "own",
+                  "az",
+                  "trouble",
+                  "most"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grouporder"
+          },
+          "groupDir": {
+            "anyOf": [
+              {
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Groupdir"
+          },
+          "thenDir": {
+            "anyOf": [
+              {
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thendir"
+          },
+          "ownOrder": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ownorder"
+          },
+          "hiddenGroups": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hiddengroups"
+          },
+          "hideEmpty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hideempty"
+          },
+          "open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "all",
+                  "trouble",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open"
+          },
+          "flipped": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 160,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Flipped"
+          },
+          "closed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "quiet",
+                  "marks",
+                  "counts",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Closed"
+          },
+          "rankMark": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "letter",
+                  "icon"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rankmark"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleHeadings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rowHead": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleRowHeadings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "colour": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "part",
+                  "rank",
+                  "person",
+                  "tag",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Colour"
+          },
+          "colourRules": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ColourRule"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Colourrules"
+          },
+          "palette": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ViewPalette"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "bench": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PeoplePanelLook"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "shadeWeekends": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shadeweekends"
+          },
+          "layers": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LookLayers"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "axes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LayoutAxes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "monthShow": {
+            "anyOf": [
+              {
+                "enum": [
+                  "names",
+                  "diff",
+                  "marks",
+                  "rows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Monthshow"
+          },
+          "teamRows": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Teamrows"
+          },
+          "yearShow": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fix",
+                  "fill",
+                  "away"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Yearshow"
+          }
+        },
+        "title": "ScheduleLook",
+        "type": "object"
+      },
+      "ScheduleRowHeadings": {
+        "additionalProperties": false,
+        "properties": {
+          "icon": {
+            "title": "Icon",
+            "type": "boolean"
+          },
+          "time": {
+            "title": "Time",
+            "type": "boolean"
+          },
+          "place": {
+            "title": "Place",
+            "type": "boolean"
+          },
+          "load": {
+            "title": "Load",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "icon",
+          "time",
+          "place",
+          "load"
+        ],
+        "title": "ScheduleRowHeadings",
+        "type": "object"
+      },
+      "ScheduleSize": {
+        "additionalProperties": false,
+        "properties": {
+          "density": {
+            "enum": [
+              "compact",
+              "cosy",
+              "roomy"
+            ],
+            "title": "Density",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 2000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 2000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Column"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 2000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Head"
+          },
+          "row": {
+            "enum": [
+              "fit",
+              "same"
+            ],
+            "title": "Row",
+            "type": "string"
+          }
+        },
+        "required": [
+          "density",
+          "row"
+        ],
+        "title": "ScheduleSize",
         "type": "object"
       },
       "SearchOptions": {
@@ -73779,6 +76798,17 @@
               }
             ],
             "default": null
+          },
+          "look": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ViewLook"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "TableViewDefinition",
@@ -73867,6 +76897,222 @@
           }
         },
         "title": "TimelineViewSettings",
+        "type": "object"
+      },
+      "ValueLook": {
+        "additionalProperties": false,
+        "properties": {
+          "hue": {
+            "anyOf": [
+              {
+                "enum": [
+                  "teal",
+                  "sky",
+                  "violet",
+                  "amber",
+                  "slate",
+                  "indigo",
+                  "pink",
+                  "green",
+                  "brown",
+                  "magenta"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hue"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon"
+          }
+        },
+        "title": "ValueLook",
+        "type": "object"
+      },
+      "ViewLook": {
+        "additionalProperties": false,
+        "description": "`basis`: a digest of the fields above as this was saved; once an earlier page has changed them, what this says\nof the same options no longer holds. `replaces`: the built-in view this one stands in for.",
+        "properties": {
+          "icon": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replaces"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{1,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
+          },
+          "schedule": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleLook"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rules": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RulesLook"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "ViewLook",
+        "type": "object"
+      },
+      "ViewPalette": {
+        "additionalProperties": false,
+        "description": "Colours and icons chosen in the view for single values, by what they are a value of.",
+        "properties": {
+          "type": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Type"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rank"
+          },
+          "part": {
+            "anyOf": [
+              {
+                "maxProperties": 500,
+                "patternProperties": {
+                  "^.{1,160}$": {
+                    "$ref": "#/$defs/ValueLook"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Part"
+          }
+        },
+        "title": "ViewPalette",
         "type": "object"
       },
       "ViewProperty": {
@@ -74037,6 +77283,20 @@
         "default": null,
         "title": "View Id"
       },
+      "built_in_view": {
+        "anyOf": [
+          {
+            "pattern": "^[a-z0-9-]{1,40}$",
+            "type": "string"
+          },
+          {
+            "const": "",
+            "type": "string"
+          }
+        ],
+        "default": "",
+        "title": "Built In View"
+      },
       "clear": {
         "default": false,
         "title": "Clear",
@@ -74050,6 +77310,72 @@
     "type": "object"
   },
   "TableViewDefaults": {
+    "$defs": {
+      "ViewTabs": {
+        "additionalProperties": false,
+        "description": "How one person arranged the views of a list: a view's id, or a built-in view's own name.",
+        "properties": {
+          "order": {
+            "items": {
+              "pattern": "^[a-z0-9-]{1,40}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Order",
+            "type": "array"
+          },
+          "hidden": {
+            "items": {
+              "pattern": "^[a-z0-9-]{1,40}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Hidden",
+            "type": "array"
+          },
+          "style": {
+            "default": "both",
+            "enum": [
+              "both",
+              "icon",
+              "text"
+            ],
+            "title": "Style",
+            "type": "string"
+          },
+          "first": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "First"
+          },
+          "phone_first": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Phone First"
+          }
+        },
+        "title": "ViewTabs",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "department_view_id": {
@@ -74105,6 +77431,17 @@
         "default": false,
         "title": "Phone Set",
         "type": "boolean"
+      },
+      "tabs": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ViewTabs"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "title": "TableViewDefaults",
@@ -79883,6 +83220,18 @@
             ],
             "default": null,
             "title": "Summary"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Department"
           },
           "count": {
             "anyOf": [
@@ -99608,6 +102957,21 @@
         "title": "Can Edit",
         "type": "boolean"
       },
+      "editor_role": {
+        "enum": [
+          "staff",
+          "coordinator",
+          "approver",
+          "credentialer",
+          "admin",
+          "auditor",
+          "programme_lead",
+          "operator",
+          "installation_admin"
+        ],
+        "title": "Editor Role",
+        "type": "string"
+      },
       "can_undo": {
         "title": "Can Undo",
         "type": "boolean"
@@ -99617,6 +102981,7 @@
       "branding",
       "settings",
       "can_edit",
+      "editor_role",
       "can_undo"
     ],
     "title": "BrandingStatus",
@@ -119038,6 +122403,311 @@
     "title": "AgentCallList",
     "type": "object"
   },
+  "OrganisationSettings": {
+    "additionalProperties": false,
+    "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
+    "properties": {
+      "invitation_days": {
+        "default": 3,
+        "maximum": 30,
+        "minimum": 1,
+        "title": "Invitation Days",
+        "type": "integer"
+      },
+      "password_reset_hours": {
+        "default": 24,
+        "maximum": 72,
+        "minimum": 1,
+        "title": "Password Reset Hours",
+        "type": "integer"
+      },
+      "invitation_email_domains": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 50,
+        "title": "Invitation Email Domains",
+        "type": "array"
+      }
+    },
+    "title": "OrganisationSettings",
+    "type": "object"
+  },
+  "OrganisationSettingsInput": {
+    "additionalProperties": false,
+    "description": "A partial save: what is left out stays. A null setting goes back to its default.",
+    "properties": {
+      "organisation_name": {
+        "anyOf": [
+          {
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Organisation Name"
+      },
+      "timezone": {
+        "anyOf": [
+          {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Timezone"
+      },
+      "week_start": {
+        "anyOf": [
+          {
+            "maximum": 6,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Week Start"
+      },
+      "share_people_between_departments": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Share People Between Departments"
+      },
+      "settings": {
+        "additionalProperties": true,
+        "title": "Settings",
+        "type": "object"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "reason"
+    ],
+    "title": "OrganisationSettingsInput",
+    "type": "object"
+  },
+  "OrganisationOverview": {
+    "$defs": {
+      "OrganisationDepartment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "people": {
+            "title": "People",
+            "type": "integer"
+          },
+          "admins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Admins",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "people",
+          "admins"
+        ],
+        "title": "OrganisationDepartment",
+        "type": "object"
+      },
+      "OrganisationSettings": {
+        "additionalProperties": false,
+        "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
+        "properties": {
+          "invitation_days": {
+            "default": 3,
+            "maximum": 30,
+            "minimum": 1,
+            "title": "Invitation Days",
+            "type": "integer"
+          },
+          "password_reset_hours": {
+            "default": 24,
+            "maximum": 72,
+            "minimum": 1,
+            "title": "Password Reset Hours",
+            "type": "integer"
+          },
+          "invitation_email_domains": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Invitation Email Domains",
+            "type": "array"
+          }
+        },
+        "title": "OrganisationSettings",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "settings": {
+        "$ref": "#/$defs/OrganisationSettings"
+      },
+      "departments": {
+        "items": {
+          "$ref": "#/$defs/OrganisationDepartment"
+        },
+        "title": "Departments",
+        "type": "array"
+      }
+    },
+    "required": [
+      "settings",
+      "departments"
+    ],
+    "title": "OrganisationOverview",
+    "type": "object"
+  },
+  "OrganisationMembers": {
+    "$defs": {
+      "OrganisationMember": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "disabled": {
+            "title": "Disabled",
+            "type": "boolean"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/$defs/OrganisationMemberRole"
+            },
+            "title": "Roles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "disabled",
+          "roles"
+        ],
+        "title": "OrganisationMember",
+        "type": "object"
+      },
+      "OrganisationMemberRole": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "staff",
+              "coordinator",
+              "approver",
+              "credentialer",
+              "admin",
+              "auditor",
+              "programme_lead",
+              "operator",
+              "installation_admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "department_id",
+          "role",
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "OrganisationMemberRole",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "members": {
+        "items": {
+          "$ref": "#/$defs/OrganisationMember"
+        },
+        "title": "Members",
+        "type": "array"
+      }
+    },
+    "required": [
+      "members"
+    ],
+    "title": "OrganisationMembers",
+    "type": "object"
+  },
   "FeatureFlagUpdate": {
     "additionalProperties": false,
     "properties": {
@@ -119207,6 +122877,675 @@
       "flags"
     ],
     "title": "FeatureFlagList",
+    "type": "object"
+  },
+  "PlatformOrganisationCreate": {
+    "$defs": {
+      "PlatformFirstAdmin": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "username": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{1,62}$",
+            "title": "Username",
+            "type": "string"
+          },
+          "email": {
+            "maxLength": 254,
+            "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name",
+          "username",
+          "email"
+        ],
+        "title": "PlatformFirstAdmin",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "A new organisation with its first department and administrator. The caller chooses the id, so a repeated\nrequest finds the organisation it already made.",
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "timezone": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Timezone",
+        "type": "string"
+      },
+      "week_start": {
+        "maximum": 6,
+        "minimum": 0,
+        "title": "Week Start",
+        "type": "integer"
+      },
+      "department_name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Department Name",
+        "type": "string"
+      },
+      "first_admin": {
+        "$ref": "#/$defs/PlatformFirstAdmin"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "timezone",
+      "week_start",
+      "department_name",
+      "first_admin",
+      "reason"
+    ],
+    "title": "PlatformOrganisationCreate",
+    "type": "object"
+  },
+  "PlatformOrganisationList": {
+    "$defs": {
+      "PlatformOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "week_start": {
+            "title": "Week Start",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "paused_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused At"
+          },
+          "paused_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused Reason"
+          },
+          "departments": {
+            "title": "Departments",
+            "type": "integer"
+          },
+          "sign_ins": {
+            "title": "Sign Ins",
+            "type": "integer"
+          },
+          "last_sign_in_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sign In At"
+          },
+          "own": {
+            "title": "Own",
+            "type": "boolean"
+          },
+          "first_admin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformOrganisationAdmin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "timezone",
+          "week_start",
+          "created_at",
+          "paused_at",
+          "paused_reason",
+          "departments",
+          "sign_ins",
+          "last_sign_in_at",
+          "own",
+          "first_admin"
+        ],
+        "title": "PlatformOrganisation",
+        "type": "object"
+      },
+      "PlatformOrganisationAdmin": {
+        "additionalProperties": false,
+        "description": "The administrator invited when the organisation was created: the only person the platform page names.",
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted At"
+          },
+          "invite_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Expires At"
+          }
+        },
+        "required": [
+          "display_name",
+          "username",
+          "accepted_at",
+          "invite_expires_at"
+        ],
+        "title": "PlatformOrganisationAdmin",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "organisations": {
+        "items": {
+          "$ref": "#/$defs/PlatformOrganisation"
+        },
+        "title": "Organisations",
+        "type": "array"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "organisations",
+      "total"
+    ],
+    "title": "PlatformOrganisationList",
+    "type": "object"
+  },
+  "PlatformOrganisationDetail": {
+    "$defs": {
+      "PlatformDepartmentAdmin": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "title": "PlatformDepartmentAdmin",
+        "type": "object"
+      },
+      "PlatformOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "week_start": {
+            "title": "Week Start",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "paused_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused At"
+          },
+          "paused_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused Reason"
+          },
+          "departments": {
+            "title": "Departments",
+            "type": "integer"
+          },
+          "sign_ins": {
+            "title": "Sign Ins",
+            "type": "integer"
+          },
+          "last_sign_in_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sign In At"
+          },
+          "own": {
+            "title": "Own",
+            "type": "boolean"
+          },
+          "first_admin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformOrganisationAdmin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "timezone",
+          "week_start",
+          "created_at",
+          "paused_at",
+          "paused_reason",
+          "departments",
+          "sign_ins",
+          "last_sign_in_at",
+          "own",
+          "first_admin"
+        ],
+        "title": "PlatformOrganisation",
+        "type": "object"
+      },
+      "PlatformOrganisationAdmin": {
+        "additionalProperties": false,
+        "description": "The administrator invited when the organisation was created: the only person the platform page names.",
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted At"
+          },
+          "invite_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Expires At"
+          }
+        },
+        "required": [
+          "display_name",
+          "username",
+          "accepted_at",
+          "invite_expires_at"
+        ],
+        "title": "PlatformOrganisationAdmin",
+        "type": "object"
+      },
+      "PlatformOrganisationEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "actor",
+          "reason",
+          "created_at"
+        ],
+        "title": "PlatformOrganisationEvent",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "organisation": {
+        "$ref": "#/$defs/PlatformOrganisation"
+      },
+      "events": {
+        "items": {
+          "$ref": "#/$defs/PlatformOrganisationEvent"
+        },
+        "title": "Events",
+        "type": "array"
+      },
+      "department_admins": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/PlatformDepartmentAdmin"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Department Admins"
+      }
+    },
+    "required": [
+      "organisation",
+      "events",
+      "department_admins"
+    ],
+    "title": "PlatformOrganisationDetail",
+    "type": "object"
+  },
+  "PlatformOrganisationChanged": {
+    "$defs": {
+      "PlatformOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "week_start": {
+            "title": "Week Start",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "paused_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused At"
+          },
+          "paused_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused Reason"
+          },
+          "departments": {
+            "title": "Departments",
+            "type": "integer"
+          },
+          "sign_ins": {
+            "title": "Sign Ins",
+            "type": "integer"
+          },
+          "last_sign_in_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sign In At"
+          },
+          "own": {
+            "title": "Own",
+            "type": "boolean"
+          },
+          "first_admin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformOrganisationAdmin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "timezone",
+          "week_start",
+          "created_at",
+          "paused_at",
+          "paused_reason",
+          "departments",
+          "sign_ins",
+          "last_sign_in_at",
+          "own",
+          "first_admin"
+        ],
+        "title": "PlatformOrganisation",
+        "type": "object"
+      },
+      "PlatformOrganisationAdmin": {
+        "additionalProperties": false,
+        "description": "The administrator invited when the organisation was created: the only person the platform page names.",
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted At"
+          },
+          "invite_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Expires At"
+          }
+        },
+        "required": [
+          "display_name",
+          "username",
+          "accepted_at",
+          "invite_expires_at"
+        ],
+        "title": "PlatformOrganisationAdmin",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "organisation": {
+        "$ref": "#/$defs/PlatformOrganisation"
+      },
+      "one_time_link": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "One Time Link"
+      }
+    },
+    "required": [
+      "organisation"
+    ],
+    "title": "PlatformOrganisationChanged",
     "type": "object"
   },
   "NamedInput": {

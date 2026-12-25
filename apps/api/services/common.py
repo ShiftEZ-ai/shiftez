@@ -1,8 +1,11 @@
 from sqlalchemy import or_, select, update
 from sqlalchemy import inspect
+from collections import OrderedDict
 from copy import deepcopy
 from datetime import timedelta
+from threading import Lock
 from types import SimpleNamespace
+from weakref import WeakKeyDictionary
 from apps.api import models as m
 from apps.api.auth import person_access
 from apps.api.errors import require
@@ -83,6 +86,36 @@ def rota_names(db, roles, person_id, labels):
         direction = "→" if row.kind == "give" else "↔"
         return f"{base}{SWAP_SUFFIX}{people.get(row.proposer_person_id, 'colleague')} {direction} {people.get(row.recipient_person_id, 'colleague')}"[:160]
     return {workspace_id: label(workspace_id, name) for workspace_id, name in labels.items()}
+
+
+# What the list of published rotas shows from each stored copy. A database guard keeps the copy from ever changing, and
+# reading it takes about 50 ms for a large rota, so each is read once per process.
+_PUBLICATION_LABELS = WeakKeyDictionary()  # engine -> {(department, publication): (name, has a quota report)}
+_PUBLICATION_LABELS_LOCK = Lock()
+_PUBLICATION_LABELS_LIMIT = 2_000
+
+
+def publication_labels(db, department_id, publication_ids):
+    """{publication_id: (stored name, has a quota report)}. The caller has already chosen what this reader may see."""
+    with _PUBLICATION_LABELS_LOCK:
+        kept = _PUBLICATION_LABELS.setdefault(db.get_bind().engine, OrderedDict())
+        found = {}
+        for ident in publication_ids:
+            if (department_id, ident) in kept:
+                kept.move_to_end((department_id, ident))
+                found[ident] = kept[department_id, ident]
+    missing = [ident for ident in publication_ids if ident not in found]
+    if missing:
+        read = {ident: (name, quotas) for ident, name, quotas in db.execute(select(m.Publication.id,
+            m.Publication.snapshot["workspace"]["name"].as_string(),
+            m.Publication.snapshot["quota_report"].as_string().is_not(None)).where(
+            m.Publication.department_id == department_id, m.Publication.id.in_(missing)))}
+        found.update(read)
+        with _PUBLICATION_LABELS_LOCK:
+            kept.update({(department_id, ident): label for ident, label in read.items()})
+            while len(kept) > _PUBLICATION_LABELS_LIMIT:
+                kept.popitem(last=False)
+    return found
 
 
 def visible_rota_name(db, actor, workspace_id, name):

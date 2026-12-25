@@ -8,7 +8,7 @@ from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_browser_source_parity import THEMES, activate, entry, propose, themed
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def own(settings, label):

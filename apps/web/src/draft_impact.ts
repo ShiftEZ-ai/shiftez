@@ -1,4 +1,5 @@
 import {settlesItself,holdAfterPress,whenPressEnds,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
+import {shownFirst} from './kept_cells.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {NOT_DRAFT,canonicalJson,draftEnded,dutyNow,isStaleDraftError,rotaClosed} from './duty_now.js';
 import {fullNameOf} from './person_label.js';
@@ -43,7 +44,7 @@ const transientPreview=(error:unknown)=>error instanceof ApiError&&(error.status
 /** formInto closes the editor immediately after this event. A read failure cannot undo a confirmed write. */
 export function refreshAfterSave(form:HTMLFormElement,ctx:Context,failure:string){
   form.addEventListener('rota-form-saved',()=>{
-    void Promise.resolve().then(()=>ctx.refresh()).catch(error=>reportError(error,failure));
+    void shownFirst().then(()=>ctx.refresh()).catch(error=>reportError(error,failure));
   },{once:true});
 }
 const findingSignature=(f:Row)=>{

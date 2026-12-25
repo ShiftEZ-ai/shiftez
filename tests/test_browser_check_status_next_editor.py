@@ -100,6 +100,35 @@ def save(page):
     assert answer.value.ok, answer.value.text()
 
 
+# Every painted frame from here on: the editor open, the session's names, "saved" said, and the grid still the one before.
+FRAMES = """shift => { const seen = window.__frames = [], grid = document.querySelector('#schedule-view .wk-grid'); const look = () => {
+  seen.push({editor: !!document.querySelector('.dock-panel form'), same: document.contains(grid),
+    names: [...document.querySelectorAll(`#schedule-view .pchip[data-shift="${shift}"]`)].map(n => n.getAttribute('aria-label')).join(' | '),
+    said: [...document.querySelectorAll('#toast-tray .toast')].some(t => /session saved/i.test(t.textContent))}); requestAnimationFrame(look); }; look(); }"""
+
+
+def test_the_saved_change_is_painted_before_the_page_is_redrawn(browser, live_server, h):
+    """The reply closes the editor and changes its session's cell; the browser shows that, and only then is the page redrawn.
+    "Saved" never stands beside the names from before."""
+    w, (first, _, _), names = month(h, 60)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
+                            route=f"schedule/month/{FIRST}?edit={w['id']}")
+    try:
+        page.locator('#schedule-view .team-box').first.wait_for()
+        box = open_editor(page, first)
+        choose(page, box, names[first[2]])
+        page.evaluate(FRAMES, first[0])
+        save(page)
+        expect(page.locator('#toast-tray .toast').filter(has_text='Session saved')).to_be_visible()
+        page.wait_for_function('() => !window.__frames.at(-1).same')
+        frames, new = page.evaluate('() => window.__frames'), 'with ' + names[first[2]]
+        assert [f for f in frames if f['same'] and not f['editor'] and new in f['names']], frames[-6:]
+        assert not [f for f in frames if not f['editor'] and new not in f['names']], frames[-6:]
+        assert not [f for f in frames if f['said'] and new not in f['names']], frames[-6:]
+    finally:
+        context.close()
+
+
 def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser, live_server, h):
     w, (first, second, _), names = month(h)
     worker_up(h)

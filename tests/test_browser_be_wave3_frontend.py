@@ -182,8 +182,7 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
 def test_retire_approval_count_is_configured_validated_and_undone(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
-        page.get_by_role('tab', name='Governance', exact=True).click()
+        open_config(page, 'Approvals & bulk changes')
         count = page.get_by_role('spinbutton', name='Approvals to retire or restore a rule', exact=True)
         expect(count).to_have_value('1')
         expect(count).to_have_attribute('min', '1')

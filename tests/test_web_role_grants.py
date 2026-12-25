@@ -75,6 +75,6 @@ def test_access_page_lists_every_role_through_the_shared_rule():
 
 def test_an_invitation_requires_and_sends_a_reason():
     accounts = (SRC / 'accounts.ts').read_text(encoding='utf-8')
-    invite = accounts[accounts.index('export function inviteDialog'):accounts.index('/** Session limits')]
+    invite = accounts[accounts.index('export function inviteDialog'):accounts.index('export interface SignInIdentity{')]
     assert "reason=area('Reason');reason.input.required=true;" in invite
     assert 'reason:reason.input.value.trim()' in invite

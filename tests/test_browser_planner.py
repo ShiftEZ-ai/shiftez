@@ -117,7 +117,7 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         expect(page.locator('#main .wk-grid')).to_be_visible()
         expect(filters).to_be_visible()
         expect(filters.locator('.cond-line .pick-button').first).to_contain_text(person)
-        expect(page.locator('.planner-toolbar').get_by_role('button',name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+        expect(page.locator('.planner-toolbar').get_by_role('button',name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
         close_popover(page)
         # The scheduling disclosure survives the same rerender used by polling; planner tools stay one menu away.
         pick_view(page,'Week')
@@ -489,7 +489,7 @@ def test_a_week_says_how_to_read_it_and_selects_with_a_24px_target(browser, live
         expect(page.locator('#selection-bar')).to_be_hidden()
 
         page.get_by_role('button', name='How to read this schedule').click()
-        expect(page.locator('.wk-help')).to_contain_text('Press Y, M, W, D, T, P, C or L')
+        expect(page.locator('.wk-help li').filter(has_text='Views').locator('kbd')).to_have_text(list('YMWDTPCL'))
         page.get_by_role('button', name='Close help', exact=True).click()
 
         day = page.locator('.wk-day').nth(0)

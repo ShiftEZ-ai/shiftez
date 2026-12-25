@@ -488,6 +488,8 @@ export function resolveQueue(data:WorkspaceData,only=resolve.active?resolve.only
 }
 export function startResolve(workspace:string,only?:Iterable<string>){Object.assign(resolve,{active:true,workspace,current:'',only:only?new Set(only):null});resolve.skipped.clear();}
 
+/** What keeps a person from filling their place, whatever reason was given for putting them there. */
+const BLOCKING_CODES=new Set(['UNAVAILABLE','EXTERNAL_ROTATION','TIME_OVERLAP','NOT_ELIGIBLE','RESTRICTION']);
 export function coverOf(data:WorkspaceData){
   const out=new Map<string,Cover>();
   for(const r of coverageNow(data.workspace)){
@@ -511,16 +513,18 @@ export function coverOf(data:WorkspaceData){
   // In the same single pass, index blocking per-person errors when capacity needs to check manual override exclusions.
   const blockingByShift=new Map<string,Set<string>>();
   const trackBlocking=!data.participantsFiltered;
+  // The kind first: a rota has thousands of findings, and nearly all of them count no place.
   for(const f of findingsNow(data.workspace)){
-    if(f.severity!=='error')continue;
-    if(f.code==='SCOPED_COVERAGE_GAP'&&Array.isArray(f.detail?.affected_shift_ids)){
+    const shared=f.code==='SCOPED_COVERAGE_GAP'&&Array.isArray(f.detail?.affected_shift_ids),blocks=trackBlocking&&BLOCKING_CODES.has(String(f.code));
+    if(!shared&&!blocks||f.severity!=='error')continue;
+    if(shared){
       const d=f.detail as Row,required=Math.max(0,Number(d.required)||0),available=Math.max(0,Number(d.available)||0),open=Math.max(0,required-available);
       for(const id of new Set((d.affected_shift_ids as unknown[]).map(String))){
         const c=out.get(id)||{required:0,scheduled:0,available:0,gap:false,open:0,basic:0};
         c.required=Math.max(c.required,required);c.available=c.available===Infinity?available:Math.min(c.available,available);c.open=Math.max(c.open,open);c.gap=c.gap||open>0;c.basic=Math.max(c.basic,open);out.set(id,c);
       }
     }
-    if(trackBlocking&&f.shift_id&&f.person_id&&['UNAVAILABLE','EXTERNAL_ROTATION','TIME_OVERLAP','NOT_ELIGIBLE','RESTRICTION'].includes(String(f.code))){
+    if(blocks&&f.shift_id&&f.person_id){
       const set=blockingByShift.get(String(f.shift_id))||new Set<string>();
       set.add(String(f.person_id));blockingByShift.set(String(f.shift_id),set);
     }

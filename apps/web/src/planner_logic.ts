@@ -112,7 +112,7 @@ export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   const assigned=assignedOn(s),onDuty=(pid:unknown)=>!assigned||assigned.has(String(pid));
   const out=unavailableOnDuty(s);
   if(status!=='published'&&!s.context){
-    for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code))&&onDuty(f.person_id))out.add(String(f.person_id));
+    for(const f of findings as Row[])if(ABSENCE_CODES.includes(String(f.code))&&f.shift_id===s.id&&onDuty(f.person_id))out.add(String(f.person_id));
   }
   for(const r of (s.absence_reports||[]) as Row[])if(onDuty(r.person_id))out.add(String(r.person_id));
   return out;};

@@ -1,4 +1,5 @@
 """A job whose result cannot be stored ends with its reason; the worker and every other job go on (issue 4750)."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import timedelta
@@ -9,7 +10,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 
 from apps.api import live, models as m
@@ -537,6 +538,29 @@ def test_an_email_a_provider_accepted_is_never_sent_again(h, monkeypatch, record
     for _ in range(2):
         worker.process_one(h.app.state.engine)
     assert len(sent) == 1 and [(state, error, box) for state, error, box, _ in evidence(h)] == [('sent', None, 'sent')]
+    assert email_delivery._ACCEPTED == set()
+
+
+@pytest.mark.postgres
+def test_an_accepted_email_whose_row_is_locked_is_recorded_once_it_is_free(pg, monkeypatch):
+    configuration(pg)
+    assert queued(pg, source(pg)[1]) == 1
+    engine = pg.app.state.engine
+    with transaction(engine) as db:
+        outbox_id = db.scalar(select(m.Outbox.id).where(m.Outbox.kind == 'email'))
+    monkeypatch.setattr(email_delivery, '_ACCEPTED', {outbox_id})
+    with ThreadPoolExecutor(1) as pool:
+        with transaction(engine) as holder:
+            holder.scalar(select(m.Outbox.id).where(m.Outbox.id == outbox_id).with_for_update())
+            recording = pool.submit(email_delivery._after_fault, engine, outbox_id, RuntimeError(PRIVATE))
+            with transaction(engine) as db:
+                waiting = text('SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() <> pid')
+                limit = time.monotonic() + 30
+                while not db.scalar(waiting) and not recording.done() and time.monotonic() < limit:
+                    pass
+                assert not recording.done()  # it waits for the row instead of passing over it
+        recording.result(30)
+    assert [(state, error, box) for state, error, box, _ in evidence(pg)] == [('sent', None, 'sent')]
     assert email_delivery._ACCEPTED == set()
 
 

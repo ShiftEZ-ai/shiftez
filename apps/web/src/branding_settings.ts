@@ -1,6 +1,6 @@
 /** Application-wide name and logos, including sign-in, as setting rows saved from the shared bar (settings_pages.ts).
  *  The server decides who can edit. Each save is one version with a reason, Undo and history (branding.* commands). */
-import {el,field,button,note,readFailed,sectionHead,historyDialog,confirmAction,notify,withIcon,formatDate,roleLabel,probeValidity} from './dom.js';
+import {el,field,button,formButton,note,readFailed,sectionHead,historyDialog,confirmAction,notify,withIcon,formatDate,roleLabel,probeValidity} from './dom.js';
 import {background,get,request,command,sessionChanged,keptRead,type KeptReadOptions} from './api.js';
 import {BRANDING_DEFAULTS} from './brand.js';
 import {cssToken} from './theme.js';
@@ -131,7 +131,7 @@ export async function brandingSection(target:HTMLElement,host:SettingsHost,curre
     ['icon_background',backgroundControl(String(saved.icon_background))]];
   draw(box,host,{kind:'branding',what:'name and logo',title:'Save name and logo',confirm:'Save settings',done:'Name and logo saved.',says:'Every department shows these, and so does the sign-in page.',
     saved,entries,leads:{[SETTINGS.branding.icon_background.group]:look},
-    actions:()=>[...(status.can_undo?[withIcon(button('Undo last change',undo,'ghost small'),'undo')]:[]),withIcon(button('History',brandingHistory,'ghost small'),'history')],
+    actions:()=>[...(status.can_undo?[withIcon(button('Undo last change',undo,'ghost small'),'undo')]:[]),withIcon(formButton('History',brandingHistory,'ghost small'),'history')],
     command:'branding.update',base:{dept:drawnBase(host.me().department)},moved:async()=>(await background<BrandingStatus>('/api/admin/branding')).branding.revision!==b.revision,
     send:async(now,reason)=>{
       const images:Record<string,string|null>={};

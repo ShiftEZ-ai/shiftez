@@ -311,3 +311,31 @@ def test_print_css_and_views_prevent_name_clipping_and_share_paper_labels():
     for filename in ('schedule_print.ts', 'planner_people.ts', 'planner_week.ts', 'schedule_grid.ts', 'schedule.ts'):
         text = (WEB_SRC / filename).read_text(encoding='utf-8')
         assert 'paperLabels' in text, f'{filename} must use single-source paperLabels for print'
+
+
+def test_paper_counts_everyone_as_the_screen_does_and_breaks_only_words_no_day_can_hold(client_modules):
+    """Four people for three places print as 4/3 over, and a day short in one session stays short while another has too many."""
+    long_word, kept = 'Wolfeschlegelsteinhausenbergerdorff', 'Papadimitriou-Konstantinopoulou'
+    body = r"""
+        const N = Object.getPrototypeOf(dom.el('span')).constructor;
+        if (!('childNodes' in N.prototype)) Object.defineProperty(N.prototype, 'childNodes', {get() { return [...this.kids]; }, configurable: true});
+        if (!('nodeType' in N.prototype)) Object.defineProperty(N.prototype, 'nodeType', {get() { return this.tag === '#text' ? 3 : 1; }, configurable: true});
+        const cover = (required, available, open = 0) => ({required, available, open_places: open});
+        const session = (id, day, service, more) => ({id, day, start: `${day}T08:00:00Z`, end: `${day}T12:00:00Z`, time: '08:00–12:00', hours: '4 h',
+            type_id: 't', type_name: 'Clinic', type_code: 'C', service_ids: [service], service_name: service, location_id: 'l', location_name: 'Room', colour: 'teal',
+            participants: [{id: 'a' + id, person_id: 'p1', start: `${day}T08:00:00Z`, end: `${day}T12:00:00Z`}], ...more});
+        const days = ['2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08'];
+        const built = sp.renderSchedulePrint({mode: 'week', days, week_start: 0, weekend_days: [4, 5], timezone: 'UTC',
+            people: {p1: {id: 'p1', display_name: input.long + ' ' + input.kept}}, label: {parts: ['full'], honorific: 'none'}, group_by: 'service', then_by: 'none', sort_by: 'time', colour_by: 'type',
+            properties: [{key: 'label', on: true}, {key: 'open', on: false}], staffing: true, checked: true, checks: true,
+            sessions: [session('1', days[0], 'A', cover(1, 2)), session('2', days[0], 'B', cover(2, 2)), session('3', days[1], 'A', cover(1, 3)), session('4', days[1], 'B', cover(2, 1)),
+                session('5', days[2], 'A', cover(1, 1)), session('6', days[3], 'A', {...cover(1, 2), closed: true})]});
+        const name = built.root.querySelector('.pchip-name');
+        return {heads: built.root.querySelectorAll('.wk-head .wk-day').map(n => [n.querySelector('.wk-cov').textContent, ['short', 'over'].filter(c => n.classList.contains(c)).join()]),
+            sums: built.root.querySelectorAll('.wk-sum').map(n => n.textContent), name: name.textContent, breaks: name.querySelectorAll('wbr').length};
+    """
+    got = run_node(client_modules, body, {'long': long_word, 'kept': kept})
+    assert got['heads'] == [['4/3', 'over'], ['4/3', 'short'], ['1/1', ''], ['—', '']]
+    assert got['sums'] == ['2/1 over', '3/1 over', '1/1 filled', '—', '2/2 filled', '1/2 short', '—', '—']
+    assert got['name'] == f'{long_word} {kept}' and got['breaks'] == 3
+    assert '.export-body .sp-week :is(.wk-rowhead-in,.sp-group-title) :is(.clamp-2,small){overflow-wrap:anywhere;min-width:0}' in APP_CSS.read_text(encoding='utf-8')

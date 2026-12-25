@@ -915,13 +915,18 @@ const SECTION_PERMISSION:Record<string,Permission>={integrations:'integrations.g
 // `liveIds`: the records of a scope the page follows (none named: every record of it).
 const paths:Record<string,{title:string;/** Help that changes what someone does here (N-15: no taglines). */help?:string;roles:string[];phone?:(parts:string[],query:URLSearchParams)=>boolean;
   live:LiveScope[];liveIds?:()=>Partial<Record<LiveScope,string[]>>;
+  /** Scopes of `live` that change this page only for a reader with one of these permissions. */
+  liveFor?:Partial<Record<LiveScope,readonly string[]>>;
   /** What lets a reader see the other people's information this page shows: groups of capabilities, any one of a group is
    *  enough. A person who had one of a group and has none left leaves the page at once (followAccess). Never left out: a
    *  page with nothing of other people's says so with []. */
   holds:()=>readonly (readonly string[])[]}>=withoutPrototype({
   // Every account lands on Home, so Home always fits a phone (its phone branch keeps only phone work): never a refusal.
   // A card set per role.
-  home:{title:'Home',holds:()=>[[CAPABILITY.COORDINATOR],[CAPABILITY.APPROVER],[CAPABILITY.PROGRAMME_LEAD],[CAPABILITY.AUDITOR],[CAPABILITY.ADMIN],[CAPABILITY.CREDENTIALER]],roles:[],phone:()=>true,live:['workspace','publication','rules','catalogue','requests','swaps','availability','access','inbox','settings']},
+  home:{title:'Home',holds:()=>[[CAPABILITY.COORDINATOR],[CAPABILITY.APPROVER],[CAPABILITY.PROGRAMME_LEAD],[CAPABILITY.AUDITOR],[CAPABILITY.ADMIN],[CAPABILITY.CREDENTIALER]],roles:[],phone:()=>true,live:['workspace','publication','rules','catalogue','requests','swaps','availability','access','inbox','settings'],
+    // An edited draft shows on the Home of who reads drafts, or the audit log (Recent changes). What anyone else's Home shows of a rota
+    // is what was issued: the server names that `publication` (live.py command_changes; tests/test_staff_live_changes.py).
+    liveFor:{workspace:['planning.read',CAPABILITY.AUDIT_READ]}},
   schedule:{title:'Schedule',holds:()=>[['schedule.read_team'],...(sourcePublication?[[CAPABILITY.PUBLICATIONS_READ_TEAM]]:[]),...(showsDraft||holdsChanges()?[['planning.read']]:[]),...(showsDraft?[['planning.draft']]:[])],roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],
     live:['workspace','publication','availability','people','rules','catalogue','requests','swaps','settings'],
     // The Planner follows its own rota (and the one beside it); the Fix list and published views follow every rota.
@@ -14606,10 +14611,10 @@ function payWhenFree(){if(payTimer)return;
   payTimer=window.setInterval(()=>{if(!me||!redrawOwed||!behind.size){stop();return;}
     if(readerBusy()||plannerEditingNow()||polling||booting||again.paused())return;  // its last read failed: after the pause (read_again.ts)
     stop();void (deferredPulse?onPulse(deferredPulse):refresh(true)).catch(reportError);},150);}
-/** Whether the page on screen shows what a live change touched (paths[view].live, .liveIds). */
+/** Whether the page on screen shows what a live change touched (paths[view].live, .liveFor, .liveIds). */
 function liveNeeds(c:LiveChange){
-  const route=paths[view]||paths.home,ids=route.liveIds?.()[c.scope];
-  return c.scope!=='jobs'&&route.live.includes(c.scope)&&(!c.id||!ids||ids.includes(c.id)||c.scope==='workspace'&&newRota(c.id));
+  const route=paths[view]||paths.home,ids=route.liveIds?.()[c.scope],readers=route.liveFor?.[c.scope];
+  return c.scope!=='jobs'&&route.live.includes(c.scope)&&(!readers||permits(...readers))&&(!c.id||!ids||ids.includes(c.id)||c.scope==='workspace'&&newRota(c.id));
 }
 /** A rota this page never listed: a new one may cover the open rota's days (its footer counts them). Once per rota: one
  *  this person may not see is never listed, and its edits must not redraw the open rota each time. */

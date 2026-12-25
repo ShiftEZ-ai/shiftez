@@ -96,6 +96,48 @@ def test_people_panel_fills_an_open_place(browser, live_server, h):
         context.close()
 
 
+def test_people_panel_finds_a_person_and_names_the_replacement(browser, live_server, h):
+    """Replace has a search as today's page does; the message says who replaces whom, and the details follow."""
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        grid, bench = page.locator('#schedule-view.wb-schedule .wk-grid'), page.locator('.wg-bench')
+        find = bench.get_by_role('searchbox', name='Find a person')
+        expect(bench.locator('[data-bench-person]').first).to_be_visible()
+        find.fill('no such person')
+        expect(bench.get_by_text('No people match this search.')).to_be_visible()
+        find.press('Escape')
+        expect(bench.locator('[data-bench-person]').first).to_be_visible()
+        # Someone on a session is opened, then replaced from the panel.
+        chip = grid.locator('button.pchip[data-assignment][data-shift]').first
+        shift, leaving = chip.get_attribute('data-shift'), chip.get_attribute('data-person')
+        chip.click()
+        details = page.locator('.wk-panel')
+        details.get_by_role('button', name='Replace', exact=True).click()
+        put = bench.get_by_role('button', name=re.compile(r'^Put .* here'))
+        expect(put.first).to_be_visible(timeout=30000)
+        expect(bench.locator('.wg-pbody')).not_to_have_attribute('aria-busy', 'true')
+        name = re.match(r'Put (.*?) here', put.first.get_attribute('aria-label')).group(1)
+        find.fill(name)
+        expect(put).to_have_count(1)
+        expect(find).to_be_focused()
+        put.click()
+        toast = page.locator('.toast').filter(has_text=f'{name} replaces ')
+        expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible(timeout=30000)
+        expect(details.get_by_role('heading', name=name, exact=True)).to_be_visible()
+        expect(page.get_by_text('This person is no longer on this session.')).to_have_count(0)
+        saved = next(s for s in h.get('coordinator', f"/api/workspaces/{d['id']}")['shifts'] if s['id'] == shift)
+        assert leaving not in [p['person_id'] for p in saved['participants']]
+        # What the search leaves on the grid is what the line above it counts.
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.get_by_role('searchbox', name='Search sessions').fill('zzzz')
+        expect(page.locator('.wb-strip-count')).to_have_text(re.compile(r'^0 of [1-9]'))
+    finally:
+        context.close()
+
+
 def test_people_panel_folds_and_sizes_from_the_keyboard(browser, live_server, h):
     from .test_browser_schedule import october
     _, d = october(h)

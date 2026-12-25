@@ -131,6 +131,9 @@ button.wg-name{cursor:pointer;color:var(--accent-text)}
 button.wg-name:hover{background:var(--hover)}
 .wg-say{color:var(--muted);white-space:nowrap}
 .wg-gap{flex:1}
+.wg-find{width:180px;min-width:0;flex:0 1 auto}
+/* The panel's subject says so on one line, clear of the cell's marks. */
+.wb-schedule .wk-cell.is-explained::before{content:'In panel';white-space:nowrap}
 .wg-pscroll{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);isolation:isolate}
 .wg-pbody{min-width:var(--wg-width,100%);padding-block-end:var(--wg-left,0)}
 .wg-pr{display:grid;grid-template-columns:var(--wg-cols);content-visibility:auto;contain-intrinsic-size:auto 41px}

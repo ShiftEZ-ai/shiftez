@@ -7,7 +7,7 @@ import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
 import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
-import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
+import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
@@ -1950,7 +1950,7 @@ async function fetchFreshValidationFindings(workspaceId:string,workspace:Row,shi
  *  the latest draft revision and fresh fill-options, retrying automatically only if the session, assignment details,
  *  supervision proposal, and candidate findings are unchanged and the seat was not already taken. Used by the fill panel
  *  and the Fix list's inline fill. */
-export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,overrideReason=''):Promise<Saved>{
+export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,overrideReason='',said=''):Promise<Saved>{
   // A supervised trainee goes in as the server trialled them (supervision.proposal: their named supervisor, times and
   // flags), saved only if the rota's inputs are still the ones it was checked against; with several qualified
   // supervisors one is chosen first (never guessed here).
@@ -1967,7 +1967,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
   return finish((async()=>{
     try{
       // Use the candidate check's binding token so changed scheduling inputs refuse the save.
-      return await ownErrors(()=>saveParticipants(w,shift,initialParticipants,overrideReason,fingerprint));
+      return await ownErrors(()=>saveParticipants(w,shift,initialParticipants,overrideReason,fingerprint,said));
     }catch(error){
       if(!isStaleDraftError(error))throw error;
       try{
@@ -2023,7 +2023,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
         const nextParticipants=freshResult.replace_assignment_id
           ?freshParticipants.map(x=>x.id===freshResult.replace_assignment_id?next:keep(x))
           :[...freshParticipants.map(keep),next];
-        return await ownErrors(()=>saveParticipants(freshW,freshShift,nextParticipants,overrideReason,freshFingerprint));
+        return await ownErrors(()=>saveParticipants(freshW,freshShift,nextParticipants,overrideReason,freshFingerprint,said));
       }catch(reconcileError){
         if(reconcileError instanceof ReconcileRefusal)throw reconcileError;
         if(isStaleDraftError(reconcileError))
@@ -2085,9 +2085,10 @@ export function workFacts(mine:Duty[],s:Row,dayOf:(s:Row)=>string,weekFrom:numbe
 /** A saved revision and the mandatory issue count, when known. A receipt without current rows
  *  needs a fresh read before drawing the panel or reporting any check result. */
 type Saved={issues:number|null;revision:number;reread?:boolean};
-async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReason='',fingerprint=''):Promise<Saved>{
+async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReason='',fingerprint='',said=''):Promise<Saved>{
   const payload={workspace_id:w.id,shift_id:shift.id,assignment_type_id:shift.assignment_type_id,location_id:shift.location_id,service_ids:shift.service_ids,start:shift.start,end:shift.end,attributes:shift.attributes||{},participants,...(overrideReason?{override_reason:overrideReason}:{})};
   const saved=await command<Row>('shift.update',payload,undefined,w.revision,fingerprint||undefined);
+  if(said)nameSaved(said);
   if(saved.workspace_reread_required===true)return {issues:null,revision:Number(saved.workspace.revision),reread:true};
   // A provisional reply (scope command_changes) checked only this edit: it has no count for the whole rota.
   return {issues:serverChecking(saved.validation)?null:saved.validation?.error_count??0,revision:Number(saved.workspace?.revision)};
@@ -2194,7 +2195,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     return p&&!heldFixed(hooks,p)?()=>void removeFromPanel(hooks,w,shift,p.id).catch(reportError):undefined;}:undefined);if(clash)body.append(clash);
   if(state.kind==='person'){
     const p=shift.participants.find((x:Row)=>x.id===state.assignment);
-    if(!p){body.append(note('This person is no longer on this session.'));return aside;}
+    if(!p){body.append(note('This person is no longer on this session.'),button('Open the session',()=>info.open({kind:'session',shift:shift.id}),'secondary small'));return aside;}
     const person=people.get(p.person_id),tags=[p.participation==='trainee'?'Trainee':p.participation==='supervisor'?'Supervisor':'',p.team_lead?'Team lead':'',p.overtime?'Overtime':'',...((person?.tags||[]) as string[])].filter(Boolean);
     const editable=hooks.editable&&!shift.locked&&!isClosed(shift)&&!heldFixed(hooks,p);
     const replace=editable?button('Replace',()=>info.open({kind:'fill',shift:shift.id,replace:p.id}),'secondary small'):null;
@@ -2360,13 +2361,18 @@ export const reasonRefusal=(code:string):'retry'|'final'|null=>['PERSON_UNAVAILA
 const heldFixed=(hooks:WeekHooks,p:Row)=>!!hooks.fixedHeld&&!!p.fixed;
 const FIXED_HELD='Fixed assignment. Only the Rota Coordinator changes it on this rota.';
 /** The new Schedule's people panel (wb_bench.ts): the same ask, save and refusals as the session panel, for one place. */
-export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace=''){
+export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
   const key=`${w.id}:${w.revision}:${shift.id}:${replace}:`;
   const held=asks.held('bench',key,()=>({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision,...(replace?{replace_assignment_id:replace}:{})}));
   return {held,forget:()=>asks.forget(key),
     /** True once saved; a refusal is said, and the rota read again when it moved on. */
     assign:async(candidate:Row,result:Row):Promise<boolean>=>{
-      try{const saved=await assignCandidate(w,shift,candidate,result);asks.forget(key);panelSaved(hooks,null,saved);return true;}
+      const state=replace&&panel?.workspace===w.id&&panel.shift===shift.id&&panel.assignment===replace?panel:null;
+      try{const saved=await assignCandidate(w,shift,candidate,result,'',replace?`${nameOf(candidate)} replaces ${leaver}`:`${nameOf(candidate)} added to ${shift.type_snapshot.name}`);
+        asks.forget(key);
+        // The one replaced was open beside the grid: whoever took the place is now, or the session until that is read.
+        const now=((hooks.live?.().shifts||[]) as Row[]).find(s=>s.id===shift.id)?.participants.find((p:Row)=>p.person_id===candidate.person_id);
+        panelSaved(hooks,state,saved,state&&{workspace:w.id,shift:shift.id,...(now?{kind:'person',assignment:now.id}:{kind:'session'})});return true;}
       catch(error){asks.forget(key);
         if(error instanceof ReconcileRefusal){notify(error.message,'warning');void hooks.refresh().catch(reportError);}
         else notify((error as Error).message,'error',undefined,error);

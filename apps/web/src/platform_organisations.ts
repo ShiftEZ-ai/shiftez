@@ -2,7 +2,7 @@
  *  organisations on this deployment. The server sends each one's settings and counts, never its rotas or people beyond
  *  the administrator invited here (apps/api/services/platform_organisations.py). */
 import {
-  alive,badge,button,confirmAction,el,emptyLine,field,formatDate,formatTime,formDialog,area,CAPABILITY,note,notify,select,roleLabel,
+  alive,badge,button,confirmAction,el,emptyLine,field,formatDate,formatTime,formButton,formDialog,area,CAPABILITY,note,notify,select,roleLabel,
   roleForCapability,timeZoneChoices,unavailableNote,weekdayOptions,WEEKDAYS,type Child,
 } from './dom.js';
 import {command,get,request,sessionChanged} from './api.js';
@@ -75,13 +75,13 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
       const x=detail.organisation,admin=x.first_admin,path='/'+encodeURIComponent(x.id);
       const change=async(step:string,reason:string)=>{const changed=await post(path+step,{reason});await o.refresh();await load();return changed;};
       const actions=[
-        x.paused_at?button('Reactivate',()=>confirmAction(`Reactivate ${x.name}?`,'Everyone who had access has it again, and waiting work continues.',async reason=>{
+        x.paused_at?formButton('Reactivate',()=>confirmAction(`Reactivate ${x.name}?`,'Everyone who had access has it again, and waiting work continues.',async reason=>{
             await change('/reactivate',reason);notify(`${x.name} is active again.`);},'Reactivate'),'primary')
-          :x.own?null:button('Pause',()=>confirmAction(`Pause ${x.name}?`,'Nobody there can sign in or work until you reactivate it. Nothing is deleted.',async reason=>{
+          :x.own?null:formButton('Pause',()=>confirmAction(`Pause ${x.name}?`,'Nobody there can sign in or work until you reactivate it. Nothing is deleted.',async reason=>{
             await change('/pause',reason);notify(`${x.name} is paused.`);},'Pause'),'secondary'),
-        admin&&!admin.accepted_at?button('New invitation link',()=>confirmAction('Make a new invitation link?',`The earlier link for ${admin.display_name} stops working.`,async reason=>
+        admin&&!admin.accepted_at?formButton('New invitation link',()=>confirmAction('Make a new invitation link?',`The earlier link for ${admin.display_name} stops working.`,async reason=>
             showLink(await change('/invitation',reason)),'Make link'),'secondary'):null,
-        detail.department_admins?button('New department',()=>newDepartment(detail.department_admins!,o,load),'secondary'):null].filter(Boolean) as HTMLElement[];
+        detail.department_admins?formButton('New department',()=>newDepartment(detail.department_admins!,o,load),'secondary'):null].filter(Boolean) as HTMLElement[];
       const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Reason',x.paused_reason||'']] as [string,Child][]:[]),
         ['Departments',String(x.departments)],['People who can sign in',String(x.sign_ins)],['Last sign-in',day(x.last_sign_in_at,o.zone)],
         ['Time zone',x.timezone.replaceAll('_',' ')],['Week starts on',WEEKDAYS[x.week_start]],['Created',day(x.created_at,o.zone)],
@@ -110,6 +110,6 @@ export async function platformOrganisationsPage(target:HTMLElement,o:PlatformHoo
     {key:'created',label:'Created',sort:r=>r.created_at,cell:r=>day(r.created_at,o.zone)},
   ];
   target.append(dataTable<PlatformOrganisation>({id:'platform-organisations',noun:['organisation','organisations'],rows:list.organisations,rowId:r=>r.id,
-    columns,panel:true,onOpen:open,actions:[button('New organisation',()=>newOrganisation(o,open),'primary')]}).root,
+    columns,panel:true,onOpen:open,actions:[formButton('New organisation',()=>newOrganisation(o,open),'primary')]}).root,
     ...(list.total>list.organisations.length?[note(`Showing the first ${list.organisations.length} of ${list.total}.`,'info')]:[]));
 }

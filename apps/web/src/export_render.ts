@@ -383,21 +383,28 @@ ${markup(root)}
 `;
 }
 /** What the file's title block and foot say, from the same Include choices as a page. */
-export interface WebHead{facts?:string;title:string;department:string;period:string;status:string;draft:boolean;filters:string[];printed:string;warning?:string}
+export interface WebHead{facts?:string;title:string;department:string;period:string;status:string;draft:boolean;of?:DraftOf|null;filters:string[];printed:string;warning?:string}
 const LONG_KEY=24;
 /** Said on every page, picture and part of a draft, whatever else is switched off: one of them may be all that is passed on. */
 export const DRAFT='Draft, not published';
 export const draftMark=()=>el('span',{class:'export-status draft'},DRAFT);
+/** Which draft it is, for two plans of the same days look alike, and whether its check can be relied on. */
+export interface DraftOf{name?:string;check?:string}
+/** What a draft's check is worth, said beside the mark: '' while it is of the draft as it is now. */
+export const checkWorth=(checked:boolean,current:boolean):string=>!checked?'Not checked':current?'':'Check out of date';
+/** The mark with its draft's name before it and the state of its check after it. */
+export const draftLine=(d:DraftOf|null|undefined):HTMLElement=>!d?.name&&!d?.check?draftMark():el('span',{class:'export-draft'},
+  d.name?el('span',{class:'export-draft-name'},words(d.name)):null,draftMark(),d.check?el('strong',{class:'export-check'},d.check):null);
 /** The slim head of a later page or part, which may be hung up alone: what it is and when, as far as they are on, and at
  *  the right that it is a draft. Nothing where there is nothing to say. */
-export function runningHead(said:string[],draft:boolean,heading=false):HTMLElement|null{
+export function runningHead(said:string[],draft:boolean,heading=false,of?:DraftOf|null):HTMLElement|null{
   const name=said.filter(Boolean).join(' · ');
-  return name||draft?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,draft?draftMark():null):null;
+  return name||draft?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,draft?draftLine(of):null):null;
 }
 /** A sheet's masthead, on paper and in the file: what it is and when, large; whose it is, what is on it and whether it is
  *  published, beside it. */
 export function masthead(h:Omit<WebHead,'printed'|'warning'>&{part?:string},paper=false):HTMLElement|null{
-  const side=[h.department?el('span',{class:'xl-mast-place'},words(h.department)):null,h.facts?el('span',{},h.facts):null,h.status?el('span',{class:'export-status'+(h.draft?' draft':'')},h.status):null].filter(Boolean) as HTMLElement[];
+  const side=[h.department?el('span',{class:'xl-mast-place'},words(h.department)):null,h.facts?el('span',{},h.facts):null,h.draft&&h.of?draftLine(h.of):h.status?el('span',{class:'export-status'+(h.draft?' draft':'')},h.status):null].filter(Boolean) as HTMLElement[];
   const when=[h.period,h.part].filter(Boolean).join(' · ');
   if(!h.title&&!when&&!side.length&&!h.filters.length)return null;
   return el('header',{class:'export-head xl-mast'},
@@ -412,7 +419,7 @@ export function webPage(head:WebHead,parts:{period:string;root:HTMLElement;legen
     masthead(head),
     // The key leads its table, unless it is so long that the table would start off the screen: then it follows.
     ...parts.map((p,i)=>{const n=p.legend?.querySelectorAll('li').length||0,key=n?el('div',{class:'xl-web-key'},p.legend!):null;
-      return el('section',{class:'xl-web-part'},parts.length>1?runningHead([i?head.title:'',p.period],!!p.draft,true):null,...(n>LONG_KEY?[p.root,key]:[key,p.root]));}),
+      return el('section',{class:'xl-web-part'},parts.length>1?runningHead([i?head.title:'',p.period],!!p.draft,true,p.draft?head.of:null):null,...(n>LONG_KEY?[p.root,key]:[key,p.root]));}),
     o.sign?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null,
     head.printed||head.warning?el('footer',{class:'xl-web-foot'},head.warning?el('strong',{},head.warning):null,head.warning&&head.printed?' ':null,head.printed):null);
 }

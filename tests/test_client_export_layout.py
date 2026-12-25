@@ -852,6 +852,29 @@ def test_each_part_of_the_web_page_has_what_and_when_and_draft_at_its_head(clien
     assert [[w for w in h.split('|') if w] for h in heads] == [['Week 1', 'Draft, not published'], ['People &lt;by&gt; day', ' · ', 'Week 2', 'Draft, not published']]
 
 
+def test_a_draft_says_which_it_is_and_what_its_check_is_worth(client_modules):
+    """On the first page and every later one: the draft's name, that it is not published, and a missing or old check in words.
+    Neither prints places filled as if they held; what is known to be open still shows."""
+    who, period = people(20), days('2026-12-07', 7)
+    got = run(client_modules, """
+        const said = n => n && n.textContent, of = check => ({name: 'Plan <B>', check}), head = check => ({title: 'Own', department: '', period: '', status: r.DRAFT, draft: true, of: of(check), filters: []});
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: [{id: 'a', display_name: 'Alpha Sample'}], services: [], locations: [], assignment_types: [], categories: [], memberships: [], tags: [], tag_members: []}};
+        const at = {start: '2026-12-07T08:00:00Z', end: '2026-12-07T16:00:00Z'}, shift = {id: 's', ...at, assignment_type_id: 't', service_ids: [], location_id: '', type_snapshot: {name: 'Clinic', definition: {}}, participants: [{id: 'x', person_id: 'a', ...at}]};
+        const sheet = (validation, fresh) => { const data = buildPrintData(ctx, {workspace: {id: 'w', status: 'draft', validation}, shifts: [shift]}, {mode: 'week', days: ['2026-12-07'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true, fresh});
+            const m = x.buildLayout(data, layout('services')); return [!!m.filled, !!(m.cover || m.groups.some(g => g.cover)), x.layoutRows(m, r.markWords).flat().join(' ').includes('1 open place'), renderSchedulePrint({...data, staffing: true}).root.textContent.includes('1/2')]; };
+        return {words: [[false, false], [false, true], [true, false], [true, true]].map(([a, b]) => r.checkWorth(a, b)),
+            heads: ['Not checked', ''].flatMap(c => [said(r.masthead(head(c), true)), said(r.runningHead(['Own'], true, false, of(c)))]), plain: said(r.runningHead(['Own'], true)), published: said(r.runningHead(['Own'], false)),
+            web: r.markup(r.webPage(head('Check out of date'), [{period: 'One', root: r.renderLayout(x.buildLayout(input.data, layout('people'))).root, legend: null, draft: true}, {period: 'Two', root: r.renderLayout(x.buildLayout(input.data, layout('people'))).root, legend: null, draft: true}], {grey: false, text: 'normal', sign: false})),
+            sheets: [sheet(input.check, true), sheet(input.check, false), sheet(null, false)]};""",
+        {'data': schedule([session(0, period[0], ['p018'])], who, period), 'check': {'findings': [], 'coverage': [{'shift_id': 's', 'status': 'gap', 'required': 2, 'scheduled': 1, 'available_eligible': 1, 'places_needed': 2, 'places_filled': 1, 'places_open': 1}]}},
+        buildPrintData='schedule_print', renderSchedulePrint='schedule_print')
+    assert got['words'] == ['Not checked', 'Not checked', 'Check out of date', '']
+    assert got['heads'] == ['OwnPlan <B>Draft, not publishedNot checked'] * 2 + ['OwnPlan <B>Draft, not published'] * 2
+    assert got['plain'] == 'OwnDraft, not published' and got['published'] == 'Own'
+    assert got['web'].count('Check out of date') == got['web'].count('Plan &lt;B&gt;') == 3  # the page and both its parts
+    assert got['sheets'] == [[True, True, True, True], [False, False, True, False], [False, False, False, False]]
+
+
 def test_the_bars_as_data_have_their_times_until_switched_off(client_modules):
     """Time is on for the bars' CSV alone, as its field list says; another field's choice carries it to no other format."""
     who, period = people(2), days('2026-12-07', 7)

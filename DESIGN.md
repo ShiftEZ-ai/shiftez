@@ -1394,7 +1394,9 @@ and a desktop window narrowed below it gets the same rule at once.
   no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". For a CSV
   *Include* offers only what changes it: *Title* and *Period* name the file, *Status* is a layout's or a ZIP's; Excel has none. A view drawn as on
   screen (Year) goes into a file without its tips. One mark cannot be switched off: *Draft, not published* is on every page,
-  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). What a switch leaves out
+  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). Beside it, whatever is off,
+  a draft without a check says **Not checked** and one changed since its check **Check out of date**, and neither prints places
+  filled; the draft's own name goes with *Status*, so two plans of the same days are told apart. What a switch leaves out
   (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed
   sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
   none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on

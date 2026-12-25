@@ -376,7 +376,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   const zone=ctx.me.organisation.timezone;
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
-  const checked=!!data.workspace.validation;
+  const checked=!!data.workspace.validation&&!(weekView.forPrint&&hooks.fresh===false);  // paper never prints an old check's places
   const findingsOf=new Map<string,Row[]>();
   for(const f of (data.workspace.validation?.findings||[]) as Row[]){
     const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];

@@ -20,13 +20,15 @@ import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
-import {DRAFT,draftMark,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,usedCss,webPage} from './export_render.js';
+import {DRAFT,draftLine,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,usedCss,webPage} from './export_render.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
   title:string;period:string;department:string;
   /** "Published", a published version, or the draft's name and stage; a draft is marked "Draft, not published". */
   status:string;draft:boolean;
+  /** The draft's own name, and what its check is worth (export_render.ts checkWorth): '' where it holds, or this reader sees no checks. */
+  draft_name?:string;check?:string;
   /** Who exports, for "Printed by … on …". */
   by:string;
   /** The active filters as "Name: value", for Include › Active filters. */
@@ -897,10 +899,10 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   };
   const isSplit=!!subtitle;
   const head=src.layout?masthead({title:inc('title')?src.title:'',department:inc('title')?src.department:'',period:inc('period')?period:'',part:slice.part,facts:inc('period')?slice.facts:'',
-    status:src.draft?DRAFT:inc('status')?src.status:'',draft:src.draft,filters:inc('filters')?src.filters:[]},true):isSplit||inc('title')||inc('period')||inc('status')||inc('filters')||src.draft?el('header',{class:'export-head'},
+    status:src.draft?DRAFT:inc('status')?src.status:'',draft:src.draft,of:draftOf(src,s),filters:inc('filters')?src.filters:[]},true):isSplit||inc('title')||inc('period')||inc('status')||inc('filters')||src.draft?el('header',{class:'export-head'},
     el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},src.title):'',
       el('span',{},[inc('title')?src.department:'',!isSplit&&inc('period')?period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
-      src.draft?draftMark():inc('status')?el('span',{class:'export-status'},src.status):''),
+      src.draft?draftLine(draftOf(src,s)):inc('status')?el('span',{class:'export-status'},src.status):''),
     isSplit?el('div',{class:'export-subtitle'},subtitle):'',
     inc('filters')&&src.filters.length?el('div',{class:'export-filters'},'Filtered: '+src.filters.join(' · ')):''):null;
   const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
@@ -908,7 +910,7 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
   // Every later page says at its top what it is, when, and that it is a draft: one of them may be all that is hung up.
   const named=[inc('title')?src.title:'',inc('period')?subtitle||period:''].filter(Boolean);
-  const run=runningHead(named.length?[...named,src.layout&&slice.part||'']:[],src.draft);
+  const run=runningHead(named.length?[...named,src.layout&&slice.part||'']:[],src.draft,false,draftOf(src,s));
   const sampleMeta=inc('printed_by')?`Printed ${printed} by ${src.by}`:'';
   const sampleFoot=makeFooter(sampleKey,sampleMeta,inc('page_numbers')?'Page 99 of 99':'').foot;
   host.replaceChildren(el('section',{class:'export-page export-sheet'},head||'',sign||'',sampleFoot));
@@ -1317,9 +1319,11 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
     parts.push({period:x.period,root:el('div',{class:'export-body'},copy),legend:pageKey(keys,copy),draft:x.draft});yield;}
   const only=srcs.length===1&&z.schedule&&(z.layout||z.viewLayout);
   return webPage({facts:inc('period')&&only?sheetFacts(modelOf(z.schedule!,only,s.include)):'',title:inc('title')?z.title:'',department:inc('title')?z.department:'',period:inc('period')?srcs.length>1&&days.length?datesLabel(days[0],days.at(-1)!):sheetPeriod(z):'',
-    status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,filters:inc('filters')?z.filters:[],printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
+    status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,of:draftOf(z,s),filters:inc('filters')?z.filters:[],printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
     warning:srcs.some(x=>x.leavePartial)&&!z.layout?TERMS.leaveIncomplete:undefined},inc('period')?parts:parts.map(p=>({...p,period:''})),{grey:s.colour==='greyscale',text:s.text_size,sign:inc('signature')});
 }
+/** Its name goes with *Status*; an old or missing check is said whatever is off, as the draft's mark is. */
+const draftOf=(src:ExportSource,s:Pick<Print,'include'>)=>src.draft?{name:s.include.includes('status')?src.draft_name:'',check:src.check}:null;
 /** What a file is called, by its name and in its tab: the title and dates where the page shows them, and always a draft. */
 export const fileTitle=(src:Pick<ExportSource,'title'|'period'|'draft'>,s:Pick<Print,'include'>,between=' ')=>
   ([s.include.includes('title')?src.title:'',s.include.includes('period')?src.period:''].filter(Boolean).join(between)||'Schedule')+(src.draft?' (draft, not published)':'');

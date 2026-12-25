@@ -611,10 +611,12 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   proposal?:{additions:Row[];removals:Row[]}|null;
   tallies?:boolean;
   checks?:boolean;
+  /** False: the check is older than the draft's last change, so its places filled are not printed as if they held. */
+  fresh?:boolean;
   ownPersonId?:string|null;
   emptyTitle?:string;
 }):PrintData{
-  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=o.checks!==false;
+  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation&&o.fresh!==false,checks=o.checks!==false;
   const props=propertiesOf(weekView.props,o.mode==='month'?'pill':'card');
   const openProp=props.find(p=>p.key==='open');
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));

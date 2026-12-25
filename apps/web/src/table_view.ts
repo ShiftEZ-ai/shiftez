@@ -373,6 +373,8 @@ export const namedValues=(t:Conditions|null|undefined,field:string):string[]=>!t
 export function conditionFilter(o:{fields:()=>ConditionField[];get:()=>FilterState;set:(next:FilterState)=>void;
   /** A property's name in the active list (a date part reads "Dates · Start"); a value's, when it is an id. */label:(key:string)=>string;valueLabel?:(key:string,value:string)=>string;
   builder?:BuilderOptions;before?:(panel:HTMLElement,changed:()=>void)=>void;
+  /** A property's values as one chip in these words ("Cohort 1, 16 people"), removed together; null: a chip each. */
+  group?:(key:string,values:readonly string[])=>string|null;
   extra?:()=>{count:number;active:ActiveFilter[];clear:()=>void};result?:()=>string;watch?:(changed:(fields?:boolean)=>void)=>void;
   /** The list's own filter (its defaults, the built-in or saved view shown): not counted, so Filter is "on" only once the
    *  person changes it. Still a builder row. */
@@ -383,15 +385,18 @@ export function conditionFilter(o:{fields:()=>ConditionField[];get:()=>FilterSta
     return {filters:Object.fromEntries(Object.entries(s.filters).filter(([k,x])=>!sameValues(x,b.filters[k]))),
       conditions:JSON.stringify(s.conditions||null)===JSON.stringify(b.conditions||null)?null:s.conditions};};
   let live:ReturnType<typeof conditionBuilder>|null=null;
-  const all=()=>{const s=o.get();return Object.values(s.filters).reduce((a,x)=>a+x.length,0)+leafCount(s.conditions)+(o.extra?.().count||0);};
+  const picked=(filters:Record<string,string[]>)=>Object.entries(filters).reduce((a,[k,x])=>a+(o.group?.(k,x)?1:x.length),0);
+  const all=()=>{const s=o.get();return picked(s.filters)+leafCount(s.conditions)+(o.extra?.().count||0);};
   return {any:()=>all()>0,total:all,
-    count:()=>{const s=changed();return Object.values(s.filters).reduce((a,x)=>a+x.length,0)+leafCount(s.conditions)+(o.extra?.().count||0);},
+    count:()=>{const s=changed();return picked(s.filters)+leafCount(s.conditions)+(o.extra?.().count||0);},
     clear:()=>{o.extra?.().clear();o.set({filters:{},conditions:null});},
     reset:()=>{const b=o.baseline?.();o.extra?.().clear();o.set(b?structuredClone(b):{filters:{},conditions:null});},
     // Rows of the builder are marked `row`: the popover shows them as builder rows, not a second list (X-02).
     active:()=>{const s=changed();return [...(o.extra?.().active||[]),
-      ...Object.entries(s.filters).flatMap(([k,want])=>want.map(x=>({name:o.label(k),value:value(k,x),row:true,
-        remove:()=>{const now=o.get(),f={...now.filters,[k]:(now.filters[k]||[]).filter(y=>y!==x)};if(!f[k].length)delete f[k];o.set({filters:f,conditions:now.conditions});}}))),
+      ...Object.entries(s.filters).flatMap(([k,want])=>{const one=o.group?.(k,want);
+        if(one)return [{name:o.label(k),value:one,row:true,remove:()=>{const now=o.get(),f={...now.filters};delete f[k];o.set({filters:f,conditions:now.conditions});}}];
+        return want.map(x=>({name:o.label(k),value:value(k,x),row:true,
+        remove:()=>{const now=o.get(),f={...now.filters,[k]:(now.filters[k]||[]).filter(y=>y!==x)};if(!f[k].length)delete f[k];o.set({filters:f,conditions:now.conditions});}}));}),
       ...(s.conditions?[{name:'',value:text(s.conditions),row:true,remove:()=>o.set({filters:o.get().filters,conditions:null})}]:[])];},
     result:o.result,watch:o.watch,refield:()=>live?.setFields(o.fields()),
     build:(panel,changed)=>{

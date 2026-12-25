@@ -103,6 +103,22 @@ def test_a_clinic_counts_the_whole_draft_and_a_day_its_own_hours(browser, live_s
         context.close()
 
 
+def test_a_cohort_on_the_days_shown_filters_the_schedule_as_one_chip(browser, live_server, h):
+    from .test_browser_rule_catalogue import tag_people
+    tag = tag_people(h, 'Clinic group', h.seed['people'][:2])
+    w = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1500, 'height': 900})
+    try:
+        open_rota(page, w['id'])
+        panel = open_details(page, f'tag:{tag}')
+        panel.get_by_role('button', name='Show on Schedule', exact=True).click()
+        main = page.locator('#main')
+        expect(main.get_by_text(re.compile('#Clinic group, 2 people')).first).to_be_visible()
+        expect(main.get_by_text(re.compile('^Person: ')).filter(has_not_text='Clinic group')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_the_next_clinic_keeps_the_tab_and_a_wide_panel_cuts_nothing(browser, live_server, h):
     rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1600, 'height': 900})

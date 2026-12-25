@@ -65,3 +65,10 @@ def test_a_problem_says_whose_it_is_and_a_leave_only_as_disclosed(client_modules
     assert say({**away, 'leave': {'type': 'Annual', 'starts_on': '2026-10-05', 'ends_on': '2026-10-08'}}).startswith('Staff One is away · Annual · ')
     assert say({'code': 'CUSTOM', 'person_id': 'p1', 'message': 'Too many nights'}) == 'Staff One: Too many nights'
     assert say({'code': 'CUSTOM', 'message': 'No team lead'}) == 'No team lead'
+
+
+def test_people_are_read_on_a_day_the_page_shows(client_modules):
+    assert run(client_modules, "r.shownDay({from:'2031-03-01',to:'2031-03-07'})") == '2031-03-01'
+    data = source()
+    data['ctx']['catalogues']['rotations'] = [{'cohort_id': 'k', 'person_id': 'p1', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}]
+    assert run(client_modules, "r.tiedPeople(i.ctx,'cohort','k',r.shownDay({from:'2026-10-04',to:'2026-10-04'}))", data) == ['p1']

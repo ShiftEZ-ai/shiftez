@@ -13,7 +13,7 @@ import {coverOf} from './planner_week.js';
 import {countWords,isOn,lineWords,linesOf,namer,readRuleCatalogue,valuesOf,type Entry} from './rule_catalogue.js';
 import {scheduleLeave,weekOf} from './schedule.js';
 import {sessionCode,shiftPlace} from './schedule_item.js';
-import {findingMessage,leaveText} from './findings.js';
+import {findingMessage,findingNumbers,leaveText} from './findings.js';
 import {teamOrder} from './planner_teams.js';
 import {detailsChip,detailsChips,detailsSource,openDetails,provideDetails,DETAILS_KINDS,type DetailsBody,type DetailsKind,type DetailsSource,type DetailsTab,type DetailsView} from './details.js';
 import type {Row,WorkspaceData} from './types.js';
@@ -101,8 +101,11 @@ export const problemWords=(f:Row,name:(id:string)=>string)=>{
   const who=f.person_id?name(String(f.person_id)):'';
   if(who&&f.code==='UNAVAILABLE')return [who+' is away',f.leave?leaveText(f.leave):''].filter(Boolean).join(' · ');
   const said=findingMessage(f as Parameters<typeof findingMessage>[0]);
-  return who&&!said.includes(who)?`${who}: ${said}`:said;};
-const troubles=(c:Checks,s:Row)=>[c.open(s)?plural(c.open(s),'open place'):'',...unique(c.must(s).filter(f=>!(c.open(s)&&f.code==='COVERAGE_GAP')).map(f=>problemWords(f,personName)))].filter(Boolean);
+  if(!who)return [said,findingNumbers(f)].filter(Boolean).join(' · ');
+  return said.includes(who)?said:`${who}: ${said}`;};
+/** Shortages of people "1 open place" already says; a missing skill or supervisor stays. */
+const SAID_BY_OPEN=new Set(['COVERAGE_GAP','SCOPED_COVERAGE_GAP','OPEN_EXTRA_COVER','DISTINCT_PERSON_GAP']);
+const troubles=(c:Checks,s:Row)=>[c.open(s)?plural(c.open(s),'open place'):'',...unique(c.must(s).filter(f=>!(c.open(s)&&SAID_BY_OPEN.has(String(f.code)))).map(f=>problemWords(f,personName)))].filter(Boolean);
 
 /** One session as a row: its duty mark, what and where, its hours, who is on it, and what must be fixed. */
 function sessionRow(src:DetailsSource,c:Checks,s:Row,siblings:readonly string[],o:{people?:boolean}={}):HTMLElement{
@@ -196,10 +199,12 @@ function withInside(ctx:Context,kind:RecordKind,id:string):Set<string>{
   for(let grew=true;grew;){grew=false;for(const r of rowsOf(ctx,'locations'))if(r.parent_id&&out.has(r.parent_id)&&!out.has(r.id)){out.add(r.id);grew=true;}}
   return out;
 }
+/** The day a record's people are read on: today where it is among the days covered, else their first. */
+export const shownDay=(days:{from:string;to:string}|null)=>{const today=departmentToday();return !days||today>=days.from&&today<=days.to?today:days.from;};
 /** A record's sessions in the days covered, and who belongs to it or works on them. */
 export function recordFacts(src:DetailsSource,kind:RecordKind,id:string){
-  const {ctx}=src,at=SHAPES[kind].at,ids=withInside(ctx,kind,id),day=departmentToday();
-  const tied=tiedPeople(ctx,kind,id,day>=src.from&&day<=src.to?day:src.from),group=new Set(tied);
+  const {ctx}=src,at=SHAPES[kind].at,ids=withInside(ctx,kind,id);
+  const tied=tiedPeople(ctx,kind,id,shownDay(src)),group=new Set(tied);
   const tagged=kind==='tag'?rowsOf(ctx,'tag_members').filter(m=>m.tag_id===id&&m.kind!=='people'):[];
   const sessions=src.shifts.filter(s=>at?at(s,ids):peopleOn(s).some(p=>group.has(p))||tagged.some(m=>{const k=KIND_OF_LIST.get(m.kind),f=k&&SHAPES[k].at;return !!f&&f(s,new Set([m.member_id]));}))
     .sort((a,b)=>String(a.start).localeCompare(String(b.start)));

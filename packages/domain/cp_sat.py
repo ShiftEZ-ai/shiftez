@@ -3924,6 +3924,12 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             while trials:
                 core = trials.pop(0)
                 trial_solver = new_solver(core)
+                if shortlist and workers == 1 and values is not None and names[tier] == 'weighted':
+                    # One worker runs only the LP search, which has no neighbourhood search beside it and stalls on a poor
+                    # schedule. Taking turns with the core search and the neighbourhood searches stays deterministic. The
+                    # core search alone is no substitute: on some departments it finds nothing before the plateau stop.
+                    trial_solver.parameters.subsolvers.extend(('default_lp', 'core'))
+                    trial_solver.parameters.interleave_search = True
                 split_core = core and values is None and (not shortlist or deterministic)
                 budget = max(0, limit / 2 if split_core else until - clock())
                 # A diagnostic required-cover hint can leave all desired seats empty. Presolve the

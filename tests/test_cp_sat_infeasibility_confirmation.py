@@ -451,3 +451,19 @@ def test_live_budget_extension_does_not_renew_confirmation_cap(clock):
     assert control.solve(solver, None, 0) == cp_model.UNKNOWN
     assert calls == [True, False]
     assert control.search_budget == 120 and control.search_spent == 41
+
+
+def test_the_confirmation_runs_without_taking_turns(clock):
+    """With no named subsolvers, taking turns would spread the confirmation over the whole portfolio."""
+    solver = ScriptedSolver(clock, [cp_model.INFEASIBLE, cp_model.UNKNOWN])
+    solver.parameters.subsolvers, solver.parameters.interleave_search = ['default_lp', 'core'], True
+    native, modes = solver.solve, []
+
+    def solve(model, callback):
+        modes.append((list(solver.parameters.subsolvers), solver.parameters.interleave_search))
+        return native(model, callback)
+
+    solver.solve = solve
+    assert SolverControl().solve(solver, None, 'diagnostics') == cp_model.UNKNOWN
+    assert modes == [(['default_lp', 'core'], True), ([], False)]
+    assert solver.parameters.subsolvers == ['default_lp', 'core'] and solver.parameters.interleave_search

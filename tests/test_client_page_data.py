@@ -172,7 +172,7 @@ def test_the_window_says_what_goes_in_though_no_box_would_lead_one_to_expect_it(
     src = {**source()['src'], 'schedule': data, 'filters': ['Location: Placename', 'Rank: Rankname'], 'rotations': [], 'targets': []}
     code = "return input.cases.map(on => { const {page} = pageData({...input.src, name: String}, on, input.team); return [page, pageHolds(page)]; });"
     (both, said), (marked, one), (neither, none) = run(client_modules, code, {'src': src, 'team': team, 'cases': [['people', 'filters'], ['people', 'location'], ['time', 'location']]}, pageData='page_data', pageHolds='page_data')
-    away = 'Marks who is away on a duty, never why'
+    away = 'Marks who is absent on a duty, never why'
     assert said['says'] == [away, 'Filters name: Location: Placename · Rank: Rankname'] and both['places'] == [] and 'away' not in both
     assert [w.get('m') for w in both['sessions'][0]['w']] == ['A', None]
     assert one['says'] == [away] and 'filters' not in marked and none['says'] == [] and 'w' not in neither['sessions'][0]

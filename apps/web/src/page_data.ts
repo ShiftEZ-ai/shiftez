@@ -103,7 +103,7 @@ export function pageNames(data:PrintData):(id:string)=>string{
   const out=new Map<string,string>();for(const [n,ids] of by)ids.sort().forEach((id,i)=>out.set(id,ids.length>1?`${n} (${i+1})`:n));
   return id=>out.get(id)||fullNameOf(undefined);}
 /** What the file holds, for the window before it is saved: how much, and which kinds of things about whom. `says`: what no
- *  box beside it would lead one to expect, in plain words. The mark of someone away on a duty stays with *Leave days* off:
+ *  box beside it would lead one to expect, in plain words. The mark of someone absent on a duty stays with *Leave days* off:
  *  without it the file would say that they work. A filter names what it filters by, also where that part is off. */
 export function pageHolds(p:PageData):{counts:string[];holds:string[];says:string[]}{
   const seats=p.sessions.flatMap(s=>s.w||[]),marked=(...m:string[])=>seats.some(w=>m.some(k=>w.m?.includes(k))),any=(f:(s:PageSession)=>unknown)=>p.sessions.some(f);
@@ -112,6 +112,6 @@ export function pageHolds(p:PageData):{counts:string[];holds:string[];says:strin
     [any(s=>s.o),'open places'],[any(s=>s.q),'places filled'],[any(s=>s.x==='closed'),'closed sessions'],[any(s=>s.x==='published'),'what is published'],[p.away,'leave days'],[p.rot,'rotations'],[p.goal,'hours targets'],
     [p.title,'title'],[p.dept,'department'],[p.period,'dates'],[p.status,'status'],[p.by,'your name'],[true,'when it was made'],[p.rev!==undefined,'revision']];
   return {counts:[...(p.people.length?[plural(p.people.length,'person','people')]:[]),plural(p.sessions.length,'session'),plural(p.days.length,'day')],holds:words.filter(x=>x[0]).map(x=>x[1]),
-    says:[marked('A')?'Marks who is away on a duty, never why':'',any(s=>s.more)?'Counts the others on a session, never who':'',any(s=>s.kept)?'Says where people are not shown to you':'',p.filters?'Filters name: '+p.filters.join(' · '):''].filter(Boolean)};}
+    says:[marked('A')?'Marks who is absent on a duty, never why':'',any(s=>s.more)?'Counts the others on a session, never who':'',any(s=>s.kept)?'Says where people are not shown to you':'',p.filters?'Filters name: '+p.filters.join(' · '):''].filter(Boolean)};}
 /** The object as text inside a script element of the file: no character of it can end that element or a line of script. */
 export const embedded=(page:PageData):string=>JSON.stringify(page).replace(/[<>&\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));

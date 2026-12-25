@@ -122,7 +122,7 @@ def test_each_role_is_offered_and_given_only_what_its_schedule_shows(browser, li
         struck = set(page.locator('#schedule-view .pchip.absent[data-person]:not(.lg-mark)').evaluate_all('ns => ns.flatMap(n => n.dataset.person.split(" "))'))
         dialog = open_dialog(page)
         choose(dialog, 'Format', 'Web page (HTML)')
-        expect(dialog.get_by_text('Marks who is away on a duty, never why', exact=True)).to_have_count(1 if struck else 0)
+        expect(dialog.get_by_text('Marks who is absent on a duty, never why', exact=True)).to_have_count(1 if struck else 0)
         parts = dialog.get_by_role('region', name='In the page', exact=True).get_by_role('checkbox')
         expect(parts.first).to_be_visible()
         assert set(parts.evaluate_all('ns => ns.map(n => n.name)')) == {s.PRINT_PAGE_PARTS[k] for k in offered}
@@ -202,7 +202,7 @@ def test_every_printed_page_says_it_is_a_draft_and_names_its_days(browser, clien
     assert page.faults == []
 
 
-def test_someone_away_on_a_duty_never_reads_as_working(browser, client_modules, tmp_path):
+def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules, tmp_path):
     """Staff, a month's square, the person's window, its hours and the CSV say what the week's Grid says. A closed session is
     closed in the CSV, people kept back are said to be there, and what comes next is in the order of the days."""
     period = days('2026-12-07', 14)
@@ -213,18 +213,18 @@ def test_someone_away_on_a_duty_never_reads_as_working(browser, client_modules, 
         view_as(page, 'Grid')
         expect(page.locator('.s .gone bdi')).to_have_text('Person 018 Sample')
         expect(page.locator('.s', has_text='People not shown')).to_have_count(1)
-        # Nobody works with someone who is away.
+        # Nobody works with someone who is absent.
         page.locator('.s', has_text='Missed duty').first.click()
-        expect(page.get_by_role('dialog')).to_contain_text('with Person 018 Sample (away)')
+        expect(page.get_by_role('dialog')).to_contain_text('with Person 018 Sample (absent)')
         page.keyboard.press('Escape')
         view_as(page, 'Grid', 'Month')
-        square = page.get_by_role('button', name=re.compile('^Missed duty, 8 December: Person 018 Sample .away., Person 019 Sample$'))
+        square = page.get_by_role('button', name=re.compile('^Missed duty, 8 December: Person 018 Sample .absent., Person 019 Sample$'))
         expect(square).to_have_text('1')
         expect(page.get_by_role('button', name='Hidden duty, 7 December: People not shown', exact=True)).to_have_text('+')
         assert 'No one' not in page.locator('main').inner_html()
         view_as(page, 'Staff')
         gone = page.locator('.k.gone')
-        expect(gone).to_have_count(1); expect(gone).to_have_attribute('data-tip', re.compile('Missed duty.*Away on this duty'))
+        expect(gone).to_have_count(1); expect(gone).to_have_attribute('data-tip', re.compile('Missed duty.*Absent on this duty'))
         person = page.locator('.g.staff > .r', has_text='Person 018')
         # Eight hours on each of two duties: the one they are away from is not worked.
         expect(person.locator('xpath=following-sibling::*[contains(@class,"load")][1]')).to_have_text('16')
@@ -232,7 +232,7 @@ def test_someone_away_on_a_duty_never_reads_as_working(browser, client_modules, 
         window = page.get_by_role('dialog')
         expect(window.locator('.nums')).to_contain_text('2 duties'); expect(window.locator('.nums > b')).to_have_text('16')
         assert window.locator('.up span > b').all_inner_texts() == ['Missed duty', 'Kept duty', 'Duty 0']
-        expect(window.locator('.up.gone')).to_contain_text('Away on this duty')
+        expect(window.locator('.up.gone')).to_contain_text('Absent on this duty')
         page.keyboard.press('Escape')
         view_as(page, 'Grid', 'Month')
         page.get_by_role('button', name='View', exact=True).click()
@@ -240,7 +240,7 @@ def test_someone_away_on_a_duty_never_reads_as_working(browser, client_modules, 
             page.get_by_role('button', name='Save what is shown (CSV)').click()
         rows = list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
         assert [(r['Date'], r['Duty'], r['Status'], r['People']) for r in rows] == [
-            (period[0], 'Hidden duty', 'Draft', 'People not shown'), (period[1], 'Missed duty', 'Draft', 'Person 018 Sample (Away on this duty); Person 019 Sample'),
+            (period[0], 'Hidden duty', 'Draft', 'People not shown'), (period[1], 'Missed duty', 'Draft', 'Person 018 Sample (Absent on this duty); Person 019 Sample'),
             (period[2], 'Shut duty', 'Closed', ''), (period[3], 'Kept duty', 'Draft', 'Person 018 Sample'), (period[8], 'Duty 0', 'Draft', 'Person 018 Sample')]
     finally:
         context.close()

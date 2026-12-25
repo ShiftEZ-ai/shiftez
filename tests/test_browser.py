@@ -852,8 +852,10 @@ def config_section(page, section):
     areas that do not hold the section on screen."""
     nav = page.get_by_role('navigation', name='Configuration sections')
     expect(nav).to_be_visible()
-    kind = nav.evaluate("""(nav, section) => {
-        const b = [...nav.querySelectorAll('[data-section]')].find(b => b.dataset.section === section || b.firstChild.textContent === section);
+    # Found and pressed in one step: a redraw between the two would leave the press on a menu that is gone.
+    kind = page.evaluate("""section => {
+        const b = [...document.querySelectorAll('nav[aria-label="Configuration sections"] [data-section]')]
+            .find(b => b.dataset.section === section || b.firstChild.textContent === section);
         const items = b?.closest('.config-area-items');
         if (items?.hidden) items.previousElementSibling.click();
         return b?.dataset.section || null; }""", section)

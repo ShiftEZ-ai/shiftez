@@ -157,7 +157,7 @@ document.body.append(root);
 
 let me = null;
 let signinChoice = '';
-const takeSigninError = () => '';
+const takeSigninError = () => '', takePasswordSet = () => false;
 const setTableAccount = () => {{}};
 const forgetSession = () => {{}};
 const documentTitle = () => {{}};

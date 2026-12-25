@@ -101,7 +101,7 @@ export async function accountLinkPage(root:Element,token:string,deployment?:stri
     try{const result=await request<{sign_in:string}>(`/api/account-links/${encodeURIComponent(token)}`,{method:'POST',body:JSON.stringify({password:pw.first.input.value})});
       accountSetUp(info.display_name,info.username);  // sign-in offers this account, not the one used here before (maintenance)
       form.replaceWith(note(invite?'Your password is set. Taking you to sign-in…':'Your password is changed and your other sessions were signed out. Taking you to sign-in…','success'));
-      window.setTimeout(()=>location.replace(result.sign_in||'/'),1200);}
+      window.setTimeout(()=>location.replace((result.sign_in||'/')+((result.sign_in||'').includes('?')?'&':'?')+'password_set=1'),1200);}
     catch(err){error.append(note((err as Error).message,'error',err));submit.disabled=false;submit.textContent=invite?'Set password':'Save new password';}});
   pw.first.input.focus();
 }

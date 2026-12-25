@@ -316,6 +316,7 @@ def test_standalone_proposal_stays_discoverable_and_can_be_checked_in_catalogue_
             page.get_by_role('button', name=re.compile('^More actions for Staff 01\\(test\\)')).click()
             page.get_by_role('menuitem', name='Add a rule for this person', exact=True).click()
             form = page.get_by_role('dialog', name='Add rule', exact=True)
+            form.get_by_role('radio', name='Time restriction', exact=True).check()
             form.get_by_label('Rule title', exact=True).fill(title)
             form.get_by_label('Policy owner', exact=True).fill('Synthetic department')
             form.get_by_label('Source or departmental decision', exact=True).fill('Person proposal browser regression')

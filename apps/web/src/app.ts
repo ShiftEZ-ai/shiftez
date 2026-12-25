@@ -992,7 +992,7 @@ const ctx=():Context=>({get me(){return me!;},get catalogues(){return catalogues
   issuesAt:(id,revision)=>{const d=scheduleCache.drafts.get(id),v=d?.workspace.validation as Row|undefined;if(!d||d.workspace.revision!==revision)return null;
     // Compared only with a whole, current check of the whole rota: with less, issues would look new or solved that are neither.
     return {findings:!d.partial&&!d.inputs_behind&&d.workspace.validation_current===true&&v?.scope!=='command_changes'&&Array.isArray(v?.findings)?v.findings as Row[]:null,
-      must:(d.health?.summary as Row|undefined)?.fix_list?.summary?.must};},
+      must:(heldFixSummary(id,d)||fixSummaryOf(d.health?.summary))?.must};},  // the footer's own count, from where it takes it
   fill:(id,s,person)=>openFill(id,s,undefined,person)});
 /** A draft session's fill panel on the Schedule (for an issue, or with its search set to one person's name). */
 function openFill(id:string,s:Row,issue?:FillIssue,q?:string){workspaceId=id;draftNone=false;queueFill(id,String(s.id),undefined,issue,q);toCalendar(s);navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));}

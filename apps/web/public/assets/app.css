@@ -4951,7 +4951,7 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .fx-what>.fx-in{background:var(--ok-soft);color:var(--ok-text)}.fx-what>.fx-out{background:var(--err-soft);color:var(--err-text)}
 .fx-effect{display:flex;flex-direction:column;gap:var(--space-3);margin-top:var(--space-3)}.fx-effect h4{margin:0 0 var(--space-1);font-size:var(--text-sm)}
 .fx-issues li{display:flex;align-items:flex-start;gap:var(--space-2);font-size:var(--text-sm)}.fx-issues small{display:block}.fx-issues .fx-ok{color:var(--ok-text)}
-.fx-rest,.fx-more{font-size:var(--text-sm)}:is(.fx-rest,.fx-more)>summary{cursor:pointer;color:var(--ink-2);padding-block:var(--space-1)}.fx-rest>.fx-issues{margin-block:var(--space-2)}.fx-changes>.fx-more>ul{margin-top:var(--space-1-5)}
+.fx-rest,.fx-more{font-size:var(--text-sm)}:is(.fx-rest,.fx-more)>summary{cursor:pointer;color:var(--accent-text);padding-block:var(--space-1)}.fx-rest>.fx-issues{margin-block:var(--space-2)}.fx-changes>.fx-more>ul{margin-top:var(--space-1-5)}
 .rule-valid{flex-wrap:nowrap}
 .dt-wrap .rule-valid,.rule-history-body .rule-valid,.rule-facts .rule-valid{flex-wrap:wrap}
 .rt-att{border:0;cursor:pointer;font:inherit;font-size:var(--text-xs)}

@@ -214,5 +214,6 @@ def test_the_page_compares_only_with_a_whole_current_check():
     from tests.test_client_draft_move import SRC
     source = (SRC / 'app.ts').read_text(encoding='utf-8')
     held = source[source.index('  issuesAt:(id,revision)'):source.index('  fill:(id,s,person)')]
-    for need in ('d.workspace.revision!==revision', '!d.partial', '!d.inputs_behind', 'validation_current===true', "scope!=='command_changes'"):
+    for need in ('d.workspace.revision!==revision', '!d.partial', '!d.inputs_behind', 'validation_current===true', "scope!=='command_changes'",
+                 'heldFixSummary(id,d)||fixSummaryOf(d.health?.summary)'):  # the count is the footer's, never one of its own
         assert need in held, need

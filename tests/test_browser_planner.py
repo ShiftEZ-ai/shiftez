@@ -688,6 +688,8 @@ def test_a_drop_beside_the_names_of_a_cell_opens_the_move_or_says_why_not(browse
     w = h.shift(h.workspace('Free space week rota'), people=[a], typ=typ)['workspace']
     opened = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[], typ=typ)
     w = h.shift(opened['workspace'], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b, c], typ=typ)['workspace']
+    for day in ('07', '08'):
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[], typ=typ)['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     full = next(s['id'] for s in h.detail(w)['shifts'] if len(s['participants']) == 2)
     context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
@@ -717,6 +719,9 @@ def test_a_drop_beside_the_names_of_a_cell_opens_the_move_or_says_why_not(browse
         expect(dialog.get_by_label('Move to session', exact=True)).to_have_value(opened['shift_id'])
         # Checked by itself, and said as one line: who, from and to.
         expect(dialog.locator('.fx-move')).to_have_count(1, timeout=20000)
+        # What is already in the rota is folded, with the footer's own number: three open sessions are one problem there.
+        expect(page.locator('.app-footer .health-pill.err').first).to_contain_text('1 must fix')
+        expect(dialog.locator('.fx-rest summary')).to_have_text('Already in the rota · 1 must fix')
         expect(dialog.get_by_role('button', name='Calculate draft impact')).to_be_hidden()
         assert h.detail(w)['workspace']['revision'] == w['revision']
     finally:

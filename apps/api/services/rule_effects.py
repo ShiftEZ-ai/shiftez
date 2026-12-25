@@ -694,7 +694,9 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
     return sorted(set(periods), key=lambda span: (span[0], span[1] or date.max, span[2] or ''))
 
 
-def affected_workspaces(db, actor, policies, *, periods=None):
+def affected_workspaces(db, actor, policies, *, periods=None, options=()):
+    """The rotas being planned that the rules' changed dates and duties reach. `options`: loader options for a caller that
+    reads only part of each rota."""
     periods = changed_periods(db, actor, policies) if periods is None else periods
     if not periods:
         return []
@@ -706,7 +708,7 @@ def affected_workspaces(db, actor, policies, *, periods=None):
     scoped_ids = {p[2] for p in periods}
     rows = [w for w in db.scalars(select(W).where(shared_clause(), W.department_id == actor.department_id,
         W.status.in_(('draft', 'submitted', 'approved')), W.archived_at.is_(None), W.ends_on > first,
-        *([W.starts_on < last] if last else []), *([] if None in scoped_ids else [W.id.in_(scoped_ids)])).order_by(W.starts_on, W.id))
+        *([W.starts_on < last] if last else []), *([] if None in scoped_ids else [W.id.in_(scoped_ids)])).order_by(W.starts_on, W.id).options(*options))
         if any(w.ends_on > a and (b is None or w.starts_on < b) and (ws is None or w.id == ws) for a, b, ws in periods)]
     rows = reachable_workspaces(db, actor, policies, rows)
     require(len(rows) <= 100, 'IMPACT_LIMIT', 'Too many affected current rotas for an interactive review', 409)
@@ -789,7 +791,8 @@ def review(db, actor, policy_id, *, decision=None):
     safety = touches_safety_rules(db, actor, [policy], predecessors=predecessors)
     skipped_people = {}
     periods = changed_periods(db, actor, [policy], skipped_people=skipped_people, predecessors=predecessors)
-    workspaces = affected_workspaces(db, actor, [policy], periods=periods)
+    workspaces = affected_workspaces(db, actor, [policy], periods=periods,
+                                     options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     from apps.api.snapshots import cheap_fingerprints, currency_hint, currency_match, snapshot_hash
     source_hash, checked_hash = snapshot_hash(record(policy)), snapshot_hash({**record(policy), 'status': 'active'})
     frozen = m.Job.read_metadata['input_snapshot']

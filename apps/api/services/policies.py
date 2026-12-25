@@ -2490,8 +2490,8 @@ def grouping_inputs(db, actor):
     # waiting catalogue rule takes over).
     taken = {i for p in rows if p["kind"] == "catalogue" for i in p["definition"].get("merged_ids") or []}
     rows = [p for p in rows if p["kind"] != "catalogue" and p["id"] not in taken]
-    named = lambda cls, attr="name": {r.id: getattr(r, attr) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id))}
-    labels = {"people": {p.id: p.display_name for p in db.scalars(select(m.Person).where(m.Person.organisation_id == organisation.id))},
+    named = lambda cls: dict(db.execute(select(cls.id, cls.name).where(cls.department_id == actor.department_id)).all())
+    labels = {"people": dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == organisation.id)).all()),
               "programmes": named(m.Programme), "services": named(m.Service)}
     return rows, labels, organisation.week_start
 

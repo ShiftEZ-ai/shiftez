@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import date
 
 import pytest
+from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -183,6 +184,24 @@ def test_saved_lines_are_found_by_id_once(monkeypatch):
     assert len(calls) == 1
     assert [line.get('starts_on') for line in dated] == [
         rule_catalogue._dated_lines(current, 'duties_per_month', {}, [line], 1, today, today)[0][0].get('starts_on') for line in lines]
+
+
+# What a read loads ----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('path', ['/api/policies/groups', '/api/rules/catalogue/migration', '/api/conditions/catalogue'])
+def test_rule_reads_leave_the_rotas_saved_checks_unread(h, path):
+    h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')
+    client, statements = h.client('coordinator'), []
+
+    def seen(_connection, _cursor, statement, *_args):
+        statements.append(statement.lower())
+    event.listen(h.app.state.engine, 'before_cursor_execute', seen)
+    try:
+        assert client.get(path).status_code == 200
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', seen)
+    assert any('workspaces' in statement for statement in statements)
+    assert not any('workspaces.validation' in statement for statement in statements)
 
 
 def test_impact_of_a_rule_in_force_uses_the_rotas_current_check(h, monkeypatch):

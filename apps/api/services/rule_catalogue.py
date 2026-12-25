@@ -15,6 +15,7 @@ from weakref import ref
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, literal, select, tuple_
+from sqlalchemy.orm import defer, load_only
 from sqlalchemy.sql.elements import BindParameter
 from sqlalchemy.sql.visitors import replacement_traverse
 
@@ -1212,7 +1213,7 @@ def _source_options(db, actor, live):
     workspaces = db.scalars(select(m.Workspace).where(
         m.Workspace.department_id == actor.department_id,
         m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None)).order_by(
-            m.Workspace.name, m.Workspace.id)).all()
+            m.Workspace.name, m.Workspace.id).options(load_only(m.Workspace.name, m.Workspace.input_entries))).all()
     if not workspaces:
         return options
 
@@ -1833,8 +1834,9 @@ def draft_findings(db, actor):
     from . import independence
     from .schedule import planned_rotas
     today = independence.today(db, actor.department_id)
-    rotas = list(db.scalars(select(m.Workspace).where(*planned_rotas(actor.department_id, today)).order_by(m.Workspace.starts_on)))
-    return ([{**f, "workspace_id": w.id, "workspace": w.name} for w in rotas for f in (w.validation or {}).get("findings") or [] if f.get("rule_id")],
+    rotas = db.execute(select(m.Workspace.id, m.Workspace.name, m.Workspace.ends_on, m.Workspace.validation['findings'].label('findings'))
+                       .where(*planned_rotas(actor.department_id, today)).order_by(m.Workspace.starts_on)).all()
+    return ([{**f, "workspace_id": w.id, "workspace": w.name} for w in rotas for f in w.findings or [] if f.get("rule_id")],
             max((w.ends_on for w in rotas), default=None))
 
 
@@ -1945,7 +1947,8 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
                 'rule': {'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1),
                          'on': body.get('on', True), 'settings': body.get('settings') or {}, 'lines': result['lines']}})
         result['affected_drafts'] = [{'workspace_id': w.id, 'name': w.name, 'revision': w.revision,
-            'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(db, actor, [candidate])]
+            'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(
+                db, actor, [candidate], options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))]
     return result
 
 

@@ -219,3 +219,36 @@ def test_replacing_the_person_on_the_published_last_night_is_a_change_to_the_fir
     assert reply['workspace']['base_publication_id'] == first
     [changed] = h.detail(reply['workspace'])['shifts']
     assert [p['person_id'] for p in changed['participants']] == [h.seed['people'][2]]
+
+
+@pytest.mark.parametrize('limit', ['rest after a night', 'rest before a day duty', 'no day duty after a night'])
+@pytest.mark.parametrize('rotas', ['one', 'two', 'two, the later published first', 'replaced from the morning'])
+def test_a_limit_that_names_duty_types_holds_over_the_boundary(h, limit, rotas):
+    """A limit for all duties holds between two rotas (above). One that names the night, or the day duty, must do so too:
+    the same two duties are refused within one rota, and nobody is safer for a border between them."""
+    own = h.seed['people'][0]
+    night, day = (h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id'] for name in ('Night', 'Day'))
+    rule, scope, code = {
+        'rest after a night': ({'kind': 'min_rest', 'hours': 11}, {'assignment_type_id': night}, 'MIN_REST'),
+        'rest before a day duty': ({'kind': 'min_rest', 'hours': 11}, {'assignment_type_id': day}, 'MIN_REST'),
+        'no day duty after a night': ({'kind': 'forbidden_transition', 'from_type_ids': [night], 'to_type_ids': [day]}, {}, 'FORBIDDEN_TRANSITION'),
+    }[limit]
+    h.policy(rule, scope)
+    # The night ends at 08:00 on 11 Oct; four hours later the day duty begins.
+    morning = ('2026-10-11T12:00:00+02:00', '2026-10-11T16:00:00+02:00')
+    if rotas == 'one':
+        w = h.shift(h.workspace('One rota', '2026-10-04', '2026-10-18'), *LAST_NIGHT, people=[own], typ=night)['workspace']
+        w = h.shift(w, *morning, people=[own], typ=day, seed_restricted=True)['workspace']
+    elif rotas == 'replaced from the morning':
+        w = h.shift(h.workspace('Rota A', '2026-10-04', '2026-10-18'), *LAST_NIGHT, people=[own], typ=night)['workspace']
+        w = h.command('coordinator', 'workspace.create', {'name': 'Rota B', 'starts_on': B[0], 'ends_on': B[1],
+                                                          'replaces_publication_id': h.publish(w)['publication_id']})['workspace']
+        w = h.shift(w, *morning, people=[own], typ=day, seed_restricted=True)['workspace']
+    else:
+        order = [('Rota A', A, LAST_NIGHT, night), ('Rota B', B, morning, day)]
+        first, second = order if rotas == 'two' else order[::-1]
+        h.publish(h.shift(h.workspace(first[0], *first[1]), *first[2], people=[own], typ=first[3])['workspace'])
+        w = h.shift(h.workspace(second[0], *second[1]), *second[2], people=[own], typ=second[3], seed_restricted=True)['workspace']
+    assert code in codes(h, w, own)
+    assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'

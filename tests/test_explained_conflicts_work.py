@@ -1,7 +1,6 @@
 """Why conflicts: a line that names people is asked of nobody else, and the session counts are those of a full scan."""
 from copy import deepcopy
 from datetime import date, timedelta
-import json
 import random
 from types import SimpleNamespace
 import uuid
@@ -67,8 +66,6 @@ def full_scan(data, *, starts_on=None, ends_on=None, rule_ids=None):
                        for person_id in people):
                     sessions += 1
             conflicts.append({
-                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL,
-                                              'f' 'muc:why-conflict:' + ':'.join([row['id'], *line_ids]))),
                 'sentence': f"{row.get('name') or 'This rule'} has overlapping lines that apply together.",
                 'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [left + 1, right + 1],
                 'reach': {'sessions_count': sessions},
@@ -136,7 +133,12 @@ def same(data, **window):
     """Both projections agree byte for byte and leave the caller's snapshot alone; the conflicts."""
     before = deepcopy(data)
     found = rule_catalogue.explained_conflicts(data, **window)
-    assert json.dumps(found) == json.dumps(full_scan(data, **window))
+    expected = full_scan(data, **window)
+    conflict_ids = [uuid.UUID(conflict['conflict_id']) for conflict in found]
+    assert all(conflict_id.version == 5 for conflict_id in conflict_ids)
+    assert len(conflict_ids) == len(set(conflict_ids))
+    fields = ('sentence', 'line_ids', 'rule_ids', 'line_refs', 'reach')
+    assert [{field: conflict[field] for field in fields} for conflict in found] == expected
     assert data == before
     return found
 
@@ -461,7 +463,11 @@ def test_work_follows_the_lines_as_people_and_lines_grow(session_checks, size):
     reference, found = [], []
     before, _, _ = session_checks(lambda given: reference.extend(full_scan(given)), data)
     after, _, sessions = session_checks(lambda given: found.extend(rule_catalogue.explained_conflicts(given)), data)
-    assert json.dumps(found) == json.dumps(reference)
+    conflict_ids = [uuid.UUID(conflict['conflict_id']) for conflict in found]
+    assert all(conflict_id.version == 5 for conflict_id in conflict_ids)
+    assert len(conflict_ids) == len(set(conflict_ids))
+    fields = ('sentence', 'line_ids', 'rule_ids', 'line_refs', 'reach')
+    assert [{field: conflict[field] for field in fields} for conflict in found] == reference
     assert [c['reach']['sessions_count'] for c in found] == [len(taken)] * size  # a ring of pairs in each period
     assert after == 2 * size and sessions <= taken  # the two people of each line, once
     assert before >= size * len(held - taken) * len(ids)

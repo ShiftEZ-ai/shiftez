@@ -2144,8 +2144,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             for key, field in fields.items() if key != 'fixed'))
         provenance = ({key: getattr(prior, key) for key in s.AssignmentSource.model_fields} if unchanged
                       else assignment_source(actor, source))
-        retained = prior and prior.id not in carried and (
-            preserve_source or (aware(prior.start), aware(prior.end)) == (participant.start, participant.end))
+        # A reason was typed for these times: a duty that moves, also with its recurring pattern, needs its own.
+        retained = (prior and prior.id not in carried
+                    and (aware(prior.start), aware(prior.end)) == (participant.start, participant.end))
         provenance['override_reason'] = reason if participant.person_id in needs_reason else prior.override_reason if retained else None
         # Keep the actual row only when both normalized content and the resulting provenance are unchanged.
         if prior and all(

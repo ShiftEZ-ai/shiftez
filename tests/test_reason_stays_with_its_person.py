@@ -14,6 +14,7 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from .governance_support import identity, transition
 from .test_published_changes import configure_urgent
+from .test_series_reconciliation import amend_template, edit, materialise, reconcile, template
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 FIRST = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
@@ -449,3 +450,36 @@ def test_a_colleague_on_leave_is_not_eligible_for_a_duty_held_with_a_reason(rota
         'recipient_person_id': colleague, 'kind': kind, 'reason': 'Synthetic offer',
         'expires_at': (m.now() + timedelta(days=1)).isoformat()}, status=422)
     assert refused['error']['code'] == 'SWAP_INELIGIBLE'
+
+
+def test_leave_at_the_new_time_stops_a_published_move(rota):
+    h = rota
+    publication_id, one, two = published(h)
+    moved = change(h, publication_id, one, 'move', target=two)
+    leave(h, h.seed['people'][0], *SECOND)
+    assert 'UNAVAILABLE' in errors(send(h, publication_id, moved, status=422), h.seed['people'][0])
+
+
+@pytest.mark.parametrize('start,end', [('14:00', '18:00'), ('08:00', '12:00')], ids=['another time', 'the same time'])
+def test_a_recurring_update_keeps_a_reason_only_at_the_time_it_was_given_for(rota, start, end):
+    """The people stay on the updated sessions, with the record of who placed them and when."""
+    h = rota
+    person = h.seed['people'][0]
+    before, after = (('2026-10-05T%s:00+02:00' % a, '2026-10-05T%s:00+02:00' % b) for a, b in (('08:00', '12:00'), (start, end)))
+    leave(h, person, *before)
+    if after != before:
+        leave(h, person, *after)
+    series = template(h, days=(0,))
+    draft = materialise(h, series)
+    [duty] = h.detail(draft)['shifts']
+    draft = edit(h, draft, duty, participants=[{'person_id': person, 'start': duty['start'], 'end': duty['end']}],
+                 override_reason='Agreed for the morning')
+    [placed] = seats(h, draft).values()
+    assert placed[0] == 'Agreed for the morning'
+    series = amend_template(h, series, start, end, service_ids=[h.seed['services'][1]])
+    updated = reconcile(h, draft, series, replace_modified=True)['workspace']
+    same = after == before
+    assert seats(h, updated) == {(aware(after[0]), person): (placed[0] if same else None, *placed[1:])}
+    found = {f['severity'] for f in h.detail(updated)['workspace']['validation']['findings']
+             if f['code'] == 'UNAVAILABLE' and f['person_id'] == person}
+    assert found == {'warning' if same else 'error'}

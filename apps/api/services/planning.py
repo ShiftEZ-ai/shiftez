@@ -4120,6 +4120,20 @@ def expand_series(db, actor, command):
     return result
 
 
+def replaced_sessions_words(rows, records, shown=5):
+    """Which sessions an update of their series would replace, and why each one asks first."""
+    def why(row):
+        people = len(records[row.id]["participants"])
+        return ', '.join(filter(None, (
+            'closed' if row.cancelled else 'changed by hand' if row.series_modified else '',
+            f"{people} {'person' if people == 1 else 'people'}" if people else '')))
+    rows = sorted(rows, key=lambda row: row.occurrence_on)
+    named = [f"{row.occurrence_on:%a} {row.occurrence_on.day} {row.occurrence_on:%b} ({why(row)})" for row in rows[:shown]]
+    more = f" and {len(rows) - shown} more" if len(rows) > shown else ''
+    return (f"This would replace {len(rows)} session{'s' if len(rows) != 1 else ''}: {'; '.join(named)}{more}. "
+            "Tick the box to replace them, or choose a later date.")
+
+
 def reconcile_series(db, actor, command):
     """Replace a bounded future logical-date slice, atomically, on explicit review.
 
@@ -4144,7 +4158,7 @@ def reconcile_series(db, actor, command):
     old_records = {r["id"]: r for r in before["shifts"]}
     touched = [r for r in selected.values() if r.series_modified or r.cancelled or old_records[r.id]["participants"]]
     require(not touched or value.replace_modified, "SERIES_MODIFIED",
-            "This slice contains manual changes, cancellations or assigned people. Explicitly acknowledge replacement before applying.", 409)
+            replaced_sessions_words(touched, old_records), 409)
     definition = stored_series_definition(series.definition)
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
     template_data = snapshots.take_precondition(db, workspace).get('data') or domain_snapshot(db, workspace)

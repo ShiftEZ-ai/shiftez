@@ -70,7 +70,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "department.leave_balance_settings", "department.sessions", "department.settings",
         "email.settings", "event_types.import_defaults", "identity.bind", "identity.disable",
         "identity.enable", "identity.link_person", "notification.policy.undo",
-        "notification.policy.update", "person.anonymise", "planning.settings",
+        "notification.policy.update", "organisation.settings", "person.anonymise", "planning.settings",
         "planning.settings.rollback", "planning_group.create", "planning_group.rollback",
         "planning_group.update", "review_route.create", "review_route.update",
         "score.settings", "score.settings.rollback", "self_approval.grant",

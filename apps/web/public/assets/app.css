@@ -1939,6 +1939,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 /* A setting per row (settings_rows.ts): name and plain line left, control and unit right. */
 .settings-rows,.settings-rows~.save-bar{max-width:920px}
 .set-groups{display:flex;flex-direction:column;gap:var(--space-6)}
+.settings-rows+.set-groups{margin-top:var(--space-6)}
 .set-group>h3{margin:0 0 var(--space-2);font-size:var(--text-base);font-weight:650}
 .set-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
 .set-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,320px);gap:var(--space-2) var(--space-8);align-items:start;padding:var(--space-3-5) var(--space-5)}

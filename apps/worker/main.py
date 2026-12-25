@@ -1,4 +1,5 @@
 """Durable inbox/email outboxes and bounded validation/generation worker."""
+from collections import deque
 from collections.abc import Mapping
 import argparse
 import copy
@@ -2284,6 +2285,7 @@ FEEDBACK_SCREENSHOT_DAYS = FEEDBACK_LIMITS["screenshot_days"]
 _feedback_pruned = WeakKeyDictionary()
 _bulk_staged_pruned = WeakKeyDictionary()
 _refused_offers_resumed = WeakKeyDictionary()
+_refused_offers_waiting = WeakKeyDictionary()  # the organisations a round has still to ask
 
 
 def prune_security_state(engine, batch=500, *, settings=None):
@@ -2367,29 +2369,60 @@ def prune_bulk_staged(engine):
     return count
 
 
-def resume_refused_offers(engine, limit=100):
+REFUSED_OFFER_SECONDS = 600  # between two rounds over the organisations, and before a failed offer is tried again
+REFUSED_OFFER_PASS_SECONDS = 2  # a pass stops asking after this much time; the next one goes on with the rest
+# Swap id -> the time.monotonic() from which an offer that could not be taken up is tried again.
+_REFUSED_OFFER_RETRIES: dict[str, float] = {}
+
+
+def resume_refused_offers(engine, limit=25):
     """Open offers an earlier worker ended because it refused the department's swap automation look for colleagues again.
 
-    Looked for at start and every 10 minutes, as a worker of the earlier release can run beside this one during an
-    update. This release never refuses them, so an offer is taken up again once."""
-    if time.monotonic() - _refused_offers_resumed.get(engine, -3600.0) < 600:
-        return 0
+    A round starts with the worker and then every 10 minutes, as a worker of the earlier release can run beside this one
+    during an update. This release never refuses them, so an offer is taken up again once. A round reads which
+    organisations have any, then asks one after the other, each in a transaction that names it, for at most `limit`
+    offers. One with more waits behind the others, so no organisation holds up another."""
     from apps.api.services import swaps
-    with transaction(engine) as db:
-        refused = swaps.refused_automation(db, limit)
+
+    started = time.monotonic()
+    waiting = _refused_offers_waiting.get(engine)
+    if waiting is None:
+        if started - _refused_offers_resumed.get(engine, -3600.0) < REFUSED_OFFER_SECONDS:
+            return 0
+        for swap_id, due in list(_REFUSED_OFFER_RETRIES.items()):
+            if due <= started:
+                _REFUSED_OFFER_RETRIES.pop(swap_id, None)
+        with transaction(engine) as db:
+            waiting = _refused_offers_waiting[engine] = deque(
+                swaps.organisations_with_refused_automation(db, paused=list(_REFUSED_OFFER_RETRIES)))
     resumed = 0
-    for swap_id, job_id, organisation_id in refused:
-        def resume(db):
-            require_current_schema(db)
+    while waiting:
+        organisation_id = waiting[0]
+        with transaction(engine) as db:
             bind_organisation(db, organisation_id)
-            return swaps.resume_audience(db, swap_id, job_id)
-        try:
-            resumed += retry_write(engine, resume)
-        except DatabaseWriteDeferred:
-            raise  # a busy writer: the next pass goes on with the others
-        except Exception as exc:  # one offer must not hold up the others
-            log.warning("refused_offer_resume_failed", extra={"job_id": job_id, "error_code": failure_code(exc)})
-    _refused_offers_resumed[engine] = time.monotonic()
+            refused = swaps.refused_automation(db, organisation_id, limit, paused=list(_REFUSED_OFFER_RETRIES))
+        for swap_id, job_id in refused:
+            def resume(db):
+                require_current_schema(db)
+                bind_organisation(db, organisation_id)
+                return swaps.resume_audience(db, swap_id, job_id)
+            try:
+                resumed += retry_write(engine, resume)
+            except (DatabaseWriteDeferred, DatabaseWriteTimeout):
+                raise  # a busy writer is no fault of the offer: the next pass goes on here
+            except Exception as exc:
+                if is_transient_database_error(exc):
+                    raise
+                _REFUSED_OFFER_RETRIES[swap_id] = time.monotonic() + REFUSED_OFFER_SECONDS
+                log.warning("refused_offer_resume_failed", extra={"job_id": job_id, "error_code": failure_code(exc)})
+        waiting.popleft()
+        if len(refused) == limit:
+            waiting.append(organisation_id)
+        if time.monotonic() - started >= REFUSED_OFFER_PASS_SECONDS:
+            break
+    if not waiting:
+        del _refused_offers_waiting[engine]
+        _refused_offers_resumed[engine] = time.monotonic()
     return resumed
 
 

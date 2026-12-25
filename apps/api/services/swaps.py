@@ -43,7 +43,8 @@ NO_OTHER_STAFF = "There are no other active staff sign-ins in this department."
 UNKNOWN_AUDIENCE_REASON = "Nobody can take this duty under the current rules."
 AUDIENCE_NOTICE_TITLE = "Nobody eligible can take this duty"
 AUDIENCE_FAILED_TITLE = "Your open offer reached no colleagues"
-AUDIENCE_FAILED_MESSAGE = "Nobody can take it as it is. Open Requests, withdraw it and offer the duty again."
+AUDIENCE_FAILED_MESSAGE = ("Nobody can take it as it is. Open Requests to withdraw it, then offer the duty again or ask your "
+                           "coordinator to find cover.")
 _AUDIENCE_NOT_FREE = "Colleagues are not free at that time."
 AUDIENCE_WORDS = {
     **dict.fromkeys((*PRIVATE_TIME_WORDS, COLLEAGUE_NOT_FREE), _AUDIENCE_NOT_FREE),
@@ -844,6 +845,9 @@ def told_before(db, row):
 
 def tell_owner(db, row, outcome, *, reason=None):
     """One notice that nobody can take the offer now, not again while each publication ends the same way."""
+    key = f"swap:{row.id}:{row.revision}:{outcome}"
+    if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == key)):
+        return
     for earlier in continued_offers(db, row):
         notice = offer_notice(db, earlier)
         state = notice.payload if notice is not None else {}
@@ -853,30 +857,52 @@ def tell_owner(db, row, outcome, *, reason=None):
             break
         if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == f"swap:{earlier.id}:1:{outcome}")):
             return
-    outbox(db, system_actor(db, row.department_id), f"swap:{row.id}:{row.revision}:{outcome}", "swap",
+    outbox(db, system_actor(db, row.department_id), key, "swap",
            {"swap_id": row.id, "person_ids": [row.proposer_person_id], "notice": outcome,
             "no_eligible_recipients_reason": reason})
 
 
-def refused_automation(db, limit):
-    """Open offers without colleagues only because the department's automation was refused as a disabled sign-in."""
-    S, J, I = m.SwapRequest, m.Job, m.Identity
-    return db.execute(select(S.id, J.id, m.Department.organisation_id)
-        .join(m.Department, m.Department.id == S.department_id)
+def _refused_automation(columns, paused):
+    """Open offers without colleagues only because their department's automation was refused as a disabled sign-in.
+    One found dead once (resume_audience) is not among them again."""
+    S, J, I, D = m.SwapRequest, m.Job, m.Identity, m.Department
+    return (select(*columns).select_from(S).join(D, D.id == S.department_id)
         .join(m.Outbox, m.Outbox.event_key == 'swap:' + S.id + ':1:reopened')
         .join(I, and_(I.issuer == SWAP_AUTOMATION_ISSUER, I.subject == S.department_id))
         .join(J, and_(J.department_id == S.department_id, J.requested_by == I.id, J.kind == "swap_audience",
                       J.status == "failed", J.error_code == "ACCESS_REVOKED",
                       J.input_snapshot["swap_id"].as_string() == S.id))
-        .where(unclaimed_open(), m.Outbox.payload["audience_failed"].as_boolean().is_(True))
-        .order_by(S.expires_at, S.id).limit(limit)).all()
+        .where(unclaimed_open(), S.id.not_in(paused), m.Outbox.payload["audience_failed"].as_boolean().is_(True),
+               m.Outbox.payload["audience_settled"].as_boolean().is_not(True)))
+
+
+def organisations_with_refused_automation(db, *, paused=()):
+    """Which organisations have such an offer: their ids and nothing of an offer, so the others cost no question."""
+    return list(db.scalars(_refused_automation([m.Department.organisation_id], paused).distinct()
+                           .order_by(m.Department.organisation_id)))
+
+
+def refused_automation(db, organisation_id, limit, *, paused=()):
+    """One organisation's offers to take up again, each with its job. The condition names the organisation: naming it for
+    the transaction alone narrows nothing in tables without row security."""
+    S = m.SwapRequest
+    return db.execute(_refused_automation([S.id, m.Job.id], paused).where(m.Department.organisation_id == organisation_id)
+                      .order_by(S.expires_at, S.id).limit(limit)).all()
 
 
 def resume_audience(db, swap_id, job_id):
-    """Queue the refused search again, on the same job and notice, while the offer can still be taken."""
+    """Queue the refused search again, on the same job and notice, while the offer can still be taken.
+
+    One that cannot (its owner left, the duty changed or closed, a later rota) is settled: its owner hears it once, and
+    the offer keeps no place among those still to be taken up."""
     job, row = db.get(m.Job, job_id, with_for_update=True), db.get(m.SwapRequest, swap_id)
     notice = offer_notice(db, row)
-    if job.status != "failed" or not notice.payload.get("audience_failed") or not audience_live(db, row):
+    if (job.status != "failed" or not notice.payload.get("audience_failed") or notice.payload.get("audience_settled")
+            or row.status != "offered" or row.recipient_person_id is not None or aware(row.expires_at) <= m.now()):
+        return False
+    if not audience_live(db, row):
+        notice.payload = {**notice.payload, "audience_settled": True}
+        tell_owner(db, row, "audience_failed")
         return False
     notice.payload = {**notice.payload, "audience_pending": True, "audience_failed": False}
     notice.state = "queued"

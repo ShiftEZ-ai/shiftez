@@ -83,7 +83,8 @@ def refused_before_the_fix(h, offer_id):
 
 
 def resumed(h):
-    worker._refused_offers_resumed.clear()  # each call looks, as at the start of a worker
+    for memory in (worker._refused_offers_resumed, worker._refused_offers_waiting, worker._REFUSED_OFFER_RETRIES):
+        memory.clear()  # each call looks, as at the start of a worker
     return worker.resume_refused_offers(h.app.state.engine)
 
 

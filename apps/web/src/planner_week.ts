@@ -2416,14 +2416,16 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
             const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'};
             const anyway=el('button',{type:'button',class:'link-button small','aria-expanded':'false','aria-label':`Break rule and assign ${nameOf(c)}`},'Break rule and assign');anyway.addEventListener('click',()=>breakRule(c,anyway));
             const reasons=reasonLines(c),offered=f.kind!=='NOT ELIGIBLE'&&breakable(c),alsoId=`wk-also-${++alsoSerial}`;
+            // One reason in all ("… · 2 times", under a heading that has no count): said in words, as nothing is left to count.
+            const inWords=offered||reasons.length+reasonsCut(c)===1;
             // The heading says the first reason; it stands here again only to say it holds more than once.
             const more=reasons[0]&&reasons[0].text!==say(f)?reasons:reasons.slice(1);
             // What blocks is all in words; of the advice up to three, else two and "+N more".
             const advice=more.filter(r=>r.finding.severity==='warning'),hidden=advice.length+reasonsCut(c)>3?Math.max(0,advice.length-2)+reasonsCut(c):0;
             const words=[...more.filter(r=>r.finding.severity!=='warning'),...advice.slice(0,hidden?2:3)];
-            const said=offered&&words.length?el('span',{class:'wk-blocked-also',id:alsoId},...words.map(r=>el('small',{},r===reasons[0]?r.text:`${r.finding.severity==='warning'?'Warning':'Also'}: ${r.text}`))):null;
+            const said=inWords&&words.length?el('span',{class:'wk-blocked-also',id:alsoId},...words.map(r=>el('small',{},r===reasons[0]?r.text:`${r.finding.severity==='warning'?'Warning':'Also'}: ${r.text}`))):null;
             if(said&&words.length>8){said.classList.add('long');said.style.setProperty('--lines',String(words.length));}
-            const also=!more.length&&!reasonsCut(c)?[]:offered?[said,hidden?moreReasons(c,reasons.length+reasonsCut(c)-hidden,nameOf(c)):null]:[moreReasons(c,1,nameOf(c))];
+            const also=!more.length&&!reasonsCut(c)?[]:inWords?[said,hidden?moreReasons(c,reasons.length+reasonsCut(c)-hidden,nameOf(c)):null]:[moreReasons(c,1,nameOf(c))];
             if(offered)anyway.setAttribute('aria-describedby',said?`${id} ${alsoId}`:id);
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
               // The heading says the first reason, once for everyone under it (.wk-blocked-cause).

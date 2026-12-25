@@ -153,6 +153,7 @@ import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,rest
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
 import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
+import {checkIssues,checkCounts,type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
@@ -3337,20 +3338,16 @@ async function pageTabs(target:HTMLElement,build:Record<string,(t:HTMLElement)=>
   if(n)for(const b of strip.querySelectorAll<HTMLElement>('[role=tab]')){const k=b.id.replace('page-tab-','');if(n[k]!==undefined){b.append(' ',el('span',{class:'tab-count'},String(n[k])));}}
   if(list.length>1)observeSize(strip,()=>revealSelectedTab(strip));
 }
-/** One table row per finding: its level, what it says (and its cause), who and when. */
-function findingsTable(findings:Finding[]){
-  const when=(f:Finding)=>f.start?spanLabel(f.start,f.end,zone()):'';
-  const level=(f:Finding)=>f.severity==='error'?badge(LEVEL_WORDS.must,'err'):f.severity==='warning'?badge(LEVEL_WORDS.could,'warn'):badge('Note','info');
-  return table(['Level','Issue','Person','When'],findings.map(f=>[level(f),causeText(f)?el('span',{},f.message,el('br'),el('small',{class:'muted'},causeText(f))):f.message,f.person_id?name('people',f.person_id):'',when(f)]));
-}
-function findingsBlock(evaluation:Evaluation|null|undefined,fresh=true){
+/** Every issue of a check, paged (check_issues.ts). */
+const checkHooks:CheckHooks={person:id=>name('people',id),rule:id=>find('policies',id)?.name,code:f=>findingCodeLabel(f as unknown as Row),zone};
+const findingsTable=(findings:Finding[])=>checkIssues(findings,checkHooks).root;
+function findingsBlock(evaluation:Evaluation|null|undefined,fresh=true,source:CheckSource={}){
   if(!evaluation)return note('Check the rota to see open places and issues.','warning');
   // A visible section with one table row per finding (was a collapsed <details>): nothing important is hidden.
-  const section=el('section',{class:'panel'},sectionHead(fresh?TERMS.rotaCheck:TERMS.needsCheck,`${evaluation.error_count} must fix · ${evaluation.warning_count} could improve`));
+  const issues=evaluation.findings.length?checkIssues(evaluation.findings,checkHooks,{fingerprint:evaluation.fingerprint,...source}):null;
+  const section=el('section',{class:'panel'},sectionHead(fresh?TERMS.rotaCheck:TERMS.needsCheck,checkCounts(evaluation),...(issues?[issues.exportButton]:[])));
   if(!fresh)section.append(note('The rota or its rules have changed. Check the rota again before submitting it for review.','warning'));
-  if(!evaluation.findings.length)section.append(note('No scheduling issues found.','success'));
-  else section.append(findingsTable(evaluation.findings.slice(0,200)));
-  if(evaluation.findings.length>200)section.append(note('Showing the first 200 issues. Narrow the planning scope to see the rest.','warning'));
+  section.append(issues?issues.root:note('No scheduling issues found.','success'));
   if(evaluation.quota_report)section.append(quotaPanel(evaluation.quota_report,fresh,'quotas-check'));
   return section;
 }
@@ -8142,7 +8139,7 @@ function healthPill(data:WorkspaceData|null,tone:string,name:IconName,text:strin
   const b=el('button',{type:'button',class:`health-pill ${tone}`,'aria-haspopup':'dialog','aria-expanded':'false','aria-label':label,'data-ctip':label},icon(name),el('span',{class:'num'+(moved?' num-moved':'')},count),el('span',{class:'label'},' '+words.join(' ')));
   footerAct(b,'health:'+key,async()=>{if(load&&b.getAttribute('aria-expanded')!=='true')await load().catch(reportError);popover(b,(panel,close)=>{
     const list=grouped?[]:items(close);panel.classList.add('issue-pop');
-    panel.append(el('div',{class:'popover-head'},el('strong',{},label),''),sub?el('p',{class:'popover-section muted repair-units'},sub):'',grouped?grouped(close):list.length?issueList(list,{label,limit:60,done:close}):emptyLine('Nothing to show.',null,'popover-section'),list.length>60?el('p',{class:'popover-section muted'},`Showing 60 of ${list.length}. ${tone==='warn'?'Filter the schedule to "Only sessions with open places"':'Filter the schedule to "Only sessions that break a rule"'} to see every one.`):'');
+    panel.append(el('div',{class:'popover-head'},el('strong',{},label),''),sub?el('p',{class:'popover-section muted repair-units'},sub):'',grouped?grouped(close):list.length?issueList(list,{label,limit:60,done:close}):emptyLine('Nothing to show.',null,'popover-section'));
   },{label,placement:'below',key:'health:'+key});});
   // A footer redrawn while its list is open (a refresh, a late read) hands the list to the new pill instead of closing it.
   queueMicrotask(()=>adoptPopover('health:'+key,b));
@@ -9907,7 +9904,7 @@ function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,posit
     // approved and switched on or off, and without the versions the restore retires again): each rota it changes,
     // compared before and after, with the issues it adds and those it clears.
     if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))foot.append(compact(button('Preview impact',async()=>{const result=await get<{impact:Row[];restoration?:{active:boolean;retiring:string[]}}>('/api/policies/'+policy.id+'/impact');const after=result.restoration;showDialog('What this rule changes',after?'Rotas being planned that restoring this rule would change. Published rotas keep the rules they were approved under.':'Rotas being planned that this rule would affect. Published rotas keep the rules they were approved under.',b=>{if(after)b.append(note([applies({active:after.active,definition:policy.definition})?'Restored, it applies again as it was approved.':'Restored, it comes back without applying to rotas, as it was before it was retired.',after.retiring.length?`The ${after.retiring.length===1?'version':plural(after.retiring.length,'version')} in force now ${after.retiring.length===1?'is':'are'} retired again, as shown.`:''].filter(Boolean).join(' ')));if(!result.impact.length)b.append(note(after?'Restoring it changes nothing in the rotas being planned.':'It changes nothing in the rotas being planned.'));for(const i of result.impact)b.append(el('h3',{},i.workspace_name+' · '+i.status),...(after?[note([`Restoring it adds ${plural(i.findings.length,'issue')} and clears ${plural((i.cleared||[]).length,'issue')}.`,'The full check below is the rota after the restore.'].join(' ')),...(i.findings.length?[el('h4',{},'Added'),findingsTable(i.findings)]:[]),...((i.cleared||[]).length?[el('h4',{},'Cleared'),findingsTable(i.cleared)]:[])]
-      :[note(`${plural(i.findings.length,'issue')} from this rule. The full check below also lists open places and the rota's other issues.`)]),findingsBlock(i.evaluation));});},'secondary'),'chart'));
+      :[note(`${plural(i.findings.length,'issue')} from this rule. The full check below also lists open places and the rota's other issues.`)]),findingsBlock(i.evaluation,true,{rota:i.workspace_name}));});},'secondary'),'chart'));
     if(review)foot.prepend(button('Review…',review,'primary'));
     if(canEdit)foot.append(compact(button('Change…',change,'ghost'),'edit'));
     foot.append(el('span',{class:'grow'}));
@@ -11659,7 +11656,9 @@ function runErrorNode(code:string,refusal:unknown,runId:string,close?:()=>void,k
 async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/'+job.id)).job;
   const rota=await rotaWhole(result.workspace_id).catch(()=>null);
   const currentDraft=!!rota&&rota.workspace.status==='draft'&&!rota.workspace.archived_at&&permits(CAPABILITY.COORDINATOR);
-  const fits=rota?currency(result,rota.current_fingerprint):'unknown',editable=currentDraft&&currentGeneration(result,rota!);
+  const fits=rota?currency(result,rota.current_fingerprint):'unknown',
+    // The rota's revision is named only while the check is of the rota as it stands.
+    checkOf:CheckSource={rota:rota?.workspace.name,revision:rota&&!fits?rota.workspace.revision:null,checkedAt:result.completed_at},editable=currentDraft&&currentGeneration(result,rota!);
   showDialog((result.kind==='validation'?TERMS.backgroundCheck:TERMS.autoSchedule)+(result.result?' results':' run details'),formatDate(result.created_at,zone())+' · '+formatTime(result.created_at,zone()),(body,close,_tryClose,onClose)=>{
   body.classList.add('auto-result');
   // Read-only only when the result no longer matches the rota (or cannot be checked): a current result says nothing here.
@@ -11684,7 +11683,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   if(!r){if(!result.error_code)body.append(outcome('neutral',result.status==='cancelled'?'This run was cancelled':'No completed result is available',result.status==='cancelled'?'No completed result is available.':''));body.append(details);return;}
   const receipt=solverReceipt(result);
   if(receipt)body.append(receipt);
-  if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation),details);return;}
+  if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation,true,checkOf),details);return;}
   const reviewable=!sequenceStepResult(result)&&!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
   if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close)):'');}
   else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',result.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
@@ -11858,7 +11857,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
     ...(r.objective_approximations||[]).map((a:Row)=>el('p',{},`${name('policies',a.rule_id)}: ${a.searched_opportunities} of ${a.opportunities} pairing opportunities searched.`)));
   if(r.redistribution?.attempted)details.append(el('p',{},r.redistribution.improved?'Reconsidering new suggestions reduced the remaining gaps.':'Reconsidering new suggestions did not reduce the remaining gaps.'));
   if(r.candidate_evidence_count)details.append(el('div',{class:'actions'},formButton('View candidates considered',()=>candidateReview(result.id,name,zone(),undefined,undefined,undefined,reviewBinding(result)),'secondary small')));
-  if(r.validation)details.append(findingsBlock(r.validation));
+  if(r.validation)details.append(findingsBlock(r.validation,true,checkOf));
   body.append(details);
 } );}
 

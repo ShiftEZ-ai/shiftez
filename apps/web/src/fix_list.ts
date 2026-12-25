@@ -313,7 +313,10 @@ export function causeRows(id:string,sections:{head?:HTMLElement;causes:FixCause[
  *  the exact rule lines. */
 function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   const rows=c.evidence||[],parts:Child[]=[],zone=departmentTimeZone();
-  for(const text of [...new Set(rows.flatMap(r=>[r.explanation,r.reason]).filter((x):x is string=>!!x))].slice(0,3))parts.push(el('p',{},text));
+  // The first three explanations; the others open in place, so none is left out in silence.
+  const said=[...new Set(rows.flatMap(r=>[r.explanation,r.reason]).filter((x):x is string=>!!x))].map(text=>el('p',{},text));
+  parts.push(...said.slice(0,3));
+  if(said.length>3){const more:HTMLElement=button(`Show all ${said.length} explanations`,()=>more.replaceWith(...said.slice(3)),'link-button');parts.push(more);}
   const metaTags:string[]=[];
   for(const r of rows){
     if(r.rule_version!=null){const v=`v${r.rule_version}`;if(!metaTags.includes(v))metaTags.push(v);}

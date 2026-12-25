@@ -174,3 +174,90 @@ def test_members_and_roles_are_managed_across_the_organisations_departments(tena
     gone = h.command('admin', 'role.revoke', {'reason': REASON}, given['id'], given['revision'])['record']
     back = h.command('admin', 'role.restore', {'reason': REASON}, gone['id'], gone['revision'])['record']
     assert (gone['revoked'], back['revoked'], back['department_id']) == (True, False, sibling['id'])
+
+
+def test_a_role_in_another_department_leaves_the_sign_in_manageable(acc):  # noqa: F811
+    from .test_organisation_isolation import create_sibling_department
+    reason = {'reason': REASON}
+    sibling = create_sibling_department(acc)
+    signins = {name: invite(acc, name, f'{name}@example.org')['record']['id'] for name in ('undone', 'both')}
+    grant_branding_editor(acc)
+    given = {name: grant(acc, sibling['id'], identity)['record'] for name, identity in signins.items()}
+    acc.command('admin', 'role.revoke', reason, given['undone']['id'], given['undone']['revision'])
+    with transaction(acc.app.state.engine, write=True) as db:  # a plain admin of the home department from here
+        wide = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == acc.seed['identities']['admin'],
+                                                     m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE))
+        wide.revoked = True
+        wide_id = wide.id
+
+    def manage(name, status=200):
+        identity = signins[name]
+        acc.command('admin', 'account.resend', reason, identity, status=status)
+        acc.command('admin', 'account.end_sessions', reason, identity, status=status)
+        with transaction(acc.app.state.engine) as db:
+            revision = db.get(m.Identity, identity).revision
+        off = acc.command('admin', 'identity.disable', reason, identity, revision, status=status)
+        if status == 200:
+            acc.command('admin', 'identity.enable', reason, identity, off['record']['revision'])
+
+    manage('undone')  # the role was taken back: the home department's admin manages the sign-in as before
+    manage('both', status=403)  # it still holds a role elsewhere: only an admin of the whole organisation does
+    with transaction(acc.app.state.engine, write=True) as db:
+        db.get(m.RoleBinding, wide_id).revoked = False
+        for identity in signins.values():
+            db.scalar(select(m.Account).where(m.Account.identity_id == identity)).accepted_at = None
+    manage('both')
+    with transaction(acc.app.state.engine, write=True) as db:
+        for identity in signins.values():
+            db.scalar(select(m.Account).where(m.Account.identity_id == identity)).accepted_at = m.now()
+    for identity in signins.values():
+        acc.command('admin', 'account.reset_link', reason, identity)
+
+    # The only admin of the other department cannot be switched off from here, nor a Developer's link issued.
+    with transaction(acc.app.state.engine, write=True) as db:
+        db.scalar(select(m.RoleBinding).where(m.RoleBinding.department_id == sibling['id'], m.RoleBinding.role == 'admin')).revoked = True
+        db.get(m.RoleBinding, given['both']['id']).role = 'admin'
+        revision = db.get(m.Identity, signins['both']).revision
+    refused = acc.command('admin', 'identity.disable', reason, signins['both'], revision, status=409)
+    assert refused['error']['code'] == 'LAST_ADMIN'
+    with transaction(acc.app.state.engine, write=True) as db:
+        db.get(m.RoleBinding, given['both']['id']).role = 'operator'
+        db.add(m.RoleBinding(identity_id=acc.seed['identities']['admin'], department_id=acc.seed['department_id'],
+                             role='operator', starts_on=wide_day(db)))
+    assert acc.command('admin', 'account.reset_link', reason, signins['both'], status=403)['error']['code'] == 'FORBIDDEN'
+
+
+def wide_day(db):
+    return db.scalar(select(m.RoleBinding.starts_on).where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE).limit(1))
+
+
+def test_a_setting_of_a_newer_release_is_kept_and_ignored(acc):  # noqa: F811
+    grant_branding_editor(acc)
+    with transaction(acc.app.state.engine, write=True) as db:
+        db.add(m.OrganisationSettings(organisation_id=acc.seed['organisation_id'], values={'from_a_newer_release': 1}))
+    invite(acc, 'still', 'still@example.org')
+    save(acc, settings={'invitation_days': 7})
+    assert stored(acc) == {'from_a_newer_release': 1, 'invitation_days': 7}
+
+
+def test_a_pending_invitation_outside_the_domains_is_not_sent_again(acc):  # noqa: F811
+    grant_branding_editor(acc)
+    identity = invite(acc, 'outside', 'outside@elsewhere.example')['record']['id']
+    save(acc, settings={'invitation_email_domains': ['example.org']})
+    refused = acc.command('admin', 'account.resend', {'reason': REASON}, identity, status=409)
+    assert refused['error']['code'] == 'INVITATION_DOMAIN'
+
+
+def test_the_history_names_only_what_a_save_changed_after_an_older_release(h):
+    grant_branding_editor(h)
+    save(h, settings={'invitation_days': 7})
+    with transaction(h.app.state.engine, write=True) as db:  # as an older release writes it, during a rolling update
+        row = db.get(m.Organisation, h.seed['organisation_id'])
+        row.revision += 1
+        db.add(m.DefinitionHistory(department_id=h.seed['department_id'], kind='organisation_settings', object_id=row.id,
+            object_revision=row.revision, actor_id=h.seed['identities']['admin'], reason=REASON,
+            snapshot={'name': row.name, 'timezone': row.timezone, 'week_start': row.week_start,
+                      'share_people_between_departments': row.share_people_between_departments}))
+    save(h, week_start=(organisation(h)['week_start'] + 1) % 7)
+    entry = h.get('admin', '/api/settings/history?section=organisation')['entries'][0]
+    assert [change['field'] for change in entry['changes']] == ['week_start']

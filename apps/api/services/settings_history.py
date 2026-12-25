@@ -324,8 +324,8 @@ def _organisation(db, actor, sections, start):
         else:
             changes = _changes('organisation', *({key: source.snapshot[name] for key, name in ORGANISATION_FIELDS.items()
                                                   if name in source.snapshot} for source in (older, row)))
-            # A save made before these settings were kept says nothing about them: they stood as in the save beside it.
-            before, after = (source.snapshot.get('settings') for source in (older, row))
+            # Each save keeps its own before: the save beside it may come from a release that did not know these settings.
+            before, after = (row.snapshot.get(name) for name in ('settings_before', 'settings'))
             if after is not None:
                 changes += _changes('organisation', before or {}, after, s.OrganisationSettings().model_dump(mode='json'))
         yield spot, _entry(row, changes, department=_elsewhere(actor, row))

@@ -37,7 +37,7 @@ export const SETTINGS={
     password_reset_hours:{label:'Password reset links last',unit:'hours',group:'People and sign-in',words:'expire forgotten link',fallback:ORG.password_reset_hours,
       more:'For new reset links. Links already sent keep their own end.'},
     invitation_email_domains:{label:'Invite only these email domains',group:'People and sign-in',words:'allowed restrict invitation member company address',fallback:ORG.invitation_email_domains.join(', '),
-      line:'Empty allows any address.',more:'Several are separated by a comma or a space. Each is matched exactly, so list subdomains too. People already invited keep their access.'},
+      line:'Empty allows any address.',more:'Several are separated by a comma or a space. Each is matched exactly, so list subdomains too. People who already joined keep their access; an open invitation elsewhere cannot be sent again.'},
   },
   department:{
     department_name:{label:'Department name',group:'Names',words:'rename unit title'},

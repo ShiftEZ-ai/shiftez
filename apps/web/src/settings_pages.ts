@@ -6,7 +6,6 @@ import {background,command,get,sessionChanged,undoInPlace,type Undone} from './a
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
-import {organisationPanels,readOrganisation} from './organisation_members.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
 import {SWAP_KIND_WORDS} from './governance.js';
 import {drawnBase} from './settings_base.js';
@@ -181,7 +180,7 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
  *  sees the organisation's own values; only who may change them reads the rest. */
 export async function organisationSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){
   const {organisation:org,department:dept,can_edit_organisation_settings:may}=host.me(),base:Base&{org:Revision}={dept:drawnBase(dept),org:drawnBase(org)};
-  const reads=may?await readOrganisation():null,read=reads?.[0];if(!current())return;
+  const panels=may?await import('./organisation_members.js'):null,reads=panels&&await panels.readOrganisation(),read=reads?.[0];if(!current())return;
   const locked=may?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!may,d=(k:string)=>defOf('organisation',k);
   // Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice.
   const zones=((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone'))||[];
@@ -194,7 +193,7 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     ['timezone',selectControl(d('timezone'),saved.timezone,zoneChoices,{disabled}),{locked}],
     ['week_start',selectControl(d('week_start'),saved.week_start,weekdayOptions(),{disabled}),{locked}],
     ['share_people_between_departments',switchControl(d('share_people_between_departments'),saved.share_people_between_departments,{disabled}),{locked}]];
-  const lists=reads&&organisationPanels(host.me(),reads);
+  const lists=panels&&reads&&panels.organisationPanels(host.me(),reads);
   const details=own.map(([k])=>k),rest:SettingEntry[]=read?[
     ['invitation_days',numberControl(d('invitation_days'),saved.invitation_days,limits.invitation_days)],
     ['password_reset_hours',numberControl(d('password_reset_hours'),saved.password_reset_hours,limits.password_reset_hours)],

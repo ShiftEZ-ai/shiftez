@@ -24,7 +24,7 @@ export function organisationPanels(me:Me,first:[OrganisationOverview,Organisatio
   const section=(id:string,title:string,list:HTMLElement)=>el('section',{class:'set-group','aria-labelledby':id},el('h3',{id},title),list);
   function draw([overview,{members}]:[OrganisationOverview,OrganisationMembers]){
     const names=new Map(overview.departments.map(d=>[d.id,d.name])),nameOf=(r:OrganisationMemberRole)=>names.get(r.department_id)||'';
-    const give=(who:OrganisationMember)=>formDialog('Give a role to '+who.name,'',form=>{
+    const give=(who:OrganisationMember)=>formDialog('Give a role to '+who.name,'A department keeps access to this person’s record, even after the role is removed.',form=>{
       const place=select('Department',overview.departments.map(d=>({value:d.id,label:d.name})),here);
       const choices=()=>ROLE_NAMES.map(r=>{const why=grantRefusal(r,rolesAt(place.input.value));return {value:r,label:roleLabel(r),...(why?{disabled:true,hint:why}:{})};});
       const slot=el('div',{class:'span-2'});let role=select('Role',choices());slot.append(role.wrap);

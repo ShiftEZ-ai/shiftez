@@ -34,7 +34,9 @@ def _row(db, organisation_id):
 def effective(db, organisation_id) -> s.OrganisationSettings:
     """The organisation's settings with each default filled in."""
     row = _row(db, organisation_id)
-    return s.OrganisationSettings.model_validate(row.values if row else {})
+    # A newer release may have stored a setting this one does not know yet.
+    known = s.OrganisationSettings.model_fields
+    return s.OrganisationSettings.model_validate({key: value for key, value in (row.values if row else {}).items() if key in known})
 
 
 def invitable(domains, email):
@@ -47,11 +49,12 @@ def require_invitable(db, organisation_id, email):
             f"Your organisation only invites addresses at {', '.join(domains)}", 409)
 
 
-def keep(db, actor, organisation, reason):
+def keep(db, actor, organisation, reason, *, before=None):
     """One history of the organisation, whichever command saved it: the row and its stored settings together."""
     row = _row(db, organisation.id)
+    now = dict(row.values) if row else {}
     history(db, actor, 'organisation_settings', organisation, reason,
-            snapshot_extra={'settings': dict(row.values) if row else {}})
+            snapshot_extra={'settings': now, 'settings_before': now if before is None else before})
 
 
 def change(db, actor, command):
@@ -84,7 +87,7 @@ def change(db, actor, command):
             db.execute(update(m.Department).where(m.Department.organisation_id == organisation.id)
                        .values(events_checked_on=None))
         db.flush()
-        keep(db, actor, organisation, value.reason)
+        keep(db, actor, organisation, value.reason, before=stored)
     return {'organisation': record(organisation), 'previous': previous}
 
 

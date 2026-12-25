@@ -53,15 +53,32 @@ def require_unlinked_person(db, person_id, *, identity_id=None):
             "PERSON_LINKED", "This person is already linked to another sign-in. Remove that link first", 409)
 
 
+def in_department_only(bindings, department_id):
+    """Whether a sign-in is one department's to manage. A role revoked elsewhere does not take it away from the department
+    where a role still stands."""
+    elsewhere = [row for row in bindings if row.department_id != department_id]
+    return not elsewhere or (all(row.revoked for row in elsewhere)
+                             and any(row.department_id == department_id and not row.revoked for row in bindings))
+
+
+def require_sign_in_manager(db, actor, identity_id, *, organisation_wide=True):
+    """The sign-in's grants, for its department's admin or an admin of the whole organisation it lies in."""
+    bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity_id)))
+    allowed = in_department_only(bindings, actor.department_id)
+    if not allowed and organisation_wide and can_edit_organisation_settings(db, actor):
+        departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
+        allowed = all(row.department_id in departments for row in bindings)
+    require(allowed, "OPERATOR_REQUIRED", "Cross-department sign-in changes require the institutional operator", 403)
+    return bindings
+
+
 def identity_for_change(db, actor, target_id):
     """The shared sign-in change boundary, before exposing a target's revision or values."""
     require_role(actor, "admin")
     row = db.get(m.Identity, target_id)
     require(row is not None, "NOT_FOUND", "Identity not found", 404)
     require_sign_in(row)
-    bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id)))
-    require(bindings and all(b.department_id == actor.department_id for b in bindings),
-            "OPERATOR_REQUIRED", "Cross-department sign-in changes require the institutional operator", 403)
+    require(require_sign_in_manager(db, actor, target_id), "OPERATOR_REQUIRED", "Cross-department sign-in changes require the institutional operator", 403)
     return row
 
 
@@ -139,8 +156,7 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
     from apps.api.commands import command_roles
     from .independence import today as local_today
 
-    if any(dept_id != department_id for dept_id in db.scalars(
-            select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id == target_id))):
+    if not in_department_only(list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id))), department_id):
         return False
     today = local_today(db, department_id)
     resend_roles = tuple(command_roles(s.Command(kind="account.resend", payload={"reason": "Recovery eligibility check"})))
@@ -568,8 +584,13 @@ def access_command(db, actor, command, settings):
         row = identity_for_change(db, actor, command.target_id)
         enable = command.kind == "identity.enable"
         if not enable:
-            require(other_admins(db, actor.department_id, command.target_id), "LAST_ADMIN",
-                    "Keep at least one admin: give someone else the Admin role first", 409)
+            from .independence import today as local_today
+            administers = {held.department_id for held in db.scalars(select(m.RoleBinding).where(
+                m.RoleBinding.identity_id == row.id, m.RoleBinding.role == "admin"))
+                if live_role_holder(db, held, local_today(db, held.department_id))}
+            for department_id in (actor.department_id, *sorted(administers - {actor.department_id})):
+                require(other_admins(db, department_id, command.target_id), "LAST_ADMIN",
+                        "Keep at least one admin: give someone else the Admin role first", 409)
         expected(row, command.expected_revision)
         from .accounts import lock_link_account
         if not enable and row.disabled and finish_store_disable(db, row, lock_link_account(db, row.id), settings):

@@ -66,7 +66,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
       const levelled=[...places.values()].some(ls=>new Set(ls.map(tier)).size>1);
       if(levelled||places.size===1)out.push(...ladder(places));else if(places.size)out.push(list(rows));
     }
-    if(ended)out.push(el('p',{class:'wr-hint'},linkButton(endedShown.has(e.id)?'Hide ended lines':`Show ${plural(ended,'ended line')}`,()=>{endedShown.has(e.id)?endedShown.delete(e.id):endedShown.add(e.id);refresh();})));
+    if(ended)out.push(el('p',{class:'wr-hint'},linkButton(endedShown.has(e.id)?'Hide ended lines':`Show ${plural(ended,'ended line')}`,()=>{endedShown.has(e.id)?endedShown.delete(e.id):endedShown.add(e.id);refresh();},{'data-focus-key':'wr-ended'})));
     return out;
   }
   const troubled=(l:RuleLine)=>r.checked()&&r.issues(l.id).some(x=>x.kind!=='inherits'||!!x.message)||!r.changedLine(l)&&desk.list().issues().some(x=>x.catalogue_id===e.id&&x.line_ids.includes(l.id)&&x.kind!=='nobody'&&stands(x));

@@ -3,7 +3,7 @@
  *  rules_tree.ts draw into this page through their `bench`); the open view is a saved view (wb_store.ts). */
 import {whenPageMounts,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child} from './dom.js';
 import {onSessionReset,sessionChanged,sessionKey} from './api.js';
-import {ruleCataloguePage,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
+import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
 import {type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
 import {closeDock,dockLeave} from './side_panel.js';
 import {writeAddress} from './routes.js';
@@ -133,11 +133,19 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   function pick(rule:string,line?:string){
     const e=list.all.find(x=>x.id===rule);if(!e||list.captured)return;
     const go=()=>{if(entry?.id!==rule||line)closeDock();if(store.view.layout==='week')store.open('rules');kept.rule=rule;o.parts.splice(0,o.parts.length,rule,...(line?[line]:[]));
-      writeAddress(`#rules/${encodeURIComponent(rule)}${line?'/'+encodeURIComponent(line):''}`);stamp='';kept.top['rule:'+rule]=0;draw();main.scrollTop=0;refocus();};
+      writeAddress(`#rules/${encodeURIComponent(rule)}${line?'/'+encodeURIComponent(line):''}`);stamp='';kept.top['rule:'+rule]=0;draw();main.scrollTop=0;refocus();lookAgain();};
     if(entry?.id===rule&&line&&lines){lines.rule.open(line);return;}
     if(dockLeave(go))go();
   }
-  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');draw();list.redraw();refocus();toPlace();};if(dockLeave(go))go();}
+  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');draw();list.redraw();refocus();toPlace();lookAgain();};if(dockLeave(go))go();}
+  /** Unsent changes hold back live updates, so each step between rules and views asks whether a rule has changed since,
+   *  as going to a page does: then it is all read again, and a change to that rule is set aside to compare. */
+  let looking=false;
+  function lookAgain(){
+    if(looking||list.captured||!list.totalChanges())return;looking=true;
+    const version=(data:RuleList['data'])=>canonical(data.entries.map(e=>[e.id,e.rule?.id,e.rule?.revision,e.proposed?.id,e.proposed?.revision])),was=version(list.data);
+    readRuleCatalogue(ctx,{fresh:true}).then(async data=>{if(root.isConnected&&version(data)!==was)await ctx.refresh();}).catch(()=>undefined).finally(()=>{looking=false;});  // the next step, or Propose, says what is wrong
+  }
   /** The pressed control went with what it opened: the keyboard goes on from the rule opened, or from the open view. */
   function refocus(){if(document.activeElement&&document.activeElement!==document.body)return;(nav.hidden?main.querySelector<HTMLElement>('.wr-back button')||root.querySelector<HTMLElement>('[role=tab][aria-selected=true]'):nav.querySelector<HTMLElement>('[aria-current]'))?.focus();}
   function arrange(groups:RuleGroup[]){const {ownOrder,hiddenGroups}=store.view,at=(id:string)=>{const i=ownOrder.indexOf(id);return i<0?ownOrder.length:i;};
@@ -226,7 +234,8 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const v=store.view,on=v.side.on&&!!check&&v.layout!=='week'&&!list.captured;side.hidden=!on;cols.classList.toggle('no-side',!on);
     if(!on)return;
     const now=kept.side==='history'&&!entry||kept.side==='exceptions'&&!o.exceptions?'check':kept.side,tab=(key:typeof kept.side,icon:WbIcon,label:string)=>{const b=wbButton(icon,label,()=>{kept.side=key;kept.wide=true;drawSide();},{words:now===key,pressed:now===key});b.dataset.focusKey='wr-side:'+key;if(key==='history'&&!entry)b.disabled=true;return b;};
-    const tabs=el('div',{class:'wr-side-tabs'},tab('check','user-check','Which rule applies?'),tab('history','history','History'),o.exceptions?tab('exceptions','calendar-check','Exceptions'):'',el('span',{class:'wr-grow'}),wbButton('x','Close',()=>{if(sheetOpen()||narrow.matches){kept.wide=false;drawSide();}else store.change(x=>{x.side.on=false;});}));
+    const tabs=el('div',{class:'wr-side-tabs'},tab('check','user-check','Which rule applies?'),tab('history','history','History'),o.exceptions?tab('exceptions','calendar-check','Exceptions'):'',el('span',{class:'wr-grow'}),wbButton('x','Close',()=>{if(sheetOpen()||narrow.matches){kept.wide=false;drawSide();}else store.change(x=>{x.side.on=false;});
+      if(side.hidden)sideBtn?.focus();else if(document.activeElement===document.body)side.querySelector('button')?.focus();}));
     const body=el('div',{class:'wr-side-body'});
     if(now==='history'){const at=el('div',{});body.append(el('h3',{},entry!.name),at,el('p',{class:'wr-hint'},linkButton('Recently changed rules',()=>store.open('recent'))));ruleHistory(ctx,entry!,namer(ctx),at);}
     else if(now==='exceptions')body.append(ruleExceptions(ctx,desk,entry,o.exceptions!,o.earlierRules));else body.append(check!.root);
@@ -265,7 +274,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
       if(kept.places[from]&&!kept.places[ticked]&&canonical(last)===canonical(viewed))kept.places[ticked]=structuredClone(kept.places[from]);}  // the same view, saved under another name
     const moved=from!==ticked||asks(last)!==asks(viewed);if(from===ticked&&moved)kept.places[ticked]={...kept.places[ticked],top:0};
     const was=state,next=placed(viewed,ticked);if(next.mode!==was.mode||store.view.layout!==root.dataset.layout){if(store.view.layout!=='ladder'||store.view.mode!=='rules'){kept.rule='';kept.every=false;o.parts.length=0;closeDock();writeAddress('#rules');}}
-    Object.assign(state,next);list.redraw();if(moved)toPlace();});
+    Object.assign(state,next);list.redraw();if(moved)toPlace();if(from!==ticked)lookAgain();});
   off=listener;
   main.addEventListener('scroll',()=>{if(!main.isConnected||printing)return;if(entry)kept.top['rule:'+entry.id]=main.scrollTop;else if(listed())kept.places[ticked]={...kept.places[ticked],top:main.scrollTop};},{passive:true});
   nav.addEventListener('scroll',()=>{if(nav.isConnected)kept.top.nav=nav.scrollTop;},{passive:true});

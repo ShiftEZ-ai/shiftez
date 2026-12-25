@@ -150,8 +150,9 @@ def test_safety_lines_that_all_apply_are_named_and_opened(browser, live_server, 
         card = page.get_by_role('region', name='Lines that apply together', exact=True)
         expect(card).to_contain_text('Team leads has overlapping lines that apply together. Lines 1 and 2.')
         expect(page.get_by_text('Cannot both hold')).to_have_count(0)
-        expect(page.get_by_role('navigation', name='Rules', exact=True).get_by_role('button', name=re.compile('^Team leads,.*lines apply together'))
-               .locator('.wr-warn')).to_be_visible()
+        # Nothing to settle: the lines of a safety rule all hold, so the side list does not warn of them.
+        expect(page.get_by_role('navigation', name='Rules', exact=True).get_by_role('button', name=re.compile('^Team leads,'))
+               .locator('.wr-warn')).to_have_count(0)
         expect(shown_line(page, lines[1]).get_by_role('button', name=re.compile('Rule cannot be met$'))).to_be_visible()
         # One person cannot be two leads: said of the rule in force, with a way to that line.
         bar = page.locator('.rc-checkbar')

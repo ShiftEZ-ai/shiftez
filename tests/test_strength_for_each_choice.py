@@ -8,13 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from packages.contracts.schemas import SESSION_SCOPE_FIELDS
 from packages.domain import conditions
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
 from packages.domain.rule_explainer import explain_rules
 from packages.domain.validation import evaluate
-from tests.rota_strategies import CLINIC, DEPARTMENT, uid
+from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, ROOM, uid
 from tests.test_blank_dated import ADVICE, BLANK, FIRST, KINDS, MUST, on, rule, world
 
 pytestmark = pytest.mark.unit
@@ -136,7 +137,7 @@ def test_the_choices_take_no_more_of_the_shared_limit(monkeypatch):
         assert checked(sets(world(EARLY)), blank(2, 2, 5, BOTH))['quota_report']['complete']
         return left[-1]
     each = after_a_check()
-    monkeypatch.setattr(conditions, '_choice_days', lambda tree, keys: None)  # one strength for all choices, as before
+    monkeypatch.setattr(conditions, '_choice_where', lambda tree, keys, fields: None)  # one strength for all choices, as before
     assert each >= after_a_check()
 
 
@@ -166,3 +167,176 @@ def test_each_choice_reads_like_the_rule_written_for_it_alone(part, side):
         for name in ('early', 'late'):
             alone = judged(data, policy(in_set(name), side=side))
             assert spoken(each[name], days[name]) == spoken(alone, days[name]), (seed, form, name)
+
+
+# A skill can be held at one clinic only. Then the strength above a line changes with the duty, not only with the day.
+CLINIC_2, ROOM_2, SKILL = uid('clinic-2'), uid('room-2'), uid('skill')
+VALUES = {'service_ids': (CLINIC, CLINIC_2), 'location_ids': (ROOM, ROOM_2), 'assignment_type_ids': (uid('day'), uid('night')),
+          'date_set_ids': (uid('early'), uid('late')), 'usual_assignee_ids': (uid('p0'), uid('p1'))}
+
+
+def any_of(field, *values, **count):
+    return {'field': field, 'op': 'any', 'values': list(values), **count}
+
+
+def both(*lines, **settings):
+    return {'match': 'all', 'conditions': list(lines), **settings}
+
+
+def either(*lines, **settings):
+    return {'match': 'any', 'conditions': list(lines), **settings}
+
+
+def places(duties, skill_at=CLINIC, one_clinic=False):
+    """`duties`: (day, clinic, place, duty type), all held by one person. `skill_at`: the clinic at which they hold the skill (None: everywhere).
+    `one_clinic`: there is no other clinic, and the night, always in the other room, is for a group: it can be at no clinic at all."""
+    data = sets(world([]))
+    since = {'starts_on': '2020-01-01', 'ends_on': None, 'active': True}
+    made = {kind: world([0], duty=kind) for kind in ('day', 'night')}
+    for kind in made:
+        data['types'].update(made[kind]['types'])
+    data['services'][CLINIC]['department_id'] = data['locations'][ROOM]['department_id'] = DEPARTMENT
+    data['services'][CLINIC_2] = {**data['services'][CLINIC], 'id': CLINIC_2, 'name': 'Another synthetic clinic'}
+    data['locations'][ROOM_2] = {**data['locations'][ROOM], 'id': ROOM_2, 'name': 'Another synthetic room'}
+    data['capabilities'][SKILL] = {'id': SKILL, 'name': 'Synthetic skill', 'department_id': DEPARTMENT, **since}
+    data['grants'] = [{'id': uid('grant'), 'person_id': uid('p0'), 'department_id': DEPARTMENT, 'capability_id': SKILL, 'service_id': skill_at, 'revoked': False, **since}]
+    data['eligibilities'] += [{**row, 'id': uid(f"el-2-{row['id']}"), 'service_id': CLINIC_2} for row in data['eligibilities']]
+    if one_clinic:
+        for kind, room, purpose in (('day', ROOM, 'staffed'), ('night', ROOM_2, 'group')):
+            data['locations'][room]['location_type_id'] = uid(f'for-{kind}')
+            data['location_types'][uid(f'for-{kind}')] = {'id': uid(f'for-{kind}'), 'name': f'Synthetic place by {kind}', **since}
+            data['types'][uid(kind)]['definition'].update(purpose=purpose, allowed_location_type_ids=[uid(f'for-{kind}')])
+        del data['services'][CLINIC_2]
+        data['eligibilities'] = [row for row in data['eligibilities'] if row['service_id'] != CLINIC_2]
+    for n, (day, clinic, place, kind) in enumerate(duties):
+        [shift] = copy.deepcopy(made[kind]['shifts'])
+        for row, name in ((shift, f'duty-{n}'), *((p, f'held-{n}') for p in shift['participants'])):
+            row['id'] = uid(name)
+            for key in ('start', 'end'):
+                row[key] = (datetime.fromisoformat(row[key]) + timedelta(days=day)).isoformat()
+        data['shifts'].append({**shift, 'service_ids': [clinic], 'location_id': place})
+    data['focus_ids'] = [shift['id'] for shift in data['shifts']]
+    return data
+
+
+def skilled(numbers, where, *, side='max', kind=WEEK, until=None, rank=None):
+    """Everyone a must; who holds the skill an advice; one person a number without a strength."""
+    policy = blank(*numbers, side=side, kind=kind, until=until)
+    lines = policy['definition']['rule']['lines']
+    for line in lines:
+        line['where'] = copy.deepcopy(where if where.get('match') == 'all' else both(where))
+    lines[1]['who'] = {'match': 'all', 'conditions': [any_of('capability_ids', SKILL)]}
+    if rank:  # the skill and the rank side by side: the stricter of the two speaks
+        lines.append({**copy.deepcopy(lines[0]), 'id': uid('dated-3'), 'who': {'match': 'all', 'conditions': [any_of('category_ids', RANK)]},
+                      'numbers': {'max' if side == 'max' else 'min': {'value': rank[0], 'level': rank[1]}}})
+    return policy
+
+
+def by_choice(data, policy):
+    """{what a row counts: its rows}; `()` for a rule without choices."""
+    out = {}
+    for row in checked(data, policy)['quota_report']['rows']:
+        found = (row['line'], row['starts_on'], row['ends_on'], row['severity'], row['strength'], row['amount'], row['actual'], row['status'])
+        out.setdefault(tuple(sorted(value for _, value in row.get('count_bucket') or ())), []).append(found)
+    return {key: sorted(rows, key=str) for key, rows in out.items()}
+
+
+AT_A = any_of('service_ids', CLINIC)
+# For each field that "Each" can count: where of all, where of its first choice, and whether there is one clinic. The advice stands
+# above the first choice only: until Friday, or for the skill of one clinic.
+APART = {'service_ids': (any_of('service_ids', CLINIC, CLINIC_2, count='each'), AT_A, False),
+         'location_ids': (any_of('location_ids', ROOM, ROOM_2, count='each'), any_of('location_ids', ROOM), True),
+         'assignment_type_ids': (any_of('assignment_type_ids', *VALUES['assignment_type_ids'], count='each'), any_of('assignment_type_ids', uid('day')), True),
+         'date_set_ids': (both(BOTH, AT_A), both(in_set('early'), AT_A), False),
+         'day sets and clinics': (both(BOTH, any_of('service_ids', CLINIC, CLINIC_2, count='each')), both(in_set('early'), AT_A), False)}
+
+
+def test_every_field_that_can_be_counted_each_is_tried():
+    """A usual assignee is never known before the duty exists, so no strength can differ by it: only the drawn rules count it.
+    A date alone cannot be counted each."""
+    assert set(APART) - {'day sets and clinics'} | {'usual_assignee_ids', 'date'} == set(SESSION_SCOPE_FIELDS)
+    with pytest.raises(ValueError, match='Count each applies only to listed absolute choices'):
+        blank(2, 2, 5, either(*({'field': 'date', 'op': 'is', 'value': on(day)} for day in (7, 12)), count='each'))
+
+
+@pytest.mark.parametrize('kind', [WEEK, 'a quota of the whole block', 'a limit a week'])
+@pytest.mark.parametrize('field', APART)
+def test_a_choice_takes_its_strength_from_the_duties_it_counts(field, kind):
+    each, alone, one_clinic = APART[field]
+    data = places([(day, CLINIC, ROOM, 'day') for day in EARLY], one_clinic=one_clinic)
+    until = FRIDAY if field == 'date_set_ids' else None
+    expected = codes(data, skilled((2, 2, 5), alone, kind=kind, until=until))
+    assert [severity for _, severity in expected].count('error') == 1
+    assert codes(data, skilled((2, 2, 5), each, kind=kind, until=until)) == expected
+
+
+@pytest.mark.parametrize('schedule', [cp_sat, greedy])
+def test_both_schedulers_keep_everyones_must_at_the_clinic_of_the_skill(schedule):
+    data = places([(day, CLINIC, ROOM, 'day') for day in EARLY])
+    for shift in data['shifts']:
+        shift['participants'] = []
+    result = schedule({**data, 'policies': [skilled((2, 2, 5), any_of('service_ids', CLINIC, CLINIC_2, count='each'))]}, 5, deterministic=True)
+    assert len(result['additions']) == 2
+
+
+def test_a_skill_held_everywhere_adds_no_tree_for_a_clinic():
+    """Hundreds of clinics counted each share one tree, unless a skill is held at one of them only (#4703)."""
+    each = skilled((2, 2, 5), any_of('service_ids', CLINIC, CLINIC_2, count='each'))
+    for skill_at, trees in ((None, 1), (CLINIC, 2)):  # for each of the two strengths the line can have
+        data = {**places([(7, CLINIC, ROOM, 'day')], skill_at), 'policies': active_rules([each], context=places([], skill_at))}
+        own = [view for view in conditions.counting_views(data, data['policies']) if view['template_line']['line'] == 2]
+        found = {str(conditions._bucket_descriptor(view['definition']['scope']['conditions']['conditions'][0]['values'][0])[0]) for view in own}
+        assert (len(own), len(found)) == (4, 2 * trees)
+
+
+def drawn_place(seed):
+    """A rule that counts something apart, and the same rule written for each choice alone: ({choice: where}, where of all, rule, data)."""
+    r = random.Random(f'place {seed}')
+    # Few duties of each kind, so that a limit is often just broken at one clinic.
+    duties = [(day, r.choice(VALUES['service_ids']), r.choice(VALUES['location_ids']), r.choice(('day', 'day', 'night')))
+              for day in sorted(r.sample(range(28), r.choice([5, 9, 14])))]
+    aimed = r.random() < .6  # a skill of one clinic, and an advice that stands above one choice only
+    one_clinic = r.random() < .3
+    if one_clinic:
+        duties = [(day, CLINIC, *(r.choice([(ROOM, 'day'), (ROOM_2, 'night')]))) for day, *_ in duties]
+    data = places(duties, CLINIC if aimed else r.choice([CLINIC, None if one_clinic else CLINIC_2, None]), one_clinic)
+    early = sorted(r.sample(range(28), r.randint(3, 14)))
+    sets(data, early, sorted(set(range(28)) - set(early)))
+    if not aimed and r.random() < .4:
+        data['grants'][0]['starts_on' if r.random() < .5 else 'ends_on'] = on(r.randint(3, 24))
+    one = lambda field, n: any_of(field, VALUES[field][n])
+    first, second = r.sample(sorted(VALUES), 2)
+    if aimed and one_clinic:
+        first = r.choice(['location_ids', 'assignment_type_ids'])
+        second = 'usual_assignee_ids' if first != 'location_ids' else 'date_set_ids'
+    elif aimed and 'service_ids' not in (first, second):
+        second = 'service_ids'
+    form = r.choice(['condition', 'condition', 'group', 'inside a group', 'product', 'product', 'filtered'])
+    named = lambda field, n: VALUES[field][n]
+    if form in ('condition', 'filtered'):
+        alone, each = {(named(first, n),): one(first, n) for n in (0, 1)}, any_of(first, *VALUES[first], count='each')
+        if form == 'filtered':
+            keep = one(second, 0 if aimed else r.randrange(2))
+            alone, each = {key: both(where, keep) for key, where in alone.items()}, both(each, keep)
+    elif form == 'group':  # the two choices can be of two fields, so one duty can count in both
+        parts = [one(first, r.randrange(2)), one(second, r.randrange(2))]
+        alone, each = {(str(n),): part for n, part in enumerate(parts)}, either(*parts, count='each')
+    elif form == 'inside a group':
+        alone = {(named(first, n),): one(first, n) for n in (0, 1)}
+        each = either(*({**where, 'count': 'each'} for where in alone.values()))
+    else:
+        alone = {tuple(sorted((named(first, n), named(second, k)))): both(one(first, n), one(second, k)) for n in (0, 1) for k in (0, 1)}
+        each = both(*(any_of(field, *VALUES[field], count='each') for field in (first, second)))
+    settings = {'kind': r.choice([kind for kind in KINDS if KINDS[kind][0] == 'block_quota']), 'side': r.choice(['max', 'max', 'min']), 'until': None if aimed else r.choice([None, None, 10, 17]),
+                'rank': None if aimed else r.choice([None, None, (r.randint(1, 4), r.choice([MUST, ADVICE]))])}
+    numbers = [r.randint(1, 3), r.randint(1, 3), r.randint(1, 5)]
+    return data, alone, each, lambda where: skilled(numbers, where, **settings), form
+
+
+@pytest.mark.parametrize('part', range(3))
+def test_each_clinic_place_type_or_day_set_reads_like_the_rule_written_for_it_alone(part):
+    for seed in range(part * 30, part * 30 + 30):
+        data, alone, each, policy, form = drawn_place(seed)
+        found = by_choice(data, policy(each))
+        for choice, where in alone.items():
+            assert found.get(choice, []) == by_choice(data, policy(where)).get((), []), (seed, form, choice)

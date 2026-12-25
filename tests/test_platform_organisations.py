@@ -1,7 +1,10 @@
 """The platform operator sets up, pauses and reactivates organisations. Two synthetic ones, the second not clinical."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date
 import json
+import sys
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -9,12 +12,16 @@ from sqlalchemy import func, select, update
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.errors import Problem
 from apps.api.main import create_app
+from apps.api.services import auth_configuration, platform_organisations
 from apps.worker.main import oldest_queued_job
 from packages.contracts import schemas as s
+from scripts import manage
 from .test_accounts import PASSWORD, anonymous, sign_in, token_of
-from .test_agent_oauth import enable, tokens_for
+from .test_agent_oauth import enable, swap_token, tokens_for
 from .test_agent_transport import call
+from .test_monitor_events import EVENT, EVENTS, configure
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 PATH = "/api/platform/organisations"
@@ -158,6 +165,94 @@ def test_pausing_stops_one_organisation_and_reactivating_restores_it(harbour):
     assert refusal(h, f"/{organisation}/reactivate", status=409) == "ORGANISATION_STATE"
 
 
+def test_signing_out_during_a_pause_ends_the_session_for_good(harbour):
+    h, organisation, client = harbour
+    token = client.cookies["rota_session"]
+    post(h, f"/{organisation}/pause")
+    forged = client.post("/auth/logout", headers={"x-csrf-token": "not-this-session"})
+    assert (forged.status_code, forged.json()["error"]["code"]) == (403, "CSRF_FAILED")
+    assert client.post("/auth/logout").json()["signed_out"] is True
+    assert not {"rota_session", "rota_csrf"} & set(client.cookies)
+    post(h, f"/{organisation}/reactivate")
+    kept = anonymous(h).get("/api/me", headers={"cookie": f"rota_session={token}"})
+    assert (kept.status_code, kept.json()["error"]["code"]) == (401, "SESSION_EXPIRED")
+
+
+def second_operator(h, client):
+    me = client.get("/api/me").json()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=me["identity_id"], role="operator", starts_on=date(2020, 1, 1),
+                             department_id=me["department"]["id"]))
+
+
+def test_two_operators_cannot_pause_each_other(harbour, monkeypatch):
+    h, organisation, client = harbour
+    second_operator(h, client)
+    ours, both_admitted, write = h.client("operator"), Barrier(2, timeout=30), platform_organisations.retry_write
+
+    def together(*args, **options):
+        both_admitted.wait()
+        return write(*args, **options)
+    monkeypatch.setattr(platform_organisations, "retry_write", together)
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(lambda pair: pair[0].post(f"{PATH}/{pair[1]}/pause", json={"reason": REASON}),
+                                ((ours, organisation), (client, h.seed["organisation_id"]))))
+    assert sorted(row.status_code for row in answers) == [200, 401], [row.text for row in answers]
+    refused = next(row for row in answers if row.status_code == 401)
+    assert refused.json()["error"]["code"] == "ORGANISATION_PAUSED"
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Organisation).where(m.Organisation.paused_at.is_not(None))) == 1
+
+
+@pytest.mark.parametrize("step", ["", "/pause", "/reactivate", "/invitation"])
+def test_a_change_waiting_its_turn_stops_when_the_operator_role_has_gone(harbour, monkeypatch, step):
+    h, organisation, _ = harbour
+    if step == "/reactivate":
+        post(h, f"/{organisation}/pause")
+    h.client("operator")
+    write = platform_organisations.retry_write
+
+    def after_revocation(*args, **options):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(update(m.RoleBinding).where(m.RoleBinding.role == "operator").values(revoked=True))
+        return write(*args, **options)
+
+    def state():
+        with transaction(h.app.state.engine) as db:
+            return ([tuple(row) for row in db.execute(select(m.Organisation.id, m.Organisation.paused_at))],
+                    db.scalar(select(func.count()).select_from(m.AuditEvent)))
+    before = state()
+    monkeypatch.setattr(platform_organisations, "retry_write", after_revocation)
+    body = value(name="Second (test)") if step == "" else None
+    assert refusal(h, f"/{organisation}{step}" if step else "", body, status=403) == "FORBIDDEN"
+    assert state() == before
+
+
+def test_the_host_reactivates_an_organisation_nobody_can_sign_in_to(harbour, monkeypatch, capsys):
+    h, organisation, client = harbour
+    post(h, f"/{organisation}/pause")
+    url = h.settings.database_url
+
+    def run(*options):
+        monkeypatch.setattr(sys, "argv", ["manage.py", "reactivate-organisation", "--database-url", url, *options])
+        manage.main()
+
+    for options, message in (((), "requires --organisation"), (("--organisation", organisation), "Enter a valid reason"),
+                             (("--organisation", "Nowhere (test)", "--reason", REASON), "No single organisation")):
+        with pytest.raises(SystemExit):
+            run(*options)
+        assert message in capsys.readouterr().err
+    assert client.get("/api/me").status_code == 401
+    run("--organisation", "harbour logistics (TEST)", "--reason", REASON)
+    assert client.get("/api/me").status_code == 200
+    latest = h.get("operator", f"{PATH}/{organisation}")["events"][0]
+    assert (latest["action"], latest["reason"]) == ("organisation.reactivate", REASON)
+    assert latest["actor"] == "System maintenance (not a user)"
+    with pytest.raises(SystemExit):
+        run("--organisation", organisation, "--reason", REASON)
+    assert "already active" in capsys.readouterr().err
+
+
 def test_only_the_right_password_learns_that_an_organisation_is_paused(harbour):
     h, organisation, _ = harbour
     post(h, f"/{organisation}/pause")
@@ -199,6 +294,39 @@ def test_agents_are_refused_while_the_organisation_is_paused(h, tmp_path):
     assert refused.status_code == 403 and "ORGANISATION_PAUSED" in refused.text
     pause_directly(h, False)
     assert call(h, "find_colleague", headers=headers).status_code == 200
+
+
+def test_an_agent_keeps_its_connection_through_a_pause(h, tmp_path):
+    enable(h, tmp_path)
+    refresh = tokens_for(h)["refresh_token"]
+    pause_directly(h)
+    waiting = swap_token(h, refresh=refresh)
+    assert (waiting.status_code, waiting.json()) == (503, {"error": "temporarily_unavailable"})
+    pause_directly(h, False)
+    assert swap_token(h, refresh=refresh).status_code == 200
+
+
+def test_monitor_events_are_refused_while_the_organisation_is_paused(platform):
+    h, token = platform, configure(platform)
+
+    def send():
+        return anonymous(h).post(EVENTS, json=EVENT, headers={"authorization": "Bearer " + token})
+    pause_directly(h)
+    refused = send()
+    assert (refused.status_code, refused.json()["error"]["code"]) == (403, "ORGANISATION_PAUSED")
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.MonitorIncident)) == 0
+    pause_directly(h, False)
+    assert send().status_code < 300
+
+
+def test_an_administrator_of_a_paused_organisation_is_no_way_back_in(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        auth_configuration.require_break_glass(db, h.settings)
+    pause_directly(h)
+    with transaction(h.app.state.engine) as db, pytest.raises(Problem) as refused:
+        auth_configuration.require_break_glass(db, h.settings)
+    assert refused.value.code == "BREAK_GLASS_REQUIRED"
 
 
 def test_queued_work_waits_while_the_organisation_is_paused(platform):

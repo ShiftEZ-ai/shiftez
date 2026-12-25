@@ -1,8 +1,8 @@
 """The platform operator's organisations: list, create, pause and reactivate. Never their content.
 
-The operator is authorised in a transaction of their own organisation. The change then runs in a second one bound to
-the organisation it is about, so it never holds two organisations at once. Each change is audited in the organisation
-it is about, where its own administrators can read it.
+Each change checks the operator again under the writer lock (`authorise`), so two operators cannot pause each other,
+then binds its transaction to the organisation it is about and is audited there, where that organisation's own
+administrators can read it.
 """
 from dataclasses import replace
 
@@ -30,7 +30,9 @@ def _first_admins(db, organisation_ids):
     from .accounts import account_rows
     created = db.execute(select(m.Department.organisation_id, m.AuditEvent.detail).join(
         m.Department, m.Department.id == m.AuditEvent.department_id).where(
-        m.AuditEvent.action == CREATED, m.Department.organisation_id.in_(organisation_ids))).all()
+        # The target is the indexed column: the audit log is far larger than the list of organisations.
+        m.AuditEvent.action == CREATED, m.AuditEvent.target_id.in_(organisation_ids),
+        m.AuditEvent.target_id == m.Department.organisation_id)).all()
     invited = {organisation: detail['first_admin_identity_id'] for organisation, detail in created}
     names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
         m.Identity.id.in_(invited.values()))).all())
@@ -107,17 +109,19 @@ def _first_department(db, organisation_id):
                      .order_by(m.Department.created_at, m.Department.id).limit(1))
 
 
-def _audit(db, actor, department, action, reason, correlation_id, target_id=None, **detail):
-    db.add(m.AuditEvent(department_id=department.id, actor_id=actor.identity_id, action=action,
+def _audit(db, actor_id, department, action, reason, correlation_id, target_id=None, **detail):
+    db.add(m.AuditEvent(department_id=department.id, actor_id=actor_id, action=action,
                         target_id=target_id or department.organisation_id, reason=reason,
                         detail={'platform': True, **detail}, correlation_id=correlation_id))
 
 
-def _write(engine, organisation_id, operation, correlation_id):
+def _write(engine, authorise, organisation_id, operation, correlation_id):
     def run(db):
         require_current_schema(db)
+        actor = authorise(db)
+        require_permission(actor, PERMISSION)
         bind_organisation(db, organisation_id)
-        return operation(db)
+        return operation(db, actor)
     return retry_write(engine, run, context={'correlation_id': correlation_id})
 
 
@@ -126,10 +130,8 @@ def _changed(db, actor, organisation):
     return {'organisation': _rows(db, actor, [organisation])[0], 'one_time_link': db.info.pop('one_time_link', None)}
 
 
-def create(engine, actor, value, settings, correlation_id):
-    require_permission(actor, PERMISSION)
-
-    def operation(db):
+def create(engine, authorise, value, settings, correlation_id):
+    def operation(db, actor):
         from .accounts import invite
         db.info.pop('one_time_link', None)  # a retried attempt starts without the last one's link
         made = db.get(m.Organisation, value.id)
@@ -153,37 +155,37 @@ def create(engine, actor, value, settings, correlation_id):
         db.add(command_event(db, 'account.invite', result, department_id=department.id, actor_id=actor.identity_id,
                              target_id=result['record']['id'], reason=value.reason, correlation_id=correlation_id,
                              detail={'platform': True}))
-        _audit(db, actor, department, CREATED, value.reason, correlation_id, target_label=organisation.name,
+        _audit(db, actor.identity_id, department, CREATED, value.reason, correlation_id, target_label=organisation.name,
                first_admin_identity_id=result['record']['id'])
         return _changed(db, actor, organisation)
-    return _write(engine, value.id, operation, correlation_id)
+    return _write(engine, authorise, value.id, operation, correlation_id)
 
 
-def set_paused(engine, actor, organisation_id, paused, reason, correlation_id):
+def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, **detail):
     """Pausing refuses sign-ins, sessions, agents and calendar feeds, and holds background work. It deletes nothing."""
-    require_permission(actor, PERMISSION)
-    require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
-            'You are signed in to this organisation, so it cannot be paused here', 409)
-
-    def operation(db):
-        organisation = _found(db, organisation_id, lock=True)
-        require((organisation.paused_at is None) == paused, 'ORGANISATION_STATE',
-                'This organisation is already ' + ('paused' if paused else 'active'), 409)
-        organisation.paused_at, organisation.paused_reason = (m.now(), reason) if paused else (None, None)
-        _audit(db, actor, _first_department(db, organisation_id), PAUSED if paused else REACTIVATED, reason,
-               correlation_id, target_label=organisation.name)
-        # Open pages check their session again at once instead of at the next ping.
-        for department_id in db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)):
-            live.signal(db, department_id, scope='access')
-        return _changed(db, actor, organisation)
-    return _write(engine, organisation_id, operation, correlation_id)
+    organisation = _found(db, organisation_id, lock=True)
+    require((organisation.paused_at is None) == paused, 'ORGANISATION_STATE',
+            'This organisation is already ' + ('paused' if paused else 'active'), 409)
+    organisation.paused_at, organisation.paused_reason = (m.now(), reason) if paused else (None, None)
+    _audit(db, actor_id, _first_department(db, organisation_id), PAUSED if paused else REACTIVATED, reason,
+           correlation_id, target_label=organisation.name, **detail)
+    # Open pages check their session again at once instead of at the next ping.
+    for department_id in db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)):
+        live.signal(db, department_id, scope='access')
+    return organisation
 
 
-def reissue_invitation(engine, actor, organisation_id, reason, settings, correlation_id):
+def set_paused(engine, authorise, organisation_id, paused, reason, correlation_id):
+    def operation(db, actor):
+        require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
+                'You are signed in to this organisation, so it cannot be paused here', 409)
+        return _changed(db, actor, change_state(db, actor.identity_id, organisation_id, paused, reason, correlation_id))
+    return _write(engine, authorise, organisation_id, operation, correlation_id)
+
+
+def reissue_invitation(engine, authorise, organisation_id, reason, settings, correlation_id):
     """A new link for the first administrator. The earlier one stops working."""
-    require_permission(actor, PERMISSION)
-
-    def operation(db):
+    def operation(db, actor):
         from .accounts import issue_link
         db.info.pop('one_time_link', None)
         organisation = _found(db, organisation_id)
@@ -194,6 +196,7 @@ def reissue_invitation(engine, actor, organisation_id, reason, settings, correla
         identity = db.get(m.Identity, invited['identity_id'])
         require(not identity.disabled, 'IDENTITY_DISABLED', 'This sign-in was disabled by the organisation', 409)
         link = issue_link(db, _acting_in(actor, department), identity.id, 'invite', settings)
-        _audit(db, actor, department, 'account.resend', reason, correlation_id, target_id=identity.id, link_id=link['id'])
+        _audit(db, actor.identity_id, department, 'account.resend', reason, correlation_id, target_id=identity.id,
+               link_id=link['id'])
         return _changed(db, actor, organisation)
-    return _write(engine, organisation_id, operation, correlation_id)
+    return _write(engine, authorise, organisation_id, operation, correlation_id)

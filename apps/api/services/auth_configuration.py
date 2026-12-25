@@ -71,7 +71,7 @@ def require_break_glass(db, settings, *, outage_affected=None):
         .join(m.Department, m.Department.id == m.RoleBinding.department_id)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
         m.RoleBinding.role == "admin", m.RoleBinding.revoked.is_(False), m.RoleBinding.ends_on.is_(None),
-        m.Identity.disabled.is_(False)))
+        m.Identity.disabled.is_(False), m.Organisation.paused_at.is_(None)))
     def recovers(identity):
         if local_password_admin(db, identity, settings):
             return True

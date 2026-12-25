@@ -47,7 +47,7 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
-                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
+                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, session_actor)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -286,11 +286,12 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
                 "Too many reports or exports in a short time; wait a minute and try again")
 
-    def actor_for(request, db, write=False):
+    def actor_for(request, db, write=False, *, paused_too=False):
         actor = agent_transport.read_actor(request, write)
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
-                                 settings=settings, expected_session_id=request.headers.get(session_header))
+                                 settings=settings, expected_session_id=request.headers.get(session_header),
+                                 paused_too=paused_too)
         else:
             from .services import workspace_access  # register shared graph visibility as in session authentication
             from .db import bind_organisation
@@ -778,7 +779,8 @@ def create_app(settings: Settings | None = None, engine=None):
     def logout(request: Request, background_tasks: BackgroundTasks):
         request.state.database.write_intent = True
         def revoke(db):
-            actor = actor_for(request, db, write=True)
+            # A pause keeps sessions for later, so this one must end now or it would return with the organisation.
+            actor = actor_for(request, db, write=True, paused_too=True)
             session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
             revoke_session(session, cleanup=False)
             session_event(db, session, actor.person_id, "auth.sign_out",
@@ -5165,12 +5167,15 @@ def create_app(settings: Settings | None = None, engine=None):
             return platform_organisations.detail(db, actor_for(request, db), organisation_id, settings)
 
     def platform_writer(request):
-        """The operator, checked in their own organisation. The change itself runs bound to the other one."""
+        """Refuse anyone but the operator here, and return the check that each change repeats under the writer lock."""
+        from .services import platform_organisations
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
         with transaction(engine) as db:
-            return actor_for(request, db, write=True)
+            require_permission(actor_for(request, db, write=True), platform_organisations.PERMISSION)
+        token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
+        return lambda db: session_actor(db, token, csrf, settings)
 
     @app.post("/api/platform/organisations", response_model=s.PlatformOrganisationChanged)
     def create_platform_organisation(data: s.PlatformOrganisationCreate, request: Request):

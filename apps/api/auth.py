@@ -292,7 +292,7 @@ def _check_deadline(session, state, limits, moment, message=SESSION_EXPIRED_MESS
     raise SessionExpired(message)
 
 
-def _authorize_session(db, token, csrf, write, settings):
+def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     require(bool(token), "AUTH_REQUIRED", "Sign in to continue", 401)
     result = db.execute(_session_lookup(db, digest(token))).first()
     moment = now()
@@ -310,7 +310,7 @@ def _authorize_session(db, token, csrf, write, settings):
     roles = _session_roles(db, identity.id, session.department_id, moment)
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
     # 401 ends the page like any other lost access. The session itself stays, so it works again after the pause.
-    require(result.paused_at is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 401)
+    require(paused_too or result.paused_at is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 401)
     from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   roles, identity.person_id, session.id,
@@ -325,24 +325,24 @@ def _lock_idle_check(connection, department_id, session_id):
     session_activity.lock_idle_check(connection, department_id, session_id)
 
 
-def _response_authority(db, token, csrf, write, settings):
+def _response_authority(db, token, csrf, write, settings, *, paused_too=False):
     try:
-        return _authorize_session(db, token, csrf, write, settings)
+        return _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
     except _IdleExpired as expired:
         department_id, session_id = expired.department_id, expired.session_id
         if not db.info.get('_restart_auth_read'):
             _lock_idle_check(db.connection(), department_id, session_id)
-            return _authorize_session(db, token, csrf, write, settings)
+            return _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
 
         def confirm(connection):
             _lock_idle_check(connection, department_id, session_id)
             with DatabaseSession(bind=connection) as check:
-                _authorize_session(check, token, csrf, write, settings)
+                _authorize_session(check, token, csrf, write, settings, paused_too=paused_too)
 
         between_read_snapshots(db, confirm)
         db.expire_all()
         try:
-            return _authorize_session(db, token, csrf, write, settings)
+            return _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
         except _IdleExpired:
             raise DatabaseWriteTimeout() from None
 
@@ -363,12 +363,18 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
         return None
 
 
+def session_actor(db, token, csrf, settings) -> Actor:
+    """Who a session belongs to, checked for a change, without binding the transaction to their organisation."""
+    return _response_authority(db, token, csrf, True, settings)[0]
+
+
 def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None,
-                 expected_session_id: str | None = None) -> Actor:
+                 expected_session_id: str | None = None, paused_too: bool = False) -> Actor:
+    """paused_too: only for signing out, which a paused organisation must not prevent."""
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()
-    actor, _, state, limits = _response_authority(db, token, csrf, write, settings)
+    actor, _, state, limits = _response_authority(db, token, csrf, write, settings, paused_too=paused_too)
     # A stale tab must not record activity for the session that replaced its own.
     require(expected_session_id is None or expected_session_id == actor.session_id,
             "SESSION_EXPIRED", "Your session has ended; sign in again", 401)

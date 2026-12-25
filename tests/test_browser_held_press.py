@@ -783,16 +783,17 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
         pause_clock(page)
         reads_settled_in_press(page)
         page.unroute(DAYS)
-        asked, streams = [], []
-        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else streams.append(r) if '/api/events' in r.url else None)
+        asked = []
+        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else None)
         with holding(page) as held:
             held.hold(DAYS)
             reconnect(page)
-            page.evaluate('() => {frames_.updates.length = 0}')  # what the closed stream had said
+            # The drop closed the stream, one opened just before it too: only one opened from here on counts, and what it says.
+            page.evaluate('() => {frames_.streams = frames_.updates.length = 0}')
             # The last read has only just failed: the next one comes five seconds after it at the earliest (read_again.ts).
             wait_until(page, lambda: held[DAYS] or page.clock.run_for(500), 'the page never read the week again')
             wait_held(page, held[DAYS])
-            wait_until(page, lambda: streams or page.clock.run_for(500), 'the page never opened its stream again')
+            wait_until(page, lambda: page.evaluate('() => frames_.streams') or page.clock.run_for(500), 'the page never opened its stream again')
             wait_until(page, lambda: page.evaluate('() => frames_.updates.length'), 'the stream said nothing')
             press = Press(page, pointer, duty)
             page.evaluate('() => frames_.hear()')

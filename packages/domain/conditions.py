@@ -1508,11 +1508,11 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         clocks = {k: mine['definition']['scope'][k] for k in ('weekdays', 'start_time', 'end_time') if k in mine['definition']['scope']}
         timed, levels, silent = not _val().every_day_all_day(clocks), [], []
         for lo, hi in zip(points, points[1:] + [b]):
-            for start, end, duty in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=budget):
-                if (valid_dates(mine, start, end, zone)
-                    and scope_matches_throughout(data, mine['definition']['scope'], person, duty, start, end)):
-                    level = at(start, end, duty)
-                    if timed and not _val().scope_intervals(data, clocks, person, start, end):
+            for part_start, part_end, duty in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=budget):
+                if (valid_dates(mine, part_start, part_end, zone)
+                    and scope_matches_throughout(data, mine['definition']['scope'], person, duty, part_start, part_end)):
+                    level = at(part_start, part_end, duty)
+                    if timed and not _val().scope_intervals(data, clocks, person, part_start, part_end):
                         silent.append(level)
                         continue
                     levels.append(level)

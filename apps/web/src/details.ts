@@ -45,11 +45,12 @@ export type DetailsBody={tabs:DetailsTab[];foot?:(HTMLElement|null|undefined|fal
 export type DetailsView={title:string;sub?:Child;lead?:{icon?:IconName;hue?:string};
   /** ↑ ↓ when the screen gave no list of its own. */siblings?:readonly string[];
   load:()=>DetailsBody|Promise<DetailsBody>};
-type Provider={/** Null: this reader has no such record. */view:(id:string)=>DetailsView|null}|{/** A kind with its own panel. */open:(ref:DetailsRef,o:DetailsOptions)=>unknown};
+type Provider={/** Null: this reader has no such record. */view:(id:string)=>DetailsView|null}|{/** A kind with its own panel. */open:(ref:DetailsRef,o:DetailsOptions)=>unknown}
+  |{/** A kind whose module is read when the first one opens, and then registers itself (a page's start stays small). */later:()=>Promise<unknown>;can:(id:string)=>boolean};
 const providers=new Map<DetailsKind,Provider>();
 export const provideDetails=(kind:DetailsKind,provider:Provider)=>{providers.set(kind,provider);};
 /** Whether this thing opens for this reader: a name that does not is plain text, never a dead button. */
-export function canOpenDetails(ref:DetailsRef):boolean{const p=providers.get(ref.kind);return !!p&&('open' in p||!!p.view(ref.id));}
+export function canOpenDetails(ref:DetailsRef):boolean{const p=providers.get(ref.kind);return !!p&&('open' in p||('later' in p?p.can(ref.id):!!p.view(ref.id)));}
 
 const KEY='details',keyOf=(ref:DetailsRef)=>`${ref.kind}:${ref.id}`;
 const isKind=(k:string):k is DetailsKind=>Object.hasOwn(DETAILS_KINDS,k);
@@ -79,7 +80,14 @@ let shown:{ref:DetailsRef;o:DetailsOptions}|null=null;
 export function openDetails(ref:DetailsRef,o:DetailsOptions={}):boolean{
   const provider=providers.get(ref.kind);if(!provider)return false;
   if('open' in provider){provider.open(ref,o);return true;}
-  const view=provider.view(ref.id);if(!view){if(!o.refresh)notify('That is no longer available. Refresh to see what changed.','warning');return false;}
+  const gone=()=>{if(!o.refresh)notify('That is no longer available. Refresh to see what changed.','warning');return false;};
+  if('later' in provider){
+    if(!provider.can(ref.id))return gone();
+    const page=()=>location.hash.split('?')[0],from=page();
+    provider.later().then(()=>{if(page()===from)openDetails(ref,o);},()=>notify('This could not be opened. Check your connection and try again.','error'));
+    return true;
+  }
+  const view=provider.view(ref.id);if(!view)return gone();
   loadStyle();
   const [word,,glyph]=DETAILS_KINDS[ref.kind],list=o.siblings?.includes(ref.id)?o.siblings:view.siblings||[],index=list.indexOf(ref.id);
   const position:PanelPosition|undefined=index>=0&&list.length>1?{index,total:list.length,noun:word.toLowerCase(),go:i=>openDetails({kind:ref.kind,id:list[i],tab:state.tab},{siblings:list})}:undefined;

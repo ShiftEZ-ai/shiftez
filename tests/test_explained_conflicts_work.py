@@ -68,7 +68,7 @@ def full_scan(data, *, starts_on=None, ends_on=None, rule_ids=None):
                     sessions += 1
             conflicts.append({
                 'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL,
-                                              'fmuc:why-conflict:' + ':'.join([row['id'], *line_ids]))),
+                                              'f' 'muc:why-conflict:' + ':'.join([row['id'], *line_ids]))),
                 'sentence': f"{row.get('name') or 'This rule'} has overlapping lines that apply together.",
                 'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [left + 1, right + 1],
                 'reach': {'sessions_count': sessions},

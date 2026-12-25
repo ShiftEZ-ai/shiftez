@@ -188,6 +188,39 @@ def test_a_wish_never_takes_people_out_of_a_must(browser, live_server, h):
         context.close()
 
 
+def test_a_number_that_wins_at_several_clinics_leaves_out_the_one_that_reads_otherwise_by_now(browser, live_server, h):
+    """The same finding at two clinics is settled with one press. At the second clinic the draft has turned the winner
+    into a wish: its mandatory line keeps its people."""
+    flag(h, legacy=False)
+    tagged = tag_people(h, 'evening_course', h.seed['people'][:1])
+    rank, clinics = at('category_ids', h.seed['category']), [at('service_ids', c) for c in h.seed['services'][:2]]
+    lines = [cap(n, who=who, where=where) for where in clinics for n, who in ((4, rank), (5, at('tags', tagged)))]
+    v2_rule(h, 'workload_limit', lines)
+    context, page, errors = opened(browser, live_server, 'coordinator', f'rules/workload_limit/{lines[3]["id"]}')
+    try:
+        card = page.locator('.wr-settle').filter(has_text='Which wins?')
+        expect(card).to_contain_text('2 clinics')
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Maximum: mandatory', exact=True).click()
+        page.get_by_role('menuitemradio', name='Advisory · high', exact=True).click()
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        page.get_by_role('button', name='Close panel', exact=True).click()
+        card.get_by_role('button', name='This number wins: line 2', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(page.locator('dialog[open]')).to_have_count(0)
+        with transaction(h.app.state.engine) as db:
+            stored = db.query(m.Policy).filter_by(kind='catalogue', status='proposed').one().definition['rule']['lines']
+        assert [c['op'] for c in stored[0]['who']['conditions']] == ['any', 'none']
+        assert stored[2]['who'] == rank and stored[2]['numbers']['max'] == {'value': 4, 'level': 'mandatory'}
+        assert stored[3]['numbers']['max']['level'] != 'mandatory'
+        assert errors == []
+    finally:
+        context.close()
+
+
 def test_staffing_for_many_clinics_reads_as_a_table_moved_through_with_the_arrows(browser, live_server, h):
     flag(h, legacy=False)
     kinds = [t['id'] for t in h.get('admin', '/api/catalogues')['assignment_types']][:1]

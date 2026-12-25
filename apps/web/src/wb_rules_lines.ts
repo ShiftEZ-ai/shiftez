@@ -192,7 +192,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     box.addEventListener('click',ev=>{if(!(ev.target as HTMLElement).closest('button,a,[role=button]'))run();});return box;}
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */
   function clash(g:Issue[],a:RuleLine,b:RuleLine):HTMLElement[]{
-    const win=(first:boolean)=>()=>{r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;if(w&&loser&&saysAll(w,loser))loser.who=without(loser.who,w.who);}});};
+    const win=(first:boolean)=>()=>{r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* The same finding at another clinic is settled with this one: its lines may read otherwise by now. */if(w&&loser&&saysAll(w,loser))loser.who=without(loser.who,w.who);}});};
     const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!leftOut(w.who)&&(!loser.who||loser.who.match!=='any'||loser.who.conditions.length===1);
     const mine=(l:RuleLine)=>l.numbers.max?.value??null,floor=(l:RuleLine)=>l.numbers.min?.value??null;
     const strict=mine(a)!=null&&mine(b)!=null?Math.min(mine(a)!,mine(b)!):floor(a)!=null&&floor(b)!=null?Math.max(floor(a)!,floor(b)!):null;
@@ -210,14 +210,17 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
 /** "≤ 5" of "≤ 5 duties per calendar week": the unit is the card's own. */
 const shortNumber=(said:string)=>/^[≤≥=→]?\s*[\d.,]+(?:\s*[–-]\s*[\d.,]+)?/.exec(said)?.[0].trim()||said.split(' · ')[0];
 type Setting=RuleLine['numbers'][string];
-/** How strong a number is, 0 the strongest. One without a word is a must, as the server reads it; a strength left to a
- *  broader line is not known here, so it never takes the place of another (`unknown`). */
-const rank=(n:Setting,unknown:number)=>{if(n?.level===null)return unknown;const at=(['mandatory','critical','high','medium','low'] as const).indexOf((n?.level||'mandatory') as 'low');return Math.max(0,at);};
-const hasValue=(k:string,n:Setting)=>k==='apply'||n?.value!=null;
+const STRENGTHS=['mandatory','critical','high','medium','low'];
+/** How strong a number is, 0 the strongest. One without a word is a must, as the server reads it. A strength left to a
+ *  broader line, and a word not known here, are read the careful way (`unknown`): the weakest for a number that would
+ *  take another's place, the strongest for the one that would lose it. */
+const rank=(n:Setting,unknown:number)=>{const at=n?.level===undefined?0:STRENGTHS.indexOf(String(n.level));return at<0?unknown:at;};
+/** Whether a number counts at all: it has a value (or needs none) and is not off, which the server never applies. */
+const counts=(k:string,n:Setting)=>(k==='apply'||n?.value!=null)&&n?.level!=='off';
 /** Whether one number may stand in for another: at least as strong, and never "no number" in place of a number. */
-const standsIn=(k:string,w:Setting,o:Setting)=>!hasValue(k,o)||hasValue(k,w)&&rank(w,9)<=rank(o,0);
+const standsIn=(k:string,w:Setting,o:Setting)=>!counts(k,o)||counts(k,w)&&rank(w,9)<=rank(o,0);
 /** Whether the other line's must would be lost to a weaker number, or to none, if the first line won. */
-export const losesAMust=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).some(([k,v])=>!!v&&hasValue(k,v)&&rank(v,0)===0&&(!w.numbers[k]||!standsIn(k,w.numbers[k],v)));
+export const losesAMust=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).some(([k,v])=>!!v&&counts(k,v)&&rank(v,0)===0&&(!w.numbers[k]||!standsIn(k,w.numbers[k],v)));
 const same=(a:unknown,b:unknown)=>JSON.stringify(a??null)===JSON.stringify(b??null);
 /** Leaving the winner's people out of the other line is safe only when the winner says everything that line says for
  *  them: each of its numbers, at least as strongly, counted the same way, at the same places and duty types, on all its

@@ -16,7 +16,7 @@ from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
 from .time import (configured_duration_matches, aware, duration_hours, local_clock, local_midnight, overlaps, parse_date, union_hours,
-                   within_duty_duration_limit, zone_info)
+                   staffing_minutes, within_duty_duration_limit, zone_info)
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
@@ -483,6 +483,20 @@ def effective_issued_definition(issued, current, *, draft=False):
     return effective
 
 
+def staffing_rows(data, shift, rows):
+    """A duty's stored staffing rows, as every reader must see them on its own date (`time.staffing_minutes`)."""
+    if all(row.get('to_minute') is None and not row.get('from_minute') for row in rows):
+        return rows
+    return staffing_minutes(rows, shift['start'], shift['end'], data['organisation']['timezone'])
+
+
+def on_its_date(data, shift, definition):
+    """A duty type's stored settings with their staffing rows on this duty's date. Resolved settings have them already."""
+    rows = definition.get('requirements') or ()
+    dated = staffing_rows(data, shift, rows)
+    return definition if dated is rows else {**definition, 'requirements': dated}
+
+
 def _effective_type_definition_parts(data, shift):
     issued = shift['type_snapshot']['definition']
     operational = bool(data.get('operational'))
@@ -504,7 +518,7 @@ def _effective_type_definition_view(data, shift):
         key = id(issued), id(current), operational, published
         entry = views.get(key)
         if entry is not None and entry[0] is issued and entry[1] is current:
-            return entry[2]
+            return on_its_date(data, shift, entry[2])
     if operational and published:
         effective = effective_issued_definition(issued, current)
     else:
@@ -513,7 +527,7 @@ def _effective_type_definition_view(data, shift):
         effective['requirements'] = list(effective.get('requirements') or [])
     if cache is not None:
         views[key] = issued, current, effective
-    return effective
+    return on_its_date(data, shift, effective)
 
 
 def effective_type_definition(data, shift):
@@ -525,7 +539,7 @@ def effective_type_definition(data, shift):
         key = id(issued), id(current), operational, published
         entry = definitions.get(key)
         if entry is not None and entry[0] is issued and entry[1] is current:
-            return pickle.loads(entry[2])
+            return on_its_date(data, shift, pickle.loads(entry[2]))
     if operational and published:
         effective = effective_issued_definition(issued, current)
     else:
@@ -536,8 +550,8 @@ def effective_type_definition(data, shift):
         # Retain the sources so their identities cannot be reused during this run.
         encoded = pickle.dumps(effective, protocol=pickle.HIGHEST_PROTOCOL)
         definitions[key] = issued, current, encoded
-        return pickle.loads(encoded)
-    return effective
+        return on_its_date(data, shift, pickle.loads(encoded))
+    return on_its_date(data, shift, effective)
 
 
 def type_may_reserve(data, shift):
@@ -3105,11 +3119,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         issued = shift['type_snapshot']['definition']
         effective = effective_issued_definition(issued, data['types'][type_id]['definition'])
         start = aware(shift['start'])
-        requirements = [row for row in issued.get('requirements') or []
+        requirements = [row for row in staffing_rows(data, shift, issued.get('requirements') or [])
                         if start + timedelta(minutes=row.get('from_minute', 0)) <= a
                         and b <= (start + timedelta(minutes=row['to_minute'])
                                   if row.get('to_minute') is not None else aware(shift['end']))]
-        current_requirements = [row for row in effective.get('requirements') or []
+        current_requirements = [row for row in staffing_rows(data, shift, effective.get('requirements') or [])
                                 if start + timedelta(minutes=row.get('from_minute', 0)) <= a
                                 and b <= (start + timedelta(minutes=row['to_minute'])
                                           if row.get('to_minute') is not None else aware(shift['end']))]

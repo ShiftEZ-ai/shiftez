@@ -1,0 +1,257 @@
+"""#4621: staffing set in minutes keeps its times on the wall on the night the clocks go back, so no part of it loses its minimum."""
+import ast
+import re
+from copy import deepcopy
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from random import Random
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.domain.time import aware, local_stamp, staffing_minutes, within_duty_duration_limit
+from packages.domain.validation import duty_requirements, effective_type_definition, evaluate, on_its_date, weakens_type_staffing
+from .test_night_clock_change import london, nights  # noqa: F401 - the fixture
+
+ROOT = Path(__file__).resolve().parents[1]
+DAY, MINUTE = timedelta(days=1), timedelta(minutes=1)
+START, END = '2027-10-30T20:00:00+01:00', '2027-10-31T08:00:00+00:00'
+AUTUMN = {'Europe/London': date(2027, 10, 30), 'Europe/Berlin': date(2027, 10, 30), 'America/New_York': date(2027, 11, 6)}
+
+
+def row(first, last, minimum, **more):
+    return {'from_minute': first, 'to_minute': last, 'minimum': minimum, 'target': None, 'maximum': None, 'capabilities': [], **more}
+
+
+def night(zone, day, begins='20:00', ends='08:00'):
+    return local_stamp(day, begins, zone), local_stamp(day + DAY, ends, zone)
+
+
+def floors(rows, start, end, step=5):
+    """The minimum of each step of a duty, read as the check reads it."""
+    times = [start + i * MINUTE for i in range(0, (end - start) // MINUTE, step)]
+    return [max((r['minimum'] for r in duty_requirements({'requirements': rows}, start, end, t, t + step * MINUTE)), default=0) for t in times]
+
+
+@pytest.mark.parametrize('zone', AUTUMN)
+def test_every_part_of_the_night_keeps_its_minimum(zone):
+    start, end = night(zone, AUTUMN[zone])
+    dated = lambda *rows: [(r['from_minute'], r['to_minute']) for r in staffing_minutes(list(rows), start, end, zone)]
+    assert dated(row(0, 720, 2)) == [(0, None)]
+    assert dated(row(0, 600, 3), row(600, 720, 2)) == [(0, 660), (660, None)]
+    # Evening boundaries stay; "until the end" stays. Real minutes up to the real end were right before and stay so.
+    assert dated(row(0, 120, 3), row(120, None, 2), row(0, 780, 1)) == [(0, 120), (120, None), (0, None)]
+    # A row after the end on the wall, or beyond the real end, is outside the session and must stay visible.
+    assert dated(row(720, 780, 2), row(0, 900, 2)) == [(780, None), (0, 900)]
+
+
+def test_a_boundary_that_comes_twice_means_its_first_moment_for_both_rows():
+    zone = 'Europe/Berlin'
+    start, end = night(zone, AUTUMN[zone])
+    rows = staffing_minutes([row(0, 390, 3), row(390, 720, 2)], start, end, zone)
+    first = datetime(2027, 10, 31, 2, 30, tzinfo=ZoneInfo(zone), fold=0)
+    assert start + rows[0]['to_minute'] * MINUTE == start + rows[1]['from_minute'] * MINUTE == aware(first)
+    # No gap and nothing counted twice: exactly one row at every moment.
+    for t in (start + i * MINUTE for i in range((end - start) // MINUTE)):
+        assert len(duty_requirements({'requirements': rows}, start, end, t, t + MINUTE)) == 1
+    # A duty that begins in the first of the two hours starts with its first row.
+    begins = aware(datetime(2027, 10, 31, 2, 15, tzinfo=ZoneInfo(zone), fold=0))
+    assert [(r['from_minute'], r['to_minute']) for r in staffing_minutes([row(0, 30, 2), row(30, 345, 1)], begins, end, zone)] == [(0, 30), (30, None)]
+
+
+def test_generated_patterns_match_the_ordinary_night_and_leave_every_other_duty_alone():
+    """The statement is made without the rule: each time on the wall has the minimum it has on an ordinary night. In the
+    second of the two equal hours, everything that ends or begins within it has already happened."""
+    rng, compared, untouched, old_rule_wrong = Random(4621), 0, 0, 0
+    for case in range(400):
+        zone = rng.choice(list(AUTUMN))
+        cuts = sorted(rng.sample(range(5, 720, 5), rng.randint(0, 4)))
+        edges = [0, *cuts, rng.choice((None, 720))]
+        rows = [row(a, b, rng.randint(0, 4)) for a, b in zip(edges, edges[1:])]
+        if rng.random() < .3:
+            rows.append(row(rng.choice((0, 60, 300)), rng.choice((480, 600, 720, None)), rng.randint(1, 5)))
+        kept = deepcopy(rows)
+        for plain in (AUTUMN[zone] - 7 * DAY, date(2027, 3, 27), date(2027, 3, 13), date(2027, 6, 5)):
+            assert staffing_minutes(rows, *night(zone, plain), zone) is rows
+            untouched += 1
+        ordinary = floors(rows, *night(zone, AUTUMN[zone] - 7 * DAY))
+        start, end = night(zone, AUTUMN[zone])
+        got, was = floors(staffing_minutes(rows, start, end, zone), start, end), floors(rows, start, end)
+        local = [(start + i * 5 * MINUTE).astimezone(ZoneInfo(zone)) for i in range(len(got))]
+        clock = local[0].replace(tzinfo=None)
+        twice = [t for t in local if t.fold]
+        hour_ends = ((twice[-1].replace(tzinfo=None) - clock) // MINUTE)
+        expected = [ordinary[(hour_ends if t.fold else (t.replace(tzinfo=None) - clock) // MINUTE) // 5] for t in local]
+        assert got == expected, (zone, rows)
+        assert rows == kept
+        compared, old_rule_wrong = compared + 1, old_rule_wrong + (was != expected)
+    assert compared == 400 and untouched == 1600 and old_rule_wrong > 200
+
+
+def test_until_the_end_and_up_to_the_maximum_are_equal_so_that_change_is_no_reduction():
+    """`weakens_type_staffing` treats both as equal. That is right only while they are: on every duty the maximum admits."""
+    whole, upto = ({'maximum_duration_minutes': 720, 'requirements': [row(0, last, 2)]} for last in (None, 720))
+    assert not weakens_type_staffing(whole, upto)
+    assert weakens_type_staffing(whole, {**upto, 'requirements': [row(0, 719, 2)]})
+    rng, seen = Random(4663), 0
+    for _ in range(3000):
+        zone = rng.choice(list(AUTUMN))
+        start = local_stamp(AUTUMN[zone], '12:00', zone) + rng.randint(0, 144) * 5 * MINUTE
+        end = start + rng.randint(3, 160) * 5 * MINUTE
+        if within_duty_duration_limit(start, end, 720, zone):
+            seen += 1
+            assert set(floors(staffing_minutes(upto['requirements'], start, end, zone), start, end)) == {2}
+    assert seen > 1000
+
+
+def booked(h, rows, people, **definition):
+    """The night of the change with whole-duty people, or (person, start, end), saved through the API."""
+    typ, _ = nights(h, requirements=rows, **definition)
+    w = h.workspace(start='2027-10-25', end='2027-11-08')
+    people = [p if isinstance(p, str) else dict(zip(('person_id', 'start', 'end'), p)) for p in people]
+    return typ, h.shift(w, START, END, people=people, typ=typ['id'], seed_restricted=True)['workspace']
+
+
+def gaps(findings):
+    return sorted((aware(f['start']), aware(f['end']), f['detail']['required'], f['detail']['available'])
+                  for f in findings if f['code'] == 'COVERAGE_GAP')
+
+
+at = lambda text: aware(datetime.fromisoformat(text))
+SEVEN = '2027-10-31T07:00:00+00:00'
+
+
+def test_the_last_hour_without_enough_people_is_reported_and_cannot_be_submitted(london):  # noqa: F811
+    """Two people until 07:00, one from there: on this night the minimum used to end at 07:00 and nothing was said."""
+    h = london
+    a, b = h.seed['people'][:2]
+    _, w = booked(h, [row(0, 720, 2)], [a, (b, START, SEVEN)])
+    shown = h.detail(w)['workspace']['validation']
+    assert gaps(shown['findings']) == [(at(SEVEN), at(END), 2, 1)]
+    short = [c for c in shown['coverage'] if c.get('places_open')]
+    assert [(aware(c['start']), aware(c['end']), c['required'], c['places_open']) for c in short] == [(at(SEVEN), at(END), 2, 1)]
+    assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_the_larger_first_part_lasts_until_its_time_on_the_wall(london):  # noqa: F811
+    h = london
+    _, w = booked(h, [row(0, 600, 3), row(600, 720, 2)], h.seed['people'][:2])
+    found = gaps(h.detail(w)['workspace']['validation']['findings'])
+    assert (min(g[0] for g in found), max(g[1] for g in found)) == (at(START), at('2027-10-31T06:00:00+00:00'))
+    assert {g[2:] for g in found} == {(3, 2)}
+
+
+def test_a_row_after_the_end_on_the_wall_is_reported_as_outside(london):  # noqa: F811
+    h = london
+    _, w = booked(h, [row(0, 720, 1), row(720, 780, 1)], h.seed['people'][:1], maximum_duration_minutes=780)
+    assert 'REQUIREMENT_OUTSIDE_SHIFT' in {f['code'] for f in h.detail(w)['workspace']['validation']['findings'] if f['severity'] == 'error'}
+
+
+@pytest.mark.parametrize('engine', ['cp_sat', 'generation'])
+def test_both_schedulers_fill_the_last_hour(london, engine):  # noqa: F811
+    from importlib import import_module
+    h = london
+    _, w = booked(h, [row(0, 720, 1)], [(h.seed['people'][0], START, SEVEN)])
+    result = import_module('packages.domain.' + engine).generate(h.snapshot(w), 5)
+    assert result['validation']['valid'] and len(result['additions']) == 1, result['status']
+    participant = result['additions'][0]['participant']
+    assert aware(participant['start']) <= at(SEVEN) and aware(participant['end']) == at(END)
+
+
+def test_a_published_night_shows_the_gap_and_names_a_later_minimum(london, monkeypatch):  # noqa: F811
+    from apps.api.services import published_changes
+    h = london
+    typ, w = booked(h, [row(0, 720, 1)], h.seed['people'][:1])
+    w = h.lifecycle(h.lifecycle(w, 'submit')['workspace'], 'approve', role='approver')['workspace']
+    published = h.lifecycle(w, 'publish', role='publisher')
+    pub = (published.get('publication') or {}).get('id') or published['workspace']['publication_id']
+    checked, scope = [], published_changes.validation_scope
+    monkeypatch.setattr(published_changes, 'validation_scope',
+                        lambda db, workspace, data, **more: (scope(db, workspace, data, **more), checked.append(data.get('_published_session_checks')))[0])
+    path = f'/api/publications/{pub}/coverage'
+    assert h.get('coordinator', path)['evaluation']['valid']
+    with transaction(h.app.state.engine, write=True) as db:
+        stored = db.get(m.AssignmentType, typ['id'])
+        definition = deepcopy(stored.definition)
+        definition['requirements'][0]['minimum'] = 2
+        stored.definition, stored.revision = definition, stored.revision + 1
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    found = [f for f in h.get('coordinator', path)['evaluation']['findings'] if f['code'] == 'COVERAGE_GAP']
+    assert found and max(aware(f['end']) for f in found) == at(END)
+    assert all(f['message'].startswith("Today's requirement:") for f in found)
+
+
+def test_the_check_and_every_way_to_resolve_a_type_agree(london):  # noqa: F811
+    h = london
+    _, w = booked(h, [row(0, 600, 1), row(600, 720, 1)], h.seed['people'][:1])
+    data = h.snapshot(w)
+    shift, = data['shifts']
+    stored = shift['type_snapshot']['definition']
+    wanted = [(0, 660), (660, None)]
+    read = lambda d: [(r['from_minute'], r['to_minute']) for r in d['requirements']]
+    for operational in (False, True):
+        for cache in ({}, {'_line_index_cache': {}}):
+            context = {**data, 'operational': operational, **cache}
+            assert [read(effective_type_definition(context, shift)) for _ in range(3)] == [wanted] * 3
+    assert read(on_its_date(data, shift, stored)) == wanted and read(stored) == [(0, 600), (600, 720)]
+    assert evaluate(data)['valid']
+
+
+def test_two_copies_may_each_fill_a_place_in_the_last_hour():
+    from uuid import uuid4
+    from packages.domain.workspace_merge import plan
+    ids = {name: str(uuid4()) for name in 'abc'}
+    allowed = dict(assignment_allowed=lambda *_: True, adjustment_allowed=lambda *_: True, organisation={'timezone': 'Europe/London'})
+    def content(*people):
+        return {'workspace': {}, 'shifts': [{'id': 's', 'start': START, 'end': END, 'service_ids': [],
+            'type_snapshot': {'definition': {'requirements': [row(0, 600, 1), row(600, 720, 2)]}},
+            'participants': [{'person_id': ids[p], 'start': SEVEN, 'end': END} for p in people]}]}
+    bundles = plan('copy', content(), content(), content('a'), content('b'), {'s': 's'}, **allowed)
+    assert [b['kind'] for b in bundles] == ['fits']
+    # A third person has no place there.
+    bundles = plan('copy', content('c'), content('c'), content('c', 'a'), content('c', 'b'), {'s': 's'}, **allowed)
+    assert [b['kind'] for b in bundles] == ['both_changed']
+
+
+# Every function that reads the stored minutes, and why it reads the right ones. A new reader takes its rows from
+# `effective_type_definition` (or its view), or passes stored rows through `on_its_date` / `staffing_rows`, once.
+RESOLVED = 'rows come from effective_type_definition or its view'
+SETTING = 'reads the setting itself, not a duty on a date'
+READERS = {
+    'packages/domain/time.py': {'staffing_minutes': 'the rule'},
+    'packages/domain/validation.py': {
+        'staffing_rows': 'the rule', 'display_only_change.core': SETTING, 'weakens_type_staffing.spans': SETTING,
+        'requirement_window': RESOLVED, 'coverage_boundaries': RESOLVED, 'duty_requirements': RESOLVED, 'evaluate': RESOLVED,
+        'evaluate.tightening_caused': 'staffing_rows'},
+    'packages/domain/cp_sat.py': {'_prepare': RESOLVED},
+    'packages/domain/generation.py': {'_generate': 'on_its_date, or resolved'},
+    'packages/domain/candidate_evidence.py': {'direct_coverage_shortages': RESOLVED},
+    'packages/domain/fill_priority.py': {'_order_cover': RESOLVED, 'mandatory_order_groups': RESOLVED},
+    'packages/domain/finding_causes.py': {'FindingCauses.capacity': RESOLVED, 'FindingCauses.coverage': RESOLVED},
+    'packages/domain/score_normalization.py': {'workload_normalization': RESOLVED},
+    'packages/domain/workspace_merge.py': {'plan': 'staffing_rows'},
+    'packages/domain/resources.py': {'resource_intervals': 'rooms and equipment, not staffing: their own issue'},
+    'packages/contracts/schemas.py': dict.fromkeys(('RequirementSegment', 'RequirementSegment.bounds', 'ResourceRequirement',
+                                                    'ResourceRequirement.ordered', 'TypeDefinition.combinations', 'requirement_key'), SETTING)}
+# The client edits and names the setting; every figure of a duty comes from the server.
+CLIENT = {'duty_staffing.ts', 'forms.ts', 'resource_forms.ts', 'generated.ts'}
+
+
+def test_every_reader_of_the_stored_minutes_is_known():
+    minutes, found = {'from_minute', 'to_minute'}, {}
+
+    def walk(node, path, names):
+        for child in ast.iter_child_nodes(node):
+            inside = [*path, child.name] if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else path
+            if minutes & {getattr(child, 'value', None) if isinstance(child, ast.Constant) else None, getattr(child, 'attr', None),
+                          getattr(child, 'arg', None), getattr(child, 'id', None)}:
+                names.add('.'.join(inside))
+            walk(child, inside, names)
+    for path in sorted([*ROOT.glob('packages/**/*.py'), *ROOT.glob('apps/**/*.py')]):
+        text = path.read_text(encoding='utf-8')
+        if any(name in text for name in minutes):
+            walk(ast.parse(text), [], found.setdefault(path.relative_to(ROOT).as_posix(), set()))
+    assert {path: names for path, names in found.items() if names} == {path: set(names) for path, names in READERS.items()}
+    assert {p.name for p in (ROOT / 'apps/web/src').rglob('*.ts') if re.search('from_minute|to_minute', p.read_text(encoding='utf-8'))} == CLIENT

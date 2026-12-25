@@ -233,6 +233,29 @@ def repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
     return max(timedelta(0), aware(start).astimezone(local).utcoffset() - aware(end).astimezone(local).utcoffset())
 
 
+def staffing_minutes(rows: list[dict], start: datetime, end: datetime, zone: str) -> list[dict]:
+    """Staffing rows count minutes from the start of the duty. When the clocks go back during it, those minutes are times
+    on the wall: a row that reaches the end on the wall lasts until the end, and later boundaries move with the clock.
+    A time that comes twice means the first of its two moments, for the end of one row and the start of the next alike.
+    Returns the rows with real minutes; any other duty gets its own rows back, untouched. Apply it once."""
+    repeated = repeated_time(start, end, zone)
+    if not repeated:
+        return rows
+    minute, local = timedelta(minutes=1), zone_info(zone)
+    start = aware(start)
+    clock, real = start.astimezone(local).replace(tzinfo=None), (aware(end) - start) // minute
+    wall = real - repeated // minute
+
+    def moment(value):
+        return ((clock + value * minute).replace(tzinfo=local, fold=0).astimezone(UTC) - start) // minute
+
+    def last(value):
+        # Beyond the real end too, a row keeps its minute: the check reports it as outside the session.
+        return value if value is None or value > real else None if value >= wall else moment(value)
+    return [{**row, 'from_minute': moment(first) if first < wall else max(first, real), 'to_minute': last(row.get('to_minute'))}
+            for row in rows for first in [row.get('from_minute', 0)]]
+
+
 def within_duty_duration_limit(start: datetime, end: datetime, maximum_minutes: int, zone: str) -> bool:
     """Whether a duty is within its type's maximum: by its times on the wall or by its real length. A 12-hour night
     therefore stays a 12-hour night when the clocks change. Hours worked, rest and pay always count the real length."""

@@ -591,6 +591,72 @@ def test_somebody_who_only_reads_a_draft_sees_what_must_be_fixed_after_its_check
         context.close()
 
 
+def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the_old_must_fix_only_when_no_check_is_left(h, browser, live_server):
+    """Two people: the coordinator edits, the approver has the rota open and cannot follow its job. During an ordinary
+    check their page says "Checking" and shows nothing of the old check; when that check failed, what had to be fixed
+    is back with "Not checked since the last change"; the next check's answer replaces it."""
+    from .test_browser_new_schedule_layouts import show_new
+    first, second = h.seed['people'][:2]
+    w = h.shift(h.workspace(), people=[first])['workspace']
+    w = h.shift(w, people=[first], start='2026-10-05T09:00:00+02:00', end='2026-10-05T11:00:00+02:00')['workspace']  # the same person twice
+    w = h.shift(w, people=[second], start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')['workspace']
+    shift = h.detail(w)['shifts'][0]
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900}, todays_look=False)
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={w['id']}")
+        grid = page.locator('#schedule-view')
+        marks, checking = grid.locator('.wk-cell .iss-mark.error'), grid.get_by_role('img', name=re.compile('^Checking'))
+        left = grid.get_by_role('img', name=re.compile('^Not checked since the last change'))
+        expect(marks.first).to_be_visible()
+        expect(checking).to_have_count(0)
+        worker_up(h)
+        w = edit(h, w, shift, [])['workspace']
+        expect(checking.first).to_be_visible()
+        expect(left).to_have_count(0)
+        expect(marks).to_have_count(0)
+        expect(grid).not_to_contain_text('0/0')
+        page.wait_for_timeout(1500)  # the page has asked whether a check runs, and been told that one does
+        expect(checking.first).to_be_visible()
+        expect(left).to_have_count(0)
+        shot(page, 'reader-while-checking', full_page=False)
+        with transaction(h.app.state.engine, write=True) as db:  # its check fails, and nobody tells the reader's page
+            for job in db.scalars(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.status == 'queued')):
+                job.status, job.completed_at, job.error_code = 'failed', m.now(), 'JOB_FAILED'
+        expect(left.first).to_be_visible(timeout=25000)
+        expect(checking).to_have_count(0)
+        shot(page, 'reader-check-failed', full_page=False)
+        w = h.lifecycle(w, 'validate')['workspace']
+        expect(left).to_have_count(0, timeout=20000)
+        expect(checking).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('look', ['today', 'new'])
+def test_a_rota_sent_back_with_must_fixes_shows_no_green_day_until_it_is_checked(h, browser, live_server, look):
+    """A return clears the check: no day may show "0/0" or a full bar, and the page says that nobody checked it."""
+    from .test_browser_schedule import october, show
+    _, w = october(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        row.status, row.submitted_at, row.submitted_fingerprint = 'submitted', m.now(), 'synthetic'
+    h.command('approver', 'workspace.reopen', {'reason': 'The open place comes first'}, w['id'], h.detail(w)['workspace']['revision'])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={w['id']}&look={look}")
+        head = page.locator('#schedule-view').get_by_role('columnheader', name=re.compile('^14 Oct 2026'))
+        expect(head).to_have_accessible_name(re.compile('1 session · not checked yet'))
+        expect(head.locator('.wk-bar')).to_have_count(0)
+        expect(page.locator('#schedule-view .wk-head')).not_to_contain_text('0/0')
+        expect(page.locator('#schedule-view .wk-status')).to_contain_text('Not checked yet')
+        shot(page, f'returned-{look}', full_page=False)
+        page.locator('.app-footer').get_by_role('button', name=re.compile('^(Needs a check|Check)')).first.click()
+        expect(head).to_have_accessible_name(re.compile('1 of 1 places filled'))
+        expect(page.locator('#schedule-view .wk-status')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_needs_cover_on_a_rota_never_checked_keeps_every_session_and_offers_the_check(h, browser, live_server):
     """Nothing is known of a rota no check has read (one just returned): it must not look as if nothing were missing."""
     from .test_browser_new_schedule_export import open_tab

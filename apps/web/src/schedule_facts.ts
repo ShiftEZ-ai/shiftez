@@ -2,7 +2,7 @@
  *  read once per draw from the same check, absences and double bookings the grid reads. Pure: nothing here draws. */
 import {coverOf,OPEN_PLACE_CODES} from './planner_week.js';
 import {clashesOf} from './double_booking.js';
-import {ABSENCE_CODES,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally} from './planner_logic.js';
+import {ABSENCE_CODES,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally,hasCheck} from './planner_logic.js';
 import {toLocal} from './dom.js';
 import type {Finding,Row,WorkspaceData} from './types.js';
 
@@ -27,7 +27,7 @@ export function troublesOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trou
 }
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
-  const cover=coverOf(data),status=data.workspace.status,checked=!!data.workspace.validation;
+  const cover=coverOf(data),status=data.workspace.status,checked=hasCheck(data.workspace);
   const found=new Map<string,Finding[]>(),stale=outOfDate(data.workspace);
   for(const f of findingsNow(data.workspace) as unknown as Finding[]){
     const shared=Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[];
@@ -38,7 +38,7 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
     const kept=known.get(s);if(kept)return kept;
     const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
     const closed=isClosed(s),c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
-    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c&&(!old||c.required>0),old};
+    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&(checked||c.required>0)?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c&&(checked&&!old||c.required>0),old};
     const urgent=must.length||clashes||away.size;
     const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
     const troubles=closed?[]:troublesOf(s,base),facts:SessionFacts={...base,state,trouble:troubles[0]||null,troubles};

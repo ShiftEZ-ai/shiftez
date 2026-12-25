@@ -1519,11 +1519,11 @@ export const get=<T=any>(path:string,o:{quiet?:boolean;fresh?:boolean}={}):Promi
  *  for a decision, a revision or a fingerprint. Never its sessions or findings: those are the full read (WorkspaceData). */
 type RotaMeta=Pick<WorkspaceData,'workspace'|'current_fingerprint'|'review_progress'|'rule_changes'>&{health:Record<string,any>};
 const rotaPath=(id:string,view:Exclude<WorkspaceDetailView,'full'>)=>'/api/workspaces/'+encodeURIComponent(id)+'?view='+view;
-export const rotaMeta=(id:string,reader:typeof get=get)=>reader<RotaMeta>(rotaPath(id,'compact'));
+/** A rota never checked: an older server answers an empty check, which is none, so nothing here counts it as one that found nothing. */
+const withoutEmptyCheck=<T extends {workspace:Row}>(d:T):T=>{const w=d.workspace;if(w?.validation&&!Object.keys(w.validation).length)w.validation=null;return d;};
+export const rotaMeta=(id:string,reader:typeof get=get)=>reader<RotaMeta>(rotaPath(id,'compact')).then(withoutEmptyCheck);
 const wholePath=(id:string)=>rotaPath(id,'schedule');
-export const rotaWhole=(id:string,reader:(path:string)=>Promise<WorkspaceData>=get<WorkspaceData>)=>reader(wholePath(id)).then(d=>{
-  // A rota never checked comes with an empty check: no check, so nothing here counts it as one that found nothing.
-  const w=d.workspace;if(w?.validation&&!Object.keys(w.validation).length)w.validation=null;return d;});
+export const rotaWhole=(id:string,reader:(path:string)=>Promise<WorkspaceData>=get<WorkspaceData>)=>reader(wholePath(id)).then(withoutEmptyCheck);
 /** Drops any in-flight reads for `path` across scopes so the next reader asks the server anew. */
 export function forgetInflight(path:string){
   inflight.delete('page|'+path);inflight.delete('app|'+path);

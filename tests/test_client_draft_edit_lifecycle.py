@@ -798,7 +798,7 @@ def test_results_loading_gate_footer_and_submit_never_offer_a_check_and_retry_ke
     (Check again is offered again), and a late reply for a replaced mark changes nothing."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = node(save_harness(client_modules, PAGE)
-        + modules(client_modules, ('fix_list.js', 'fixGate,fixPills'),
+        + modules(client_modules, ('fix_list.js', 'fixGate,fixPills'), ('planner_logic.js', 'hasCheck'),
                   ('rule_check_api.js', 'summaryGateCheck,checkUnfinished,CHECK_STOPPED_WHY,CHECK_INCOMPLETE,CHECK_RESULTS_WAIT'),
                   ('dom.js', 'button,formButton,compact,popup,notYet'))
         + r"""

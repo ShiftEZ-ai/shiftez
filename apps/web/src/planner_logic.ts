@@ -1,6 +1,6 @@
 /** Pure planner projection functions. Server records remain the only authority. */
 import {labelOf,toLocal,WEEKEND_DAYS} from './dom.js';
-import type {Row,Catalogues,PlannerSession} from './types.js';
+import type {Row,Catalogues,PlannerSession,WorkspaceData} from './types.js';
 import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ABSENCE_CODES,assignedOn} from './terms.js';
@@ -181,6 +181,12 @@ const QUALIFICATION_CODES=new Set(['CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPER
 /** Findings that explicitly apply to a session, including an authorised shared-pool scope. */
 export const findingAppliesTo=(f:Row,shiftId:string)=>f.shift_id===shiftId
   ||(Array.isArray(f.detail?.affected_shift_ids)&&f.detail.affected_shift_ids.map(String).includes(String(shiftId)));
+/** Whether a day lies outside the draft shown, where only what is published can be. */
+export const outsideDraft=(d:Pick<WorkspaceData,'context'|'workspace'>,day:string)=>!!d.context&&(day<String(d.workspace.starts_on)||day>=String(d.workspace.ends_on));
+/** Whether a publication covers such a day. Every layout asks this before it calls a day published: the others belong to no rota. */
+export const publishedOn=(d:Pick<WorkspaceData,'context'|'workspace'|'published'>,day:string)=>outsideDraft(d,day)&&(d.published||[]).some(([from,until])=>day>=from&&day<until);
+/** What a day outside the draft is, in words ('' inside it). */
+export const outsideWords=(d:Pick<WorkspaceData,'context'|'workspace'|'published'>,day:string)=>publishedOn(d,day)?'published, read-only':outsideDraft(d,day)?'outside this rota':'';
 type Checked={id?:unknown;status?:unknown;validation?:unknown}|null|undefined;
 let endedCheck:(rota:string)=>boolean=()=>false;
 /** The page says here whether the new check of a rota ended without a result (it failed, was cancelled or never began). */
@@ -208,8 +214,12 @@ function heldCheck(w:Checked):Held{
  *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),
  *  and marks these sessions (planner_week.ts waitMark), so none shows an old result as if it still held. */
 export const outOfDate=(w:Checked)=>heldCheck(w).old;
+/** Whether a check has read this whole rota: the one question every count, bar and filter asks before it says that anything
+ *  is fine. An empty check is none, and so is what one edit stores on a rota nobody checked: it knows the sessions that
+ *  edit met, and carries the empty fingerprint of the whole check that never was (planning.py defer_complete_check). */
+export const hasCheck=(w:Checked)=>{const v=w?.validation as Row|null|undefined;return !!v&&Object.keys(v).length>0&&!(v.scope==='command_changes'&&v.fingerprint==='');};
 /** A rota no check has read: nothing is known of its sessions. */
-export const neverChecked=(w:Checked)=>!!w&&!w.validation&&w.status!=='published';
+export const neverChecked=(w:Checked)=>!!w&&!hasCheck(w)&&w.status!=='published';
 /** Whether a filter on what a check says keeps this session unread: it waits for its check, so it may be any of them. */
 export const waitsForCheck=(w:Checked,s:Row)=>!isClosed(s)&&(neverChecked(w)&&!s.context||heldCheck(w).old.has(String(s.id)));
 /** What the last check found that may be shown now (heldCheck). */

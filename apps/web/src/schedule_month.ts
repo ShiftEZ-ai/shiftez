@@ -2,12 +2,12 @@
  *  one mark per group, as the view chooses. A day opens its details; a line opens the session it is about. */
 import {el,formatDate,formatTime,hoverCard,plural,announce} from './dom.js';
 import {overflowMore} from './dom.js';
-import {addDays,isWeekend} from './planner_logic.js';
+import {addDays,isWeekend,outsideWords} from './planner_logic.js';
 import {drawnPeople,markToday,markWeekend,ownDutyNotice,weekRowLabel} from './planner_week.js';
 import {tag} from './planner_rules.js';
 import {clashMark} from './double_booking.js';
 import {openMarkerFrom} from './issue_marker.js';
-import {dayCard,dayEntries,dressSessions,issuesMark,markAdded,markMore,markGone,markPublished,openMark,outsideDraft,proposedOn,wishStar,withMenu} from './schedule_dress.js';
+import {dayCard,dayEntries,dressSessions,issuesMark,markAdded,markMore,markGone,openMark,outsideDraft,proposedOn,wishStar,withMenu,markAround} from './schedule_dress.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
@@ -130,7 +130,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
       const list=o.around!(out),n=el('button',{type:'button',class:'wl-day wl-out',tabindex:-1,'data-day':out,'aria-label':`${formatDate(out,b.zone)}, ${list.length?plural(list.length,'session'):'another month'}`},el('b',{class:'wl-day-no'},dayNumber(out)),...keepLines(list.length?groupLines(out,list):[],MONTH_LINES[b.density],()=>false).shown.map(l=>{const line=el('span',{class:'wl-line'},...[...(l.node.matches('.wl-line')?l.node:l.node.querySelector('.wl-line')!).childNodes].filter(x=>!(x instanceof Element&&x.matches('.pchip-more,.iss-mark'))));return line;}));
       n.addEventListener('click',()=>b.go(out,'month'));root.append(n);return;}
     const list=byDay.get(day)||[],t=facts.tally(list),fix=facts.toFix(list),marks=b.data.date_set_markers?.[day],away=b.heads.away?b.away?.(day)||0:0,wish=b.heads.wish?b.wishes?.(day)||0:0,outside=outsideDraft(b,day);
-    const words=[formatDate(day,b.zone),day===b.today?'today':'',outside?'published, read-only':'',marks?.length?dateMarkWords(marks):'',list.length?plural(list.length,'session'):'nothing planned',t.need?`${t.have} of ${t.need} places filled`:'',fix?`${fix} to fix`:'',waitWords(b,t.old),away?`${away} away`:'',wish?plural(wish,'staff wish','staff wishes'):''].filter(Boolean).join(', ');
+    const words=[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),marks?.length?dateMarkWords(marks):'',list.length?plural(list.length,'session'):'nothing planned',t.need?`${t.have} of ${t.need} places filled`:'',fix?`${fix} to fix`:'',waitWords(b,t.old),away?`${away} away`:'',wish?plural(wish,'staff wish','staff wishes'):''].filter(Boolean).join(', ');
     const head=el('button',{type:'button',class:'wl-day-head','data-day':day,'data-details':'day:'+day,'aria-label':words,...(day===b.today?{'aria-current':'date'}:{})},
       el('b',{class:'wl-day-no'},dayNumber(day)),b.heads.trouble&&!b.hooks?fixCount(key,fix,true):null,waitOf(b,t.old),el('span',{class:'grow'}),dayCount(key,'away',away),dayCount(key,'wish',wish));
     buttons.set(day,head);
@@ -142,7 +142,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
       withMenu(b,head,label,entries);
       card.addEventListener('contextmenu',e=>{if(!b.hooks!.menu)return;e.preventDefault();head.dispatchEvent(new MouseEvent('contextmenu',{cancelable:true}));});
     }
-    if(outside)markPublished(key,card);
+    markAround(b,card,day);
     if(isWeekend(day)&&b.shadeWeekends)markWeekend(key,card);
     if(day===b.today)markToday(key,card);
     if(o.show==='marks')card.append(groupMarks(day,list));

@@ -4,7 +4,7 @@ import {el,formatDate,formatTime,groupToggle,LEGEND_ORDER,plural} from './dom.js
 import {markToday,markWeekend,roving,scheduleWidths} from './planner_week.js';
 import {sessionCode} from './schedule_item.js';
 import {dayHead,dayNumber,dayNumbers,factsOf,lockOf,lockWords,waitOf,waitWords,weekdayName,type LayoutBoard} from './schedule_layout.js';
-import {dayIssues,dressSessions,markMore,markPublished,outsideDraft} from './schedule_dress.js';
+import {dayIssues,dressSessions,markMore,markAround} from './schedule_dress.js';
 import {carryIssues} from './issue_marker.js';
 import {sessionPeople} from './schedule_people.js';
 import {iconTile} from './wb_grid.js';
@@ -26,7 +26,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
   const coded:LayoutBoard=v.cells==='codes'?{...b,name:code}:b;
   const grid=el('planner-scroll-box',{class:'wk-grid mx-grid',role:'grid','aria-label':`${wbDim(rows).many} by ${o.columns[0]?.day?'day':'column'}`});
   grid.style.setProperty('--days',String(Math.max(1,o.columns.length)));
-  const shade=<E extends Element>(n:E,c:MatrixColumn)=>{if(c.weekend&&b.shadeWeekends){n.classList.add('weekend');markWeekend(b.legend,n);}if(c.today){n.classList.add('today');markToday(b.legend,n);}if(c.day&&outsideDraft(b,c.day))markPublished(b.legend,n as unknown as HTMLElement);return n;};
+  const shade=<E extends Element>(n:E,c:MatrixColumn)=>{if(c.weekend&&b.shadeWeekends){n.classList.add('weekend');markWeekend(b.legend,n);}if(c.today){n.classList.add('today');markToday(b.legend,n);}if(c.day)markAround(b,n,c.day);return n;};
   const corner=el('div',{class:'wk-corner',role:'columnheader'},[v.group==='none'?'':wbDim(v.group).label,then?wbDim(then).label:'',wbDim(rows).label].filter(Boolean).join(' · '));
   const columnIcon=(c:MatrixColumn)=>{const icon=c.day||c.sub!==undefined?null:dims.icon(v.columns as WbDim,c.key);return icon?iconTile(icon,dims.hue(v.columns as WbDim,c.key)):null;};
   const inColumn=(list:readonly Row[],c:MatrixColumn)=>list.filter(s=>columns(s).includes(c.key));

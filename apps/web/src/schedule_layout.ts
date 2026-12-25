@@ -6,7 +6,7 @@ import {issueGlyph} from './issue_marker.js';
 import {scheduleFacts,troubleWords,type ScheduleFacts,type SessionFacts} from './schedule_facts.js';
 import {wbIcon} from './wb_icons.js';
 import {LOCKED_WORDS,waitMark,type WeekHooks} from './planner_week.js';
-import {findingsNow,waitSays} from './planner_logic.js';
+import {findingsNow,waitSays,outsideWords} from './planner_logic.js';
 import type {PropKey} from './schedule_item.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
@@ -113,4 +113,4 @@ export function dayHead(b:LayoutBoard,day:string,n:DayNumbers|null,o:{narrow?:bo
     el('span',{class:'wl-dh-row'},...(o.narrow?marks:[]),bar,n&&n.need&&b.heads.count?el('span',{class:'wl-dh-fill'},`${n.have}/${n.need}`):null,el('span',{class:'grow'}),
       o.narrow?null:dayCount(b.legend,'away',b.heads.away?b.away?.(day)||0:0),o.narrow?null:dayCount(b.legend,'wish',b.heads.wish?b.wishes?.(day)||0:0))];
 }
-export const dayHeadWords=(b:LayoutBoard,day:string,n:DayNumbers|null)=>[formatDate(day,b.zone),day===b.today?'today':'',n?plural(n.sessions,'session'):'',n?.need?`${n.have} of ${n.need} places filled`:'',n?.fix?`${n.fix} to fix`:'',n?waitWords(b,n.old):''].filter(Boolean).join(', ');
+export const dayHeadWords=(b:LayoutBoard,day:string,n:DayNumbers|null)=>[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),n?plural(n.sessions,'session'):'',n?.need?`${n.have} of ${n.need} places filled`:'',n?.fix?`${n.fix} to fix`:'',n?waitWords(b,n.old):''].filter(Boolean).join(', ');

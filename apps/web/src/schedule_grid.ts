@@ -11,7 +11,7 @@ import {tag,addsToSelection} from './planner_rules.js';
 import {openDetails} from './details.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
-import {addDays,isClosed,isWeekend,staffingTally,staffingWords,findingsNow,outOfDate,checkWords,waitsForCheck} from './planner_logic.js';
+import {addDays,isClosed,isWeekend,staffingTally,staffingWords,findingsNow,outOfDate,checkWords,waitsForCheck,hasCheck} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
 import {scheduleEmpty} from './schedule.js';
 import {describePerson,distinctNames,fullNameOf,paperLabels} from './person_label.js';
@@ -52,7 +52,7 @@ type Unit={s:Row;pid:string;day:string};
 type Line={key:string;name:string;colour?:string;pid?:string;units:Unit[]};
 
 export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:string[],axes:Axes,weekStart:number,hooks:WeekHooks,window?:{start:string;end:string}|null):HTMLElement{
-  const zone=ctx.me.organisation.timezone,key=legend('Key'),cover=coverOf(data),checked=!!data.workspace.validation,colours=colourRule(ctx,days,key);
+  const zone=ctx.me.organisation.timezone,key=legend('Key'),cover=coverOf(data),checked=hasCheck(data.workspace),colours=colourRule(ctx,days,key);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),clock=(iso:string)=>toLocal(iso,zone).slice(11,16),inRange=new Set(days);
   const today=departmentToday(),counts=axes.cells==='counts';

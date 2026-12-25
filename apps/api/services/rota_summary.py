@@ -497,6 +497,7 @@ def workspace_worker_summary(db, workspace):
         'revision': workspace.revision,
         'worker_liveness': liveness['worker_liveness'],
         'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db),
+        'checking': checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)['checking'],
     }
 
 

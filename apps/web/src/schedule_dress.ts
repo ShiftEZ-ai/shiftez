@@ -7,7 +7,7 @@ import {addsToSelection,ruleSummary,selectSession,tag,type Target} from './plann
 import {carryIssues,findingIssue,issueList,issueMarker,type Issue} from './issue_marker.js';
 import {clashesOf,clashText} from './double_booking.js';
 import {ISSUE_LIST_LIMIT} from './generated.js';
-import {ABSENCE_CODES,isClosed} from './planner_logic.js';
+import {ABSENCE_CODES,isClosed,outsideDraft as isOutside,outsideWords,publishedOn} from './planner_logic.js';
 import {routeHash} from './routes.js';
 import {sessionCode,shiftPlace} from './schedule_item.js';
 import {wishWords} from './wishes.js';
@@ -173,12 +173,16 @@ export function markPublished(key:Legend,n:HTMLElement){n.classList.add('wl-ctx'
 
 // ---- a day ---------------------------------------------------------------------------------------------------------
 /** Whether a day lies outside the draft shown, where only the published rota is. */
-export const outsideDraft=(b:Pick<LayoutBoard,'data'>,day:string)=>!!b.data.context&&(day<String(b.data.workspace.starts_on)||day>=String(b.data.workspace.ends_on));
+export const outsideDraft=(b:Pick<LayoutBoard,'data'>,day:string)=>isOutside(b.data,day);
+/** Marks a day outside the draft: grey, "Outside this rota" in the key, and "Published, read-only" only where a publication covers it. */
+export function markAround(b:Pick<LayoutBoard,'data'|'legend'>,n:Element,day:string){
+  if(!isOutside(b.data,day))return;
+  n.classList.add('wl-ctx');b.legend.mark(n,'outside','lg-outside','Outside this rota',LEGEND_ORDER.day);if(publishedOn(b.data,day))markPublished(b.legend,n as HTMLElement);}
 /** A day: its numbers, what is wrong, who is away and who wished what, the groups with nothing that day, its rules. */
 export function dayCard(b:LayoutBoard,day:string,sessions:readonly Row[],o:{away?:number;idle?:readonly string[]}={}):Node[]{
   const facts=factsOf(b),t=facts.tally(sessions),issues=issuesOf(b,sessions),types=b.ctx.catalogues.assignment_types||[],planner=!!b.hooks&&!b.hooks.open;
-  const wished=((b.data.wishes||[]) as Row[]).filter(w=>w.first_day<=day&&day<=w.last_day),idle=o.idle||[];
-  const lines=([outsideDraft(b,day)?line('na','Published, read-only'):null,
+  const wished=((b.data.wishes||[]) as Row[]).filter(w=>w.first_day<=day&&day<=w.last_day),idle=o.idle||[],around=outsideWords(b.data,day);
+  const lines=([around?line('na',around[0].toUpperCase()+around.slice(1)):null,
     !sessions.length?line('na','No sessions'):t.need?line(t.short?'warn':t.old?'na':'ok',`${t.have} of ${t.need} places filled`,t.open?`${plural(t.open,'place')} still open`:''):null,waitLine(b,t.old),
     o.away?line('info',plural(o.away,'person away','people away')):null,
     ...wished.slice(0,4).map(w=>line('info',b.fullName(String(w.person_id))||'Someone','Wish: '+wishWords(w,types))),wished.length>4?line('na',`And ${plural(wished.length-4,'more wish','more wishes')}`):null,

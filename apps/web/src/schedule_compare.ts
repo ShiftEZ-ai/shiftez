@@ -6,7 +6,7 @@ import {segment} from './view_settings.js';
 import {draftDifferences,scheduleFacts,type Difference} from './schedule_facts.js';
 import type {DraftMarks,Marked} from './schedule_layout.js';
 import {waitMark} from './planner_week.js';
-import {waitSays} from './planner_logic.js';
+import {waitSays,hasCheck} from './planner_logic.js';
 import type {Row,WorkspaceData} from './types.js';
 
 export type CompareMode='side'|'overlay';
@@ -47,7 +47,7 @@ export function compareLayout(host:HTMLElement,o:CompareOptions):Compared{
   const side=(x:CompareSide,facts:typeof mineFacts)=>{const list=own(x.data);
     // The footer's own counts (causes, from the server) wherever the page has them: one rota never has two numbers.
     // Before a check nothing is known, and "0 to fix" would say otherwise.
-    const checked=!!x.data.workspace.validation,old=facts.tally(list).old,fix=x.health?.must??facts.toFix(list),better=x.health?.could??list.filter(s=>facts.of(s).state==='improve').length;
+    const checked=hasCheck(x.data.workspace),old=facts.tally(list).old,fix=x.health?.must??facts.toFix(list),better=x.health?.could??list.filter(s=>facts.of(s).state==='improve').length;
     return el('span',{class:'wl-side'},el('b',{class:'truncate'},x.name),!checked?el('span',{class:'muted'},'Not checked yet'):!fix&&old?null:el('span',{class:fix?'wl-fix':'wl-okay'},icon(fix?'alert':'check'),mustWords(fix)),checked&&old?el('span',{class:'muted'},waitMark(x.data.workspace,null,old),' '+waitSays(x.data.workspace,old)):null,
       checked&&better?el('small',{},couldWords(better)):null,x.from?el('small',{},x.from):null);};
   const toggle=el('input',{type:'checkbox',class:'switch',role:'switch',checked:o.only}) as HTMLInputElement,only=el('label',{class:'wl-only'},toggle,'Only what differs');

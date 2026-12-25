@@ -211,6 +211,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cell.short{border:1px dashed var(--warn);background:var(--warn-soft);color:var(--warn-text)}
 .wl-cell.unchecked{border:1px dashed var(--control-line);background:transparent;color:var(--ink-2)}
 .wl-cell.closed{background:var(--sub);color:var(--muted)}
+.wl-cell.published{background:transparent;color:var(--ink-2)}
 .wl-cell.key{display:inline-block;width:var(--space-4);min-height:0;height:var(--space-3-5);padding:0}
 .wl-cover.compact .wl-cell{min-height:var(--space-6)}
 .wl-cover.roomy .wl-cell{min-height:var(--space-10)}

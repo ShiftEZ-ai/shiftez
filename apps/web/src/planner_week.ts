@@ -10,7 +10,7 @@ import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LE
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,COVERAGE_CODES} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,COVERAGE_CODES,hasCheck,outsideDraft,outsideWords,publishedOn} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -1033,7 +1033,7 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
   return {hue,seen,seenChip,heldTags,codeMark};
 }
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
-  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=hooks.checks!==false;
+  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=hasCheck(w),checks=hooks.checks!==false;
   // Changed since the last check: the clock says so, and nothing of the old result is drawn while the new one is on its way.
   const stale=outOfDate(w);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
@@ -1198,10 +1198,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function cellEvents(host:HTMLElement){for(const t of ['click','contextmenu','change'])host.addEventListener(t,cellEvent);hoverWithin(host,cardOf);menuSource(host,chipMenu);return host;}
   // Schedule: days outside the draft are the published layer, greyed and read-only; an accent edge marks where it starts.
   const hour=(s:Row)=>Number(toLocal(s.start,zone).slice(11,13));
-  const outside=(day:string)=>!!data.context&&(day<w.starts_on||day>=w.ends_on);
+  const outside=(day:string)=>outsideDraft(data,day);
   const dayCls=(day:string)=>(outside(day)?' sd-ctx':'')+(data.context&&day===w.starts_on?' sd-edge':'');
   // A day outside the draft is "Published" only when a publication is in force that day; otherwise it is empty.
-  const inForce=(day:string)=>outside(day)&&(data.published||[]).some(([from,until])=>day>=from&&day<until);
+  const inForce=(day:string)=>publishedOn(data,day);
   /** The published layer's grey: a published day's header and its read-only names. */
   const ctxMark=<E extends Element>(n:E)=>key.mark(n,'ctx',el('span',{class:'pchip sd-greychip lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
   /** Every day outside the draft's dates, published or not: one grey, no numbers, and its key entry (maintenance). */
@@ -1252,13 +1252,13 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function dayHead(day:string){
     const t=tally(onDay(day));
     const short=t.short,over=!short&&t.over;
-    const pub=inForce(day);
+    const pub=inForce(day),unread=!t.need&&t.old>0;  // only sessions that wait for their check: "0/0" would read as nobody needed
     // A published day hides its bar (CSS): only a draft day's numbers and bar are entered in the key.
-    const bar=tallies&&checked?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
-    const label=(checked&&checks?staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
+    const bar=tallies&&checked&&!unread?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
+    const label=(checked&&checks?unread?waitingWords(t.old,t.ended):staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
-    const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
-      el('div',{class:'wk-day-top'},...(bands&&weekView.forPrint?[]:[el('strong',{},dayName(day))]),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[]),...(t.old&&!outside(day)?[waitMark(w,key,t.old)]:[])),bar,dateMarks(named));
+    const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outsideWords(data,day)||label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
+      el('div',{class:'wk-day-top'},...(bands&&weekView.forPrint?[]:[el('strong',{},dayName(day))]),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)&&!unread?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[]),...(t.old&&!outside(day)?[waitMark(w,key,t.old)]:[])),bar,dateMarks(named));
     const dayIds=onDay(day).map(s=>s.id);
     if(outside(day)){outsideMark(cell);if(pub)ctxMark(cell);}
     tag(cell,{kind:'day',label:dayTitle(day),sub:checked&&checks?label:`${t.sessions} sessions`,day,days:[day],shifts:dayIds},{own:true,pin:true});
@@ -2315,7 +2315,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // Opened for an issue (companion cover, a missing skill or supervisor…): what it is stays above the people, and the
   // rota's own re-check after each change says when it is gone (never guessed here: a stale check says nothing).
   const issue=state.replace?undefined:state.issue;
-  if(issue){const checked=fresh&&!!data.workspace.validation,findings=findingsNow(data.workspace);
+  if(issue){const checked=fresh&&hasCheck(data.workspace),findings=findingsNow(data.workspace);
     // A save can move the issue's key (its start or numbers change), so "met" needs the fresh full check to have no
     // finding of this rule and kind on this session at all; one that moved is said as still open, with its current words.
     const [code,rule]=issue.key.split('|'),same=findings.filter(f=>f.shift_id===shift.id&&f.code===code&&(f.rule_id||'')===rule);

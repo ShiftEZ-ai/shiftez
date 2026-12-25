@@ -1348,7 +1348,8 @@ def gate_model(client_modules):
     from tests.test_client_app_fragments import cut
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    return (f"const r = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
+    return (f"const r = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});"
+            f"const {{hasCheck}} = await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});" + r"""
 const {summaryGateCheck, checkUnfinished, CHECK_STOPPED_WHY, CHECK_RESULTS_FAILED, CHECK_RESULTS_LOADING} = r;
 const CAPABILITY = {COORDINATOR:'coordinator'}, me = {identity_id:'u1'}, permits = () => true, editableDraft = () => true;
 const serverChecking = v => v?.scope === 'command_changes';

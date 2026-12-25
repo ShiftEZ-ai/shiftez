@@ -2,7 +2,7 @@ import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,lege
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange,findingsNow,coverageNow,outOfDate,checkWords,waitsForCheck,coverageRowsOf} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange,findingsNow,coverageNow,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck} from './planner_logic.js';
 import {scheduleFacts} from './schedule_facts.js';
 import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
@@ -278,7 +278,7 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
 const WAITS=' · ';
 /** The new look's List (`?look=new`) also says how full each session is and how long it lasts, in columns like any other. */
 function listNumbers(data:WorkspaceData):Column<Row>[]{
-  const cover=coverOf(data),checked=!!data.workspace.validation,tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
+  const cover=coverOf(data),checked=hasCheck(data.workspace),tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
   const filled=(s:Row)=>{const t=tally(s);return isClosed(s)||!checked||!t.need?'':`${t.have}/${t.need}`;};
   const hours=(s:Row)=>Math.round((new Date(s.end).getTime()-new Date(s.start).getTime())/36e3)/100;
   return [{key:'filled',label:'Filled',num:true,text:filled,sort:s=>{const t=tally(s);return t.need?t.have/t.need:-1;},cell:s=>filled(s)||'—'},
@@ -329,9 +329,9 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
     const found=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!errs.has(s.id)?c.headcount?coverageText(c):'':errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
     // Changed since the check: said beside whatever is known without it, so the row never looks fine.
-    const status=(s:Row)=>[found(s),old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):''].filter(Boolean).join(WAITS);
+    const waits=(s:Row)=>old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):'',status=(s:Row)=>[found(s),waits(s)].filter(Boolean).join(WAITS);
     // One state is named, the worst; what else is wrong with the session is counted beside it.
-    const state=(s:Row)=>{const [first,...waits]=status(s).split(WAITS),n=week.checks===false?0:facts.of(s).troubles.length-first.split(' | ').length;return [first,...(n>0?[`${n} more`]:[]),...waits].filter(Boolean).join(WAITS);};
+    const state=(s:Row)=>{const said=found(s),n=week.checks===false?0:facts.of(s).troubles.length-(said?said.split(' | ').length:0);return [said,n>0?`${n} more`:'',waits(s)].filter(Boolean).join(WAITS);};
     const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
@@ -394,7 +394,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   const zone=ctx.me.organisation.timezone;
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
-  const checked=!!data.workspace.validation;
+  const checked=hasCheck(data.workspace);
   const old=outOfDate(data.workspace),findingsOf=new Map<string,Row[]>();
   for(const f of findingsNow(data.workspace)){
     const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];

@@ -5,7 +5,7 @@ import {collator,colourOf,departmentTimeZone,formatTime,formatDay,labelOf,rankCo
 import {activeOn} from './forms.js';
 import {fullNameOf} from './person_label.js';
 import {coverOf,dutyColour,openPlaces,roleGap} from './planner_week.js';
-import {absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,waitsForCheck} from './planner_logic.js';
+import {absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,waitsForCheck,hasCheck} from './planner_logic.js';
 import {teamOf} from './planner_teams.js';
 import {timeOfDayAt} from './times_of_day.js';
 import {DIMENSIONS,isDim,personTags,priorityTag} from './schedule_dimensions.js';
@@ -61,7 +61,7 @@ export function dimensions(src:DimSource,view:ScheduleView){
       if(f.shift_id)(f.severity==='error'?error:warning).add(f.shift_id);
       if(Array.isArray(f.detail?.affected_shift_ids))wide.push(f);}
     for(const f of wide)for(const s of shifts)if(findingAppliesTo(f,s.id))(f.severity==='error'?error:warning).add(s.id);
-    return {cover,error,warning,old:outOfDate(data?.workspace),known:!!data?.workspace.validation};});
+    return {cover,error,warning,old:outOfDate(data?.workspace),known:hasCheck(data?.workspace)};});
   const isStatus=(s:Row,k:WbStatus):boolean=>{const c=checked();
     return k==='breaks'?c.error.has(s.id):k==='open'?!isClosed(s)&&!!c.cover.get(s.id)?.gap:k==='improve'?c.warning.has(s.id)
       :k==='away'?absentFrom(s,data?.workspace.status||'',findingsNow(data?.workspace)).size>0:k==='overtime'?(s.participants||[]).some((p:Row)=>p.overtime)
@@ -171,8 +171,10 @@ export function dimensions(src:DimSource,view:ScheduleView){
     return ordered(dim,held.keys(),k=>held.get(k)||[]).filter(k=>!main||!view.hiddenGroups.includes(k)).map(k=>({key:k,name:name(dim,k),icon:icon(dim,k),hue:hue(dim,k),sessions:held.get(k)!}));
   }
   /** Whether a group is open: the view's rule, turned round for those opened or closed by hand. An older view names
-   *  them by their words. */
+   *  them by their words. Where trouble opens a group, one with a session that waits for its check stays open: it may
+   *  have any, and a group opened by hand must not close over it. */
   function isOpen(g:Pick<DimGroup,'key'|'name'|'sessions'>):boolean{
+    if(view.open==='trouble'&&g.sessions.some(s=>waitsForCheck(data?.workspace,s)))return true;
     const flipped=view.flipped.includes(g.key)||view.flipped.includes(g.name);
     return (view.open==='all'||view.open==='trouble'&&g.sessions.some(s=>trouble(s)>=100||keepsStatus(s,'breaks')))!==flipped;}
   // ---- filter and sort

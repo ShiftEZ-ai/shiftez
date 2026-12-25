@@ -33099,6 +33099,11 @@
         "minimum": 1,
         "title": "Worker Heartbeat Max Age Seconds",
         "type": "integer"
+      },
+      "checking": {
+        "default": false,
+        "title": "Checking",
+        "type": "boolean"
       }
     },
     "required": [

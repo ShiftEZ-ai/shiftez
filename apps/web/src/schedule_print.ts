@@ -7,7 +7,7 @@ import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {absentFrom,addDays,isClosed,staffingTally,findingsNow,outOfDate,waitsForCheck} from './planner_logic.js';
+import {absentFrom,addDays,isClosed,staffingTally,findingsNow,outOfDate,waitsForCheck,hasCheck} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
@@ -594,7 +594,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   ownPersonId?:string|null;
   emptyTitle?:string;
 }):PrintData{
-  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=o.checks!==false;
+  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=hasCheck(w),checks=o.checks!==false;
   const props=propertiesOf(weekView.props,o.mode==='month'?'pill':'card');
   const openProp=props.find(p=>p.key==='open');
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));

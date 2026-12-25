@@ -208,8 +208,10 @@ def summary_etag(db, actor, workspace, view, group_version_id):
 def worker_summary_etag(db, actor, workspace):
     """Validator for the bounded worker evidence projection."""
     from .operations import worker_heartbeat_max_age_seconds, worker_state
+    from .rota_summary import validation_job_stamp
     now = m.now()
-    return revision_etag("workspace-summary-worker-v1", workspace.id, workspace.revision,
+    return revision_etag("workspace-summary-worker-v2", workspace.id, workspace.revision,
+                         validation_job_stamp(db, workspace_id=workspace.id),
                          actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), worker_state(db, now)['worker_liveness'],
                          worker_heartbeat_max_age_seconds(db))

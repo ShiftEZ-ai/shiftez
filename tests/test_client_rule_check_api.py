@@ -146,7 +146,7 @@ def test_a_page_that_does_not_follow_the_check_takes_it_as_over(client_modules):
     assert [over(draft=False), over(draft=False, live=True), over(draft=False, stopped=True)] == [True, False, True]
     # The sessions and the footer ask it with the same facts.
     app = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
-    assert len(re.findall(r'checkIsOver\(\{draft,live:!!held(?:Job|CheckJob\(w\.id\)),', app)) == 2
+    assert len(re.findall(r'checkIsOver\(\{draft,live:!!held(?:Job|CheckJob\(w\.id\))\|\|toCome,', app)) == 2
     assert footer(client_modules, partial=True, jobsRead=False, ended=True, draft=False, counts=False) == 'needs-check'
 
 

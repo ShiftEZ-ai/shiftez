@@ -336,7 +336,7 @@ const checkUnstarted = 'rota-1:3';
 const checkCancelled = 'rota-1:3';
 const autoCheckKey = 'rota-1:3';
 const checkStalled = () => true;
-const {{checkIsOver}} = rc, draft = true, heldCheckJob = () => undefined;
+const {{checkIsOver}} = rc, draft = true, toCome = false, heldCheckJob = () => undefined;
 const evalCheckEnded = (w) => ({expr})();
 
 out.nullReturnsFalse = evalCheckEnded(null) === false;

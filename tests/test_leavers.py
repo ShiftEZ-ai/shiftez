@@ -1,10 +1,10 @@
 """person.anonymise: a leaver's personal details are removed; rotas, publications and the audit log stay intact."""
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, timedelta
 from threading import Event
-from time import monotonic, sleep
+from time import monotonic
 import pytest
 from sqlalchemy import delete, insert, select, text
 from apps.api import models as m
@@ -277,10 +277,9 @@ def test_two_admins_removed_at_the_same_time_leave_one(pg, monkeypatch, bulk):
             waiting, deadline = False, monotonic() + 5
             # One transaction would keep the first list of sessions, without a connection opened after it.
             with pg.app.state.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
-                while not waiting and not second.done() and monotonic() < deadline:
+                while not waiting and not wait([second], timeout=0.02).done and monotonic() < deadline:
                     waiting = observer.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE "
                         "datname = current_database() AND :holder = ANY(pg_blocking_pids(pid)))"), {"holder": holder[0]})
-                    sleep(0.02)
             assert waiting, "the second removal did not wait for the first"
         finally:
             resume.set()

@@ -1,11 +1,12 @@
-"""Add on a published duty: the new person has their own role there, by rank and skills, as Auto-schedule decides it."""
+"""Add and Replace on a published duty: the new person has their own role there, by rank and skills, as Auto-schedule
+decides it, and a supervisor only by name and only as a trainee."""
 import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_added_person_starts_without_overtime import seat
-from .test_reason_stays_with_its_person import FIRST, SECOND, change, errors, issued, rota, send  # noqa: F401
+from .test_reason_stays_with_its_person import FIRST, SECOND, change, errors, issued, rota, send, undo  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 
@@ -82,3 +83,61 @@ def test_a_limit_for_staff_only_leaves_out_an_added_supervisor(rota, new, counte
     added = change(h, publication_id, one, 'add', person=2)
     sent = send(h, publication_id, added, status=422 if counted else 200)
     assert ('QUOTA_ABOVE_MAXIMUM' in errors(sent, person)) if counted else sent['workspace']['status'] == 'submitted'
+
+
+def paired(h, new):
+    """A trainee named to a supervisor; the new person is a trainee, a colleague or a supervisor."""
+    typ = h.configure('assignment_types', {'name': 'Paired duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 2}], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
+    trainee, supervisor, person = h.seed['people']
+    for ident in (trainee, *((person,) if new == 'trainee' else ())):
+        h.command('coordinator', 'membership.create', {'person_id': ident, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    if new == 'colleague':
+        with transaction(h.app.state.engine, write=True) as db:
+            for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == person,
+                    m.CapabilityGrant.capability_id == h.seed['supervisor_capability'])):
+                grant.revoked = True
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    w = fast_shift(h, fast_workspace(h), *FIRST, typ=typ, people=[
+        booked(trainee, FIRST, participation='trainee', supervisor_person_id=supervisor), booked(supervisor, FIRST)])['workspace']
+    return trainee, supervisor, person, *issued(h, fast_publish(h, w)['publication_id'])
+
+
+def replace(h, publication_id, duty, leaving, coming, after=None, status=200, **more):
+    return h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': duty['id'], 'person_id': coming,
+        'assignment_id': next(p['id'] for p in duty['participants'] if p['person_id'] == leaving),
+        'reason': 'Arrange cover for a published duty', **more}, target=publication_id,
+        revision=after['workspace']['revision'] if after else None, status=status)
+
+
+@pytest.mark.parametrize('new, role', [('colleague', 'staff'), ('supervisor', 'supervisor')])
+def test_whoever_needs_no_supervisor_does_not_take_over_the_trainees(rota, new, role):  # noqa: F811
+    h = rota
+    trainee, supervisor, person, publication_id, duty = paired(h, new)
+    changed = replace(h, publication_id, duty, trainee, person)
+    taken = seat(h, changed['workspace'], person)
+    assert (taken['participation'], taken['supervisor_person_id'], changed['change']['role']) == (role, None, role)
+    assert not changed['change']['must_fix'] and changed['change']['supervisor_person_id'] is None
+    undone = undo(h, publication_id, changed, changed)
+    was = seat(h, undone['workspace'], trainee)
+    assert (was['participation'], was['supervisor_person_id']) == ('trainee', supervisor)
+    refused = replace(h, publication_id, duty, trainee, person, undone, status=422, supervisor_person_id=supervisor)
+    assert refused['error']['code'] == 'SUPERVISOR_SELECTION_INVALID'
+
+
+def test_a_trainee_who_replaces_a_trainee_gets_a_supervisor_by_name_only(rota):  # noqa: F811
+    h = rota
+    trainee, supervisor, person, publication_id, duty = paired(h, 'trainee')
+    silent = replace(h, publication_id, duty, trainee, person)
+    assert seat(h, silent['workspace'], person)['supervisor_person_id'] is None
+    assert 'SUPERVISION_PAIRING' in {f['code'] for f in silent['change']['must_fix']}
+    assert 'SUPERVISION_PAIRING' in errors(send(h, publication_id, silent, status=422), person)
+    undone = undo(h, publication_id, silent, silent)
+    for wrong in (trainee, person):  # not there any more, and not themselves
+        refused = replace(h, publication_id, duty, trainee, person, undone, status=422, supervisor_person_id=wrong)
+        assert refused['error']['code'] == 'SUPERVISOR_SELECTION_INVALID'
+    named = replace(h, publication_id, duty, trainee, person, undone, supervisor_person_id=supervisor)
+    assert seat(h, named['workspace'], person)['supervisor_person_id'] == supervisor
+    assert (named['change']['role'], named['change']['supervisor_person_id'], named['change']['must_fix']) == ('trainee', supervisor, [])
+    assert send(h, publication_id, named)['workspace']['status'] == 'submitted'

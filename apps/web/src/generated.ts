@@ -4869,6 +4869,7 @@ export type PublicationChangeInput = {
   "person_id"?: string | null;
   "target_shift_id"?: string | null;
   "target_assignment_id"?: string | null;
+  "supervisor_person_id"?: string | null;
   "absence_reason"?: string;
 };
 

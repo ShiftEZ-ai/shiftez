@@ -818,6 +818,8 @@ def command(db, actor, command, settings):
     changed = copy.deepcopy(kept)
     source = changed[0]
     selected = data = None
+    require(value.supervisor_person_id is None or value.kind in {'replace', 'add'}, 'SUPERVISOR_SELECTION_INVALID',
+            'Only Replace and Add name a supervisor', 422)
     if value.kind in {'replace', 'absence', 'move', 'swap'}:
         assignment = db.get(m.Assignment, value.assignment_id)
         require(assignment is not None and assignment.shift_id == issued['id'], 'NOT_FOUND', 'Choose a person on this session', 404)
@@ -832,21 +834,28 @@ def command(db, actor, command, settings):
         from apps.api.auth import person_access
         person_access(db, actor, value.person_id)
         require(value.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
+        # A role and a supervisor were decided for the person who was there: this one gets their own role on this duty, and
+        # a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
+        from packages.domain.validation import participation_for, trainee_intervals
+        data = domain_snapshot(db, workspace)
+        role = participation_for(data, value.person_id, source, aware(source['start']), aware(source['end']))
         if selected:
             source['participants'] = replaced_participants(source['participants'], {selected['id']: value.person_id})
         else:
-            # Overtime and role were decided for the people already there: this one gets their own role on this duty.
-            from packages.domain.validation import participation_for
-            data = domain_snapshot(db, workspace)
             source['participants'].append({
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
                 'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
-                'participation': participation_for(data, value.person_id, source, aware(source['start']), aware(source['end'])),
+                'participation': role,
                 # Only extra cover, by the duty as it was issued, keeps overtime with the place: the limits on overtime then
                 # count the new person too.
                 'overtime': bool(source['participants']) and issued_type_definition(source).get('extra_cover', False)
                 and source['participants'][0]['overtime'],
                 'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
+        seat = next(p for p in source['participants'] if p['person_id'] == value.person_id)
+        seat.update(participation=role, supervisor_person_id=value.supervisor_person_id)
+        require(value.supervisor_person_id is None or trainee_intervals(data, source, seat) and value.supervisor_person_id in {
+            p['person_id'] for p in source['participants'] if p is not seat}, 'SUPERVISOR_SELECTION_INVALID',
+            'Only a trainee gets a named supervisor, and only somebody on this duty', 422)
     elif value.kind == 'move':
         moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
                  'end': changed[1]['end'], 'segments': [], 'team_lead': False}
@@ -874,6 +883,9 @@ def command(db, actor, command, settings):
                 'A published change cannot assign someone during leave or an external rotation', 409,
                 {'findings': blockers})
     restore_rows(db, actor, workspace, changed)
+    if value.supervisor_person_id:
+        planning.require_pairing_authority(db, actor, workspace, [
+            row for row in workspace_shifts(db, workspace.id) if row['id'] == source['id']], planning.saved_sessions(before))
     absences = []
     if value.kind == 'absence' or value.kind == 'replace' and value.absence_reason:
         old = db.get(m.Assignment, value.assignment_id)

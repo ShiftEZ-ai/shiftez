@@ -7089,6 +7089,8 @@ class PublicationChangeInput(Decision):
     person_id: ID | None = None
     target_shift_id: ID | None = None
     target_assignment_id: ID | None = None
+    # Replace and Add: who supervises the new person, only when they are a trainee on this duty.
+    supervisor_person_id: ID | None = None
     absence_reason: str = Field(default='', max_length=500)
 
 

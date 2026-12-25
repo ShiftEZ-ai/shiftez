@@ -1272,6 +1272,8 @@ let undoBatch:Undo[]=[],undoTimer=0,undoing=false,holding=0;
 // A change nobody reports within 1.2 s gets its own "Saved" message with Undo, unless a run of changes holds the batch.
 const unclaimed=()=>{window.clearTimeout(undoTimer);if(holding||!undoBatch.length)return;
   undoTimer=window.setTimeout(()=>{if(undoBatch.length&&!holding)window.dispatchEvent(new CustomEvent('undo-unclaimed',{detail:undoBatch.at(-1)!.said}));},undoBatch.at(-1)!.now?0:1200);};
+/** Names the change just saved, for the message that offers its Undo: call it as the save's reply is read. */
+export function nameSaved(said:string){const u=undoBatch.at(-1);if(u&&!undoing)undoBatch[undoBatch.length-1]={...u,said};}
 function rememberUndo(kind:string,payload:Record<string,unknown>,result:unknown){
   // Arranging one's own tabs follows a save by itself: it never takes that save's Undo away.
   if(undoing||automatic(kind,payload)||kind==='table_view.set_tabs')return;

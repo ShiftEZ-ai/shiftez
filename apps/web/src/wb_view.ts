@@ -211,14 +211,14 @@ export function extraOf(page:'schedule'|'rules',d:Partial<TableViewDefinition>):
 export type BuiltIn<V>={id:string;name:string;icon:WbIcon;/** Needs draft planning. */planner?:boolean;view:V};
 const sched=(id:string,name:string,icon:WbIcon,part:Record<string,unknown>={},planner=false):BuiltIn<ScheduleView>=>({id,name,icon,planner,view:withDefaults(scheduleDefaults(),part)});
 const rule=(id:string,name:string,icon:WbIcon,part:Record<string,unknown>={}):BuiltIn<RulesView>=>({id,name,icon,view:withDefaults(rulesDefaults(),part)});
-const off={on:'off'};
+const off={on:'off'},DUTIES_AND_HOURS:PlannerTotal[]=[{key:'duties',on:true},{key:'hours',on:true}];
 export const scheduleBuiltIns=(planner:boolean):BuiltIn<ScheduleView>[]=>[
   sched('week','Week','calendar-days'),
   sched('cover','Needs cover','circle-alert',{status:['open','breaks']},true),
-  sched('rank','People by rank','users',{layout:'people',rows:'person',group:'rank',range:'2weeks',cells:'codes',bench:off,hideEmpty:false,sort:[{key:'name',dir:'asc'}]},true),
+  sched('rank','People by rank','users',{layout:'people',rows:'person',group:'rank',range:'2weeks',cells:'codes',bench:off,hideEmpty:false,sort:[{key:'name',dir:'asc'}],totals:DUTIES_AND_HOURS},true),
   sched('wall','Weekly wall','monitor',{bench:off,size:{density:'compact'},rowHead:{time:false}}),
   sched('day','Day','chart-gantt',{layout:'hours',range:'day',bench:off}),
-  sched('teams','Supervision','network',{layout:'people',rows:'person',group:'team',range:'2weeks',bench:off,sort:[{key:'hours',dir:'desc'}]},true),
+  sched('teams','Supervision','network',{layout:'people',rows:'person',group:'team',range:'2weeks',bench:off,sort:[{key:'hours',dir:'desc'}],totals:DUTIES_AND_HOURS},true),
   sched('month','Month','calendar',{layout:'month',range:'month',bench:off}),
   sched('coverage','Coverage','chart-no-axes-column',{layout:'coverage',rows:'type',cells:'counts',range:'2weeks',bench:off},true),
   sched('year','Year','calendar-range',{layout:'year',range:'year',bench:off}),

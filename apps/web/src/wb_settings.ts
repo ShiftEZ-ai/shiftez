@@ -85,6 +85,8 @@ const UP:Record<string,string>={names:'details',heads:'details',teams:'details',
 const DENSITY:readonly [Density,string][]=[['compact','Small'],['cosy','Normal'],['roomy','Large']];
 const BENCH:Record<ScheduleView['bench']['on'],string>={always:'Always',auto:'When fixing',off:'Off'};
 /** What a layout's items are, for what they can say (schedule_item.ts ITEM_DRAWS). */
+/** The view's properties as the new look draws them: supervision teams joined until the view says otherwise. */
+export const propsOf=(saved:ScheduleView['props'],surface:ItemSurface)=>propertiesOf(saved,surface).map(p=>p.key==='supervisor'&&!saved?.some(x=>x.key==='supervisor')?{...p,form:'box' as const}:p);
 export const surfaceOf=(v:ScheduleView):ItemSurface=>v.layout==='people'||v.cells==='codes'?'chip':v.layout==='month'?'pill':v.layout==='hours'?'bar':v.layout==='list'||v.layout==='coverage'?'agenda':'card';
 const PROP_ICONS:Record<PropKey,WbIcon>={label:'user',time:'clock',lead:'crown',overtime:'clock-plus',supervisor:'network',open:'plus',rule:'info',code:'type',location:'map-pin',duty:'tag',service:'service',hours:'hourglass',places:'percent',tags:'hash',people:'users',leave:'palmtree'};
 const SORT_WAYS:Record<string,[string,string]>={time:['Early','Late'],trouble:['First','Last'],filled:['Low','High'],duties:['Few','Many'],hours:['Few','Many'],lines:['Few','Many'],reach:['Few','Many'],attention:['Few','Many'],rank:['Own order','Reversed']};
@@ -117,12 +119,12 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   const ranges=():Child=>chipChoice<string>('Period',RANGE_NAMES.map(([k,l])=>[k,l] as [string,string]),S().layout==='year'?'':S().range,k=>setS(v=>setRange(v,k as SchedRange)));
   const customDays=():Child=>S().range==='custom'&&!wide()?sliderRow('Days',{min:1,max:62,value:S().days},n=>quietly(v=>{v.days=n;})):null;
   const labelled=(text:string,...nodes:Child[])=>el('div',{class:'wb-pair'},el('span',{},text),...nodes);
-  const props=()=>propertiesOf(S().props,surfaceOf(S())),offered=(k:PropKey)=>k!=='label'&&ITEM_DRAWS[surfaceOf(S())].has(k)&&(host.supports?.(k)??true);
+  const props=()=>propsOf(S().props,surfaceOf(S())),offered=(k:PropKey)=>k!=='label'&&ITEM_DRAWS[surfaceOf(S())].has(k)&&(host.supports?.(k)??true);
   /** How a team is drawn: under its supervisor, as one joined name, or the supervisor and how many. */
   const teamForms=()=>segmentRow<'tree'|'box'|'count'>('Supervision teams as',[['tree','List'],['box','Joined'],['count','Number']],S().teamRows===0?'count':props().find(p=>p.key==='supervisor')!.form as 'tree'|'box',f=>{
-    const next=props().map(p=>p.key==='supervisor'&&f!=='count'?{...p,form:f}:p);setS(v=>{v.teamRows=f==='count'?0:v.teamRows||PLANNER_TEAM_ROWS_DEFAULT;v.props=canonical(next)===canonical(propertiesOf(null,surfaceOf(v)))?null:next;});});
+    const next=props().map(p=>p.key==='supervisor'&&f!=='count'?{...p,form:f}:p);setS(v=>{v.teamRows=f==='count'?0:v.teamRows||PLANNER_TEAM_ROWS_DEFAULT;v.props=canonical(next)===canonical(propsOf(null,surfaceOf(v)))?null:next;});});
   /** The list completed; when it says what the layout does by itself, the view names none. */
-  const setProps=(next:ViewProperty[])=>setS(v=>{v.props=canonical(next)===canonical(propertiesOf(null,surfaceOf(v)))?null:next;});
+  const setProps=(next:ViewProperty[])=>setS(v=>{v.props=canonical(next)===canonical(propsOf(null,surfaceOf(v)))?null:next;});
   const toggleProp=(k:PropKey,on:boolean)=>setProps(props().map(p=>p.key===k?{...p,on}:p));
   const label=()=>S().label||host.label?.now()||{parts:['short'],separator:'dot',honorific:'dr'} as PersonLabel;
   const nameParts=(Object.entries(LABEL_PART_DEFINITIONS) as [LabelPart,{label:string;role:string}][]).filter(([,d])=>d.role==='name');

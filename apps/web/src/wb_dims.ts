@@ -40,7 +40,7 @@ export interface DimSource{catalogues:Record<string,Row[]>;/** Null on a page wi
 export type DimGroup={key:string;name:string;icon:WbIcon|null;hue:string;sessions:Row[]};
 const NONE='';
 /** Whether a person dimension has no value because nobody is on the place, not because the person has none. */
-const OPEN_NAMED=new Set<WbDim>(['person','rank']);
+export const OPEN_NAMED=new Set<WbDim>(['person','rank']);
 
 export function dimensions(src:DimSource,view:ScheduleView){
   const {catalogues,data}=src,zone=src.zone||departmentTimeZone(),shifts=(data?.shifts||[]) as unknown as Row[];

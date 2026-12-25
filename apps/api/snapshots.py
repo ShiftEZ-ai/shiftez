@@ -1797,7 +1797,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if not current_scheduling:
         from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
                                           _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs,
-                                          live_safety_inputs, prospective_safety_policies, projection as baseline_projection)
+                                          live_safety_inputs, moved_places, prospective_safety_policies, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
             # Keep the verified payload memo immutable; overlay work receives
@@ -1875,6 +1875,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
+                if places := moved_places(shared_inputs, live_inputs, workspace.department_id):
+                    shared_inputs['_duty_places'] = places
                 shared_inputs['_captured_locations'] = captured_locations
                 shared_inputs['_current_locations'] = live_inputs['locations']
                 # New occurrences must pass the writer's current type checks even in an empty draft.
@@ -2832,6 +2834,8 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
                 if ident in ids and row['department_id'] == department_id}
 
     authority = {key: scoped(data[key], references) for key in COVER_DUTY_AUTHORITY_KEYS if key in data}
+    if authority.get('_duty_programmes') == scoped(data['programmes'], references):
+        authority.pop('_duty_programmes', None)  # An earlier release takes the evidence only without a key it does not know.
     if safety and any((p['definition'].get('scope') or {}).get('_current_safety_scope') for p in policies):
         # The resolved cover lines already carry expanded tag selectors.
         scope = {key: scoped(safety[key], references) for key in (*COVER_CATALOGUE_KEYS, 'date_sets') if key in safety}
@@ -2916,7 +2920,12 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['fairness_history_start'] = data.get('fairness_history_start')
     # Frozen dated qualifications let future supervision shares read issued opportunities.
     result['fairness_qualification'] = json_value({key: data.get(key, []) for key in FAIRNESS_QUALIFICATION_KEYS})
-    if lists := (data.get('_checked_rules') or {}).get('lists'):
+    from packages.domain.validation import duty_places
+    lists = (data.get('_checked_rules') or {}).get('lists')
+    if places := duty_places(data, [row for row in data['shifts'] if row['workspace_id'] == workspace.id]):
+        # The rooms and pools a duty type of this rota read otherwise than the draft had them; an earlier release ignores them.
+        lists = {**(lists or {'lists': {}, 'moved': {}}), 'places': json_value(places)}
+    if lists:
         result['fairness_qualification']['checked_lists'] = lists
     # Keep amendment comparison facts private with the frozen fairness evidence.
     person_ids = {p['person_id'] for shift in result['shifts'] for p in shift['participants']}

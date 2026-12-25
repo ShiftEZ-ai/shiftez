@@ -341,7 +341,7 @@ def test_a_follow_up_published_by_an_older_build_and_the_earlier_publication_eac
     with numbered(monkeypatch, 'manual-core-77', 'cp-sat-77', 'bounded-greedy-55') as older:
         older.setattr(workspace_baselines, 'bind_todays_lists', lambda data, lists: None)
         older.setattr(supervision_continuity, '_trainee_ranks', lambda data, policy: data)
-        older.setattr(publication_rules, 'moved_lists', lambda lists: None)
+        older.setattr(publication_rules, 'moved_lists', lambda *args: None)
         older.setattr(publication_rules, 'bind_checked_lists', lambda *args, **more: None)
         change = h.workspace('Synthetic follow-up', '2026-10-04', '2026-10-18', base=ident)
         change = publish(h, h.detail(change)['workspace'])

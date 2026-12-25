@@ -822,6 +822,28 @@ def _scope_revision(row):
     return row["id"], row.get("revision", 1)
 
 
+def moved_places(draft, current, department_id):
+    """The department's rooms and pools that a duty type reads otherwise today than the draft would: the kind of a room,
+    the places around it and the area of a pool. Nothing is said of one that did not move."""
+    before, after = draft.get("locations") or {}, current["locations"]
+
+    def around(rows, ident):
+        return rows[ident].get("location_type_id"), ancestor_ids({"locations": rows}, ident)
+    rooms, pools = {}, {}
+    if any(ident in after and (row.get("location_type_id"), row.get("parent_id")) !=
+           (after[ident].get("location_type_id"), after[ident].get("parent_id")) for ident, row in before.items()):
+        for ident in before.keys() & after.keys():
+            if after[ident]["department_id"] == department_id and (now := around(after, ident)) != around(before, ident):
+                rooms[ident] = {"kind": now[0], "areas": now[1]}
+    live = current.get("resource_pools") or {}
+    for ident, row in (draft.get("resource_pools") or {}).items():
+        if ident in live and row["department_id"] == department_id and row.get("location_id") != live[ident].get("location_id"):
+            pools[ident] = live[ident].get("location_id")
+    kinds = {ident: row for ident, row in (current.get("location_types") or {}).items()
+             if ident in {room["kind"] for room in rooms.values()} and ident not in (draft.get("location_types") or {})}
+    return {"rooms": rooms, "pools": pools, "kinds": kinds} if rooms or pools else None
+
+
 def _changed_lists(frozen, current):
     """Return today's rows of every list that moved since the draft was made, and the entries that moved."""
     captured_tags = frozen.get("tags") or {}
@@ -920,6 +942,11 @@ def bind_todays_lists(data, lists):
         return
     moved = [not policy.get("_current_safety_scope")
              and _needs_todays_lists(policy, data.get("memberships", ()), changes, tag_views) for policy in data["policies"]]
+    # A duty type's own lead, from before such rules existed, names lists in its conditions too.
+    leads = any(safety_scope_uses_changes(lead, changes, tag_views=tag_views) for row in (data.get("types") or {}).values()
+                if (lead := (row.get("definition") or {}).get("lead")))
+    if leads:
+        data["_current_safety_scope_inputs"] = inputs
     if any(moved):
         data["policies"] = [{**policy, "_todays_lists": True} if needs else policy
                             for policy, needs in zip(data["policies"], moved, strict=True)]
@@ -1257,6 +1284,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     # still resolves its selectors on the basis on which it independently binds.
     result["_duty_categories"] = current["categories"]
     result["_duty_capabilities"] = current["capabilities"]
+    result["_duty_programmes"] = current["programmes"]
     # Whether a rotation allows leave is a setting, not advice: rotations on this rota's days use today's.
     types, live_types = result.get("rotation_types") or {}, current.get("rotation_types") or {}
     held = {row.get("rotation_type_id") for row in rows(current.get("rotations"))

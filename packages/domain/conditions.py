@@ -31,7 +31,7 @@ _SNAPSHOT_FACT_KEYS = (
     'programme_memberships', 'eligibilities', 'availability', 'categories', 'capabilities',
     'programmes', 'cohorts', 'rotation_types',
     'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
-    '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
+    '_duty_categories', '_duty_capabilities', '_duty_programmes', '_duty_places', '_current_safety_scope_inputs',
     'generation_role_bindings', '_safety_person_tags', '_project_clinic_skills',
 )
 _FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
@@ -123,7 +123,7 @@ def freeze_key(value):
     return ('other', str(value))
 
 
-COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
+COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities', '_duty_programmes')
 COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
 
 
@@ -2105,7 +2105,7 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
 
 
 def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None):
-    from .validation import ancestor_ids, person_rows, within_dates
+    from .validation import ancestor_ids, duty_room, person_rows, within_dates
     data = safety_scope_inputs(data, next((scope for scope in scopes if scope.get('_current_safety_scope')), {}))
     scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'), person_id=person_id)
     named = {field: set() for field in ('capability_ids', 'service_ids', 'assignment_type_ids', 'location_ids')}
@@ -2190,7 +2190,7 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
         if location.get('department_id') != department_id:
             continue
         key = (tuple(sorted(named['location_ids'] & set(ancestor_ids(data, lid)))),
-               tuple(not kinds or location.get('location_type_id') in kinds for kinds in allowed))
+               tuple(not kinds or duty_room(data, lid)[0] in kinds for kinds in allowed))
         locations.setdefault(key, lid)
     if not types or not locations:
         raise ScopeContextLimit('Duty types and locations are required to resolve clinic-scoped quota subjects')
@@ -2200,7 +2200,7 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
         for key, tid in types.items():
             _, purpose, shared, permitted = key
             for lid in locations.values():
-                if permitted and data['locations'][lid].get('location_type_id') not in permitted:
+                if permitted and duty_room(data, lid)[0] not in permitted:
                     continue
                 for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared else 1, len(available_services)) + 1):
                     for clinics in combinations(available_services, size):

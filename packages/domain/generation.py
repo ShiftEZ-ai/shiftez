@@ -430,7 +430,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
 
     `live`: a captured draft offer also needs a current approved, unpaused, non-volunteer version.
     Only explicitly historical reads pass False."""
-    from .validation import location_type_allowed, location_validity_findings
+    from .validation import duty_room_kind, location_type_allowed, location_validity_findings
 
     services, types, places = choices
     if not services or not types or not places:
@@ -447,7 +447,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
             locations.append(place)
             continue
         row = data['locations'][place]
-        kind = data.get('location_types', {}).get(row.get('location_type_id'))
+        kind = duty_room_kind(data, place)
         if (kind and available(kind) and available(row)
                 and not any(location_validity_findings(data, place, start, end))):
             locations.append(place)
@@ -472,7 +472,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
             if 'categories' in data and not qualified(data, pid, shift, definition, start, end):
                 continue
             for place in locations:
-                if place is not None and not location_type_allowed(definition, data['locations'][place]):
+                if place is not None and not location_type_allowed(data, definition, place):
                     continue
                 duty = {**shift, 'location_id': place, 'id': (*shift['id'], place)}
                 if (allocation_policy_matches(data, policy, duty, pid)

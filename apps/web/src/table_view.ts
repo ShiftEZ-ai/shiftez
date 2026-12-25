@@ -825,7 +825,7 @@ export type SearchOptionsSpec={value:()=>SearchOptions|undefined;set:(next:Searc
 /** The search box's options behind its search icon: Match, Search in (where the list tells a record's own text from the
  *  records it references) and Find a record (a person, programme or tag picked by name: its id is what is searched, its
  *  name only shown). Narrowed options stay written in the box, a picked record is a token beside the text. */
-function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(text:string)=>void,key?:string):{nodes:HTMLElement[];sync:()=>void}{
+export function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(text:string)=>void,key?:string):{nodes:HTMLElement[];sync:()=>void}{
   const words=el('span',{class:'dt-search-opt-text'});
   const btn=el('button',{type:'button',class:'dt-search-opt',...popup('dialog'),...(key?{'data-focus-key':key}:{})},icon('search'),words);
   const kind=el('span',{class:'dt-search-ref-kind'});

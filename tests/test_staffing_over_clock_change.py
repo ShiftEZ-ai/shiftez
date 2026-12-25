@@ -262,7 +262,7 @@ def test_a_duty_that_fits_by_the_wall_only_is_refused_like_an_ordinary_night(lon
             w = h.shift(w, away, (at(end) + 60 * MINUTE).isoformat(), people=[], typ=other['id'])['workspace']
         findings = h.detail(w)['workspace']['validation']['findings']
         code = 'POOLED_RESOURCE_CAPACITY' if kind == 'equipment' else 'COVERAGE_GAP'
-        short = gaps((aware(f['start']), aware(f['end'])) for f in findings if f['code'] == code)
+        short = gaps({(aware(f['start']), aware(f['end'])) for f in findings if f['code'] == code})  # equipment: once for each duty
         assert short == [(at(away), at(end) if kind == 'equipment' else at(back))]
         seen.append({f['code'] for f in findings})
         assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'

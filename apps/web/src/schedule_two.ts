@@ -27,14 +27,14 @@ function weekOf(host:HTMLElement,i:TwoInput,data:WorkspaceData,sessions:Row[],ma
   host.append(root);
 }
 export function drawTwo(host:HTMLElement,i:TwoInput):void{
-  const again=()=>drawTwo(host,i),key=legend('Key'),box=el('div',{}),dims=new Map<WorkspaceData,Dims>();
+  const again=(view=i.view)=>drawTwo(host,{...i,view}),key=legend('Key'),box=el('div',{}),dims=new Map<WorkspaceData,Dims>();
   const dimsOf=(d:WorkspaceData)=>{let x=dims.get(d);if(!x)dims.set(d,x=i.dimsOf(d));return x;};
   // A session drawn with both drafts' people opens as its own draft has it.
   const opened=(s:Row,side:'mine'|'other')=>{
     const id=String(s.id),theirs=id.startsWith(THEIRS),find=(d:WorkspaceData)=>d.shifts.find(x=>String(x.id)===(theirs?id.slice(THEIRS.length):id));
     for(const d of theirs?[i.other.data]:side==='mine'?[i.mine.data,i.other.data]:[i.other.data]){const x=find(d);if(x){i.session(x,d);return;}}};
   compareLayout(box,{mine:i.mine,other:i.other,mode:i.state.mode,only:i.view.layers.onlyDiff,zone:i.zone,days:i.days,period:i.said,
-    setMode:mode=>{i.state.mode=mode;again();},setOnly:only=>{i.change(v=>{v.layers.onlyDiff=only;});again();},close:i.close,open:i.openOther,merge:i.merge,
+    setMode:mode=>{i.state.mode=mode;again();},setOnly:only=>{i.change(v=>{v.layers.onlyDiff=only;});again({...i.view,layers:{...i.view.layers,onlyDiff:only}});},close:i.close,open:i.openOther,merge:i.merge,
     draw:(at,side,list,marks)=>{
       const own=i[side].data,sessions=[...list],held=new Set<Row>(own.shifts),data=sessions.every(s=>held.has(s))?own:{...own,shifts:sessions as WorkspaceData['shifts']};
       if(i.view.layout==='grid'){weekOf(at,i,data,sessions,marks,key,s=>opened(s,side));return;}

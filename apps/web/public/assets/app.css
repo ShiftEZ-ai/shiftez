@@ -2898,6 +2898,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-pager:empty,.dt-pager[hidden]{display:none}
 /* A check's issues (check_issues.ts): its filters above the table, one line where there is room. */
 .check-issues{display:grid;gap:var(--space-2);min-width:0}
+.check-issues>*{min-width:0}  /* a wide table scrolls inside its frame on a phone */
 .check-issues-tools{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-2) var(--space-3)}
 .check-issues-tools>.segmented{flex:0 1 auto}
 .dt-pop{min-width:240px;max-height:min(420px,calc(100vh - var(--status-footer-height,0px) - 16px));overflow:auto;padding:var(--space-2)}

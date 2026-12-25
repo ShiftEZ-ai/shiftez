@@ -66,7 +66,7 @@ export function checkIssues(findings:readonly Finding[],h:CheckHooks,source:Chec
   const turn=(by:number)=>{page+=by;draw();
     const [previous,next]=[...pager.querySelectorAll<HTMLButtonElement>('button')],same=by>0?next:previous;
     (same.disabled?by>0?previous:next:same).focus({preventScroll:true});
-    root.scrollIntoView?.({block:'nearest'});};
+    root.scrollIntoView?.({block:'start'});};  // a new page is read from its first row
   const refine=()=>{page=0;draw();},tools:HTMLElement[]=[];
   if(all.length>CHECK_PAGE_SIZE){
     const levels=LEVELS.filter(l=>totals[l]);

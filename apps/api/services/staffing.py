@@ -990,13 +990,13 @@ def fill_slot(shift, replaced=None, *, own_role=False):
     """The exact participation checked and assigned, including a replacement's partial times. `own_role`: a published duty,
     where nobody takes over a role, and overtime only stays with the place on extra cover (published_changes.command)."""
     slot = {'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False, 'segments': []}
-    if not replaced:
-        return slot
-    taken = {key: replaced.get(key, value) for key, value in slot.items()}
+    if replaced:
+        slot = {key: replaced.get(key, value) for key, value in slot.items()}
     if own_role:
+        place = replaced or next(iter(shift['participants']), {})
         extra = shift['type_snapshot']['definition'].get('extra_cover', False)
-        taken.update(participation='staff', overtime=bool(extra and replaced.get('overtime')))
-    return taken
+        slot.update(participation='staff', overtime=bool(extra and place.get('overtime')))
+    return slot
 
 
 def fill_options_workspace(db, actor, value, *, queued=False):

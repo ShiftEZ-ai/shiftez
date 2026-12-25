@@ -129,3 +129,17 @@ def test_extra_cover_keeps_the_overtime_of_the_place_for_a_replacement(rota):  #
     assert seat(h, changed['workspace'], h.seed['people'][2])['overtime'] is True and changed['change']['overtime_left'] is False
     # The permission is asked for the new person, as for anybody on extra cover.
     assert {f['person_id'] for f in changed['validation']['findings'] if f['code'] == 'OVERTIME_NOT_ALLOWED'} == {h.seed['people'][2]}
+
+
+@pytest.mark.parametrize('kind', ['add', 'replace'])
+@pytest.mark.parametrize('extra', [True, False], ids=['extra cover', 'ordinary duty'])
+def test_the_list_checks_the_overtime_that_the_change_stores(rota, kind, extra):  # noqa: F811
+    h = rota
+    typ = extra_type(h, requirements=[{'minimum': 1}], extra_cover=extra)['id']
+    publication_id, one, _ = published(h, {'overtime': True}, typ)
+    ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Prepare a change'}, target=publication_id)
+    copy = next(row for row in ready['shifts'] if aware(row['start']) == aware(FIRST[0]))
+    place = {'replace_assignment_id': copy['participants'][0]['id']} if kind == 'replace' else {}
+    checked = options(h, ready['workspace'], copy['id'], **place)['slot']['overtime']
+    stored = seat(h, change(h, publication_id, one, kind, person=2, after=ready)['workspace'], h.seed['people'][2])['overtime']
+    assert checked is stored is extra

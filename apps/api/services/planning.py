@@ -47,6 +47,7 @@ _VALIDATION_CONFLICT_MESSAGES = {
     'workspace.create': 'The rota changed while creating this draft; try creating it again',
     'workspace.undo': 'The rota changed while undoing this edit; try undoing again',
     'workspace.redo': 'The rota changed while redoing this edit; try redoing again',
+    'workspace.reopen': 'The rota changed while it went back to draft; try again',
 }
 
 
@@ -4371,6 +4372,14 @@ def require_assignment_check_settled(workspace):
 def require_official_context(db, workspace):
     require(not snapshots.context_draft_hint(db, workspace), 'CONTEXT_DRAFT_UNPUBLISHED',
             'Publish the earlier draft or remove it as context before continuing with this rota', 409)
+
+
+def reopen(db, actor, command):
+    """Back to draft. That takes the review's check away, so the next one starts by itself, as for a new rota."""
+    result = lifecycle(db, actor, command)
+    if background_checks_available(db):
+        _queue_edit_validation(db, actor, scoped(db, m.Workspace, command.target_id, actor), action='workspace.reopen')
+    return result
 
 
 def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):

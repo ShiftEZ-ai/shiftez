@@ -491,7 +491,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return cancel_occurrence(db, actor, command)
     if kind == "series.expand":
         return planning.expand_series(db, actor, command)
-    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish", "workspace.reopen"}:
+    if kind == "workspace.reopen":
+        return planning.reopen(db, actor, command)
+    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish"}:
         return planning.lifecycle(db, actor, command)
     if kind == "policy.create":
         return policies.create_policy(db, actor, command)

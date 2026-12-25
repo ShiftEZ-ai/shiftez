@@ -547,6 +547,33 @@ def test_review_transitions_refuse_retained_partial_evidence(h, state, action, r
     assert refused['error']['code'] == 'CHECK_NOT_CURRENT'
 
 
+@pytest.mark.parametrize('role', ['approver', 'coordinator'])
+@pytest.mark.parametrize('running', [True, False])
+def test_a_rota_back_in_draft_starts_its_check_by_itself(h, role, running):
+    """Its review's check is gone. Nobody has to press Check rota for its findings to show again."""
+    w = h.refresh_draft_baseline(h.workspace())
+    w = h.shift(w, typ=optional_type(h))['workspace']
+    w = h.lifecycle(w, 'submit')['workspace']
+    if running:
+        worker_up(h)
+    w = h.lifecycle(w, 'reopen', role=role)['workspace']
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, w['id']).validation is None
+        jobs = db.scalars(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.kind == 'validation')).all()
+        assert [job.status for job in jobs] == (['queued'] if running else [])
+    if not running:
+        return
+    # The page's own request joins it.
+    same = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation', 'automatic': True},
+                     revision=w['revision'])['job']
+    assert same['id'] == jobs[0].id
+    assert process_one(h.app.state.engine)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, w['id'])
+        assert row.status == 'draft' and row.revision == w['revision']
+        assert row.validation['fingerprint'] == h.snapshot(w)['fingerprint'] and 'score' in row.validation
+
+
 def test_without_worker_assignment_edit_still_stores_complete_check(h):
     w = h.workspace()
     typ = optional_type(h)

@@ -22,7 +22,7 @@ INSTALLATION = {s.INSTALLATION_ADMIN_ROLE, *s.SYSTEM_ROLES}
 # Written out, not computed: a section that opens to another role has to change this table too.
 READERS = {
     **dict.fromkeys(('auto_schedule', 'scheduling_groups', 'swaps', 'changes', 'names', 'times_of_day', 'notifications',
-                     'reminders', 'department', 'display', 'sign_in_sessions', 'ai'), {'admin'}),
+                     'reminders', 'organisation', 'department', 'display', 'sign_in_sessions', 'ai'), {'admin'}),
     'branding': INSTALLATION, 'sign_in': INSTALLATION, 'ai_provider': {'operator'}, 'integrations': {'operator'},
 }
 
@@ -213,7 +213,7 @@ def test_organisation_settings_are_read_by_who_may_change_them(h):
     grant_branding_editor(h)
     save(h, week_start=1)
     save(h, week_start=3)
-    assert said(entries(h, section='department')[0]) == {'week_start': (1, 3)}
+    assert said(entries(h, section='organisation')[0]) == {'week_start': (1, 3)}
     with transaction(h.app.state.engine, write=True) as db:
         db.query(m.RoleBinding).filter_by(identity_id=h.seed['identities']['admin'], role=s.INSTALLATION_ADMIN_ROLE).update({'revoked': True})
     assert not any(change['field'] in {'week_start', 'organisation'} for entry in entries(h) for change in entry['changes'])
@@ -226,7 +226,7 @@ def test_an_organisation_change_after_one_that_was_not_kept_says_changed_only(h)
         organisation = db.get(m.Organisation, h.seed['organisation_id'])
         organisation.week_start, organisation.revision = 5, organisation.revision + 1
     save(h, week_start=3)
-    assert said(entries(h, section='department')[0]) == {'organisation': 'changed'}
+    assert said(entries(h, section='organisation')[0]) == {'organisation': 'changed'}
 
 
 @pytest.mark.usefixtures('branding_editor')
@@ -356,9 +356,9 @@ def test_shared_settings_show_the_whole_organisation_and_nothing_else_leaves_its
     shared = {'organisation_name', 'timezone', 'week_start', 'share_people_between_departments', 'organisation'}
     for role, reason in marks.items():
         found = h.get(role, PATH + '?limit=100')['entries']
-        assert {change['section'] for entry in found for change in entry['changes']} >= {'swaps', 'names', 'department', 'branding', 'sign_in'}
+        assert {change['section'] for entry in found for change in entry['changes']} >= {'swaps', 'names', 'organisation', 'branding', 'sign_in'}
         both = {marks[near]: near for near in organisation[role]}
-        for section, picked in (('branding', None), ('sign_in', None), ('department', shared)):
+        for section, picked in (('branding', None), ('sign_in', None), ('organisation', shared)):
             listed = [entry for entry in found if any(change['section'] == section and (picked is None or change['field'] in picked)
                                                       for change in entry['changes'])]
             # Every save of the organisation, the one from another department named; never the other organisation's.

@@ -25,14 +25,14 @@ const CHOICES:Record<string,Words>={leave_reason_display:words(LEAVE_DISPLAY_CHO
   group_lookahead:{coupled:'Together',none:'Separately'},...Object.fromEntries(Object.entries(GENERATION_CHOICES).map(([k,list])=>[k,words(list)]))};
 /** What an empty value means, where it means something. */
 const EMPTY:Words={announcement_auto_reminder_days:'No reminders',operating_calendar_id:'Department weekend days',swap_review_route_id:'The rota review route',active_private_drafts_per_owner:'No limit',
-  archive_after_days:'Never',swap_kinds_allowed:'No new swaps',weekend_days:'No weekend',target_gap_percent:'Off',target_score:'Off',
+  archive_after_days:'Never',swap_kinds_allowed:'No new swaps',invitation_email_domains:'Any domain',weekend_days:'No weekend',target_gap_percent:'Off',target_score:'Off',
   ...Object.fromEntries(['idle_minutes','max_hours','agent_idle_days','agent_max_days'].map(k=>[k,'Server default']))};
 /** Names for what the settings pages do not list as a setting of their own. */
 const NAMES:Record<string,Record<string,Partial<SettingDef>&{label:string}>>={
   auto_schedule:{weight_preset:{label:'Priority mix'},supervision_spread_tiebreak:{label:'Spread trainees evenly on ties'},generation_stop_grace_seconds:{label:'Time to finish after Stop',unit:'seconds'}},
   scheduling_groups:{coordinator_identity_ids:{label:'Rota Coordinators'},active_private_drafts_per_owner:{label:'Private drafts per person'},archive_after_days:{label:'Archive private drafts after',unit:'days'},group_lookahead:{label:'Groups are planned'}},
   names:{person_label:{label:'Person label'},properties:{label:'Details beside names'},tags:{label:'Tags'}},
-  department:{organisation:{label:'Organisation settings'}},
+  organisation:{organisation:{label:'Organisation settings'}},
   notifications:{'duty_reminder_range.minimum':SETTINGS.notifications.reminder_minimum,'duty_reminder_range.maximum':SETTINGS.notifications.reminder_maximum},
 };
 /** A change whose values are never kept, said by what happened. */
@@ -107,7 +107,7 @@ const goBack=(u:SettingsUndo,reason:string)=>u.kind==='auth.config.undo'
   ?request<Row>('/api/admin/auth-config/undo',{method:'POST',body:JSON.stringify({expected_revision:u.expected_revision,confirmed:true,reason})})
   :command<Row>(u.kind,{...u.payload,reason},u.target_id||undefined,u.expected_revision);
 /** Pages whose settings every department shares: a save from another one names it. */
-const SHARED=['branding','sign_in'];
+const SHARED=['organisation','branding','sign_in'];
 
 export interface HistoryHost{/** After an undo: takes the reply and draws the page again. */done:(result:Row)=>unknown;
   /** The page holds edits an undo would lose. */dirty?:()=>boolean}

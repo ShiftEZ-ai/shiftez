@@ -17,6 +17,33 @@ from .planning_preparation import command_compute, command_id, command_time
 from .workspace_access import require_edit, append_access
 
 
+# Why something is not merged, in the planner's words (packages/domain/workspace_merge.py names the cause).
+LEFT_OUT = {
+    'another_group': 'This change is outside your group.',
+    'gone': 'This session is no longer in the rota.',
+    'added': 'You added this session in your draft. Neither the session nor its people are merged.',
+    'deleted': 'You deleted this session in your draft. The rota keeps it and its people.',
+    'no_base': 'This session has no match in the rota.',
+    'locked': 'Locked in your draft only. The people are merged, the lock is not.',
+    'unlocked': 'Unlocked in your draft only. The rota keeps its lock.',
+    'type_version': 'Your draft has another version of this duty type. The people are merged, the version is not.',
+    'details': 'You changed other details of the session. The people are merged, the details are not.'}
+
+
+# What stays behind without anybody's work being lost, by its own name.
+KEPT_BEHIND = {'locked': 'Locks', 'unlocked': 'Unlocked sessions', 'type_version': 'Duty type version', 'details': 'Session details'}
+
+
+def left_out_words(facts):
+    if 'moved' not in facts['causes']:
+        return ' '.join(LEFT_OUT[cause] for cause in facts['causes'])
+    others = [word for word in facts['fields'] if word != 'closed']
+    did = [f"changed the {', '.join(others)}"] if others else []
+    if 'closed' in facts['fields']:
+        did.append('closed the session' if facts['closed'] else 'reopened the session')
+    return f"You {' and '.join(did)} in your draft. The rota keeps its own; your people here are not merged."
+
+
 def admit(db, actor, source, target):
     require_edit(db, actor, source)
     require_edit(db, actor, target)
@@ -55,32 +82,37 @@ def prepare(db, actor, source, target):
             'start': local_midnight(date.fromisoformat(str(row.get('starts_on') or target.starts_on)), data['organisation']['timezone']).isoformat(),
             'end': local_midnight(date.fromisoformat(str(row.get('ends_on') or target.ends_on)), data['organisation']['timezone']).isoformat()}
         return allowed(pid, interval, interval)
+    settled = []
     bundles = plan(source.id, fork.base_content, fork.fork_content, source_content, content,
-                   fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed)
+                   fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed, settled=settled)
     for bundle in bundles:
         adjustment = bundle.get('yours') or bundle.get('before') or {}
         person = data['people'].get(bundle.get('person_id') or adjustment.get('person_id'), {})
         subject = person.get('display_name') or 'This session'
         sentence = (adjustment.get('sentence') or f"{subject}: {adjustment.get('policy_name') or 'rota adjustment'}"
             if bundle.get('field') else f"{subject}: {len(bundle['changes'])} assignment changes" if bundle.get('person_id')
-            else f"{len(bundle['changes'])} assignment change" + ('' if len(bundle['changes']) == 1 else 's') if bundle['changes'] else 'Session definition changes')
+            else f"{len(bundle['changes'])} assignment change" + ('' if len(bundle['changes']) == 1 else 's') if bundle['changes'] else
+            KEPT_BEHIND.get(next(iter(bundle['facts'].get('causes', ())), None), 'Session changes'))
         explanations = {
             'fits': 'These draft changes fit the current rota.',
             'both_changed': 'The draft and current rota both changed this work. Choose which to retain.',
             'protected_coupling': ' '.join(sorted(set(bundle['facts'].get('protection_reasons', [])))) or 'Keep this protected work in the rota.',
             'input_changed': 'The session definition changed after this draft was copied. Review the current inputs.',
-            'out_of_scope': 'This change is outside your group or changes a session definition. It stays in the draft.'}
+            'out_of_scope': LEFT_OUT['another_group'] if bundle.get('field') else left_out_words(bundle['facts'])}
         if bundle.get('person_id') and len(bundle['changes']) == 1:
             sentence = f"{subject}: 1 assignment change"
         bundle['facts'].update(sentence=sentence, detail=explanations[bundle['kind']],
-            shift_ids=sorted({c['shift_id'] for c in bundle['changes']}))
+            shift_ids=sorted({c['shift_id'] for c in bundle['changes']} | {
+                row['shift_id'] for row in bundle['facts'].get('sessions', ()) if row['shift_id']}))
         for changed in bundle['changed_inputs']:
             changed['what'] = 'Session definition changed'
     binding = {'source_hash': snapshot_hash(source_content), 'source_revision': source.revision,
         'target_fingerprint': data['fingerprint'], 'target_revision': target.revision,
         'group_versions': versions, 'settings': groups.settings_definition(db, actor.department_id),
         'fork_base_id': fork.id, 'bundles': bundles}
-    return content, data, bundles, snapshot_hash(binding), fork
+    # Sessions and adjustments, as the preview counts them; the people of one session are one change.
+    already = len({key if len(key) == 2 and isinstance(key[1], tuple) else key[0] for key in settled})
+    return content, data, bundles, snapshot_hash(binding), fork, already
 
 
 def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
@@ -158,14 +190,14 @@ def preview(db, actor, command):
     target = scoped(db, m.Workspace, command.target_id, actor)
     expected(target, command.expected_revision)
     source = scoped(db, m.Workspace, value.source_workspace_id, actor)
-    content, data, bundles, binding, fork = prepare(db, actor, source, target)
+    content, data, bundles, binding, fork, already = prepare(db, actor, source, target)
     selected = {b['id']: 'yours' for b in bundles if b['kind'] == 'fits'}
     check = checked(db, data, content, bundles, selected, binding)
     payload = {'source_workspace_id': source.id, 'target_workspace_id': target.id,
         'source_revision': source.revision, 'source_content_revision': source.content_revision,
         'target_revision': target.revision, 'target_content_revision': target.content_revision,
         'fork_base_id': fork.id, 'copied_at': fork.created_at.isoformat(), 'binding': binding, 'bundles': bundles,
-        'selected_bundle_ids': sorted(selected), 'after': check['fix_list']['summary'],
+        'already_in_rota': already, 'selected_bundle_ids': sorted(selected), 'after': check['fix_list']['summary'],
         'new_or_worse_findings': check['comparison']['new_or_worse_findings'],
         'can_apply': check['comparison']['no_new_problems']}
     proposal = m.WorkspaceMergeProposal(id=command_id(db), created_at=command_time(db),
@@ -190,7 +222,7 @@ def apply(db, actor, command):
     require(proposal.status == 'preview' and proposal.target_workspace_id == target.id,
             'MERGE_STATE', 'Choose an unused preview for this rota', 409)
     source = scoped(db, m.Workspace, proposal.source_workspace_id, actor)
-    before, data, bundles, binding, _ = prepare(db, actor, source, target)
+    before, data, bundles, binding, *_ = prepare(db, actor, source, target)
     require(binding == proposal.payload['binding'], 'MERGE_STALE',
             'The draft, rota or scheduling inputs changed; preview the merge again', 409)
     by_id = {b['id']: b for b in bundles}

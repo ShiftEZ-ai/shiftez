@@ -76,17 +76,22 @@ type Choice='rota'|'yours'|'left_out'|'not_merged';
  *  its person and number of changes. */
 export type MergeBundle={id:string;kind:'fits'|'both_changed'|'protected_coupling'|'input_changed'|'out_of_scope';allowed_choices:Choice[];
   changes?:{shift_id?:string;person_id?:string|null}[];person_id?:string|null;
-  facts?:{sentence?:string;detail?:string;shift_ids?:string[];[k:string]:unknown};changed_inputs?:{at?:string;by_name?:string;what?:string}[]};
+  /** `sessions` and `people`: what the row is about, also where nothing of it is merged; `causes`: why not. */
+  facts?:{sentence?:string;detail?:string;shift_ids?:string[];people?:string[];causes?:string[];
+    sessions?:{shift_id?:string|null;draft_shift_id?:string;start:string;end:string}[];[k:string]:unknown};changed_inputs?:{at?:string;by_name?:string;what?:string}[]};
 /** `workspace.merge.preview` reply's `merge`: `after` is the canonical Fix-list summary of the default batch (fits);
  *  `can_apply` false when that batch would add or worsen a must-fix observation. */
-export type MergePreview={id:string;target_revision:number;bundles:MergeBundle[];can_apply?:boolean;
+export type MergePreview={id:string;target_revision:number;bundles:MergeBundle[];can_apply?:boolean;/** Changes the rota has too: nothing to merge. */already_in_rota?:number;
   after:{must:number;could?:number;places_open?:number;submit_blocked?:boolean};new_or_worse_findings?:{message?:string}[];copied_at?:string|null};
 const KIND:Record<MergeBundle['kind'],{glyph:Parameters<typeof icon>[0];label:string;sentence:string}>={
   fits:{glyph:'check',label:'Fits',sentence:'Changes that fit'},
   both_changed:{glyph:'swap',label:'Both changed',sentence:'You and the rota both changed this'},
-  protected_coupling:{glyph:'lock',label:'Kept for another group',sentence:'Another group relies on this'},
-  input_changed:{glyph:'calendar',label:'Changed since you copied',sentence:'Leave or availability changed since you copied'},
-  out_of_scope:{glyph:'people',label:'Another group',sentence:'Another group’s people stay in this draft'}};
+  protected_coupling:{glyph:'lock',label:'Kept in the rota',sentence:'The rota keeps this'},
+  input_changed:{glyph:'calendar',label:'Changed since you copied',sentence:'The rota’s session changed since you copied'},
+  out_of_scope:{glyph:'people',label:'Not merged',sentence:'Not merged'}};
+/** What stays behind although the people are merged: a lock, another version of the duty type, other details. */
+const STAYS=new Set(['locked','unlocked','type_version','details']);
+const FIRST_SESSIONS=3;
 const CHOICE_WORDS:Record<Choice,string>={rota:'Rota’s',yours:'Yours',left_out:'Left out',not_merged:'Not merged'};
 /** SX-26: a change is a session changed (a replace is one, not its removal and addition rows). */
 const count=(b:MergeBundle)=>Math.max(1,new Set((b.changes||[]).map(c=>c.shift_id||'')).size);
@@ -150,8 +155,10 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
       const chosen=new Map<string,Choice>(look.map(b=>[b.id,b.allowed_choices.find(c=>c===kept.get(b.id))||b.allowed_choices[0]]));
       const total=p.bundles.reduce((n,b)=>n+count(b),0),fit=fits.reduce((n,b)=>n+count(b),0);
       const inputs=[...new Map(p.bundles.flatMap(b=>b.changed_inputs||[]).map(x=>[`${x.at}|${x.what}`,x])).values()];
-      const head=look.length?outcome('warn',`${fit} of ${plural(total,'change')} fit · the rest need a look`,inputs.length&&p.copied_at?`The rota changed since you copied it on ${h.day(p.copied_at)}, ${h.time(p.copied_at)}.`:'')
-        :outcome('ok',`All ${plural(total,'change')} fit`,'');
+      const already=p.already_in_rota||0,has=already?`The rota already has ${plural(already,'other change')} of yours.`:'';
+      const head=!total?outcome('neutral','Nothing to merge',already?`The rota already has your ${plural(already,'change')}.`:'This draft changes nothing yet.')
+        :look.length?outcome('warn',`${fit} of ${plural(total,'change')} fit · the rest need a look`,inputs.length&&p.copied_at?`The rota changed since you copied it on ${h.day(p.copied_at)}, ${h.time(p.copied_at)}.`:'',has)
+        :outcome('ok',`All ${plural(total,'change')} fit`,has);
       const changed=inputs.length?el('ul',{class:'changed-list','aria-label':'What changed in the rota'},...inputs.slice(0,8).map(x=>el('li',{},x.at?el('span',{class:'mono'},h.time(x.at)):'',el('span',{},[x.by_name,x.what].filter(Boolean).join(' '))))):'';
       const merging=()=>fit+look.filter(b=>chosen.get(b.id)==='yours').reduce((n,b)=>n+count(b),0);
       // Its wait is the line beside it (stage, time, Cancel), not a second spinner on the button.
@@ -159,13 +166,21 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
       // A row: its kind as an icon pill (a change that fits: how many), the sentence and the choices it allows.
       // Assignment changes in the same unit as the counts above, naming who they touch (SX-26: the server's sentence
       // counts assignment rows); a rota adjustment keeps the server's sentence.
-      const who=(b:MergeBundle)=>b.person_id?[b.person_id]:[...new Set((b.changes||[]).map(c=>c.person_id).filter((x):x is string=>!!x))];
-      const named=(b:MergeBundle)=>b.changes?.length?[who(b).map(h.person).join(', '),plural(count(b),'change')].filter(Boolean).join(' · '):b.facts?.sentence||KIND[b.kind].sentence;
-      const row=(b:MergeBundle)=>{const k=KIND[b.kind],sentence=named(b),fitting=b.kind==='fits';
+      const who=(b:MergeBundle)=>b.person_id?[b.person_id]:b.facts?.people?.length?b.facts.people:[...new Set((b.changes||[]).map(c=>c.person_id).filter((x):x is string=>!!x))];
+      const named=(b:MergeBundle)=>b.changes?.length?[who(b).map(h.person).join(', '),plural(count(b),'change')].filter(Boolean).join(' · ')
+        :who(b).map(h.person).join(', ')||b.facts?.sentence||KIND[b.kind].sentence;
+      // Its days: every one where something is not merged, the first few where it simply fits.
+      const days=(b:MergeBundle)=>(b.facts?.sessions||[]).map(x=>`${h.day(x.start)}, ${h.time(x.start)}–${h.time(x.end)}`);
+      const fold=(all:string[])=>all.length>FIRST_SESSIONS+1?[...all.slice(0,FIRST_SESSIONS),`and ${all.length-FIRST_SESSIONS} more`]:all;
+      const line=(b:MergeBundle,why:string)=>{const all=days(b),short=b.kind==='fits'||!who(b).length;
+        return {text:[(short?fold(all):all).join(' · '),why].filter(Boolean).join('. '),tip:short&&all.length>FIRST_SESSIONS+1?all.join(' · '):undefined};};
+      const row=(b:MergeBundle)=>{const k=KIND[b.kind],sentence=named(b),fitting=b.kind==='fits',said=line(b,fitting?'':b.facts?.detail?String(b.facts.detail):k.label);
+        const glyph=b.facts?.causes?.some(c=>STAYS.has(c))?'lock' as const:k.glyph;
         const end:Child=fitting?'':b.allowed_choices.length>1?segment(b,()=>label()):badge(CHOICE_WORDS[b.allowed_choices[0]]||k.label,'neutral');
-        const li=el('li',{'data-bundle':b.id},needRow(needCount(fitting?count(b):icon(k.glyph),fitting?'ok':'warn',{cls:'g-ipill',hidden:true}),
-          needText(sentence,b.facts?.detail?String(b.facts.detail):k.label),end));
-        const shifts=b.facts?.shift_ids||(b.changes||[]).map(c=>String(c.shift_id||'')).filter(Boolean);
+        const li=el('li',{'data-bundle':b.id},needRow(needCount(fitting?count(b):icon(glyph),fitting?'ok':'warn',{cls:'g-ipill',hidden:true}),
+          needText(sentence,said.text,{tip:said.tip}),end));
+        // The page behind shows the draft, whose sessions have ids of their own.
+        const shifts=[...b.facts?.shift_ids||(b.changes||[]).map(c=>String(c.shift_id||'')),...(b.facts?.sessions||[]).map(x=>String(x.draft_shift_id||''))].filter(Boolean);
         if(shifts.length)li.addEventListener('mouseenter',()=>h.ring(shifts));
         return li;};
       const segment=(b:MergeBundle,changed:()=>void)=>{const seg=el('div',{class:'segmented',role:'radiogroup','aria-label':'Keep: '+named(b)});
@@ -184,6 +199,7 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
         look.length?el('section',{'aria-label':'Need a look'},el('div',{class:'decide-head'},el('h3',{},'Need a look'),badge(String(look.length),'warn')),el('ul',{class:'fix-list merge-look'},...look.map(row))):'',
         after,
         fits.length?el('section',{'aria-label':'Changes that fit'},el('h3',{},`${plural(fit,'change')} that fit${fit===1?'s':''}`),el('ul',{class:'fix-list merge-fits'},...fits.map(row))):'',
+        look.some(b=>b.allowed_choices[0]==='not_merged')?el('p',{class:'g-held'},icon('inbox'),'What is not merged stays in this draft. Merging archives it; Restore brings it back.'):'',
         disclose,
         el('footer',{class:'form-footer merge-foot'},go,dismiss,el('span',{class:'grow'}),slot));
       label();

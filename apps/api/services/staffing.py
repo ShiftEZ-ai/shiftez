@@ -1299,7 +1299,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from packages.domain.time import aware
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
-        workload_selected, workload_gaps, workload_weekend_violations, participation_start_day, exception_for,
+        pair_scope, forbidden_transition_pairs, workload_selected, workload_gaps, workload_weekend_violations, exception_for,
         effective_type_definition, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
@@ -1505,13 +1505,17 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         zone = source['organisation']['timezone']
         for policy in safety_policies:
             rule = policy['definition']['rule']
-            if not policy_applies(index['fast'], policy, pid, shift, start, end) or exception_for(index['fast'], policy, pid, start, end):
+            # A rest or next-day limit may name the other duty of the pair, in this rota or a neighbouring one.
+            names = pair_scope(index['fast'], policy, pid)
+            if (rule['kind'] == 'travel_buffer' and not names((shift, candidate, start, end))
+                    or exception_for(index['fast'], policy, pid, start, end)):
                 continue
             if counting_policies_present and not best:
                 continue
             if rule['kind'] in {'min_rest', 'travel_buffer'}:
                 selected, _ = workload_selected(index['fast'], policy, pid, entries)
-                for gap in workload_gaps(index['fast'], rule, selected, {shift['id']}):
+                for gap in workload_gaps(index['fast'], rule, selected, {shift['id']},
+                                         names if rule['kind'] == 'min_rest' else None):
                     if gap['actual_hours'] < gap['required_hours']:
                         previous, current = gap['previous'], gap['current']
                         return {'code': 'MIN_REST' if rule['kind'] == 'min_rest' else 'TRAVEL_BUFFER',
@@ -1522,23 +1526,11 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                                            'previous_shift_id': previous['id'],
                                            'next_shift_id': current['id']}}
             else:
-                from_ids, to_ids = set(rule.get('from_type_ids', [])), set(rule.get('to_type_ids', []))
-                candidate_day = participation_start_day(candidate, zone)
-                for other, participant, other_start, other_end in entries:
-                    if other['id'] == shift['id']:
-                        continue
-                    other_day = participation_start_day(participant, zone)
-                    if (shift['assignment_type_id'] in to_ids and other['assignment_type_id'] in from_ids
-                            and candidate_day == other_day + timedelta(days=1)) or (
-                            shift['assignment_type_id'] in from_ids and other['assignment_type_id'] in to_ids
-                            and other_day == candidate_day + timedelta(days=1)):
-                        from_id, to_id, detail_start, detail_end = (
-                            (other['id'], shift['id'], other_start, end)
-                            if shift['assignment_type_id'] in to_ids
-                            else (shift['id'], other['id'], start, other_end))
-                        return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
-                                'start': detail_start.isoformat(), 'end': detail_end.isoformat(),
-                                'detail': {'from_shift_id': from_id, 'to_shift_id': to_id}}
+                for i, j in forbidden_transition_pairs(rule, entries, ZoneInfo(zone), {shift['id']}, names):
+                    (earlier, _, detail_start, _), (later, _, _, detail_end) = entries[i], entries[j]
+                    return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
+                            'start': detail_start.isoformat(), 'end': detail_end.isoformat(),
+                            'detail': {'from_shift_id': earlier['id'], 'to_shift_id': later['id']}}
         for policy in weekend_policies:
             if not policy_applies(index['fast'], policy, pid, shift, start, end):
                 continue

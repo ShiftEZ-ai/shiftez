@@ -210,13 +210,17 @@ def can_read_duties(actor, *, team):
     return team or actor.person_id is not None
 
 
-def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleagues=False):
-    """Light sources in [start, end): in-force publications and, for planners, rotas still being planned."""
+def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleagues=False, running=False):
+    """Light sources in [start, end): in-force publications and, for planners, rotas still being planned. `running`: also
+    a publication whose days are over while a duty of it still runs (day summaries count a duty on its first day only)."""
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     zone = schedule.zone_of(db, actor.department_id)
     if not can_read_duties(actor, team=planner):
         return zone, []
-    pubs = [p for p in schedule.current_publications(db, [actor.department_id], start, end, light=True)
+    found = (schedule.running_publications(db, actor.department_id, start, end, zone=zone, light=True,
+             person_id=None if planner or include_colleagues else actor.person_id) if running
+             else schedule.current_publications(db, [actor.department_id], start, end, light=True))
+    pubs = [p for p in found
             if p.id not in exclude and p.workspace_id not in exclude]
     if not planner and not include_colleagues:
         PP = m.PublicationPerson
@@ -990,7 +994,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     from packages.domain.validation import materialize_finding_keys
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
-    zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues)
+    zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues,
+                         running=True)
     markers = date_markers(db, actor.department_id, start, end)
     events = schedule_occurrences(db, actor, start, end)
     # Published duties are frozen, while names, pager numbers and places are read from current catalogues.

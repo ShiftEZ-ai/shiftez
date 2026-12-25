@@ -14,7 +14,7 @@ from sqlalchemy import func, or_, select, update
 from apps.api import models as m
 from apps.api.auth import current_roles, department_roles, session_active, session_activity_state, session_limits
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
-from apps.api.db import retry_write, transaction
+from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
@@ -303,6 +303,8 @@ def _send(engine, settings, claim):
         lease = db.get(m.PushTransportLease, claim['outbox_id'])
         if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
             return claim['department_id']
+        # Named before the cover check below reads the published rules of this organisation.
+        bind_organisation(db, db.get(m.Department, claim['department_id']).organisation_id)
         event = db.get(m.Outbox, claim['outbox_id'])
         delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == event.id))
         subscription = db.get(m.PushSubscriptionVersion, delivery.subscription_id)

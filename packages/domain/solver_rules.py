@@ -44,7 +44,10 @@ from .rule_serialization import stored_definition
 # 73: count prior turns from fairness_history in DutyAlternation (#4211); 71 and 72 are reserved for #4134 and #4204.
 # 74: settle each duty's places and links before ranked fair turns choose who fills them, closed sessions counting as work included.
 # 75: the same model and schedules; a worker of an earlier build must not take up a run whose evidence rows were stored ahead (#4257).
-COMPILER_VERSION = 'cp-sat-77'
+# 80: a strength taken from above is kept for the hours it was asked for (#4802);
+#     only an unsupervised duty's own reason waives its missing supervisor (#4719);
+#     a rest or next-day limit holds between two rotas (#4798).
+COMPILER_VERSION = 'cp-sat-80'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

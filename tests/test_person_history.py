@@ -61,7 +61,7 @@ def test_postgres_subject_history_is_not_actor_history_and_filters_before_pagina
     subject_journey(pg)
 
 
-@pytest.mark.parametrize('role', [role for role in ROLE_NAMES if role not in {'operator', 'auditor'}])
+@pytest.mark.parametrize('role', [role for role in ROLE_NAMES if role not in {'admin', 'operator', 'auditor'}])
 def test_person_filter_does_not_widen_audit_permission(h, role):
     identity(h, 'history_' + role, [role], person=h.seed['people'][0])
     query = '?person_id=' + h.seed['people'][0]

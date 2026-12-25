@@ -7,25 +7,25 @@ import {dataTable} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {personName,nameText} from './person_label.js';
 import {csvText} from './schedule_export.js';
-import {ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply} from './generated.js';
+import {PASSWORD_LIMITS,ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply} from './generated.js';
 import {accountSetUp} from './account_memory.js';
 import type {Row} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 
-const SHORT_PASSWORD='Too short: use at least 12 characters';
-const PASSWORD_HINT='At least 12 characters. A few unrelated words make a strong password.';
+const SHORT_PASSWORD=`Too short: use at least ${PASSWORD_LIMITS.min} characters`;
+const PASSWORD_HINT=`At least ${PASSWORD_LIMITS.min} characters. A few unrelated words make a strong password.`;
 
 /** A rough, local guide to how guessable a password is (the server enforces the actual rules). */
 export function strength(password:string):{label:string;tone:string}{
   const classes=[/[a-z]/,/[A-Z]/,/[0-9]/,/[^A-Za-z0-9]/].filter(r=>r.test(password)).length;
-  const score=(password.length>=12?1:0)+(password.length>=16?1:0)+(password.length>=20?1:0)+(classes>=3?1:0)+(new Set(password).size>=8?1:0);
-  return password.length<12?{label:SHORT_PASSWORD,tone:'error'}:score<=2?{label:'Fair: a longer phrase is harder to guess',tone:'warning'}:{label:'Strong',tone:'success'};
+  const score=(password.length>=PASSWORD_LIMITS.min?1:0)+(password.length>=16?1:0)+(password.length>=20?1:0)+(classes>=3?1:0)+(new Set(password).size>=8?1:0);
+  return password.length<PASSWORD_LIMITS.min?{label:SHORT_PASSWORD,tone:'error'}:score<=2?{label:'Fair: a longer phrase is harder to guess',tone:'warning'}:{label:'Strong',tone:'success'};
 }
 
 /** New password + confirmation: a short or disallowed password uses the shared field-error under the field (and its
  *  aria-describedby / validation summary) while the standing hint gives way; `problems()` is what still blocks saving. */
 function newPassword(username:string,email=''){
-  const first=field('New password','password','',{required:true,minLength:12,maxLength:256,autocomplete:'new-password'});
+  const first=field('New password','password','',{required:true,minLength:PASSWORD_LIMITS.min,maxLength:PASSWORD_LIMITS.max,autocomplete:'new-password'});
   const second=field('Repeat new password','password','',{required:true,autocomplete:'new-password'});
   const err=el('small',{class:'field-error',id:`${first.input.id}-error`,'data-auto':'','aria-live':'polite'});
   err.hidden=true;
@@ -37,11 +37,11 @@ function newPassword(username:string,email=''){
   describeFirst(hint.id);
   const firstProblem=()=>{const p=first.input.value,low=p.toLowerCase();
     if(!p)return '';
-    if(p.length<12)return SHORT_PASSWORD;
+    if(p.length<PASSWORD_LIMITS.min)return SHORT_PASSWORD;
     if([username,email,email.split('@')[0]].filter(Boolean).some(x=>x.toLowerCase()===low))return 'Do not use your sign-in name or email address as the password.';
     return '';};
   const problems=()=>{const p=first.input.value;
-    if(p.length<12)return SHORT_PASSWORD;
+    if(p.length<PASSWORD_LIMITS.min)return SHORT_PASSWORD;
     const own=firstProblem();if(own)return own;
     if(p!==second.input.value)return 'The two passwords differ.';
     return '';};
@@ -140,16 +140,22 @@ export function accessPeopleEmptyState(opts:{admin:boolean;accountsEnabled:boole
   return {title:'No people can sign in yet',description:'People appear here once an administrator invites them or adds an institutional sign-in.',actionLabel:null};
 }
 
+/** The sign-in name of someone being invited: from their email until it is typed. */
+export function signInNameField(email:HTMLInputElement){
+  const username=field('Sign-in name','text','',{required:true,pattern:'[a-z0-9][a-z0-9._\\-]{1,62}',title:'2–63 lowercase letters, digits, dot, dash or underscore',autocomplete:'off'});
+  username.wrap.append(el('small',{class:'hint'},'What they type to sign in. Lowercase letters, digits, “.”, “-” or “_”.'));
+  let edited=false;username.input.addEventListener('input',()=>{edited=true;});
+  email.addEventListener('input',()=>{if(!edited)username.input.value=usernameFrom(email.value);});
+  return username;
+}
+
 /** `roles`: every role, those this person may not give disabled with why (role_grants.ts, maintenance). The invitation
  *  grants roles, so it takes a reason like every other grant (maintenance): the access history records it. */
 export function inviteDialog(choices:Choice[],refresh:()=>Promise<void>,roles:Choice[]){
   formDialog('Invite a person','They get a sign-in to this app. You give them a one-time link; they choose their own password. You never see or set it.',form=>{
     const name=field('Name shown in the app','text','',{required:true,maxLength:160});
     const email=field('Email','email','',{required:true,maxLength:254,autocomplete:'off'});
-    const username=field('Sign-in name','text','',{required:true,pattern:'[a-z0-9][a-z0-9._\\-]{1,62}',title:'2–63 lowercase letters, digits, dot, dash or underscore',autocomplete:'off'});
-    username.wrap.append(el('small',{class:'hint'},'What they type to sign in. Lowercase letters, digits, “.”, “-” or “_”.'));
-    let edited=false;username.input.addEventListener('input',()=>{edited=true;});
-    email.input.addEventListener('input',()=>{if(!edited)username.input.value=usernameFrom(email.input.value);});
+    const username=signInNameField(email.input);
     const people=peoplePickerScope(undefined,()=>choices);
     const person=people.picker('Their staff profile',{required:false,emptyLabel:'None (not on rotas)'});
     void people.load();
@@ -180,7 +186,8 @@ const RESULT:Record<string,[string,Tone]>={ready:['Gets an account','info'],alre
   created:['Account created','ok'],conflict:['Conflict','err'],stopped:['Not created','warn']};
 const CONFLICT:Record<string,string>={PERSON_NOT_IN_DEPARTMENT:'Not in this department',
   DUPLICATE_SELECTION:'Same sign-in name or email as another selected person',PERSON_IDENTITY_CONFLICT:'Already has a different sign-in',
-  SIGN_IN_TAKEN:'Sign-in name or email already in use',INVITATION_RECEIPT_STALE:'Invitation not confirmed'};
+  SIGN_IN_TAKEN:'Sign-in name or email already in use',INVITATION_RECEIPT_STALE:'Invitation not confirmed',
+  INVITATION_DOMAIN:'Email address outside the domains your organisation invites'};
 const COUNTED:Record<keyof Counts,string>={ready:'to create',already_linked:'already set up',created:'created',conflict:'with a conflict',stopped:'not created'};
 type Ledger=Record<string,{status:string;code?:string}>;
 type Counts={ready:number;already_linked:number;created:number;conflict:number;stopped:number};

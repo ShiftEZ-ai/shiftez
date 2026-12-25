@@ -280,8 +280,9 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
 
     # Ensure every role in ROLE_NAMES has an active sign-in in the local department.
     identity(h, "programme_lead", ["programme_lead"], person=person)
-    if s.INSTALLATION_ADMIN_ROLE not in h.seed["identities"]:
-        identity(h, s.INSTALLATION_ADMIN_ROLE, [s.INSTALLATION_ADMIN_ROLE])
+    for role in (s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE):
+        if role not in h.seed["identities"]:
+            identity(h, role, [role])
 
     # Non-member: live signed-in session whose only binding is subsequently revoked.
     nonmember_id = identity(h, "sec_sweep_nonmember", ["staff"], person=peer)

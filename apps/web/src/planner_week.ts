@@ -423,7 +423,7 @@ let redrawCurrent:((opener?:string,panelOnly?:boolean)=>void)|null=null;
  *  person) that person's duties. Views mark what they draw with `data-session` and `data-person` (space-separated ids);
  *  a mark inside another (a Week chip in its session's cell) uses `data-shift`, so only the outer one is ringed. */
 let scrolledFor='',current:HTMLElement[]=[];
-function highlightFocus(root:HTMLElement,workspace:string){
+export function highlightFocus(root:HTMLElement,workspace:string){
   const on=!!panel&&panel.kind!=='help'&&panel.workspace===workspace;
   const person=on&&panel!.tab==='why'&&panel!.why?.mode==='person'?panel!.why.person||'':'';
   const nodes=!on?[]:[...root.querySelectorAll<HTMLElement>(person?`[data-person~="${CSS.escape(person)}"]`:`[data-session~="${CSS.escape(panel!.shift||'')}"]`)];

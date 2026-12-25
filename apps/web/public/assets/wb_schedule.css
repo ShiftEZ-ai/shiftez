@@ -68,6 +68,7 @@
 .wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-cell-mark)>.wk-check-hit{top:var(--pill-h)}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>:is(.wk-coverage-state,small){flex:1 1 100%}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-cell-mark{top:0}
+.wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell:has(>.wk-cell-mark){padding-inline-end:var(--space-7)}
 .wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:0}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-first:not(.team-box),.wb-schedule .wk-grid:not(.mo) .wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:0}
 .wb-schedule .wk-cell .pchip{padding-inline:var(--space-1-5)}
@@ -88,7 +89,7 @@
 .wb-schedule .sg-grid .pg-chip>svg{flex:none}
 .wb-schedule .wk-head .wk-day-top>.wg-fix{color:var(--err-text)}
 @container (width < 96px){.wb-schedule .sg-grid .wk-day .wk-day-top>span,.wb-schedule .sg-grid .wk-day .wk-day-top>strong{font-size:var(--text-xs)}.wb-schedule .sg-grid .wk-day .wk-bar{flex-basis:16px}.wb-schedule .sg-grid .wk-day .wk-day-top>*{margin-inline-end:calc(-1 * var(--space-0-5))}
-  .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-chip.wg-long>svg{display:none}}
+  .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-px);padding-inline:var(--space-0-5);letter-spacing:0}.wb-schedule .sg-grid .pg-chip>svg{width:10px;height:10px}}
 .wb-schedule .sg-grid .pg-day.wk-day.wg-narrow{padding-inline:var(--space-1);column-gap:var(--space-0-5)}
 .wb-schedule .wk-head .wg-narrow .wg-fix{gap:0}
 .wg-at{font-weight:500;font-variant-numeric:tabular-nums}

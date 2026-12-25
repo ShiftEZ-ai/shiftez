@@ -219,6 +219,7 @@ def test_any_rows_by_any_columns_name_the_people(browser, live_server, h):
         expect(grid.locator('.wl-gap').first).to_be_visible()
         grid.locator('.mx-time').first.click()
         expect(page.get_by_role('complementary').or_(page.locator('.wk-panel')).first).to_be_visible()
+        expect(grid.locator('.mx-item.is-explained')).to_have_count(1)  # what the panel shows is ringed
         # A row about one rank names only its people, and no open place outside "No rank".
         page.evaluate(CHANGE, {'rows': 'rank', 'columns': 'day'})
         grid = view.get_by_role('grid', name=re.compile('^Ranks by day'))

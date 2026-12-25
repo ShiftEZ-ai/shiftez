@@ -348,8 +348,8 @@ def test_a_year_in_the_web_page_has_no_words_that_only_a_tip_said(browser, live_
 
 
 @pytest.mark.parametrize('role', ['approver', 'programme_lead', 'auditor'])
-def test_what_each_planning_role_is_offered_and_one_file(browser, live_server, h, tmp_path, role):
-    """The dialog offers what that role's Schedule has: the same sheets, groups and formats as a coordinator's, and a file of them."""
+def test_what_each_planning_role_is_offered_and_its_files(browser, live_server, h, tmp_path, role):
+    """The dialog offers what that role's Schedule has: the same sheets, groups and formats as a coordinator's, and files of them."""
     checked_rota(h); _published_two_session_rota(h)
     if role == 'programme_lead':
         identity(h, role, [role])
@@ -369,11 +369,18 @@ def test_what_each_planning_role_is_offered_and_one_file(browser, live_server, h
         groups = dialog.get_by_label('Group by', exact=True).locator('option').evaluate_all('ns => ns.map(n => n.value)')
         assert {'none', 'rank', 'programme', 'tag', 'service', 'location'} <= set(groups)
         expect(dialog.get_by_role('checkbox', name='Places filled / needed', exact=True)).to_have_count(1)
-        web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
+        files = {'People by day': save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')}
+        for layout in ('Services by day', 'Coverage bars', 'List'):
+            expect(dialog).to_have_count(0)
+            dialog = open_dialog(page)
+            choose(dialog, 'Format', 'Web page (HTML)'); choose(dialog, 'Layout', layout)
+            expect(dialog.get_by_role('img', name='Preview of the pages', exact=True).locator('.export-title')).to_have_text('Session list' if layout == 'List' else layout)
+            files[layout] = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
     finally:
         context.close()
-    # Everyone this role reads on its Schedule, no ids, and nothing the server kept from it.
-    assert names and all(n in web for n in names) and not [p for p in seen['people'] if p in web]
+    # Everyone this role reads on its Schedule, no ids, and nothing the server kept from it, in each layout.
+    for layout, web in files.items():
+        assert names and all(n in web for n in names) and not [p for p in seen['people'] if p in web], layout
 
 
 def test_a_bar_too_short_for_its_letters_has_them_beside_it(browser, live_server, h):

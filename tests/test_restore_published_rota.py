@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.domain.quotas import METRIC_VERSION
 from .governance_support import identity
 from .test_planning_groups_drafts import edit
 from .test_archived_rota_days import archive, create, finished, kept, published, rotas  # noqa: F401
@@ -117,13 +118,15 @@ def test_the_rota_can_be_changed_before_it_comes_back_and_takes_the_place_of_the
     rows = {p['id']: p for p in h.get('coordinator', '/api/publications')['publications']}
     assert rows[done['publication_id']]['current'] and rows[done['publication_id']]['supersedes_id'] == pid
     assert rows[pid]['current'] is False
-    # New to its people, who saw nothing while it was archived: the ordinary notice, not a list of changes.
+    # It was archived before its first day, so its people last knew of no duty: each hears of their own.
     with transaction(h.app.state.engine) as db:
         event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == 'publication:' + done['publication_id']))
-        assert event.payload['supersedes_id'] is None
-    # The archived one is an earlier version now: restored, it is never a second rota in force.
+        assert {pid: (len(c['removed']), len(c['added'])) for pid, c in event.payload['person_changes'].items()} == {h.seed['people'][1]: (0, 1)}
+    # The archived one is an earlier version now and never a second rota in force.
     held = h.detail(archived)['workspace']
-    assert restore(h, held)['workspace']['status'] == 'superseded'
+    assert held['allowed_actions'] == []
+    refused = restore(h, held, status=409)['error']
+    assert refused['code'] == 'ARCHIVED_DAYS_TAKEN' and '“October rota” was published for all of its days' in refused['message']
 
 
 def on_leave(h, person):
@@ -278,7 +281,7 @@ def test_a_double_booking_with_another_department_is_found_without_naming_it(rot
         workspace.department_id, workspace.status = other.id, 'published'
         db.flush()
         db.add(m.Publication(department_id=other.id, workspace_id=workspace.id, sequence=1, starts_on=workspace.starts_on,
-            ends_on=workspace.ends_on, published_by=coordinator, snapshot={'shifts': []}, validation={}, fingerprint='0' * 64))
+            ends_on=workspace.ends_on, published_by=coordinator, snapshot={'shifts': []}, validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}}, fingerprint='0' * 64))
     found = effect(h, archived)
     row = next(c for c in found['conflicts'] if c['code'] == 'TIME_OVERLAP')
     assert row['kind'] == 'solve' and row['what'] == 'Double booking'

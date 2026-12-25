@@ -138,10 +138,9 @@ def test_an_archived_rota_stays_readable_and_labelled_in_published_versions(brow
         context.close()
 
 
-def test_a_new_rota_on_archived_published_days_waits_for_restore_and_then_offers_how_to_fit(browser, live_server, h):
-    october(h)
-    w = next(r for r in h.get('coordinator', '/api/workspaces')['workspaces'] if r['name'] == 'October rota')
-    h.lifecycle(w, 'archive')
+def test_a_new_rota_on_worked_days_names_the_first_free_day_and_the_way_to_correct_them(browser, live_server, h):
+    w = h.shift(h.workspace('Running rota', '2026-09-28', '2026-10-07'), '2026-10-02T08:00:00+02:00', '2026-10-02T12:00:00+02:00')['workspace']
+    h.lifecycle(h.detail(h.publish(w)['workspace'])['workspace'], 'archive')
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 950})
     try:
         show(page, 'schedule/week/2026-10-04?edit=none')
@@ -150,19 +149,21 @@ def test_a_new_rota_on_archived_published_days_waits_for_restore_and_then_offers
         name = dialog.get_by_label('Rota name', exact=True)
         expect(name).not_to_have_value('')
         name.fill('Planned again')
-        dialog.get_by_label('First day', exact=True).fill('2026-10-10')
-        dialog.get_by_label('Last day', exact=True).fill('2026-10-20')
+        dialog.get_by_label('First day', exact=True).fill('2026-10-03')
+        dialog.get_by_label('Last day', exact=True).fill('2026-10-12')
         held = dialog.get_by_role('group', name='Archived rota on these days')
-        expect(held).to_contain_text('October rota · Archived')
-        expect(held).to_contain_text('Keeps 10–13 Oct 2026')
+        expect(held).to_contain_text('Running rota · Archived')
+        expect(held).to_contain_text('Keeps 3 Oct 2026 · A new rota can start on 4 Oct 2026')
         create = dialog.locator('button[type=submit]')
         expect(create).to_be_disabled()
-        held.get_by_role('button', name='Restore October rota', exact=True).click()
-        # Published again: the same form now asks how the draft fits beside it, and can be sent.
-        expect(dialog.get_by_role('radiogroup', name='How should the draft fit?')).to_be_visible()
+        dialog.get_by_label('First day', exact=True).fill('2026-10-04')
         expect(held).to_have_count(0)
         expect(create).to_be_enabled()
-        assert h.detail(w)['workspace']['archived_at'] is None
+        dialog.get_by_label('First day', exact=True).fill('2026-10-03')
+        held.get_by_role('button', name='Change Running rota first', exact=True).click()
+        # The archived rota opens as a draft with its sessions.
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_role('button', name='Switch draft · Running rota', exact=True)).to_be_visible()
     finally:
         context.close()
 

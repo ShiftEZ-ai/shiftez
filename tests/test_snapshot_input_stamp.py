@@ -1300,9 +1300,7 @@ def test_archiving_before_receipt_keeps_unchanged_receipt_accepted(request, back
     archived = h.command("coordinator", "workspace.archive", {"reason": "Archive before review"},
                          published["id"], published["revision"])["workspace"]
     assert archived["archived_at"]
-    # The week after: an archived published rota keeps its own days (issue 4840).
-    target = h.shift(h.workspace("Unchanged receipt target", "2026-10-11", "2026-10-18"),
-                     "2026-10-11T08:00:00+02:00", "2026-10-11T12:00:00+02:00")["workspace"]
+    target = h.shift(h.workspace("Unchanged receipt target"))["workspace"]
     policy = h.command("coordinator", "policy.create", {
         "name": "Unchanged archive receipt rule", "owner": "FM coordinator", "source": "Stamp regression",
         "starts_on": "2026-01-01", "definition": {"rule": {"kind": "restriction", "weekdays": [0]}},  # The duty is on a Sunday.

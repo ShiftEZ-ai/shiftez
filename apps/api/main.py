@@ -2998,7 +2998,7 @@ def create_app(settings: Settings | None = None, engine=None):
             publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id,
                                                                 m.Publication.current.is_(True)))
             if publication is None or workspace.archived_at is None:
-                return {"unchanged": True, "conflicts": [], "advice": [], "drafts": [], "alone": False}
+                return {"unchanged": True, "conflicts": [], "advice": [], "drafts": [], "alone": False, "taken": None}
             return restore_check.effect(db, actor, workspace, publication)
 
     @app.get("/api/workspaces/{workspace_id}/closure-proposal")

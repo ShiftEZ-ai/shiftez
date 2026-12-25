@@ -56,7 +56,7 @@ const keepsDays=(w:Row)=>w.status==='published'&&String(w.ends_on)>departmentTod
 /** The one line that says what changes; nothing for a plain draft. */
 // A baseline-backed draft is archived, not erased (server: planning.py has_baseline_clause), so only a legacy delete is final.
 const consequence=(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>)=>!lifecyclePresentation(w,kind).archives?'This can’t be undone.'
-  :keepsDays(w)?'Staff will stop seeing this rota. Its days stay taken: no other rota can be made for them.'
+  :keepsDays(w)?'Staff will stop seeing this rota. Its days after today are free for a new one.'
   :w.status==='published'?'Staff will stop seeing this rota.'
   :['submitted','approved'].includes(w.status)?'Its review is withdrawn.'
   :w.purpose==='integrated'?'It stops being this period’s rota.':'';
@@ -100,10 +100,7 @@ function archiveEffect(w:Row,x:ArchiveEffect){
   const root=el('div',{class:'span-2'},
     x.coming?el('div',{class:'notice warning',role:'note'},el('strong',{},`${duties(x.coming)} still to come ${x.coming===1?'leaves':'leave'} the schedule. ${plural(x.people,'person is','people are')} told.`)):null,
     x.worked?el('fieldset',{class:'form-section'},el('legend',{},'Until today'),yes.row,no.row):null,
-    lost,
-    // Archiving is no way to plan published days anew: the two that work are named.
-    keepsDays(w)?el('div',{class:'notice info',role:'note'},el('strong',{},'To plan these days again, keep it published'),
-      el('ul',{},el('li',{},'New rota › Replace from a date'),el('li',{},'Schedule tools › Change a published rota…'))):null);
+    lost);
   return {root,worked:()=>!no.input.checked};
 }
 
@@ -137,7 +134,7 @@ async function confirmDelete(w:Row,done:()=>unknown){
 type Conflict={key:string;kind:'solve'|'reason'|'over'|'advice';what:string;person?:string|null;
   duties:{outside?:boolean;name?:string;start?:string;end?:string;workspace_id?:string;rota?:string;restored?:boolean}[]};
 /** `alone`: this person's reason is enough; anybody else needs a second person, through the draft. */
-type RestoreEffect={unchanged:boolean;alone:boolean;conflicts:Conflict[];/** Advisory: shown, asks nothing. */advice:Conflict[];drafts:Row[];publication_id?:string;starts_on?:string;ends_on?:string};
+type RestoreEffect={unchanged:boolean;alone:boolean;conflicts:Conflict[];/** Advisory: shown, asks nothing. */advice:Conflict[];drafts:Row[];/** A newer rota has its days from here on. */taken?:{name:string;from:string}|null;publication_id?:string;starts_on?:string;ends_on?:string};
 /** Restore: at once when nothing comes into conflict. A published rota is in force again the moment it is restored, so
  *  what changed meanwhile is shown first (services/restore_check.py): solved, or given a reason, before the press. */
 export async function restoreRota(w:Row,done:(w:Row)=>unknown){
@@ -148,7 +145,7 @@ export async function restoreRota(w:Row,done:(w:Row)=>unknown){
   };
   if((w.archive_state?.status||w.status)!=='published')return send();
   const effect=await get<RestoreEffect>(`/api/workspaces/${encodeURIComponent(w.id)}/restore-effect`);
-  if(!effect.conflicts.length&&!effect.advice.length)return send();
+  if(!effect.conflicts.length&&!effect.advice.length&&!effect.taken)return send();
   restoreDialog(w,effect,send,done);
 }
 function restoreDialog(w:Row,effect:RestoreEffect,send:(reasons:{cause_id:string;reason:string}[])=>Promise<void>,done:(w:Row)=>unknown){
@@ -160,20 +157,28 @@ function restoreDialog(w:Row,effect:RestoreEffect,send:(reasons:{cause_id:string
   const part=(title:string,rows:HTMLElement[])=>rows.length?[el('section',{class:'span-2','aria-label':title},el('h3',{},title),el('ul',{class:'rc-issues'},...rows))]:[];
   const reasons=new Map<string,HTMLTextAreaElement>();
   const {dialog}=formDialog(`Restore · ${w.name}`,solve.length?'It would be in force again at once. Solve this first.':second?'It would be in force again at once. A second person has to approve this first.':`It is in force again at once.${String(effect.ends_on)>departmentToday()?' Its people are told.':''}`,form=>{
+    // What comes back is said with its dates: a publication that was shortened never grows again.
+    if(effect.taken)form.append(note(`Only ${dayRange(effect.starts_on!,lastIncludedDate(effect.ends_on!))} comes back. “${effect.taken.name}” has the days from ${formatDate(effect.taken.from)}.`,'info'));
     form.append(...part('Must be solved first',solve.map(c=>row(c,...later(c)))),
       ...part(second?'Needs a second person':'Needs a reason',ask.map(c=>{if(second)return row(c);const f=area('Reason','',2);f.input.required=!solve.length;f.input.minLength=3;f.input.maxLength=500;reasons.set(c.key,f.input);return row(c,f.wrap);})),
       ...part('Good to know',effect.advice.map(c=>row(c))),...part('Already over',over.map(c=>row(c))));
     if(effect.drafts.length)form.append(note(`Will be checked again: ${effect.drafts.map(d=>d.name).join(', ')}.`,'info'));
     // The way out that is always there: this rota as a draft, solved and reviewed like any other, then published in its place.
     if(first)form.append(el('div',{class:'span-2 actions'},button('Change this rota first',async()=>{
-      const r=await command<{workspace:Row}>('workspace.create',{name:w.name,starts_on:effect.starts_on,ends_on:effect.ends_on,replaces_publication_id:effect.publication_id});
-      dialog.remove();notify(`${w.name} is a draft now. Published, it comes back in place of the archived one.`);await done(r.workspace);
+      const draft=await changeFirst({name:String(w.name),publication_id:effect.publication_id!,starts_on:effect.starts_on!,ends_on:effect.ends_on!});
+      dialog.remove();await done(draft);
     },'secondary'),el('small',{},second&&!solve.length?'A second person approves it before it is in force.':'It is checked and approved before it is in force.'),
       helpButton('What happens when I change this rota first?','You get a draft with its sessions and people. Staff see nothing until it is checked, approved and published.')));
     return ()=>send([...reasons].map(([cause_id,f])=>({cause_id,reason:f.value.trim()})));
   },'Restore');
   const submit=dialog.querySelector<HTMLButtonElement>('button[type=submit]');
   if(submit&&first)disabledWhy(submit,solve.length?'Solve the conflicts above first.':'A second person has to approve this. Change this rota first.');
+}
+/** An archived rota as a draft: its sessions and people, checked, approved and published like any other, then in its place. */
+async function changeFirst(r:{name:string;publication_id:string;starts_on:string;ends_on:string}):Promise<Row>{
+  const made=await command<{workspace:Row}>('workspace.create',{name:r.name,starts_on:r.starts_on,ends_on:r.ends_on,replaces_publication_id:r.publication_id});
+  notify(`${r.name} is a draft now. Published, it comes back in place of the archived one.`);
+  return made.workspace;
 }
 /** The other rota of a conflict, where it can be solved too. */
 const later=(c:Conflict):HTMLElement[]=>{
@@ -182,16 +187,21 @@ const later=(c:Conflict):HTMLElement[]=>{
     :[el('small',{},'Solve it by changing this rota first.')];
 };
 
-/** Archived published rotas that keep days of a rota being planned (GET /api/schedule/overlaps `archived`): each with
- *  the days concerned and its one way out, Restore, or whom to ask for it (the server says who may). */
+/** Archived published rotas that keep days of a rota being planned (GET /api/schedule/overlaps `archived`): each with the
+ *  days that were worked, the first free day and the way to correct the worked ones, or whom to ask (the server says who may). */
 export function archivedHolds(rows:readonly Row[],restored:(w:Row)=>unknown):HTMLElement{
-  const why='An archived rota is hidden from staff, but its days stay taken. Restored, it can be changed or replaced from a date.';
+  const why='People worked these days, so they stay with the archived rota. To correct them, change that rota first: you get a draft with its sessions and people, and a second person approves it.';
   return el('div',{class:'span-2',role:'group','aria-label':'Archived rota on these days'},...rows.map(r=>el('div',{class:'rc-issue'},icon('inbox'),
     el('span',{class:'issue-text'},el('strong',{},`${r.name} · Archived`),
-      el('small',{},`Keeps ${dayRange(r.overlap.starts_on,lastIncludedDate(r.overlap.ends_on))}${r.can_restore?'':` · Ask a ${r.ask} to restore it`}`)),
+      el('small',{},`Keeps ${dayRange(r.overlap.starts_on,lastIncludedDate(r.overlap.ends_on))}${r.free_from?` · A new rota can start on ${formatDate(r.free_from)}`:''}${r.can_restore?'':` · Ask a ${r.ask} to ${r.free_from?'change':'restore'} it`}`)),
     helpButton(`Why ${r.name} keeps these days`,why),
-    r.can_restore?restoreHeld(r,restored):null)));
+    ...(r.can_restore?[r.free_from?changeHeld(r):null,restoreHeld(r,restored)]:[]))));
 }
+/** Opens the archived rota as a draft, from wherever its days are in the way. */
+const changeHeld=(r:Row)=>button('Change this rota first',async()=>{
+  const open=document.activeElement?.closest('dialog'),draft=await changeFirst({name:r.name,publication_id:r.id,...r.change});
+  open?.remove();location.hash=`planner/${draft.id}`;
+},'secondary small',{'aria-label':`Change ${r.name} first`});
 const restoreHeld=(r:Row,restored:(w:Row)=>unknown)=>button('Restore',()=>restoreRota({id:r.workspace_id,revision:r.revision,name:r.name,status:'published'},restored).catch(reportError),
   'secondary small',{'aria-label':`Restore ${r.name}`});
 /** The first archived rota this person may restore of those a refusal names (the server's ARCHIVED_ROTA_KEEPS_DAYS). */

@@ -158,6 +158,9 @@ def allowed_actions(db, actor, workspace, *, historical=False, published=False, 
         if not coordinator(db, actor):
             return []
     if workspace.archived_at is not None:
+        state = workspace.archive_state or {}
+        if state.get('taken') and state.get('status') == 'superseded':
+            return []  # A newer rota has all of its days (schedule.free_archived_days).
         actions = ['workspace.restore']
         if actor.permits('coordinator') and workspace.status == 'draft' and not published and workspace.context_draft_id:
             actions.append('workspace.context')
@@ -182,10 +185,13 @@ def _restore_conflict(db, workspace, state):
     require(default in (None, workspace.id), 'ROTA_RESTORE_CONFLICT',
             'Another active integrated rota occupies this period or scope; resolve it before restoring', 409)
     access = m.WorkspaceAccessVersion
+    # Days a newer rota took are no longer this one's.
+    ends_on = db.scalar(select(m.Publication.effective_until).where(m.Publication.workspace_id == workspace.id,
+                                                                    m.Publication.current.is_(True))) or workspace.ends_on
     conflict = db.scalar(select(m.Workspace.id).join(access, access.id == m.Workspace.access_version_id).where(
         m.Workspace.department_id == workspace.department_id, m.Workspace.id != workspace.id,
         m.Workspace.archived_at.is_(None), access.purpose == 'integrated',
-        m.Workspace.starts_on < workspace.ends_on, m.Workspace.ends_on > workspace.starts_on).limit(1))
+        m.Workspace.starts_on < ends_on, m.Workspace.ends_on > workspace.starts_on).limit(1))
     require(conflict is None, 'ROTA_RESTORE_CONFLICT',
             'Another active integrated rota occupies this period or scope; resolve it before restoring', 409)
 
@@ -274,6 +280,7 @@ def archive(db, actor, command):
         require(workspace.archived_at is not None, 'WORKFLOW_STATE', 'This rota is already active', 409)
         state = workspace.archive_state or {'status': 'draft', 'content_revision': workspace.content_revision,
                                             'purpose': access['purpose']}
+        _days_not_taken(workspace)
         _restore_conflict(db, workspace, state)
         if state.get('visibility') == 'private':
             admit_private(db, actor, restoring=workspace.id)
@@ -321,8 +328,24 @@ def archive(db, actor, command):
                           'allowed_actions': allowed_actions(db, actor, workspace)}}
 
 
+def _days_not_taken(workspace):
+    """An archived rota whose days all belong to a newer one is an earlier version: nothing is left to bring back."""
+    state = workspace.archive_state or {}
+    if state.get('taken') and state.get('status') == 'superseded':
+        require(False, 'ARCHIVED_DAYS_TAKEN', f"“{state['taken']['name']}” was published for all of its days, so it cannot come back. "
+                'It stays readable in Published versions', 409, {'taken': state['taken']})
+
+
 def say_worked(db, actor, workspace, worked):
-    """A coordinator says whether an archived published rota was worked: if not, none of its duties counts for anybody."""
+    """A coordinator says whether an archived published rota was worked: if not, none of its duties counts for anybody and
+    its days are free. Taken back while no newer rota has a day that would be its own again."""
+    _days_not_taken(workspace)
+    taken = (workspace.archive_state or {}).get('taken')
+    if worked and taken and workspace.archived_at is not None:
+        last = aware(workspace.archived_at).astimezone(ZoneInfo(schedule.zone_of(db, workspace.department_id))).date()
+        require(date.fromisoformat(taken['from']) > last, 'ARCHIVED_DAYS_TAKEN',
+                f"“{taken['name']}” was published for days that would be worked again, from {date.fromisoformat(taken['from']):%-d %b %Y}", 409,
+                {'taken': taken})
     publication = db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
     require(workspace.archived_at is not None and publication is not None, 'WORKFLOW_STATE',
             'Only an archived published rota can be marked as worked or not worked', 409)
@@ -4595,11 +4618,12 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         result['gap_acknowledgements'] = acknowledged_gaps.audit_rows(workspace)
         result['review_items'] = acknowledged_gaps.review_items(workspace)
         result['review_item_decisions'] = (workspace.validation or {}).get('review_item_decisions', [])
+        freed = schedule.free_archived_days(db, workspace)
         superseded, trimmed, effective_until = schedule.make_room(db, workspace)
         sequence = (db.scalar(select(func.max(m.Publication.sequence)).where(m.Publication.department_id == actor.department_id)) or 0) + 1
         from apps.api.db import bump_snapshot_input_revisions, isolated_publication
         publication_id = command_id(db)
-        isolated = isolated_publication(db, workspace, acquired)
+        isolated = not freed and isolated_publication(db, workspace, acquired)
         if isolated:
             db.info['_isolated_publication'] = publication_id, workspace.id
         workspace.status = "published"
@@ -4633,12 +4657,16 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if trimmed:
             # The replaced rota's ledgers now cover only the days it is still in force.
             wishes.published(db, actor, db.get(m.Workspace, trimmed.workspace_id), trimmed, zone)
-        from .fairness import on_publish
+        from .fairness import on_publish, rebuild
+        for pub in freed:
+            if pub.current:  # It ends earlier now, and so do its ledgers.
+                wishes.published(db, actor, db.get(m.Workspace, pub.workspace_id), pub, zone)
+                rebuild(db, pub, shared_inputs=shared_inputs)
         # With no new availability or changed issued window, final writer-checked inputs remain
         # exact. Ledger rebuilding still refreshes canonical history after removing the predecessor.
         same_window = superseded is None or (superseded.starts_on, superseded.ends_on) == (workspace.starts_on, workspace.ends_on)
         ledger_data = acquired if same_window and not (materialized_absences or workspace.replaces_publication_id
-                                                             or trimmed or effective_until) else None
+                                                             or trimmed or freed or effective_until) else None
         on_publish(db, publication, trimmed, own_shifts=own, data=ledger_data, shared_inputs=shared_inputs)
         swaps.published(db, actor, swap_request, publication.id, value.reason)
         person_changes = on_published(db, actor, workspace, publication, change_row, value.reason)
@@ -4648,7 +4676,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         from .common import neutral_rota_name
         outbox(db, actor, "publication:" + publication.id, "publication",
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
-                "supersedes_id": workspace.base_publication_id, 'person_changes': person_changes})
+                "supersedes_id": publication.supersedes_id, 'person_changes': person_changes})
         # Other rotas planned for these days are now out of date: they overlap a published rota without a decision.
         outdated = schedule.overlaps(db, workspace.department_id, workspace)["drafts"]
         return {"workspace": record(workspace), "publication_id": publication.id, "sequence": sequence,

@@ -177,7 +177,8 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   that too and names what to do instead, and every place that refuses another rota there names it, with Restore or whom to ask
   (`archivedHolds`). Restoring a published rota shows first what comes into conflict now: what must be solved, with both
   duties and where to solve it, and what needs a reason, or a second person where theirs is not enough. Advice is shown
-  and asks nothing. Without either it stays one press. Archiving
+  and asks nothing. Without either it stays one press. No day
+  belongs to two rotas: worked days stay with the archived rota, its other days are free for a new one. Archiving
   a published rota says what stops counting: duties to come are withdrawn and their people told, worked ones go on counting
   unless the coordinator says that the rota was not worked.
 - Geist / Geist Mono type (system fallback), 13–14px dense UI, mono for times.

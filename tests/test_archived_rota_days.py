@@ -1,8 +1,7 @@
-"""An archived published rota keeps its days (issue 4840): nobody reads it, but its publication stays current and the
-database refuses another one on its days. A new rota there is refused when it is made; a draft that exists already is
-refused at Submit, Approve and Publish. The refusal names the archived rota, its days and the way out: restore it.
-
-Its withdrawn duties leave the checks of other rotas: the Archive dialog names those rotas first."""
+"""An archived published rota keeps the days it was worked (issue 4840), up to the day it was archived; its other days are
+free (tests/test_archived_days_are_free.py). A new rota over worked days is refused when it is made; a draft that exists
+already at Submit, Approve and Publish. The refusal names the archived rota, its days, the first free day and the way to
+correct the worked ones: change that rota first. The tests' today is 3 October."""
 from datetime import date
 
 import pytest
@@ -20,7 +19,7 @@ def rotas(request):
     return request.getfixturevalue(request.param)
 
 
-def published(h, name='October rota', start='2026-10-04', end='2026-10-11', **extra):
+def published(h, name='October rota', start='2026-09-28', end='2026-10-07', **extra):
     """A published rota with one session, in the morning of its first day."""
     w = h.command('coordinator', 'workspace.create', {'name': name, 'starts_on': start, 'ends_on': end, **extra})['workspace']
     w = h.shift(w, f'{start}T08:00:00+02:00', f'{start}T12:00:00+02:00')['workspace']
@@ -41,17 +40,17 @@ def kept(h, role='coordinator', **query):
 
 
 def draft_beside(h):
-    """A draft for 8–14 October with a session on the 12th, made while the published rota (4–10 October) is in force."""
-    return h.shift(create(h, '2026-10-08', '2026-10-15')['workspace'], '2026-10-12T08:00:00+02:00',
+    """A draft for 3–14 October with a session on the 12th, made while the published rota (28 Sep – 6 Oct) is in force."""
+    return h.shift(create(h, '2026-10-03', '2026-10-15')['workspace'], '2026-10-12T08:00:00+02:00',
                    '2026-10-12T12:00:00+02:00')['workspace']
 
 
 @pytest.mark.parametrize('start, end, days', [
-    ('2026-10-04', '2026-10-11', '4–10 Oct 2026'),
-    ('2026-10-08', '2026-10-15', '8–10 Oct 2026'),
-    ('2026-10-01', '2026-10-05', '4 Oct 2026'),
+    ('2026-09-28', '2026-10-07', '28 Sep 2026 – 3 Oct 2026'),
+    ('2026-10-03', '2026-10-15', '3 Oct 2026'),
+    ('2026-09-21', '2026-09-29', '28 Sep 2026'),
 ])
-def test_a_new_rota_for_archived_published_days_is_refused_where_it_is_made(rotas, start, end, days):
+def test_a_new_rota_over_worked_days_is_refused_where_it_is_made(rotas, start, end, days):
     h = rotas
     publication = published(h)
     archived = archive(h, publication)
@@ -59,20 +58,22 @@ def test_a_new_rota_for_archived_published_days_is_refused_where_it_is_made(rota
         before = db.scalar(select(func.count()).select_from(m.Workspace))
     refused = create(h, start, end, status=409)['error']
     assert refused['code'] == CODE
-    assert refused['message'] == f'“October rota” is archived and keeps {days}. Restore it first.'
+    assert refused['message'] == (f'“October rota” is archived and keeps {days}, which were worked. '
+                                  'Start on 4 Oct 2026, or change the archived rota first.')
     [row] = refused['details']['archived']
-    assert (row['id'], row['workspace_id'], row['revision'], row['can_restore']) == (
-        publication['publication_id'], archived['id'], archived['revision'], True)
+    assert (row['id'], row['workspace_id'], row['revision'], row['can_restore'], row['free_from'], row['change']) == (
+        publication['publication_id'], archived['id'], archived['revision'], True, '2026-10-04',
+        {'starts_on': '2026-09-28', 'ends_on': '2026-10-07'})
     # The same answer before the press, and nothing was stored.
     assert kept(h, starts_on=start, ends_on=end) == [row]
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.Workspace)) == before
 
 
-def test_the_days_beside_an_archived_published_rota_are_free(rotas):
+def test_the_days_beside_the_worked_ones_are_free(rotas):
     h = rotas
     archive(h, published(h))
-    for start, end in (('2026-10-01', '2026-10-04'), ('2026-10-11', '2026-10-18')):
+    for start, end in (('2026-09-21', '2026-09-28'), ('2026-10-04', '2026-10-11')):
         assert kept(h, starts_on=start, ends_on=end) == []
         w = create(h, start, end)['workspace']
         w = h.shift(w, f'{start}T08:00:00+02:00', f'{start}T12:00:00+02:00')['workspace']
@@ -86,16 +87,17 @@ def test_an_archived_draft_keeps_no_days(rotas):
     assert create(h, '2026-10-04', '2026-10-11')['workspace']['id']
 
 
-def test_every_way_to_start_a_rota_from_the_archived_one_is_refused(rotas):
+def test_a_rota_made_from_the_archived_one_waits_for_its_restore(rotas):
     h = rotas
     publication = published(h)
     pid = publication['publication_id']
     archive(h, publication)
     for start, end, extra in (
-            ('2026-10-04', '2026-10-11', {'base_publication_id': pid}),
-            ('2026-10-06', '2026-10-18', {'replaces_publication_id': pid}),
-            ('2026-10-04', '2026-10-11', {'visibility': 'private', 'purpose': 'sandbox'})):
-        assert create(h, start, end, status=409, **extra)['error']['code'] == CODE
+            ('2026-09-28', '2026-10-07', {'base_publication_id': pid}),
+            ('2026-10-05', '2026-10-18', {'replaces_publication_id': pid})):
+        refused = create(h, start, end, status=409, **extra)['error']
+        assert (refused['code'], refused['message']) == (CODE, '“October rota” is archived. Restore it first.')
+    assert create(h, '2026-09-28', '2026-10-07', status=409, visibility='private', purpose='sandbox')['error']['code'] == CODE
     assert h.command('coordinator', 'publication.changes.prepare', {'reason': 'Change the published rota'}, target=pid,
                      status=409)['error']['code'] == CODE
 
@@ -113,10 +115,10 @@ def test_a_draft_made_before_the_archive_is_refused_at_its_next_step_until_the_r
     role = 'approver' if step == 'approve' else 'coordinator'
     refused = h.lifecycle(w, step, role, status=409)['error']
     assert refused['code'] == CODE
-    way_out = 'Ask a coordinator to restore it first.' if step == 'approve' else 'Restore it first.'
-    assert refused['message'] == '“October rota” is archived and keeps 8–10 Oct 2026. ' + way_out
+    way_out = 'ask a coordinator to change the archived rota first.' if step == 'approve' else 'change the archived rota first.'
+    assert refused['message'] == '“October rota” is archived and keeps 3 Oct 2026, which were worked. Start on 4 Oct 2026, or ' + way_out
     [row] = refused['details']['archived']
-    assert row['overlap'] == {'starts_on': '2026-10-08', 'ends_on': '2026-10-11'}
+    assert row['overlap'] == {'starts_on': '2026-10-03', 'ends_on': '2026-10-04'}
     assert h.detail(w)['workspace']['status'] == w['status']  # nothing moved
 
     h.lifecycle(archived, 'restore')
@@ -141,36 +143,36 @@ def test_restored_the_days_are_planned_anew_by_replacing_from_a_date(rotas):
     pid = publication['publication_id']
     archived = archive(h, publication)
     again = {'replaces_publication_id': pid}
-    assert create(h, '2026-10-06', '2026-10-15', status=409, **again)['error']['code'] == CODE
+    assert create(h, '2026-10-05', '2026-10-15', status=409, **again)['error']['code'] == CODE
     h.lifecycle(archived, 'restore')
-    done = published(h, 'New plan', '2026-10-06', '2026-10-15', **again)
-    assert done['replaced'] == {'publication_id': pid, 'effective_until': '2026-10-06'}
+    done = published(h, 'New plan', '2026-10-05', '2026-10-15', **again)
+    assert done['replaced'] == {'publication_id': pid, 'effective_until': '2026-10-05'}
 
 
 def test_a_partly_replaced_rota_keeps_only_its_own_days(rotas):
     h = rotas
     first = published(h)
-    second = published(h, 'Second half', '2026-10-08', '2026-10-15', replaces_publication_id=first['publication_id'])
+    second = published(h, 'Second half', '2026-10-01', '2026-10-08', replaces_publication_id=first['publication_id'])
     archive(h, first)
     # Its last days belong to the rota that replaced it.
-    assert [(r['name'], r['overlap']['ends_on']) for r in kept(h, starts_on='2026-10-04', ends_on='2026-10-15')] == [
-        ('October rota', '2026-10-08')]
-    assert kept(h, starts_on='2026-10-08', ends_on='2026-10-15') == []
+    assert [(r['name'], r['overlap']['ends_on']) for r in kept(h, starts_on='2026-09-28', ends_on='2026-10-15')] == [
+        ('October rota', '2026-10-01')]
+    assert kept(h, starts_on='2026-10-01', ends_on='2026-10-15') == []
     archive(h, second)
-    refused = create(h, '2026-10-04', '2026-10-15', status=409)['error']
-    assert refused['message'] == ('“October rota” is archived and keeps 4–7 Oct 2026; “Second half” is archived and keeps '
-                                  '8–14 Oct 2026. Restore them first.')
+    refused = create(h, '2026-09-28', '2026-10-15', status=409)['error']
+    assert refused['message'] == ('“October rota” is archived and keeps 28–30 Sep 2026; “Second half” is archived and keeps '
+                                  '1–3 Oct 2026, which were worked. Start on 4 Oct 2026, or change the archived rota first.')
 
 
-def test_the_refusal_says_who_may_restore(h):
+def test_the_refusal_says_who_may_change_it(h):
     archive(h, published(h))
-    query = {'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    query = {'starts_on': '2026-09-28', 'ends_on': '2026-10-07'}
     assert {role: (kept(h, role, **query)[0]['can_restore'], kept(h, role, **query)[0]['ask'])
             for role in ('coordinator', 'approver', 'auditor')} == {
         'coordinator': (True, 'coordinator'), 'approver': (False, 'coordinator'), 'auditor': (False, 'coordinator')}
 
 
-def test_a_draft_on_archived_days_is_marked_in_the_list_and_on_home(h):
+def test_a_draft_on_worked_days_is_marked_in_the_list_and_on_home(h):
     publication = published(h)
     w = draft_beside(h)
 
@@ -238,16 +240,16 @@ def test_the_rotas_named_are_open_or_coming_ones_that_read_these_days(rotas):
     assert coming['publication_id']
 
 
-def test_archived_days_are_listed_for_new_rota_and_the_archived_version_is_labelled(rotas):
+def test_only_worked_days_are_kept_from_the_suggestions_and_the_archived_version_is_labelled(rotas):
     h = rotas
-    over, coming = finished(h), published(h)
+    running, coming = published(h), published(h, 'Coming rota', '2026-10-07', '2026-10-14')
     listed = lambda: h.get('coordinator', '/api/workspaces')['archived_days']
     labels = lambda: {p['name']: p['archived'] for p in h.get('coordinator', '/api/publications')['publications']}
-    assert listed() == [] and labels() == {'September rota': False, 'October rota': False}
-    archive(h, over)
-    archived = archive(h, coming)
-    assert listed() == [{'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}]  # days that are over suggest nothing
-    assert labels() == {'September rota': True, 'October rota': True}
+    assert listed() == [] and labels() == {'October rota': False, 'Coming rota': False}
+    archived = archive(h, running)
+    archive(h, coming)
+    assert listed() == [{'starts_on': '2026-09-28', 'ends_on': '2026-10-04'}]  # nobody worked the coming one
+    assert labels() == {'October rota': True, 'Coming rota': True}
     h.lifecycle(archived, 'restore')
     assert listed() == [] and labels()['October rota'] is False
 

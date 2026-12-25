@@ -138,13 +138,10 @@ def _publications(db, department_ids, start, end, light, workspace_ids=None, *, 
     return query.order_by(P.starts_on, P.sequence)
 
 
-def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False,
-                         include_archived=False):
+def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False):
     """In-force publications meeting [start, end), oldest first. `light` defers snapshots and validation.
-    What people see and planners work with. What counts for a person's rest, hours and fairness: `counted_publications`.
-
-    `include_archived` is for whoever asks which days are taken (`archived_holds`, `flags`), never for reading duties."""
-    query = _publications(db, department_ids, start, end, light, workspace_ids, archived=None if include_archived else False)
+    What people see and planners work with. What counts for a person's rest, hours and fairness: `counted_publications`."""
+    query = _publications(db, department_ids, start, end, light, workspace_ids)
     return query if as_query else list(db.scalars(query))
 
 
@@ -171,11 +168,26 @@ def _counted(db, department_ids, start, end, light, *, archived, options=(), str
         if archived_at is None or pub.workspace_id == restored:
             yield pub, False
             continue
-        if worked is False:  # said by a coordinator (planning.say_worked)
-            continue
-        stop = min(until(pub), aware(archived_at).astimezone(ZoneInfo(zone)).date() + DAY)
+        stop = kept_until(pub, archived_at, zone, worked)
         if stop > max(pub.starts_on, start or pub.starts_on):
             yield (pub if stop == until(pub) else Worked(pub, stop)), True
+
+
+def kept_until(pub, archived_at, zone, worked):
+    """The first day that no longer belongs to an archived publication. It keeps the days it was worked: up to and
+    including the department's day it was archived, none if a coordinator said it was not worked (planning.say_worked).
+    Its other days are free, so no day ever belongs to two rotas (`free_archived_days`)."""
+    if worked is False:
+        return pub.starts_on
+    return max(pub.starts_on, min(until(pub), aware(archived_at).astimezone(ZoneInfo(zone)).date() + DAY))
+
+
+def _kept(db, department_id, start=None, end=None):
+    """(archived publication, `kept_until`) of those whose days meet [start, end), oldest first."""
+    D, O, W = m.Department, m.Organisation, m.Workspace
+    query = _publications(db, [department_id], start, end, True, archived=True).join(D, D.id == m.Publication.department_id).join(
+        O, O.id == D.organisation_id).add_columns(W.archived_at, O.timezone, W.archive_state['worked'].as_boolean())
+    return [(pub, kept_until(pub, *rest)) for pub, *rest in db.execute(query)]
 
 
 def counted_publications(db, department_ids, start=None, end=None, light=False):
@@ -284,25 +296,28 @@ def overlaps(db, department_id, workspace):
 def archived_holds(db, actor, workspace):
     """Archived published rotas that keep days of this one (a saved rota, or a `candidate`), oldest first.
 
-    Nobody reads an archived rota, but its publication stays current, so the database still refuses another one on its
-    days (migration 0050). The way out is to restore it: `can_restore` says whether this person may, `ask` who else.
-    A draft made to come back in its place (`takes_over`) keeps those days for it."""
+    Nobody reads an archived rota, but the days it was worked stay its own (`kept_until`). A new rota begins on
+    `free_from`, or the archived one is changed first (`takes_over`, for the dates in `change`): `can_restore` says
+    whether this person may, `ask` who else. A rota made from the archived one waits for its Restore: `free_from` None."""
     from . import planning
     from .common import neutral_rota_name
     from .workspace_access import access_record
     start, end = window(db, workspace)
     rows = []
-    for pub, held in db.execute(current_publications(db, [workspace.department_id], start, end, light=True, as_query=True,
-                                                     include_archived=True).where(m.Workspace.archived_at.is_not(None))
-                                .add_columns(m.Workspace).options(defer(m.Workspace.validation),
-                                                                  defer(m.Workspace.review_snapshot),
-                                                                  defer(m.Workspace.archive_state))):
+    for pub, kept in _kept(db, workspace.department_id, start, end):
         if takes_over(db, workspace, pub):
             continue
+        from_it = pub.id in (workspace.base_publication_id, workspace.replaces_publication_id)
+        stop = until(pub) if from_it else kept
+        if stop <= max(start, pub.starts_on):
+            continue
+        held = db.get(m.Workspace, pub.workspace_id, options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
         rows.append({"id": pub.id, "sequence": pub.sequence, "name": neutral_rota_name(held.name), "workspace_id": held.id,
                      "revision": held.revision, "starts_on": pub.starts_on.isoformat(), "ends_on": pub.ends_on.isoformat(),
                      "effective_until": pub.effective_until.isoformat() if pub.effective_until else None,
-                     "overlap": span(start, end, pub.starts_on, until(pub)),
+                     "overlap": span(start, end, pub.starts_on, stop),
+                     "free_from": None if from_it else kept.isoformat(),
+                     "change": {"starts_on": pub.starts_on.isoformat(), "ends_on": until(pub).isoformat()},
                      "can_restore": "workspace.restore" in planning.allowed_actions(db, actor, held, published=True),
                      "ask": "Rota Coordinator" if access_record(db, held)["purpose"] == "integrated" else "coordinator"})
     return rows
@@ -310,11 +325,8 @@ def archived_holds(db, actor, workspace):
 
 def archived_days(db, department_id, today):
     """The days from today on that archived published rotas keep, as [starts_on, ends_on) spans, oldest first."""
-    P = m.Publication
-    rows = db.execute(current_publications(db, [department_id], today, as_query=True, include_archived=True)
-                      .where(m.Workspace.archived_at.is_not(None))
-                      .with_only_columns(P.starts_on, func.coalesce(P.effective_until, P.ends_on)))
-    return [{"starts_on": a.isoformat(), "ends_on": b.isoformat()} for a, b in rows]
+    return [{"starts_on": pub.starts_on.isoformat(), "ends_on": kept.isoformat()}
+            for pub, kept in _kept(db, department_id, today) if kept > max(today, pub.starts_on)]
 
 
 def require_free_days(db, actor, workspace):
@@ -323,12 +335,45 @@ def require_free_days(db, actor, workspace):
     if not rows:
         return
     from packages.domain.rota_summary import human_date_range
-    held = "; ".join(f"“{r['name']}” is archived and keeps {human_date_range(**r['overlap'])}" for r in rows)
     them = "it" if len(rows) == 1 else "them"
     asked = next((r["ask"] for r in rows if not r["can_restore"]), None)
-    raise Problem(409, "ARCHIVED_ROTA_KEEPS_DAYS",
-                  f"{held}. " + (f"Ask a {asked} to restore {them} first." if asked else f"Restore {them} first."),
-                  {"archived": rows})
+    if any(r["free_from"] is None for r in rows):
+        held = "; ".join(f"“{r['name']}” is archived" for r in rows)
+        way = f"Ask a {asked} to restore {them} first." if asked else f"Restore {them} first."
+    else:
+        held = "; ".join(f"“{r['name']}” is archived and keeps {human_date_range(**r['overlap'])}" for r in rows) + ", which were worked"
+        free = max(date.fromisoformat(r["free_from"]) for r in rows)
+        way = f"Start on {human_date_range(free, free + DAY)}, or " + (
+            f"ask a {asked} to change the archived rota first." if asked else "change the archived rota first.")
+    raise Problem(409, "ARCHIVED_ROTA_KEEPS_DAYS", f"{held}. {way}", {"archived": rows})
+
+
+def free_archived_days(db, workspace):
+    """At publish: the archived rotas on this one's days end where it begins, or are no longer current. Returns them.
+
+    Only here, in the transaction that publishes: until then Restore brings a rota back with all of its days. The
+    database lets a publication end earlier, never later again (migration 0050)."""
+    from .common import neutral_rota_name
+    start, end = window(db, workspace)
+    freed = []
+    for pub, kept in _kept(db, workspace.department_id, start, end):
+        if takes_over(db, workspace, pub):
+            continue  # make_room supersedes it
+        require(kept <= max(start, pub.starts_on), "ARCHIVED_ROTA_KEEPS_DAYS",
+                "An archived rota was worked on some of these days; open the rota again to see which", 409)
+        held = db.get(m.Workspace, pub.workspace_id)
+        first = max(start, pub.starts_on)
+        state = {**(held.archive_state or {}), "taken": {"name": neutral_rota_name(workspace.name), "from": first.isoformat()}}
+        if first == pub.starts_on:
+            pub.current, held.status, state["status"] = False, "superseded", "superseded"
+        else:
+            pub.effective_until = first
+        held.archive_state, held.revision = state, held.revision + 1
+        freed.append(pub)
+    if freed:
+        db.info.pop('_worked_publications', None)
+        db.flush()  # before the new row: the database refuses two current rotas on one day
+    return freed
 
 
 def options(workspace, pubs):
@@ -406,7 +451,10 @@ def make_room(db, workspace):
         held = db.get(m.Workspace, archived.workspace_id)
         # Restored later, it is an earlier version, never a second rota in force.
         held.status, held.revision = "superseded", held.revision + 1
-        held.archive_state = {**(held.archive_state or {}), 'status': 'superseded'}
+        from .common import neutral_rota_name
+        held.archive_state = {**(held.archive_state or {}), 'status': 'superseded',
+                              'taken': {'name': neutral_rota_name(workspace.name), 'from': archived.starts_on.isoformat()}}
+        db.info.pop('_worked_publications', None)
         db.flush()
         return archived, None, None
     if workspace.replaces_publication_id:
@@ -433,15 +481,13 @@ def flags(db, department_id, rows):
     W = m.Workspace
     drafts = list(db.execute(select(W.id, W.starts_on, W.ends_on).where(
         _competing_draft_clause(department_id, lo, hi))))
-    pubs, archived = [], []
-    for pub, archived_at in db.execute(current_publications(db, [department_id], lo, hi, light=True, as_query=True,
-                                                            include_archived=True).add_columns(W.archived_at)):
-        (pubs if archived_at is None else archived).append(pub)
+    pubs = current_publications(db, [department_id], lo, hi, light=True)
+    archived = [(pub, kept) for pub, kept in _kept(db, department_id, lo, hi) if kept > pub.starts_on]
     result = {}
     for r in live:
         start, end = window(db, r)
         result[r.id] = {"drafts": [i for i, a, b in drafts if i != r.id and a < end and start < b],
                         "publications": [p.id for p in pubs if p.starts_on < end and start < until(p) and not acknowledged(r, p)]}
-        if held := [p.id for p in archived if p.starts_on < end and start < until(p) and not takes_over(db, r, p)]:
+        if held := [p.id for p, kept in archived if p.starts_on < end and start < kept and not takes_over(db, r, p)]:
             result[r.id]["archived"] = held
     return result

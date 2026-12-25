@@ -131,7 +131,9 @@ def effect(db, actor, workspace, publication):
     drafts = [row for row in archive_effect.readers(db, actor, workspace, archived=True)['rotas'] if row['status'] != 'published']
     known = {'publication_id': publication.id, 'starts_on': publication.starts_on.isoformat(),
              'ends_on': schedule.until(publication).isoformat(), 'drafts': drafts,
-             'alone': reviews.approves_alone(db, actor, workspace)}
+             'alone': reviews.approves_alone(db, actor, workspace),
+             # A newer rota was published for its later days: it comes back without them.
+             'taken': (workspace.archive_state or {}).get('taken')}
     if unchanged(db, workspace):
         return {**known, 'unchanged': True, 'conflicts': [], 'advice': []}
     checks = [own_findings(db, workspace, publication)]

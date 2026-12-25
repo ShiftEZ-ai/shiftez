@@ -552,32 +552,22 @@ def test_missing_coverage_acknowledgement_does_not_weaken_normal_validation(h):
     assert refused['error']['code'] == 'VALIDATION_FAILED'
 
 
-def importable(h, *, role='coordinator'):
-    """A checked upload for 4–10 October, ready to save."""
+def saved_import(h, *, role='coordinator'):
     batch = csv_upload(h, [['Staff 01(test)', '2026-10-04', 'Clinical review session',
         'Unlisted clinic', '08:00', '12:00']], role=role,
         starts_on='2026-10-04', ends_on='2026-10-11')['batch']
     batch = decide(h, batch, gap_for(batch, 'Unlisted clinic'), 'match',
         target_id=h.seed['services'][0], location_id=h.seed['locations'][0], role=role)
-    return acknowledge_missing(h, batch)
+    batch = acknowledge_missing(h, batch)
+    return change(h, batch, 'save', role=role)
 
 
-def saved_import(h, *, role='coordinator'):
-    return change(h, importable(h, role=role), 'save', role=role)
-
-
-def test_import_over_an_archived_rota_is_checked_but_saved_only_once_it_is_restored(h):
-    """The archived rota keeps its days (issue 4840): the files can be checked, and Save names it. Restored, it is the
-    published rota the import changes."""
-    published = h.publish(h.shift(h.workspace('Archived same-period rota'))['workspace'])
-    archived = h.lifecycle(published['workspace'], 'archive')['workspace']
-    batch = importable(h)
-    refused = change(h, batch, 'save', status=409)['error']
-    assert refused['code'] == 'ARCHIVED_ROTA_KEEPS_DAYS' and 'Archived same-period rota' in refused['message']
-    h.lifecycle(archived, 'restore')
-    imported = change(h, batch, 'save')['workspace']
+def test_import_over_an_archived_rota_has_no_publication_base(h):
+    published = h.publish(h.shift(h.workspace('Archived same-period rota'))['workspace'])['workspace']
+    h.lifecycle(published, 'archive')
+    imported = saved_import(h)['workspace']
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.Workspace, imported['id']).base_publication_id == published['publication_id']
+        assert db.get(m.Workspace, imported['id']).base_publication_id is None
 
 
 @pytest.mark.parametrize('role', ['admin', 'coordinator'])

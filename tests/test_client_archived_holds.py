@@ -1,5 +1,5 @@
 """Archiving a published rota (issue 4840), from the real compiled client in Node: the dialog says before the press what
-goes on counting and what is withdrawn, names the rotas concerned, and says that its days stay taken; where a new rota is refused, Restore is offered to whoever may do
+goes on counting and what is withdrawn, names the rotas concerned, and says that its days after today are free; where a new rota is refused, Restore is offered to whoever may do
 it and everyone else reads whom to ask."""
 import pytest
 
@@ -96,16 +96,15 @@ def test_without_an_answer_no_dialog_opens_and_nothing_is_archived(client_module
     assert not got['open'] and got['sent'] == []
 
 
-def test_archiving_a_published_rota_says_first_that_its_days_stay_taken_and_what_to_do_instead(client_modules):
+def test_archiving_a_published_rota_says_first_which_days_become_free(client_modules):
     got = dialog(client_modules, rota())
-    assert 'Staff will stop seeing this rota. Its days stay taken: no other rota can be made for them.' in got['text']
-    assert 'Replace from a date' in got['text'] and 'Change a published rota…' in got['text']
+    assert 'Staff will stop seeing this rota. Its days after today are free for a new one.' in got['text']
 
 
 @pytest.mark.parametrize('changes', [{'ends_on': '2020-02-01'}, {'status': 'draft'}])
 def test_a_rota_that_is_over_or_never_published_gets_no_such_advice(client_modules, changes):
     got = dialog(client_modules, rota(**changes))
-    assert 'stay taken' not in got['text'] and 'Replace from a date' not in got['text']
+    assert 'free for a new one' not in got['text']
     assert bool(got['asked']) is got['asks'] is (changes.get('status') != 'draft')
 
 
@@ -211,3 +210,30 @@ process.exit(0);
     assert 'until you say that nobody worked them' in got['text'] and '1–7 Sep 2026' in got['text']
     assert got['sent'] == [['workspace.worked', 'w1', 3, False], ['workspace.worked', 'w2', 5, True]]
     assert got['left'] == 1 and got['done'] == 2
+
+
+def test_worked_days_name_the_first_free_day_and_lead_to_changing_that_rota_first(client_modules):
+    got = _run_node(client_modules, r"""
+const row = JSON.parse(process.argv[1]), sent = [];
+globalThis.location = {hash: ''};
+globalThis.fetch = async (url, init) => { sent.push(JSON.parse(String(init.body))); return json({workspace: {id: 'd1', revision: 1}}); };
+const box = mod.archivedHolds([row], () => {}); document.body.append(box);
+const text = box.textContent, press = box.querySelectorAll('button').find(b => b.textContent === 'Change this rota first');
+press.click(); await settle(); await settle();
+console.log(JSON.stringify({text, sent: sent.map(c => [c.kind, c.payload]), hash: location.hash, failures}));
+process.exit(0);
+""", {**HELD, 'overlap': {'starts_on': '2026-09-28', 'ends_on': '2026-10-04'}, 'free_from': '2026-10-04',
+      'change': {'starts_on': '2026-09-28', 'ends_on': '2026-10-07'}})
+    assert got['failures'] == []
+    assert 'A new rota can start on 4 Oct 2026' in got['text']
+    assert got['sent'] == [['workspace.create', {'name': 'October rota', 'starts_on': '2026-09-28', 'ends_on': '2026-10-07',
+                                                 'replaces_publication_id': 'p1'}]]
+    assert got['hash'] == 'planner/d1'
+
+
+def test_restore_says_with_its_dates_what_a_newer_rota_has_taken(client_modules):
+    effect = {'unchanged': False, 'alone': False, 'conflicts': [], 'advice': [], 'drafts': [], 'publication_id': 'p1',
+              'starts_on': '2026-09-28', 'ends_on': '2026-10-04', 'taken': {'name': 'New rota', 'from': '2026-10-04'}}
+    got = _run_node(client_modules, RESTORE, effect)
+    assert got['failures'] == [] and got['open'] and not got['off'] and got['sent'] == []
+    assert 'Only 28 Sep 2026 – 3 Oct 2026 comes back. “New rota” has the days from 4 Oct 2026.' in got['text']

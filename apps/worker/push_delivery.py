@@ -20,6 +20,7 @@ from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
 from apps.api.services import branding, notifications, published_cover_alerts, pwa
 from apps.api.services import pwa_transport as transport
+from apps.api.services.organisation_pause import not_paused
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
@@ -165,7 +166,7 @@ def claim_batch(db, settings):
     if not slots:
         return []
     query = select(m.Outbox, m.PushDelivery).join(m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id).outerjoin(
-        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(m.Outbox.kind == 'push',
+        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(m.Outbox.kind == 'push', not_paused(m.Outbox.department_id),
             m.Outbox.state.in_(('queued', 'retry')), m.Outbox.next_attempt_at <= m.now(),
             or_(m.PushTransportLease.outbox_id.is_(None), m.PushTransportLease.until <= m.now()))
     ranked = query.with_only_columns(m.Outbox.id.label('event_id'), func.row_number().over(
@@ -373,7 +374,7 @@ def _send(engine, settings, claim):
 
 def dispatch_pending(engine, settings):
     with transaction(engine) as db:
-        if db.scalar(select(m.Outbox.id).where(m.Outbox.kind == 'push',
+        if db.scalar(select(m.Outbox.id).where(m.Outbox.kind == 'push', not_paused(m.Outbox.department_id),
                 m.Outbox.state.in_(('queued', 'retry')), m.Outbox.next_attempt_at <= m.now()).limit(1)) is None:
             return set()
     claims = retry_write(engine, lambda db: claim_batch(db, settings))

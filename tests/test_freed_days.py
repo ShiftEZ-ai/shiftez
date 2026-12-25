@@ -265,7 +265,7 @@ def test_a_rule_replaced_on_listed_dates_loses_those_days_only():
 
 def test_asking_by_date_uses_nothing_of_the_shared_limit(monkeypatch):
     """A skill held at one clinic makes each question look at possible duties, which one limit counts for the whole report."""
-    data, skill = with_dates(two_clinics([]), listed=[11, 12, 13, 18, 19, 20]), uid('skill')
+    data, skill = with_dates(two_clinics([]), listed=range(28)), uid('skill')
     data['capabilities'][skill] = {'id': skill, 'name': 'Synthetic skill', 'active': True, 'starts_on': '2020-01-01', 'ends_on': None}
     data['grants'] = [{'id': uid('grant'), 'person_id': uid('p0'), 'capability_id': skill, 'service_id': CLINIC, 'department_id': data['department']['id'],
                        'starts_on': '2020-01-01', 'ends_on': None, 'active': True, 'revoked': False}]
@@ -275,17 +275,19 @@ def test_asking_by_date_uses_nothing_of_the_shared_limit(monkeypatch):
     asked, budgets, witness, share = [], [], quotas.duty_witness, quotas.window_proration
     monkeypatch.setattr(quotas, 'duty_witness', lambda *a, **k: asked.append(a[3]) or witness(*a, **k))
     monkeypatch.setattr(quotas, 'window_proration', lambda *a: budgets.append(a[-1]) or share(*a))
+    policy = where(freed(7, SATURDAY, None), [in_set('listed')], lines=(0, 1))
+    policy['definition']['rule']['lines'][1]['who'] = {'conditions': [{'field': 'capability_ids', 'op': 'any', 'values': [skill]}]}
 
-    def left(policy):
-        policy['definition']['rule']['lines'][1]['who'] = {'conditions': [{'field': 'capability_ids', 'op': 'any', 'values': [skill]}]}
+    def left():
         asked.clear(), budgets.clear()
-        report = evaluate({**copy.deepcopy(data), 'policies': [policy]})['quota_report']
+        report = evaluate({**copy.deepcopy(data), 'policies': [copy.deepcopy(policy)]})['quota_report']
         assert report['complete']
         return budgets[0][0], len(asked)
-    plain, few = left(freed(7, SATURDAY, None))
-    dated, more = left(where(freed(7, SATURDAY, None), [in_set('listed')], lines=(0, 1)))
-    assert dated == plain < quotas.MAX_SUBJECT_CONTEXTS
-    assert more <= few + 8  # the line alone and its listed days, before and from Saturday: not one question a day
+    unlimited, more = left()
+    monkeypatch.setattr(quotas, 'freed_days', lambda *a: None)
+    without, few = left()
+    assert unlimited == without < quotas.MAX_SUBJECT_CONTEXTS
+    assert 0 < more - few <= 12  # four weeks: the line alone, and its days before and from Saturday; not 28 days
 
 
 @pytest.mark.parametrize('schedule', [cp_sat, greedy])

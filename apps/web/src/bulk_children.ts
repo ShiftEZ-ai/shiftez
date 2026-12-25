@@ -1,4 +1,4 @@
-import {unavailableNote,el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
+import {pageListFailed,unavailableNote,el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
 import {readOutcome,sessionChanged,onSessionReset} from './api.js';
 import {skeleton} from './loading.js';
 import {dataTable,renderMorePager,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
@@ -116,7 +116,7 @@ export async function relatedPage(target:HTMLElement,child:string){
   // Each read is numbered: a slower earlier search or page never overwrites a newer one's rows, total or Show more.
   const page=async(offset:number,limit=PAGE)=>{const mine=read,r=await bulkRows(selection(),{offset,limit});if(mine!==read)return null;total=r.count;return r.rows;};
   const paintMore=()=>{const left=total-rows.length;renderMorePager(more,{show:left>0,status:`Showing ${rows.length} of ${total}`,
-    label:`Show ${Math.min(left,PAGE)} more`,onMore:async()=>{want=rows.length+PAGE;const next=await page(rows.length);if(!next)return;rows.push(...next);table?.refresh();paintMore();}});};
+    label:`Show ${Math.min(left,PAGE)} more`,onMore:async()=>{want=rows.length+PAGE;const next=await page(rows.length).catch(e=>{if(pageListFailed(e,section))return null;throw e;});if(!next)return;rows.push(...next);table?.refresh();paintMore();}});};
   // Resolves false when the read failed and was reported (a search's busy rows clear).
   async function load():Promise<boolean|void>{
     if(!table)section.replaceChildren(skeleton('table'));

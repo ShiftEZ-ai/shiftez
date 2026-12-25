@@ -66,7 +66,7 @@ CLASSES += [s.WorkspaceMergePreviewInput, s.WorkspaceMergeApplyInput]
 CLASSES += [s.FixList, s.FixListLean, s.FixListDetail, s.WorkspaceSubmitInput]
 CLASSES += [s.JobPlanningContext, s.RuleLineValidity, s.RuleAttentionCounts, s.SolverExclusionCount,
             s.PlanningContextInput, s.RequirementEvidenceInput, s.PeriodReadiness, s.RequirementEvidence]
-CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls]
+CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls, s.SettingsHistory]
 CLASSES += [s.PwaManifest, s.PwaStatus, s.PushSubscribeInput, s.PushRotateInput, s.PushUnsubscribeInput, s.PushTestInput,
             s.NotificationPolicyInput, s.NotificationPreferencesInput, s.PwaRollbackInput, s.PwaSystemInput, s.PwaProviderResumeInput]
 CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
@@ -238,6 +238,7 @@ def render():
     content += ("export type JobStop = Readonly<{advice: " + " | ".join(json.dumps(k) for k in typing.get_args(s.StopAdviceKind))
                 + "; what: string; next: string; label: string}>;\n")
     content += "export const JOB_STOPS: Readonly<Record<'generation' | 'validation', Readonly<Record<string, JobStop>>>> = " + json.dumps(s.JOB_STOPS) + ";\n"
+    content += "export const RECOVERY_CAUSES = " + json.dumps(s.RECOVERY_CAUSES) + " as const;\n"
     content += "export const GENERATION_STAGE_LABELS = " + json.dumps(s.GENERATION_STAGE_LABELS) + " as const;\n"
     content += "export const WISH_KINDS = " + json.dumps(list(s.WISH_KINDS)) + " as const;\n"
     content += "export const SWAP_KINDS = " + json.dumps(list(s.SWAP_KINDS)) + " as const;\n"
@@ -318,6 +319,17 @@ def render():
     content += "export const BULK_COLLECTIONS = " + json.dumps(bulk_collections) + " as const;\n"
     content += "export type BulkCollection = keyof typeof BULK_COLLECTIONS;\n"
     content += "export const EVENT_HORIZON_MAX_DAYS = " + str(s.EVENT_HORIZON_MAX_DAYS) + " as const;\n"
+    # What each department setting starts as (the column's own default), so Configuration can show and put back a default.
+    # Grouped settings carry their own field defaults, and the timezone is a fact about the place, never a default.
+    from apps.api import models as m
+    columns = {**dict(m.Organisation.__table__.c), **dict(m.Department.__table__.c)}
+    starting = {}
+    for name in s.DepartmentSettingsInput.model_fields:
+        default = columns[name].default if name in columns and name != 'timezone' else None
+        value = None if default is None else default.arg(None) if default.is_callable else default.arg
+        if value is not None and not isinstance(value, dict):
+            starting[name] = value
+    content += "export const DEPARTMENT_SETTING_DEFAULTS = " + json.dumps(starting) + " as const;\n"
     content += "export const COVER_ALERT_LEAD_TIMES = " + json.dumps(s.COVER_ALERT_LEAD_TIMES) + " as const;\n"
     content += "export const DUTY_REMINDER_EVENT_ID = " + json.dumps(s.DUTY_REMINDER_EVENT_ID) + " as const;\n"
     content += "export const DUTY_REMINDER_LIMITS = " + json.dumps(s.DUTY_REMINDER_LIMITS) + " as const;\n"

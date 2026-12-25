@@ -6,7 +6,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import browser, live_server, sign_in, navigate, open_config, save_dialog, wait_held, pick  # noqa: F401
+from .test_browser import save_settings, browser, live_server, sign_in, navigate, open_config, save_dialog, wait_held, pick  # noqa: F401
 from .test_browser_tags import tag_row
 
 pytestmark = pytest.mark.browser
@@ -217,57 +217,44 @@ def test_tag_confirmation_owns_undo_while_refresh_is_pending(browser, live_serve
         context.close()
 
 
-@pytest.mark.parametrize('independent', ['sessions', 'rules'])
-def test_independent_department_save_and_undo_keep_unsaved_fields(browser, live_server, h, independent):
+@pytest.mark.parametrize('section', ['sessions', 'display'])
+def test_undo_of_another_sections_save_keeps_unsaved_fields(browser, live_server, h, section):
+    """Each settings section saves on its own; the message of one save outlives the move to the next section, and its
+    Undo there never drops what is being typed."""
     initial = h.get('admin', '/api/me')['department']
-    initial_idle = h.get('admin', '/api/access')['sessions']['idle_minutes'] if independent == 'sessions' else None
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
+        if section == 'sessions':
+            open_config(page, 'Sign-in sessions')
+            page.get_by_label('Sign out after inactivity', exact=True).fill('35')
+            message = 'Session settings saved.'
+        else:
+            open_config(page, 'Page display')
+            page.get_by_label('Show the Rules page as the rule catalogue', exact=True).check()
+            message = 'Display settings saved.'
+        save_settings(page, 'Test an independent setting')
+        toast = page.locator('.toast').filter(has_text=message)
+        expect(toast).to_be_visible()
+        toast.hover()  # its time left pauses while the pointer is over it
+        page.evaluate("location.hash = 'configuration/department'")
         name = page.get_by_label('Department name', exact=True)
         name.fill('Department unsaved name')
-        if independent == 'sessions':
-            page.get_by_role('button', name='Edit session settings', exact=True).click()
-            dialog = page.get_by_role('dialog', name='Session settings', exact=True)
-            dialog.get_by_label('Sign out after inactivity (minutes)', exact=True).fill('35')
-            save_dialog(dialog, 'Save')
-            message = 'Session settings saved.'
-            assert h.get('admin', '/api/access')['sessions']['idle_minutes'] == 35
-        else:
-            toggle = page.get_by_label('Show the Rules page as the rule catalogue', exact=True)
-            expect(toggle).not_to_be_checked()
-            # This control requests a confirmed change; its checkmark remains the saved state until Save.
-            toggle.click()
-            dialog = page.get_by_role('dialog', name='Show the rule catalogue', exact=True)
-            expect(dialog).to_be_visible()
-            expect(toggle).not_to_be_checked()
-            dialog.get_by_label('Reason', exact=True).fill('Test independent setting')
-            save_dialog(dialog, 'Save')
-            message = 'The Rules page now shows the rule catalogue.'
-            assert h.get('admin', '/api/me')['department']['display_settings']['rule_catalogue'] is True
-            expect(toggle).to_be_checked()
-        expect(name).to_have_value('Department unsaved name')
-        page.locator('.toast').filter(has_text=message).get_by_role('button', name='Undo', exact=True).click()
+        toast.get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Undone. The previous values are back.', exact=True)).to_be_visible()
         expect(name).to_have_value('Department unsaved name')
-        assert h.get('admin', '/api/me')['department']['name'] == initial['name']
-        if independent == 'sessions':
-            assert h.get('admin', '/api/access')['sessions']['idle_minutes'] == initial_idle
-        else:
-            expect(page.get_by_label('Show the Rules page as the rule catalogue', exact=True)).not_to_be_checked()
+        now = h.get('admin', '/api/me')['department']
+        assert now['name'] == initial['name']
+        assert now['session_idle_minutes'] == initial['session_idle_minutes']
+        assert bool((now['display_settings'] or {}).get('rule_catalogue')) == bool((initial['display_settings'] or {}).get('rule_catalogue'))
         page.get_by_role('button', name='Home', exact=True).click()
         leave = page.get_by_role('dialog', name='Leave this page?')
         expect(leave).to_contain_text('Your changes on this page are lost if you go to Home.')
         leave.get_by_role('button', name='Keep editing', exact=True).click()
         expect(leave).to_have_count(0)
         expect(name).to_have_value('Department unsaved name')
-        page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save settings', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Save department settings', exact=True)
-        dialog.get_by_label('Reason', exact=True).fill('Save retained department edits')
-        save_dialog(dialog, 'Save settings')
+        save_settings(page, 'Save retained department edits')  # on the revision the undo left: never refused as stale
         assert h.get('admin', '/api/me')['department']['name'] == 'Department unsaved name'
         page.reload()
-        open_config(page, 'Department settings')
         expect(name).to_have_value('Department unsaved name')
     finally:
         context.close()

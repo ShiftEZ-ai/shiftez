@@ -4,6 +4,10 @@ This is an operator-run harness, not a seeder and not a deployment tool.  It
 accepts a redacted journey plan, uses only an existing QA session, and fails
 closed before making a request when the plan is not demonstrably for 2027
 non-December data.
+
+The session must be allowed to read the plan's telemetry path. /api/operations
+reports worker liveness and queue ages, not host CPU or database pool use: the
+run stops on those, and its report leaves the CPU and pool samples empty.
 """
 
 from __future__ import annotations
@@ -36,6 +40,11 @@ OFF_PEAK_GATE = "OFF_PEAK_QA_2027"
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 READ_METHODS = frozenset({"GET", "HEAD"})
 STOP_STATUSES = frozenset({500, 502, 503, 504})
+# The API reads its session from one of these, depending on its environment, and never from a bearer token.
+SESSION_COOKIES = ("__Host-rota", "rota_session")
+OPERATIONS_METRICS = "department-operations-v1"
+QUEUE_AGES = ("oldest_queued_job_age_seconds", "outbox_oldest_due_age_seconds")
+DEFAULT_QUEUE_AGE_SECONDS = 300
 DATE_TOKEN = re.compile(r"(?<!\d)(20\d{2})[-_/]?(0[1-9]|1[0-2])[-_/]?([0-3]\d)(?!\d)")
 YEAR_MONTH_TOKEN = re.compile(r"(?<!\d)(20\d{2})[-_/]?(0[1-9]|1[0-2])(?!\d)")
 SECRET_TOKEN = re.compile(
@@ -187,6 +196,9 @@ def validate_plan(plan: Any) -> dict[str, Any]:
         value = telemetry.get(key, default)
         if not isinstance(value, (int, float)) or not 1 <= float(value) <= 100:
             raise SafetyRefusal(f"plan.telemetry.{key} must be 1..100")
+    queue_age = telemetry.get("queue_age_seconds", DEFAULT_QUEUE_AGE_SECONDS)
+    if type(queue_age) is not int or not 1 <= queue_age <= 3600:
+        raise SafetyRefusal("plan.telemetry.queue_age_seconds must be 1..3600")
     return result
 
 
@@ -218,7 +230,7 @@ class Observation:
 @dataclass
 class RunState:
     observations: list[Observation] = field(default_factory=list)
-    telemetry: list[dict[str, float]] = field(default_factory=list)
+    telemetry: list[dict[str, Any]] = field(default_factory=list)
     stop_reason: str | None = None
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     write_pending: dict[str, Any] | None = None
@@ -286,6 +298,38 @@ def _pool_percent(payload: Any) -> float | None:
     return None
 
 
+def session_headers(token: str) -> dict[str, str]:
+    return {"Cookie": "; ".join(f"{name}={token}" for name in SESSION_COOKIES)}
+
+
+def telemetry_sample(payload: Any) -> dict[str, Any] | None:
+    """The saturation figures a payload holds, or None when it holds too few to protect the target."""
+
+    cpu, pool = _numeric(payload, "cpu_percent", "cpu"), _pool_percent(payload)
+    sample = {"cpu_percent": None if cpu is None else round(cpu, 3), "pool_percent": None if pool is None else round(pool, 3)}
+    metrics = payload.get("metrics") if isinstance(payload, Mapping) else None
+    if isinstance(metrics, Mapping) and metrics.get("metric_version") == OPERATIONS_METRICS:
+        if not {"worker_liveness", *QUEUE_AGES} <= metrics.keys():
+            return None
+        # An empty queue has no age.
+        return {**sample, "worker_liveness": metrics["worker_liveness"],
+                "queue_age_seconds": max(metrics[name] or 0 for name in QUEUE_AGES)}
+    return None if cpu is None or pool is None else sample
+
+
+def saturation(sample: Mapping[str, Any], telemetry: Mapping[str, Any]) -> str | None:
+    cpu, pool = sample["cpu_percent"], sample["pool_percent"]
+    if cpu is not None and cpu >= float(telemetry.get("cpu_percent", 85.0)):
+        return "cpu_saturation"
+    if pool is not None and pool >= float(telemetry.get("pool_percent", 90.0)):
+        return "db_pool_saturation"
+    if sample.get("worker_liveness", "running") != "running":
+        return "worker_not_running"
+    if sample.get("queue_age_seconds", 0) >= telemetry.get("queue_age_seconds", DEFAULT_QUEUE_AGE_SECONDS):
+        return "queue_backlog"
+    return None
+
+
 async def _request(
     client: httpx.AsyncClient,
     base_url: str,
@@ -344,6 +388,25 @@ async def _request(
     return observation
 
 
+async def _poll_telemetry(client: httpx.AsyncClient, base_url: str, telemetry: Mapping[str, Any], state: RunState) -> None:
+    try:
+        response = await client.get(base_url.rstrip("/") + str(telemetry["path"]), timeout=DEFAULT_TIMEOUT_SECONDS)
+        if response.status_code != 200:
+            state.stop(f"telemetry_http_{response.status_code}")
+            return
+        sample = telemetry_sample(response.json())
+    except (httpx.HTTPError, ValueError):
+        state.stop("telemetry_unavailable")
+        return
+    if sample is None:
+        state.stop("telemetry_not_recognised")
+        return
+    state.telemetry.append(sample)
+    reason = saturation(sample, telemetry)
+    if reason is not None:
+        state.stop(reason)
+
+
 async def _telemetry_loop(
     client: httpx.AsyncClient,
     base_url: str,
@@ -351,29 +414,9 @@ async def _telemetry_loop(
     state: RunState,
     deadline: float,
 ) -> None:
-    telemetry = plan["telemetry"]
     while not state.stop_event.is_set() and time.monotonic() < deadline:
-        try:
-            response = await client.get(base_url.rstrip("/") + str(telemetry["path"]), timeout=DEFAULT_TIMEOUT_SECONDS)
-            if response.status_code >= 500:
-                state.stop(f"telemetry_http_{response.status_code}")
-                return
-            payload = response.json()
-            cpu = _numeric(payload, "cpu_percent", "cpu")
-            pool = _pool_percent(payload)
-            if cpu is None or pool is None:
-                state.stop("telemetry_missing_cpu_or_pool")
-                return
-            sample = {"cpu_percent": round(cpu, 3), "pool_percent": round(pool, 3)}
-            state.telemetry.append(sample)
-            if cpu >= float(telemetry.get("cpu_percent", 85.0)):
-                state.stop("cpu_saturation")
-                return
-            if pool >= float(telemetry.get("pool_percent", 90.0)):
-                state.stop("db_pool_saturation")
-                return
-        except (httpx.HTTPError, ValueError, json.JSONDecodeError):
-            state.stop("telemetry_unavailable")
+        await _poll_telemetry(client, base_url, plan["telemetry"], state)
+        if state.stop_event.is_set():
             return
         await asyncio.sleep(1.0)
 
@@ -446,8 +489,7 @@ async def run_phase(plan: Mapping[str, Any], args: argparse.Namespace, phase: st
     ramp = [count for count in args.ramp if count <= args.users]
     if not ramp or ramp[-1] != args.users:
         ramp.append(args.users)
-    headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
-    async with httpx.AsyncClient(headers=headers, verify=True, follow_redirects=False) as client:
+    async with httpx.AsyncClient(headers=session_headers(args.token), verify=True, follow_redirects=False) as client:
         telemetry_task = asyncio.create_task(_telemetry_loop(client, args.base_url, plan, state, deadline))
         workers: list[asyncio.Task[None]] = []
         rate_gate = RateGate(args.rate_rps)
@@ -485,7 +527,7 @@ async def run_phase(plan: Mapping[str, Any], args: argparse.Namespace, phase: st
         "errors": errors,
         "observations": len(state.observations),
         "journeys": _journey_summary(state.observations),
-        "telemetry": {"samples": state.telemetry, "thresholds": {"cpu_percent": plan["telemetry"].get("cpu_percent", 85.0), "pool_percent": plan["telemetry"].get("pool_percent", 90.0)}},
+        "telemetry": {"samples": state.telemetry, "thresholds": {"cpu_percent": plan["telemetry"].get("cpu_percent", 85.0), "pool_percent": plan["telemetry"].get("pool_percent", 90.0), "queue_age_seconds": plan["telemetry"].get("queue_age_seconds", DEFAULT_QUEUE_AGE_SECONDS)}},
         "writes": {"enabled": args.include_writes, "completed": state.writes_completed, "undone": state.undos_completed, "planned_repetitions": args.write_repetitions},
         "redaction": {"request_paths": "sha256 only", "payloads": "byte counts only", "credentials": "omitted"},
         "revision": args.revision or None,
@@ -533,7 +575,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--operator-gate", required=True)
     parser.add_argument("--include-writes", action="store_true")
     parser.add_argument("--write-repetitions", type=int, default=1)
-    parser.add_argument("--token-env", default="FMUC_LOAD200_TOKEN")
+    parser.add_argument("--token-env", default="FMUC_LOAD200_TOKEN", help="environment variable with the QA session's cookie value")
     parser.add_argument("--output-dir", type=Path, default=Path("reports/PERF-LOAD200"))
     parser.add_argument("--revision")
     parser.add_argument("--validate", action="store_true", help="validate plan and gates without network activity")

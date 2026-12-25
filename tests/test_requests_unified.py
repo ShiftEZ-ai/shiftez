@@ -4,6 +4,7 @@ import re
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, select
@@ -200,22 +201,20 @@ def department_requests_page(request, scale_harness):
                                        points=1, created_by=creator, outcome="granted" if day < date(2026, 9, 1) else None))
         began, wall_started = time.process_time(), time.perf_counter()
         page, metrics = measure(h, "requests-page", lambda: h.client("approver").get("/api/requests/all"))
-        elapsed = time.process_time() - began
-        wall_elapsed = time.perf_counter() - wall_started
-        body = page.json()
-        size = len(page.content)
+        cpu_seconds, wall_seconds = time.process_time() - began, time.perf_counter() - wall_started
         # The old page read every request (capped at 200, so history was cut off) plus every list beside it.
         before = [h.client("approver").get(p) for p in ("/api/requests", "/api/availability?start=2026-10-01&end=2026-11-01", "/api/availability-patterns", "/api/swaps?limit=100&offset=0",
                                                          "/api/wishes")]
-        return page, body, size, before, elapsed, wall_elapsed, metrics, h
+        return SimpleNamespace(h=h, page=page, before=before, metrics=metrics, cpu_seconds=cpu_seconds, wall_seconds=wall_seconds)
 
 
 def test_department_scale_page_is_fast_and_small(department_requests_page, capsys):
-    page, body, size, before, elapsed, _, metrics, _ = department_requests_page
+    page, before, metrics = department_requests_page.page, department_requests_page.before, department_requests_page.metrics
     assert page.status_code == 200
+    body, size = page.json(), len(page.content)
     assert body["total"] == 150 * 70 and len(body["items"]) == 100 and body["items"][0]["stage"] == "waiting"
     with capsys.disabled():
-        print(f"\n/api/requests/all first page: {elapsed * 1000:.0f} ms, {size / 1024:.0f} KB, {body['total']} rows in all;"
+        print(f"\n/api/requests/all first page: {department_requests_page.cpu_seconds * 1000:.0f} ms, {size / 1024:.0f} KB, {body['total']} rows in all;"
               f" before: {len(before)} requests, {sum(len(r.content) for r in before) / 1024:.0f} KB, /api/requests showed {len(before[0].json()['requests'])} of 4500")
     assert size < 200_000, size
     assert len(json.dumps(body["items"][0])) < 2000
@@ -223,7 +222,7 @@ def test_department_scale_page_is_fast_and_small(department_requests_page, capsy
 
 
 def test_department_scale_pending_scope_avoids_repeated_request_scans(department_requests_page):
-    *_, h = department_requests_page
+    h = department_requests_page.h
     client = h.client("approver")
     statements = []
 
@@ -246,18 +245,16 @@ def test_department_scale_pending_scope_avoids_repeated_request_scans(department
 
 @pytest.mark.cpu_budget
 def test_department_scale_page_is_fast_and_small_cpu_budget(department_requests_page):
-    _, _, _, _, elapsed, _, _, _ = department_requests_page
     import coverage
     budget = 10 if coverage.Coverage.current() else 2
-    assert elapsed < budget, (elapsed, budget)
+    assert department_requests_page.cpu_seconds < budget, (department_requests_page.cpu_seconds, budget)
 
 
 @pytest.mark.wall_benchmark
 def test_department_scale_request_page_wall_benchmark(department_requests_page):
-    _, _, _, _, elapsed, _, _, _ = department_requests_page
     import coverage
     budget = 10 if coverage.Coverage.current() else 2
-    assert elapsed < budget, (elapsed, budget)
+    assert department_requests_page.wall_seconds < budget, (department_requests_page.wall_seconds, budget)
 
 
 UNDO = {"reason": "Undo"}

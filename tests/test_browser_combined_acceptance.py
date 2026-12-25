@@ -142,21 +142,19 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
     original = h.get('staff', '/api/branding')
     context, page = sign_in(browser, live_server, 'admin', {'width': width, 'height': 900}, color_scheme=scheme)
     try:
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/name-and-logo')
         panel = page.locator('.brand-settings')
-        panel.get_by_role('button', name='Edit', exact=True).click()
         expect(panel.locator('.brand-preview-wordmark img')).to_have_count(0)
-        dialog = page.get_by_role('dialog', name='Name and logo', exact=True)
-        expect(dialog.locator('.brand-preview-wordmark img')).to_have_count(0)
-        dialog.get_by_label('App name', exact=True).fill('Cedar clinical rota')
-        dialog.get_by_label('Short name', exact=True).fill('Cedar')
-        dialog.get_by_label('Reason for the change', exact=True).fill('Fictional acceptance branding')
-        upload = dialog.get_by_label('Emblem image', exact=True)
+        emblem = panel.locator('[data-setting=emblem]')
+        save = panel.get_by_role('button', name='Save settings', exact=True)
+        panel.get_by_label('App name', exact=True).fill('Cedar clinical rota')
+        panel.get_by_label('Short name', exact=True).fill('Cedar')
+        upload = panel.get_by_label('Emblem image', exact=True)
         upload.set_input_files({'name': 'invalid.svg', 'mimeType': 'image/svg+xml', 'buffer': b'<svg/>'})
-        dialog.get_by_role('button', name='Save', exact=True).click()
+        save.click()
         assert not upload.evaluate('(input)=>input.checkValidity()')
         expect(upload).to_have_attribute('aria-invalid', 'true')
-        error = dialog.locator('.brand-pick').first.locator('.field-error[data-auto]')
+        error = emblem.locator('.field-error[data-auto]')
         expect(error).to_be_visible()
         error_id = error.get_attribute('id')
         assert error_id in upload.get_attribute('aria-describedby').split()
@@ -165,7 +163,7 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
             if(!this.src.startsWith('data:'))return decode.call(this);
             return new Promise((resolve,reject)=>{window.releaseCedarImage=()=>decode.call(this).then(resolve,reject);});};}''')
         upload.set_input_files({'name': 'cedar.png', 'mimeType': 'image/png', 'buffer': raster()})
-        dialog.get_by_role('button', name='Save', exact=True).click()
+        save.click()
         assert not upload.evaluate('(input)=>input.checkValidity()')
         expect(upload).to_have_attribute('aria-invalid', 'true')
         expect(error).to_contain_text('Checking the image')
@@ -180,33 +178,36 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
             assert error_id not in (upload.get_attribute('aria-describedby') or '').split()
 
         valid_logo()
-        expect(dialog.locator('.brand-pick').first.locator('img').first).to_have_attribute('src', re.compile('^data:image/png'))
+        expect(emblem.locator('img').first).to_have_attribute('src', re.compile('^data:image/png'))
         shot(page, f'combined-branding-preview-{width}-{scheme}', full_page=False)
         # Reset a pending replacement; its late failed decode must not revive the field's old error or preview.
         page.evaluate('()=>window.releaseCedarImage=null')
         upload.set_input_files({'name': 'late-invalid.png', 'mimeType': 'image/png', 'buffer': b'not a raster'})
         page.wait_for_function('()=>typeof window.releaseCedarImage === "function"')
-        dialog.get_by_role('button', name='Save', exact=True).click()
+        save.click()
         assert not upload.evaluate('(input)=>input.checkValidity()')
         expect(upload).to_have_attribute('aria-invalid', 'true')
         assert h.get('staff', '/api/branding') == original
-        dialog.locator('.brand-pick').first.get_by_role('button', name='Use default', exact=True).click()
+        emblem.get_by_role('button', name='Use default for Emblem', exact=True).click()
         valid_logo()
         assert upload.evaluate('(input)=>input.files.length') == 0
         page.evaluate('()=>window.releaseCedarImage()')
         valid_logo()
-        expect(dialog.locator('.brand-pick').first.locator('img').first).to_have_attribute('src', original['emblem_url'])
+        expect(emblem.locator('img').first).to_have_attribute('src', original['emblem_url'])
         shot(page, f'combined-branding-reset-{width}-{scheme}', full_page=False)
         page.evaluate('()=>window.releaseCedarImage=null')
         upload.set_input_files({'name': 'cedar.png', 'mimeType': 'image/png', 'buffer': raster()})
         page.wait_for_function('()=>typeof window.releaseCedarImage === "function"')
         page.evaluate('()=>window.releaseCedarImage()')
         valid_logo()
-        dialog.get_by_role('button', name='Save', exact=True).click()
+        save.click()
+        dialog = page.get_by_role('dialog', name='Save name and logo', exact=True)
+        expect(dialog).to_contain_text('New image, cedar.png')
+        confirm(page, 'Save name and logo', 'Save settings', 'Fictional acceptance branding')
         expect(dialog).to_have_count(0)
-        expect(panel).to_contain_text('Cedar clinical rota')
+        expect(panel.get_by_label('App name', exact=True)).to_have_value('Cedar clinical rota')
         page.reload()
-        expect(panel).to_contain_text('Cedar clinical rota')
+        expect(panel.get_by_label('App name', exact=True)).to_have_value('Cedar clinical rota')
         assert h.get('staff', '/api/branding')['short_name'] == 'Cedar'
         for device, name in [('iPhone', 'Cedar'), ('Android', 'Cedar'), ('Computer', 'Cedar clinical rota')]:
             tile = panel.locator('.icon-previews figure').filter(has=page.get_by_text(device, exact=True))
@@ -229,13 +230,13 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
         finally:
             guest.close()
         panel.get_by_role('button', name='History', exact=True).click()
-        history = page.get_by_role('dialog', name='Name and logo history', exact=True)
+        history = page.get_by_role('region', name='Settings history', exact=True)
         expect(history).to_contain_text('Fictional acceptance branding')
         shot(page, f'combined-branding-history-{width}-{scheme}', full_page=False)
-        history.get_by_role('button', name='Close dialog', exact=True).click()
+        history.get_by_role('button', name='Close panel', exact=True).click()
         panel.get_by_role('button', name='Undo last change', exact=True).click()
         confirm(page, 'Undo the last name and logo change', 'Undo change', 'Restore fictional presentation')
-        expect(panel).to_contain_text(original['app_name'])
+        expect(panel.get_by_label('App name', exact=True)).to_have_value(original['app_name'])
         page.reload()
         assert {k: v for k, v in h.get('staff', '/api/branding').items() if k != 'revision'} == {
             k: v for k, v in original.items() if k != 'revision'}
@@ -244,32 +245,32 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
 
 
 @pytest.mark.usefixtures('branding_editor')
-def test_branding_history_show_more_continues_after_the_last_listed_version(browser, live_server, h):
+def test_settings_history_show_more_continues_after_the_last_listed_save(browser, live_server, h):
     from urllib.parse import parse_qs, urlsplit
     from .test_branding_configuration import names
 
     for revision in range(1, 4):
         h.command('admin', 'branding.update', names(app_name=f'Name {revision}'), revision=revision)
-    cursor = h.get('admin', '/api/admin/branding/history?limit=2')['next_cursor']
+    cursor = h.get('admin', '/api/settings/history?section=branding&limit=2')['next_cursor']
     asked = []
 
     def two_at_a_time(route):
-        # The real server pages, two versions at a time instead of the panel's 100.
+        # The real server pages, two saves at a time.
         asked.append(parse_qs(urlsplit(route.request.url).query))
-        route.continue_(url=route.request.url.replace('limit=100', 'limit=2'))
+        route.continue_(url=route.request.url + '&limit=2')
 
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        page.route('**/api/admin/branding/history?**', two_at_a_time)
-        navigate(page, 'configuration/department')
+        page.route('**/api/settings/history?**', two_at_a_time)
+        navigate(page, 'configuration/name-and-logo')
         page.locator('.brand-settings').get_by_role('button', name='History', exact=True).click()
-        history = page.get_by_role('dialog', name='Name and logo history', exact=True)
-        versions = history.locator('tbody tr td:first-child')
-        expect(versions).to_have_text(['4', '3'])
+        history = page.get_by_role('region', name='Settings history', exact=True)
+        saved = history.locator('.sh-row .sh-now')
+        expect(saved).to_have_text(['Name 3', 'Name 2'])
         history.get_by_role('button', name='Show more', exact=True).click()
-        expect(versions).to_have_text(['4', '3', '2', '1'])
+        expect(saved).to_have_text(['Name 3', 'Name 2', 'Name 1'])
         expect(history.get_by_role('button', name='Show more', exact=True)).to_be_hidden()
-        assert asked == [{'limit': ['100']}, {'limit': ['100'], 'before': [cursor]}]
+        assert asked == [{'section': ['branding']}, {'section': ['branding'], 'cursor': [cursor]}]
     finally:
         context.close()
 
@@ -290,10 +291,10 @@ def test_operator_can_edit_branding_when_department_admin_cannot(browser, live_s
 
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/name-and-logo')
         panel = page.locator('.brand-settings')
         expect(panel.get_by_text('Ask an Installation admin to change the name and logo', exact=True)).to_be_visible()
-        expect(panel.get_by_role('button', name='Edit', exact=True)).to_have_count(0)
+        expect(panel.get_by_role('textbox')).to_have_count(0)  # read only: nothing to type in
     finally:
         context.close()
 
@@ -307,17 +308,15 @@ def test_operator_can_edit_branding_when_department_admin_cannot(browser, live_s
             expect(main.get_by_role('columnheader', name=label, exact=True)).to_have_count(0)
         navigate(page, 'configuration/name-and-logo')
         panel = page.locator('.brand-settings')
-        panel.get_by_role('button', name='Edit', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Name and logo', exact=True)
-        dialog.get_by_label('App name', exact=True).fill('Rota name (test)')
-        dialog.get_by_label('Reason for the change', exact=True).fill('Update shared branding')
-        dialog.get_by_label('Emblem image', exact=True).set_input_files(
+        panel.get_by_label('App name', exact=True).fill('Rota name (test)')
+        panel.get_by_label('Emblem image', exact=True).set_input_files(
             {'name': 'emblem.png', 'mimeType': 'image/png', 'buffer': raster()})
-        expect(dialog.locator('.brand-preview-emblem img').first).to_have_attribute('src', re.compile('^data:image/png'))
-        dialog.get_by_role('button', name='Save', exact=True).click()
-        expect(dialog).to_have_count(0)
+        expect(panel.locator('.brand-preview-emblem img').first).to_have_attribute('src', re.compile('^data:image/png'))
+        panel.get_by_role('button', name='Save settings', exact=True).click()
+        confirm(page, 'Save name and logo', 'Save settings', 'Update shared branding')
+        expect(page.get_by_role('dialog')).to_have_count(0)
         page.reload()
-        expect(panel).to_contain_text('Rota name (test)')
+        expect(panel.get_by_label('App name', exact=True)).to_have_value('Rota name (test)')
         expect(panel.locator('.brand-preview-emblem img').first).to_have_attribute(
             'src', re.compile('^/api/branding/images/'))
         expect(panel.get_by_role('button', name='Undo last change', exact=True)).to_be_visible()

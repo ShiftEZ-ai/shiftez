@@ -9696,6 +9696,24 @@ def job_stop(kind: str, code: str) -> dict:
     return {**stop, 'message': f"{lead}{stop['what']} {stop['next']}"}
 
 
+# Why a lost job could not be recovered yet, in an operator's words. The exact code stands beside it.
+RECOVERY_CAUSES = {
+    'no_answer': 'The database did not answer in time',
+    'refused': 'The database refused a step',
+    'fault': 'A fault in the program',
+}
+
+
+class RecoveryWait(Schema):
+    """A lost job that could not be recovered yet and is tried again (jobs.read_metadata)."""
+    attempt: int = Field(ge=1, strict=True)
+    tries: int = Field(ge=1, strict=True)
+    cause: Literal['no_answer', 'refused', 'fault']
+    code: str = Field(max_length=120)
+    since: AwareDatetime
+    next_try_at: AwareDatetime
+
+
 class JobRecovery(Schema):
     """Ephemeral next action projected using the viewer's current permissions."""
     cause_code: str
@@ -10571,6 +10589,50 @@ class BrandingImage(Schema):
     sha256: str
 
 
+class SettingChange(Schema):
+    """One setting in one save. `known` is false where the values were not kept: it changed, and no value is given.
+    A known side left out means the setting followed its default."""
+    section: str
+    field: str
+    known: bool
+    was: Any = None
+    now: Any = None
+    about: str | None = None
+
+
+class SettingsUndo(Schema):
+    """The restore this setting already has. `latest`: it undoes the latest save; otherwise that save's values come back."""
+    kind: str
+    target_id: ID | None
+    expected_revision: int
+    payload: dict[str, str]
+    latest: bool
+
+
+class SettingsHistoryEntry(Schema):
+    id: ID
+    at: datetime
+    actor: str
+    reason: str
+    changes: list[SettingChange]
+    # The first save that was kept: its result is known, not what it changed.
+    first: bool = False
+    # A shared setting saved from another department of the organisation: its name.
+    department: str | None = None
+    undo: SettingsUndo | None = None
+
+
+# Where the next page goes on: the next save of each table it reads, '.' between them.
+HistoryCursor = Annotated[str, StringConstraints(pattern=r'^[0-9a-f-]{0,36}(\.[0-9a-f-]{0,36})+$', max_length=400)]
+
+
+class SettingsHistory(Schema):
+    # The sections this person may read, whichever one was asked for.
+    sections: list[str]
+    entries: list[SettingsHistoryEntry]
+    next_cursor: HistoryCursor | None
+
+
 # PWA transport bounds are protocol/security constraints; operator settings are versioned rows.
 PWA_DETAIL_LEVELS = ('generic', 'event', 'event_date')
 PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator(
@@ -11428,6 +11490,7 @@ class PersonCard(Schema):
     availability: PersonAvailability | None = None
     can_work: dict | None = None
     rules: list[dict] | None = None
+    rules_incomplete: int | None = None  # only with partial=true: rules that could not be worked out in full for today
 
 
 # What a contact kind does beside Copy reviewed: one mapping for the card's buttons and the server's dial

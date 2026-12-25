@@ -157,6 +157,7 @@ def test_f7_show_on_schedule_ring_survives_a_live_redraw(browser, live_server, h
         other.close()
         context.close()
 
+@pytest.mark.todays_rules
 def test_cc_ui_01_history_gives_focus_back_after_escape(browser, live_server, h):
     flag(h, legacy=False)
     v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])

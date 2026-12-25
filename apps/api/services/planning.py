@@ -1919,6 +1919,11 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
     previous = {p.person_id: p for p in db.scalars(select(m.Assignment).where(
         m.Assignment.shift_id == existing.id))} if existing else {}
+    carried = set()
+    if any(p.override_reason for p in previous.values()):
+        # This edit renews the date of a placement: a reason given for somebody else would then count as typed here.
+        from .published_changes import carried_reasons
+        carried = {seat.id for seat in carried_reasons(db, workspace)}
     known = batch.setdefault('inputs', {}) if batch is not None else inputs if inputs is not None else {}
     def checked(cls, object_id):
         key = (cls, object_id)
@@ -1973,7 +1978,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
     reason = getattr(value, 'override_reason', None)
     reason = reason.strip() if reason is not None else None
-    overridden = (assignment_override_people(db, workspace, value, previous, existing, typ, known,
+    overridden = (assignment_override_people(db, workspace, value,
+                                             {pid: p for pid, p in previous.items() if p.id not in carried}, existing, typ, known,
                                              blockers=override_blockers)
                   if override_refusal else set())
     allowed = known.get('override_allowed_people', set())
@@ -2060,7 +2066,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             for key, field in fields.items() if key != 'fixed'))
         provenance = ({key: getattr(prior, key) for key in s.AssignmentSource.model_fields} if unchanged
                       else assignment_source(actor, source))
-        retained = prior and (preserve_source or (aware(prior.start), aware(prior.end)) == (participant.start, participant.end))
+        retained = prior and prior.id not in carried and (
+            preserve_source or (aware(prior.start), aware(prior.end)) == (participant.start, participant.end))
         provenance['override_reason'] = reason if participant.person_id in needs_reason else prior.override_reason if retained else None
         # Keep the actual row only when both normalized content and the resulting provenance are unchanged.
         if prior and all(
@@ -4234,9 +4241,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             require_verified_rounds(data, result)
             acknowledged_gaps.require_gap_decisions(workspace, result, value)
             swaps.validate_publication(db, workspace)
+            from .published_changes import on_reviewed, require_own_reasons
+            require_own_reasons(db, workspace)
             review_organisation = _lock_review_check_inputs(db, actor, data)
         decision = reviews.approve_step(db, actor, workspace, value)
-        from .published_changes import on_reviewed
         on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
     elif action == "publish":
@@ -4249,6 +4257,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             real_people = non_test_assignee_count(db, workspace.id, actor.organisation_id)
             require(real_people == 0, "PUBLISH_TEST_PEOPLE_ONLY",
                     f"DEV test accounts publish only test people: {real_people} non-test people assigned", 422)
+        from .published_changes import require_own_reasons
+        require_own_reasons(db, workspace)
         swap_request = swaps.validate_publication(db, workspace)
         # Publication mutates duties, availability and ledgers, never these raw configuration rows.
         # Each transaction acquires them independently; post-publication snapshots still read current history.

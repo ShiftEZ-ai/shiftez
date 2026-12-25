@@ -13,6 +13,7 @@ from packages.domain.participation import replaced_participants
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from .governance_support import identity, transition
+from .test_published_changes import configure_urgent
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 FIRST = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
@@ -66,12 +67,13 @@ def change(h, publication_id, duty, kind, *, person=None, target=None, after=Non
                      revision=after['workspace']['revision'] if after else None)
 
 
-def place(h, draft, duty, person_id, reason):
-    """One person on this duty of a draft, with a typed reason."""
-    return h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'],
+def place(h, draft, duty, person_id, reason, status=200, **fields):
+    """One person on this duty of a draft, with a typed reason (or None)."""
+    reply = h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'],
         **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},
-        'participants': [{'person_id': person_id, 'start': duty['start'], 'end': duty['end']}],
-        'override_reason': reason}, revision=draft['revision'])['workspace']
+        'participants': [{'person_id': person_id, 'start': duty['start'], 'end': duty['end'], **fields}],
+        'override_reason': reason}, revision=draft['revision'], status=status)
+    return reply['workspace'] if status == 200 else reply
 
 
 def undo(h, publication_id, reply, last):
@@ -211,11 +213,12 @@ def test_a_person_taken_out_and_put_in_again_needs_a_new_reason_and_undo_returns
     assert seats(h, undo(h, publication_id, out, again)['workspace']) == before
 
 
-def carry(h, workspace, person_id, giver):
+def carry(h, workspace, person_id, giver, start=FIRST[0]):
     """Store the change as it was stored before: the new person has the first person's reason, author and time."""
     with transaction(h.app.state.engine, write=True) as db:
-        seat = db.scalar(select(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
-            m.Shift.workspace_id == workspace['id'], m.Assignment.person_id == person_id))
+        [seat] = [seat for duty, seat in db.execute(select(m.Shift, m.Assignment).join(
+            m.Assignment, m.Assignment.shift_id == m.Shift.id).where(m.Shift.workspace_id == workspace['id']))
+            if seat.person_id == person_id and aware(duty.start) == aware(start)]
         for key in ('override_reason', 'source', 'source_actor_id'):
             setattr(seat, key, giver[key])
         seat.source_at = aware(giver['source_at'])
@@ -241,8 +244,145 @@ def test_a_change_from_before_the_update_does_not_bring_a_carried_reason_through
     leave(h, new)
     if stage != 'reopened':
         candidate = h.lifecycle(candidate, 'reopen')['workspace']
+        assert seats(h, candidate)[aware(FIRST[0]), new][0] is None, 'the check after reopening tells the truth'
     candidate = h.lifecycle(candidate, 'validate')['workspace']  # a stored check must not stand in for the one at sending
     assert 'UNAVAILABLE' in errors(h.lifecycle(candidate, 'submit', status=422), new)
+
+
+@pytest.mark.parametrize('action', ['approve', 'publish'])
+def test_a_change_in_review_with_a_carried_reason_stops_until_it_is_sent_again(rota, action):
+    """Nothing else changed since the review, not even the version of the checks."""
+    h = rota
+    publication_id, one, _ = published(h)
+    new, giver = h.seed['people'][2], one['participants'][0]
+    candidate = send(h, publication_id, change(h, publication_id, one, 'replace', person=2))['workspace']
+    if action == 'publish':
+        candidate = h.lifecycle(candidate, 'approve', 'approver')['workspace']
+    carry(h, candidate, new, giver)
+    role = 'approver' if action == 'approve' else 'coordinator'
+    refused = h.lifecycle(candidate, action, role, status=409)['error']
+    assert refused['code'] == 'REASON_OF_ANOTHER_PERSON' and 'submit it again' in refused['message']
+    # Sent again without the reason, which this person does not need, it goes through.
+    candidate = h.lifecycle(h.lifecycle(candidate, 'reopen')['workspace'], 'submit')['workspace']
+    candidate = h.lifecycle(candidate, 'approve', 'approver')['workspace']
+    _, duty, _ = issued(h, h.lifecycle(candidate, 'publish')['publication_id'])
+    assert [(p['person_id'], p['override_reason']) for p in duty['participants']] == [(new, None)]
+
+
+@pytest.mark.parametrize('on_leave', [False, True])
+def test_an_edit_does_not_turn_a_carried_reason_into_a_typed_one(rota, on_leave):
+    """An edit renews the date of the placement; the change was reopened before the update."""
+    h = rota
+    publication_id, one, _ = published(h)
+    new = h.seed['people'][2]
+    candidate = send(h, publication_id, change(h, publication_id, one, 'replace', person=2))['workspace']
+    candidate = h.lifecycle(candidate, 'reopen')['workspace']
+    carry(h, candidate, new, one['participants'][0])
+    duty = next(row for row in h.detail(candidate)['shifts'] if aware(row['start']) == aware(FIRST[0]))
+    if not on_leave:
+        candidate = place(h, candidate, duty, new, None, overtime=True)
+        assert seats(h, candidate)[aware(FIRST[0]), new][0] is None
+        leave(h, new)
+        assert 'UNAVAILABLE' in errors(h.lifecycle(candidate, 'submit', status=422), new)
+        return
+    leave(h, new)
+    refused = place(h, candidate, duty, new, None, status=422, overtime=True)['error']
+    assert (refused['code'], refused['details']['people']) == ('PERSON_UNAVAILABLE', [new])
+    candidate = place(h, candidate, duty, new, 'Agreed with this person', overtime=True)
+    sent = h.lifecycle(candidate, 'submit')['workspace']
+    assert seats(h, sent)[aware(FIRST[0]), new][0] == 'Agreed with this person'
+
+
+def test_an_edit_keeps_a_persons_own_reason_when_their_other_duty_carries_one(rota):
+    h = rota
+    publication_id, one, two = published(h)
+    first, own = h.seed['people'][0], one['participants'][0]
+    draft = h.lifecycle(send(h, publication_id, change(h, publication_id, two, 'replace', person=0))['workspace'], 'reopen')['workspace']
+    carry(h, draft, first, own, SECOND[0])
+    # The change also holds the first duty: a sent change is a draft of the whole rota.
+    duty = next(row for row in h.detail(draft)['shifts'] if aware(row['start']) == aware(FIRST[0]))
+    draft = place(h, draft, duty, first, None, overtime=True)
+    assert seats(h, draft)[aware(FIRST[0]), first][0] == own['override_reason']
+    draft = h.lifecycle(draft, 'submit')['workspace']
+    assert {key: seat[0] for key, seat in seats(h, draft).items()} == {
+        (aware(FIRST[0]), first): own['override_reason'], (aware(SECOND[0]), first): None}
+
+
+def test_a_withdrawn_and_restored_change_does_not_bring_a_carried_reason_through(rota):
+    h = rota
+    publication_id, one, _ = published(h)
+    new = h.seed['people'][2]
+    candidate = send(h, publication_id, change(h, publication_id, one, 'replace', person=2))['workspace']
+    pending = h.get('coordinator', f'/api/publications/{publication_id}/pending-changes')['workspace']
+    h.command('coordinator', 'publication.changes.withdraw', {'reason': 'Take it back'}, target=publication_id,
+              revision=pending['revision'])
+    carry(h, candidate, new, one['participants'][0])
+    leave(h, new)
+    archived = h.detail(candidate)['workspace']
+    restored = h.command('coordinator', 'workspace.restore', {'reason': 'Use it after all'}, archived['id'],
+                         archived['revision'])['workspace']
+    assert 'UNAVAILABLE' in errors(h.lifecycle(restored, 'submit', status=422), new)
+
+
+def publish_urgent(h, publication_id, urgent):
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Only the urgent one', 'urgency': 'urgent',
+        'change_ids': [urgent['change']['id']]}, target=publication_id, revision=urgent['workspace']['revision'])['workspace']
+    return h.lifecycle(h.lifecycle(sent, 'approve', 'approver')['workspace'], 'publish')['publication_id']
+
+
+def test_the_reason_of_a_person_who_stays_moves_on_to_the_next_publication(rota):
+    """An urgent change is published first: the waiting one is built again, in a draft younger than the reason."""
+    h = rota
+    publication_id, one, two = published(h)
+    first, _, new = h.seed['people']
+    configure_urgent(h)
+    waiting = change(h, publication_id, one, 'add', person=2)
+    next_id = publish_urgent(h, publication_id, change(h, publication_id, two, 'replace', person=0, after=waiting))
+    pending = h.get('coordinator', f'/api/publications/{next_id}/pending-changes')
+    rest = h.lifecycle(send(h, next_id, pending)['workspace'], 'approve', 'approver')['workspace']
+    _, duty, _ = issued(h, h.lifecycle(rest, 'publish')['publication_id'])
+    assert {p['person_id']: p['override_reason'] for p in duty['participants']} == {
+        first: one['participants'][0]['override_reason'], new: None}
+
+
+def test_a_reason_typed_in_a_reopened_change_is_never_refused_when_another_change_is_published_first(rota):
+    """The waiting change is built again as it was first made; the reopened draft keeps what was typed, until it ends
+    because its published rota was replaced."""
+    h = rota
+    publication_id, one, two = published(h)
+    _, other, new = h.seed['people']
+    configure_urgent(h)
+    draft = h.lifecycle(send(h, publication_id, change(h, publication_id, one, 'replace', person=2))['workspace'], 'reopen')['workspace']
+    leave(h, other)
+    duty = next(row for row in h.detail(draft)['shifts'] if aware(row['start']) == aware(FIRST[0]))
+    draft = place(h, draft, duty, other, 'Agreed with this person')
+    waiting = h.get('coordinator', f'/api/publications/{publication_id}/pending-changes')
+    next_id = publish_urgent(h, publication_id, change(h, publication_id, two, 'replace', person=0, after=waiting))
+    pending = h.get('coordinator', f'/api/publications/{next_id}/pending-changes')
+    day = aware(FIRST[0])
+    assert (day, other) not in seats(h, pending['workspace']) and seats(h, pending['workspace'])[day, new][0] is None
+    draft = h.lifecycle(h.lifecycle(h.detail(draft)['workspace'], 'submit')['workspace'], 'approve', 'approver')['workspace']
+    assert seats(h, draft)[day, other][0] == 'Agreed with this person'
+    assert h.lifecycle(draft, 'publish', status=409)['error']['code'] == 'PUBLICATION_HEAD_CHANGED'
+    h.lifecycle(send(h, next_id, pending)['workspace'], 'approve', 'approver')
+
+
+def test_a_reason_of_unknown_date_stays_in_a_draft_that_no_change_list_touched(rota):
+    h = rota
+    publication_id, one, _ = published(h)
+    other = h.seed['people'][1]
+    draft = h.workspace(base=publication_id)
+    leave(h, other)
+    duty = next(row for row in h.detail(draft)['shifts'] if aware(row['start']) == aware(FIRST[0]))
+    draft = place(h, draft, duty, other, 'Agreed with this person')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
+            m.Shift.workspace_id == draft['id'], m.Assignment.person_id == other,
+            m.Assignment.override_reason.is_not(None))).source_at = None
+    sent = h.lifecycle(draft, 'submit')['workspace']
+    with transaction(h.app.state.engine) as db:
+        assert list(db.scalars(select(m.Assignment.override_reason).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
+            m.Shift.workspace_id == sent['id'], m.Assignment.override_reason.is_not(None)))) == ['Agreed with this person']
 
 
 def test_a_reason_typed_in_a_reopened_change_stays(rota):

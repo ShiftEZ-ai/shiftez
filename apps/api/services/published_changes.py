@@ -971,29 +971,45 @@ def submit(db, actor, row, workspace, command):
             'changes': public_changes(row, candidate.validation, db=db, actor=actor)}
 
 
-def drop_carried_reasons(db, workspace):
-    """A change stored before reasons stayed with their person: only who held the duty with it, or got it here, keeps it."""
-    row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
-    if row is None or workspace.id not in change_list_owners(row):
-        return False
-    issued = schedule.in_force_snapshot(db, db.get(m.Publication, workspace.base_publication_id))['shifts']
-    dropped = False
+def carried_reasons(db, workspace):
+    """The people of a change whose reason was given for somebody else or another duty, as changes were stored before
+    reasons stayed with their person: they neither held the duty with it, nor was it typed in this draft.
+
+    Every draft based on a publication with a change list is asked: a withdrawn and restored one is no longer in the list."""
+    if not workspace.base_publication_id or change_list(db, workspace.base_publication_id) is None:
+        return []
+    seats = [(shift, seat) for shift, seat in db.execute(
+        select(m.Shift, m.Assignment).join(m.Assignment, m.Assignment.shift_id == m.Shift.id)
+        .where(m.Shift.workspace_id == workspace.id, m.Assignment.override_reason.is_not(None)))
+        if seat.source_at is None or aware(seat.source_at) < aware(workspace.created_at)]
+    if not seats:
+        return []
+    issued = db.get(m.Publication, workspace.base_publication_id).snapshot['shifts']
     held = {(sh.get('lineage_id') or sh['id'], p['person_id'], p.get('override_reason')) for sh in issued for p in sh['participants']}
-    for shift, seat in db.execute(select(m.Shift, m.Assignment).join(m.Assignment, m.Assignment.shift_id == m.Shift.id)
-                                  .where(m.Shift.workspace_id == workspace.id, m.Assignment.override_reason.is_not(None))).all():
-        typed_here = seat.source_at is not None and aware(seat.source_at) >= aware(workspace.created_at)
-        if not typed_here and (shift.lineage_id or shift.id, seat.person_id, seat.override_reason) not in held:
-            seat.override_reason = None
-            seat.revision += 1
-            workspace.validation, dropped = None, True  # the reason is no part of the check's fingerprint
-    return dropped
+    return [seat for shift, seat in seats if (shift.lineage_id or shift.id, seat.person_id, seat.override_reason) not in held]
+
+
+def drop_carried_reasons(db, workspace):
+    seats = carried_reasons(db, workspace)
+    for seat in seats:
+        seat.override_reason = None
+        seat.revision += 1
+    if seats:
+        workspace.validation = None  # the reason is no part of the check's fingerprint
+    return bool(seats)
+
+
+def require_own_reasons(db, workspace):
+    require(not carried_reasons(db, workspace), 'REASON_OF_ANOTHER_PERSON',
+            'This change still carries a reason that was given for another person or duty. '
+            'Reopen it, check it and submit it again.', 409)
 
 
 def on_reviewed(db, actor, workspace, reason):
+    if workspace.status == 'draft':
+        drop_carried_reasons(db, workspace)
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
     if row and any(c['workspace_id'] == workspace.id for c in row.changes):
-        if workspace.status == 'draft':
-            drop_carried_reasons(db, workspace)
         note = workspace.return_note if workspace.status == 'draft' else None
         row.changes = [{**c, 'status': workspace.status,
                         'return_note': note}

@@ -48,6 +48,17 @@ def order(places):
     return {**policy('order', {'kind': 'max_duties', 'maximum': 1}), 'kind': 'catalogue', 'definition': definition}
 
 
+def each(rule, form):
+    """The same places with "Count: Each", which packs all conditions of a line into one."""
+    for line in rule['definition']['rule']['lines']:
+        [clinic] = line['where']['conditions']
+        counted = {**clinic, 'count': 'each'}
+        line['where'] = {'a condition': {'match': 'all', 'conditions': [counted]},
+                         'a group': {'match': 'any', 'count': 'each', 'conditions': [clinic]},
+                         'inside a group': {'match': 'all', 'conditions': [{'match': 'any', 'conditions': [counted]}]}}[form]
+    return rule
+
+
 def breaches(placed, rule):
     found = evaluate({**world(placed), 'policies': [WEEKLY, copy.deepcopy(rule)]})['findings']
     return sorted((row['person_id'] or '', row['shift_id'] or '') for row in found if row['code'] == 'ALLOCATION_ORDER' and row['severity'] == 'error')
@@ -83,6 +94,15 @@ def test_a_narrower_must_still_replaces_the_place(level):
     assert breaches(SOUTH_FIRST, rule) == [] and len(breaches(NORTH_FIRST, rule)) == 2
     for schedule in (cp_sat, greedy):
         assert {session for session, _ in chosen(schedule, rule)} == {0, 1}, schedule.__module__
+
+
+@pytest.mark.parametrize('form', ['a condition', 'a group', 'inside a group'])
+def test_count_each_keeps_the_mandatory_place_too(form):
+    for narrow, holds in (((OF_RANK, NORTH, 5, ADVICE), True), ((OF_RANK, SOUTH, 30, 'high', '2027-06-15', None), True), ((OF_RANK, NORTH, 5, MUST), False)):
+        rule = each(order([*EVERYONE, narrow]), form)
+        assert (len(breaches(SOUTH_FIRST, rule)), len(breaches(NORTH_FIRST, rule))) == ((2, 0) if holds else (0, 2))
+        for schedule in (cp_sat, greedy):
+            assert {session for session, _ in chosen(schedule, rule)} == ({2, 3} if holds else {0, 1}), (schedule.__module__, narrow)
 
 
 def test_a_blank_place_that_takes_an_advice_is_one():

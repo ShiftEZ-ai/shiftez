@@ -331,7 +331,7 @@ def test_who_may_read_the_drafts_fix_list_has_the_way_there_and_only_a_coordinat
     draft = {'workspace': {'id': 'w1', 'status': 'draft'}, 'shifts': [{'id': 's1', 'participants': [{'person_id': 'p1'}]}]}
     got = run(client_modules, "const {el,badge,button}=await import(new URL('dom.js',a.modules).href);let role='';const permits=(...c)=>c.includes(role),"
               "CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead',AUDITOR:'auditor'},"
-              "shownScore=x=>x.score,issueList=()=>'Pick someone else',openIssues=()=>{};" + source
+              "shownScore=x=>x.score,issueList=()=>el('p',{},'Pick someone else'),openIssues=()=>{};" + source
               + ";const said=a.roles.map(x=>{role=x;const n=savedDraft(a.draft,{close(){},kept:{}});return n&&n.textContent;});"
               "const kept=(shift_id,person_id,now=a.draft)=>stillKept(now,{shift_id,person_id});"
               "console.log(JSON.stringify({said,kept:[kept('s1','p1'),kept('s1','p2'),kept('s2','p1'),kept('s1','p1',null),stillKept(a.draft,undefined)]}));",

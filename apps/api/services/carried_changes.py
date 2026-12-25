@@ -57,8 +57,8 @@ def _reasons(row):
 
 
 def edited_since_sent(changes, issued, draft):
-    """The sent `changes` as their reopened draft holds them now: change id -> its sessions (before, after), for the edited
-    ones.
+    """The `changes` a draft was sent with, as that reopened draft holds them now: change id -> its sessions (before, after),
+    for the edited ones. One that was undone since still stands in the draft: it is no edit, and it does not go on.
 
     The list keeps a change as it was sent. A draft can be reopened and edited by hand; what was typed there stands in no
     change. An edit to a session that none of them changed, or a session added or removed, ends all of them, and the first
@@ -69,7 +69,8 @@ def edited_since_sent(changes, issued, draft):
     # A reason that is gone was cleared by the reopening; only one typed since is an edit.
     edited = {ident for ident in held.keys() | now.keys() if ident not in held or ident not in now
               or _written(held[ident]) != _written(now[ident]) or _reasons(now[ident]) - _reasons(held[ident])}
-    touched = {change['id']: {_lineage(row) for row in change['after']} for change in changes}
+    kept = [change for change in changes if change['status'] != 'withdrawn']
+    touched = {change['id']: {_lineage(row) for row in change['after']} for change in kept}
     others = sorted(edited - set().union(*touched.values()))
 
     def left(row):
@@ -77,10 +78,10 @@ def edited_since_sent(changes, issued, draft):
         return {**now[ident], 'id': row['id']} if ident in now else {**row, 'participants': []}
 
     result = {change['id']: (change['before'], [left(row) for row in change['after']])
-              for change in changes if others or touched[change['id']] & edited}
+              for change in kept if others or touched[change['id']] & edited}
     if others:
-        before, after = result[changes[0]['id']]
-        result[changes[0]['id']] = ([*before, *(first[ident] for ident in others if ident in first)],
+        before, after = result[kept[0]['id']]
+        result[kept[0]['id']] = ([*before, *(first[ident] for ident in others if ident in first)],
                                     [*after, *(left(first.get(ident) or now[ident]) for ident in others)])
     return result
 
@@ -258,7 +259,7 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         sent = {c['id'] for c in changes if c['workspace_id'] in candidates}
         edited, editors = {}, {}
         for ident in candidates:
-            own = edited_since_sent([c for c in changes if c['workspace_id'] == ident],
+            own = edited_since_sent([c for c in row.changes if c['workspace_id'] == ident and not c.get('ended')],
                                     schedule.in_force_snapshot(db, previous)['shifts'], workspace_shifts(db, ident))
             edited.update(own)
             editors.update(dict.fromkeys(own, db.get(m.Workspace, ident).last_edited_by))

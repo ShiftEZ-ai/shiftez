@@ -188,6 +188,19 @@ def test_an_edit_to_a_session_nobody_changed_ends_the_change_and_is_shown_with_i
     assert {row['id'] for row in was} <= {row['id'] for row in left}
 
 
+@pytest.mark.parametrize('on_same_session', [False, True])
+def test_a_change_that_was_undone_still_stands_in_the_draft_and_is_no_edit(on_same_session):
+    """Undo takes a change out of the list, not out of the reopened draft: the kept change goes on."""
+    base, start = (A, 'cy') if on_same_session else (B, 'bob')
+    undone = {**waiting('add', [base], [{**base, 'participants': [person(start), person('dee')]}], person_id='dee', ident='c2'),
+              'status': 'withdrawn'}
+    draft = [in_draft(A, 'cy', 'dee'), in_draft(B)] if on_same_session else [in_draft(A, 'cy'), in_draft(B, 'bob', 'dee')]
+    assert not edited_since_sent([REPLACE, undone], [A, B], draft)
+    # An edit by hand is still seen, and only the kept change ends.
+    draft[0] = in_draft(A, 'eve')
+    assert edited_since_sent([REPLACE, undone], [A, B], draft).keys() == {'c1'}
+
+
 def test_a_reason_that_the_reopening_cleared_is_no_edit():
     sent = {**REPLACE, 'after': [session('s', person('cy', override_reason='Given for Ann'))]}
     assert not edited_since_sent([sent], [A, B], [in_draft(A, 'cy'), in_draft(B)])
@@ -385,6 +398,23 @@ def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
     now = [row['person_ids'] for row in change['ended']['sessions']]
     assert (yours, now) == (([([one], [three]), ([two], [three])], [[one], [two]]) if edit == 'other-session'
                             else ([([one], [two])], [[one]]))
+
+
+def test_the_kept_change_of_a_reopened_draft_goes_on_after_the_other_was_undone(h):
+    one, two, three = h.seed['people'][:3]
+    pub, shifts = issued(h)
+    undone = prepare(h, pub, shifts[0], 'replace')['change']['id']
+    kept = prepare(h, pub, shifts[1])['change']['id']
+    h.lifecycle(send(h, pub), 'reopen')
+    h.command('coordinator', 'publication.change.undo', {'change_id': undone, 'reason': 'Not needed'}, target=pub,
+              revision=pending(h, pub)['workspace']['revision'])
+    new = h.publish(h.workspace('Another change', base=pub))['publication_id']
+    change, = pending(h, new)['changes']
+    assert (change['id'], change['status'], change['send_again']) == (kept, 'draft', True)
+    (_, title, _), = overtaken_notice(h, new)
+    assert title == 'Send your changes again'
+    final = h.lifecycle(approved(h, send(h, new)), 'publish')['publication_id']
+    assert on(h, final) == [{one}, {two, three}]
 
 
 @pytest.mark.parametrize('twin', [False, True])

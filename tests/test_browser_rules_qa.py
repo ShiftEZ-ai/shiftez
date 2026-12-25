@@ -10,7 +10,7 @@ from .test_browser import browser, holding, live_server, navigate, sign_in  # no
 from .test_browser_rule_catalogue import bar_action, catalogue_rule, flag, line, selection
 from .test_rule_catalogue_conflicts import lines_for
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def n(value):

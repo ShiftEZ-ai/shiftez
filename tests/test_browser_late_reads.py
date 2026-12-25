@@ -73,12 +73,12 @@ def test_an_older_filtered_answer_never_draws_over_cleared_filters(browser, live
         rotas = page.locator('.audit-row .audit-kind').filter(has_text=re.compile('^Rotas$'))
         expect(rotas).not_to_have_count(0)
         before = rows.count()
-        page.route(re.compile(r'.*/api/audit\?.*action=catalogue.*'), lambda route: held.append((route, route_fetch(route))))
+        page.route(re.compile(r'.*/api/audit\?.*group=config.*'), lambda route: held.append((route, route_fetch(route))))
         page.get_by_role('button', name=re.compile('^Filter')).click()
         pop = page.get_by_role('dialog', name='Filter')
         pop.get_by_label('Kind of change', exact=True).select_option('config')
         wait_held(page, held)
-        with page.expect_event('requestfinished', lambda r: '/api/audit?' in r.url and 'action=' not in r.url):
+        with page.expect_event('requestfinished', lambda r: '/api/audit?' in r.url and 'group=' not in r.url):
             pop.get_by_role('button', name='Clear all filters', exact=True).click()
         page.keyboard.press('Escape')
         expect(rows).to_have_count(before)

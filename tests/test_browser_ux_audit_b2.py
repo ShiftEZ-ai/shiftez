@@ -911,6 +911,7 @@ def test_new_draft_after_a_whole_month_is_the_next_whole_month(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_opening_a_rule_changes_nothing_until_turned_on(browser, live_server, h):
     viewport, theme = DESKTOP[0]
     flag(h)

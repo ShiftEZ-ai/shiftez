@@ -38,6 +38,7 @@ STRING_SUFFIXES = (
     ("VAPID_KEY_ID", "vapid_key_id", "", True, "synthetic-key-1", "synthetic-key-2"),
     ("VAPID_SUBJECT", "vapid_subject", "", True, "mailto:push@example.test", "mailto:other@example.test"),
     ("SMTP_PRIVATE_HOST_ALLOWLIST", "smtp_private_host_allowlist", "", False, "relay.example.test", "other.example.test"),
+    ("SMTP_SENDER_ALLOWLIST", "smtp_sender_allowlist", "", False, "@example.test", "@other.example.test"),
     ("STATUS_DIRECTORY", "status_directory", "/data/status", False, "/tmp/status-a", "/tmp/status-b"),
 )
 INT_SUFFIXES = (

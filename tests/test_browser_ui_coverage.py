@@ -407,10 +407,11 @@ def test_the_daily_walk_names_a_control_that_does_not_do_or_say_what_it_opens(br
 
 
 def test_the_daily_walk_tells_what_each_press_changed_and_closes_what_it_opened(browser):
-    from .ui_coverage_walk import walk_popups
+    from .ui_coverage_walk import walk_local_tabs
     context = new_context(browser, viewport(DESKTOP_WIDTH), coverage_inventory=True)
     try:
         page = context.new_page()
+        # The footer has a button of the same name, which is not the page's own.
         page.set_content('''<main id="main" data-loaded-view="example"><button>Dead</button>
             <button onclick="this.after('Counted')">Count</button><button onclick="fetch('data:,1')">Send</button>
             <button onclick="say()">Copy one</button><button onclick="say()">Copy two</button>
@@ -418,15 +419,23 @@ def test_the_daily_walk_tells_what_each_press_changed_and_closes_what_it_opened(
             <button onclick="document.body.append(document.querySelector('template').content.cloneNode(true))">Details</button></main>
             <template><aside class="side-panel" role="region" aria-label="Details"><button aria-label="Close panel"
             onclick="this.parentNode.remove()">×</button><button>Dead too</button>
-            <button type="submit" onclick="document.title = 'Sent'">Save</button></aside></template>''')
+            <button type="submit" onclick="document.title = 'Sent'">Save</button></aside></template>
+            <footer class="service-status"><button aria-haspopup="dialog">Details</button></footer>''')
         page.evaluate("""() => { window.say = () => {  // As in the app: a message shown again replaces the same one.
             document.querySelector('.toast')?.remove();
             document.body.insertAdjacentHTML('beforeend', '<div class="toast">Copied.</div>');
         }; }""")
+        page.evaluate('''() => {  // A card whose placeholder stays for a moment after the answer, hidden at first.
+            const card = document.querySelector('main').appendChild(document.createElement('div'));
+            card.innerHTML = '<div class="loading" style="visibility:hidden">Loading</div>';
+            let frames = 30;
+            const draw = () => { if (frames--) requestAnimationFrame(draw); else card.innerHTML = '<button>Late</button>'; };
+            draw();
+        }''')
         reached = Counter()
-        walk_popups(browser, page, 'coordinator', 'example', reached)
+        walk_local_tabs(browser, page, 'coordinator', 'example', reached)
         # Close panel is one of the controls in the panel, so it is pressed as well.
-        assert reached == Counter(nothings=2, states=4, requests=1, panels=1)
+        assert reached == Counter(pages=1, nothings=3, states=4, requests=1, panels=1)
         assert page.title() == '' and page.locator('.side-panel').count() == 0
     finally:
         context.close()

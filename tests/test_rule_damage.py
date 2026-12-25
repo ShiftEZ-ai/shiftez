@@ -4,6 +4,8 @@ from datetime import date
 from itertools import product
 import uuid
 
+import pytest
+
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.duty_relative import department_rows
@@ -198,6 +200,127 @@ def test_no_rule_the_app_stores_is_called_damaged(h):
         rules, _ = department_rows(db, h.seed['department_id'], ('retired',))
     assert len(rules) == len(forms) > 1000
     assert [(rule['name'], rule['starts_on'], rule['ends_on']) for rule in rules if damaged(rule)] == []
+
+
+def group(*lines):
+    return {'match': 'all', 'conditions': list(lines)}
+
+
+def pair(*operands, field='date'):
+    return group({'field': field, 'op': 'between', 'value': list(operands)})
+
+
+def holding(tree):
+    """A rule for each way a condition on the date of a duty is read: of the rule, of a line, of a goal and of its settings, and in a group of groups."""
+    share = {'metric': 'duties', 'distribution': 'share'}
+    older = stored('balance_goal', 'advisory', **share, within=PEOPLE)
+    return {
+        'rule': but(REST, scope={'conditions': tree}), 'group of a rule': but(REST, scope={'conditions': {'match': 'any', 'conditions': [PEOPLE['conditions'][0], tree]}}),
+        'line': but(LISTED, *ONE, where=tree), 'older goal': but(older, scope={'conditions': tree}), 'share of an older goal': but(older, 'rule', within=tree),
+        'share of a line': catalogue('fair_share', goal({**share, 'within': tree}), version=2)}
+
+
+ABSOLUTE = [{'kind': 'absolute', 'value': value} for value in ('2026-10-01', '2026-10-31')]
+RELATIVE = [{'kind': 'relative', 'token': 'duty_day'}, {'kind': 'relative', 'token': 'days_after_duty', 'n': 3}]
+PAIRS = {'two dates': ('2026-10-01', '2026-10-31'), 'two dates written out': ABSOLUTE, 'a date and one written out': ('2026-10-01', ABSOLUTE[1]), 'relative dates': RELATIVE}
+
+
+@pytest.mark.parametrize('name', PAIRS)
+def test_a_condition_between_two_dates_is_healthy_wherever_it_is_stored(name):
+    """Stored the two are a list. Read behind a `before` validator the contract wants a pair, and every such rule stopped a rota."""
+    places = holding(pair(*PAIRS[name]))
+    for body in places.values():
+        schemas.PolicyDefinition.model_validate(body)  # also a new one is accepted
+    assert [place for place, body in places.items() if damaged(row(body, kind=body['rule']['kind']))] == []
+    fact = but(FACT, 'line', where=pair(*PAIRS[name]))
+    assert not damaged({'id': uid(20), 'kind': 'workload', 'person_id': uid(7), 'starts_on': '2026-10-01', 'ends_on': None, 'data': fact})
+
+
+def test_a_broken_pair_is_still_damaged():
+    """In every place where a good one is healthy; a field nobody knows is of a newer version."""
+    good = '2026-10-01', '2026-10-31'
+    broken = {'one': good[:1], 'three': (*good, '2026-11-01'), 'none': (), 'numbers': (1, 2), 'words': ('soon', 'later'), 'a null': (good[0], None), 'an impossible date': (good[0], '2026-02-30'),
+              'a pair of pairs': (list(good), list(good)), 'switches': (True, False), 'unknown kind of date': (good[0], {'kind': 'moon', 'value': good[1]}),
+              'unknown relative date': (good[0], {'kind': 'relative', 'token': 'moon'})}
+    trees = {name: pair(*value) for name, value in broken.items()} | {
+        'text': group({'field': 'date', 'op': 'between', 'value': good[0]}), 'an object': group({'field': 'date', 'op': 'between', 'value': {'from': good[0], 'to': good[1]}}),
+        'beside values': group({**pair(*good)['conditions'][0], 'values': [good[0]]}), 'of another operator': group({'field': 'date', 'op': 'is', 'value': list(good)}),
+        'of people': pair(*good, field='person_ids'), 'of an unknown field': pair(*good, field='moon'), 'with an unknown field': group({**pair(*good)['conditions'][0], 'moon': 1})}
+    assert [(name, place) for name, tree in trees.items() for place, body in holding(tree).items() if not damaged(row(body, kind=body['rule']['kind']))] == []
+    for name in ('of an unknown field', 'with an unknown field'):
+        assert {one['effect'] for body in holding(trees[name]).values() for one in notices(row(body, kind=body['rule']['kind']))} == {'unreadable'}, name
+
+
+def test_a_date_stored_as_a_number_is_damaged():
+    assert [damaged(row(body)) for body in (but(LISTED, *ONE, starts_on=20000), but(LISTED, *ONE, ends_on=True))] == [True, True]
+
+
+def conditions_of_the_contract():
+    """Each field with each operator and each shape of an operand, as the contract writes what it accepts."""
+    for field, op in product(schemas.CONDITION_FIELD_DEFINITIONS, sorted({op for ops in schemas.CONDITION_OPERATORS.values() for op in ops})):
+        one, two = {'date': ('2026-10-01', '2026-10-31'), 'number': (1, 2.5), 'text': ('a', 'b')}.get(field['value_kind'], (uid(1), uid(2)))
+        written = [{'kind': 'absolute', 'value': value} for value in (one, two, [one, two])]
+        relative = [{'kind': 'relative', 'token': token['token'], **({'n': 2} if token['needs_n'] else {}), **({'unit': 'weeks'} if token['needs_unit'] else {})}
+                    for token in schemas.RELATIVE_TOKEN_CATALOGUE]
+        operands = [one, *written, [one, two], written[:2], [one, written[1]], *relative, *([one, token] for token in relative), *([token, token] for token in relative)]
+        for more in ({}, {'values': [uid(1)]}, {'values': [uid(1), uid(2)]}, {'values': [uid(1), uid(2)], 'count': 'each'}, *({'value': value} for value in operands)):
+            try:
+                yield schemas.Condition.model_validate({'field': field['key'], 'op': op, **more}).model_dump(mode='json')
+            except ValueError:
+                continue
+
+
+def test_no_condition_the_contract_accepts_is_called_damaged():
+    accepted, wrong, seen = 0, [], set()
+    for condition in conditions_of_the_contract():
+        for place in ({'scope': {'conditions': group(condition)}, 'severity': 'mandatory', 'rule': {'kind': 'min_rest', 'hours': 11}},
+                      {'severity': 'advisory', 'rule': {'kind': 'balance_goal', 'metric': 'duties', 'distribution': 'share', 'within': group(condition)}}):
+            try:
+                body = schemas.PolicyDefinition.model_validate(place).model_dump(mode='json')
+            except ValueError:
+                continue
+            accepted, seen = accepted + 1, seen | {condition['op']}
+            if damaged(row(body, kind=body['rule']['kind'])):
+                wrong.append(condition)
+    assert wrong == [] and accepted > 800 and {'between', 'within', 'is', 'any', 'empty'} <= seen
+
+
+def test_a_rule_has_no_type_that_json_does_not_have_but_dates_and_the_pair():
+    """The judge knows these two (`_types`). A new one, such as a time or a set, needs its own reading there, or every healthy rule with it stops a rota."""
+    json_types = {'str', 'int', 'float', 'bool', 'literal', 'none', 'any', 'list', 'dict', 'model', 'model-fields', 'definitions', 'definition-ref', 'nullable', 'default', 'union',
+                  'tagged-union', 'function-after', 'function-before'}
+    found, models = set(), set()
+
+    def walk(part, name, known, seen):
+        if isinstance(part, (list, tuple)):
+            for item in part:
+                walk(item, name, known, seen)
+        elif isinstance(part, dict):
+            kind = part.get('type')
+            if kind == 'definitions':
+                known = {one['ref']: one for one in part['definitions']}
+            if kind == 'definition-ref':
+                if part['schema_ref'] not in seen:
+                    seen.add(part['schema_ref'])
+                    walk(known[part['schema_ref']], name, known, seen)
+                return
+            if kind == 'model':
+                name = part['cls'].__name__
+                models.add(name)
+            if 'model-field' == kind:
+                return walk(part['schema'], name, known, seen)
+            if isinstance(kind, str) and kind not in json_types:
+                found.add(kind if kind == 'date' else (kind, name))
+            for key, item in part.items():
+                if key == 'fields' and isinstance(item, dict) or key == 'choices' and isinstance(item, dict):
+                    walk(list(item.values()), name, known, seen)
+                elif key not in ('metadata', 'cls', 'function', 'ref', 'serialization', 'config', 'definitions'):
+                    walk(item, name, known, seen)
+    read = (schemas.PolicyDefinition, schemas.RuleLine, schemas.SchedulingFactInput, schemas.RuleAdjustmentInput, schemas.TargetOverrideInput, *schemas.PRIMITIVE_MODELS)
+    for model in read:
+        walk(model.__pydantic_core_schema__, model.__name__, {}, set())
+    assert found == {'date', ('tuple', 'Condition')}
+    assert {model.__name__ for model in read} <= models and len(models) > 40
 
 
 def test_the_judge_never_raises():

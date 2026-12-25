@@ -4366,11 +4366,23 @@ def require_official_context(db, workspace):
             'Publish the earlier draft or remove it as context before continuing with this rota', 409)
 
 
-def require_readable_safety_rules(db, workspace, *, captured=True):
+def require_readable_safety_rules(db, workspace, *, captured=True, check=None):
+    """`check`: the one that would follow. Beside a damaged rule it only says the code, never whether the rota goes on:
+    a stored rule it refuses itself, such as one past its bounds, keeps the code of that refusal."""
     from .duty_relative import damaged_safety_rules
     found = damaged_safety_rules(db, workspace, captured=captured)
+    if not found:
+        return
+    code = 'VALIDATION_FAILED'
+    try:
+        if check is not None:
+            check()
+    except ValidationError:
+        code = 'SCHEMA_INVALID'
+    except Exception:
+        pass  # it may fail in any way beside such a rule; the rota is refused below in every case
     fixes = {notice['correction'] for notice in found}
-    require(not found, 'VALIDATION_FAILED', f"{s.RULE_DAMAGED_STOPS} {fixes.pop() if len(fixes) == 1 else s.RULES_DAMAGED_FIX}", 422,
+    require(False, code, f"{s.RULE_DAMAGED_STOPS} {fixes.pop() if len(fixes) == 1 else s.RULES_DAMAGED_FIX}", 422,
             {'rule_notices': found})
 
 
@@ -4506,7 +4518,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     elif action == "publish":
         require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
         require_assignment_check_settled(workspace)
-        require_readable_safety_rules(db, workspace)
+        require_readable_safety_rules(db, workspace, check=lambda: review_gate_check(db, workspace, current_openings=True))
         from .notification_audience import is_test_identity, non_test_assignee_count
         settings = db.get_bind().get_execution_options().get("rota_write_settings")
         publisher = db.get(m.Identity, actor.identity_id)

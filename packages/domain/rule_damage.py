@@ -111,9 +111,20 @@ def _errors(read):
 
 
 def _types(model, stored):
-    """Types and names as they are stored. A date is stored as text; `_values` reads what it says."""
-    return [issue for issue in _errors(lambda: model.model_validate_json(json.dumps(stored), strict=True, context={'historical': True}))
-            if issue['type'].endswith('_type') and issue['type'] != 'date_type' or issue['type'] in ('extra_forbidden', 'literal_error')]
+    """Types and names as they are stored. JSON has no dates and no pairs: a date is stored as text, and `_values` reads what it says.
+    Read as Python and not as JSON: behind a `before` validator the contract reads Python in any case, and refuses a list for a pair."""
+    return [issue for issue in _errors(lambda: model.model_validate(_paired(stored), strict=True, context={'historical': True}))
+            if issue['type'].endswith('_type') and not (issue['type'] == 'date_type' and isinstance(issue['input'], str))
+            or issue['type'] in ('extra_forbidden', 'literal_error')]
+
+
+def _paired(part):
+    """The two operands of a condition (`between`) are the only pair of the contract; stored they are a list."""
+    if isinstance(part, list):
+        return [_paired(item) for item in part]
+    if not isinstance(part, dict):
+        return part
+    return {key: tuple(map(_paired, item)) if key == 'value' and 'op' in part and isinstance(item, list) else _paired(item) for key, item in part.items()}
 
 
 def _values(read):

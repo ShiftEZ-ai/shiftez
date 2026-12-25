@@ -12,7 +12,7 @@ from packages.domain.rule_damage import notices
 from .governance_support import second_department
 from .test_draft_config_items import take_all_defaults
 from .test_organisation_isolation import second_organisation
-from .test_rule_damage import DAMAGE, FACT, HIDDEN, HOURS, LISTED, NUMBER, ONE, REST, alone, but, catalogue, change, goal, kind_of, line, store
+from .test_rule_damage import DAMAGE, FACT, HIDDEN, HOURS, LISTED, NUMBER, ONE, PAIRS, REST, alone, but, catalogue, change, goal, holding, kind_of, line, pair, store
 
 BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 STEPS = {'submit': 'coordinator', 'approve': 'approver', 'publish': 'coordinator'}
@@ -49,6 +49,34 @@ def test_each_step_stops_beside_a_damaged_safety_rule(h, monkeypatch, name, step
     assert ('Do not retire it.' in error['message'], 'Retire it, then add it again.' in error['message']) == (
         (True, False) if name == 'unknown kind' else (False, True))
     assert not h.get('coordinator', '/api/publications')['publications']
+
+
+@BOTH
+def test_rules_for_the_duties_between_two_dates_stop_no_rota(h):
+    """As stored since v0.1.0: older rules and lines of the catalogue, with every way to write the two dates."""
+    alone(h)
+    rota = h.shift(h.workspace())['workspace']
+    for operands in PAIRS.values():
+        store(h, but(REST, scope={'conditions': pair(*operands)}))
+    store(h, holding(pair(*PAIRS['two dates']))['line'], kind='catalogue')
+    for step, role in STEPS.items():
+        rota = h.lifecycle(rota, step, role)['workspace']
+    assert rota['status'] == 'published'
+
+
+@BOTH
+def test_a_rule_past_its_bounds_stops_publishing_under_the_code_of_the_check_itself(h, monkeypatch):
+    """The check refuses such a rule on its own, and publishing always said so by that code. The refusal still names the rule."""
+    alone(h)
+    quota = line(key='max', value=9, settings={'block_quota': {'metric': 'duties', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}})
+    ident = store(h, catalogue('workload_limit', quota, version=2), kind='catalogue')
+    rota = reach(h, h.shift(h.workspace())['workspace'], 'publish', monkeypatch)
+    change(h, ident, catalogue('workload_limit', but(quota, 'settings', 'block_quota', window_days=500), version=2))
+    error = h.lifecycle(rota, 'publish', status=422)['error']
+    assert (error['code'], [one['rule_id'] for one in error['details']['rule_notices']]) == ('SCHEMA_INVALID', [ident])
+    assert 'Retire it, then add it again.' in error['message']
+    with transaction(h.app.state.engine) as db:  # the page of the rota does not open beside it either
+        assert db.get(m.Workspace, rota['id']).status == 'approved' and not db.query(m.Publication).count()
 
 
 def test_acknowledging_a_gap_does_not_waive_a_damaged_rule(h, monkeypatch):

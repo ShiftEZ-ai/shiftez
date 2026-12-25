@@ -146,7 +146,7 @@ def test_auto_schedule_fills_the_last_night_with_someone_rested(h):
     own, *others = h.seed['people']
     h.policy({'kind': 'min_rest', 'hours': 11})
     h.publish(h.shift(h.workspace('Rota B', *B), '2026-10-11T16:00:00+02:00', '2026-10-11T20:00:00+02:00', people=[own])['workspace'])
-    w = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT)['workspace']
+    w = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, w['id'], w['revision'])['job']
     assert h.process_jobs(solver_workers=1)
     finished = h.get('coordinator', '/api/jobs/' + job['id'])['job']

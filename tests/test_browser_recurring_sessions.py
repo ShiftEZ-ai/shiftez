@@ -358,6 +358,7 @@ def test_save_straight_after_typing_needs_no_catalogue_preview(browser, live_ser
         form = page.get_by_role('dialog', name='New recurring session')
         form.get_by_label('Duty type', exact=True).select_option(types['am']['id'])
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
+        form.get_by_role('group', name='Clinics and services').get_by_role('checkbox').first.check()
         form.get_by_role('checkbox', name='Monday', exact=True).check()
         previews = []
         page.on('request', lambda r: previews.append(r) if r.url.endswith('/api/catalogue/preview') else None)

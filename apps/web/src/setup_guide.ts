@@ -1,5 +1,5 @@
-import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,showDialog} from './dom.js';import {openFiltered} from './table_view.js';
-import {closeDock} from './side_panel.js';
+import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify} from './dom.js';import {openFiltered} from './table_view.js';
+import {closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
@@ -145,7 +145,7 @@ export function leftOutList(ctx:Context,rows:readonly LeftOut[]):HTMLElement{
 export function notifyAdded(ctx:Context,message:string,left:readonly LeftOut[]=[]):void{
   if(!left.length){notify(message);return;}
   notify(`${message} Not added: ${namesWords(left.map(r=>r.name))}.`,'warning',undefined,undefined,
-    {label:'See why',run:()=>showDialog('Not added to the rota','',body=>body.append(leftOutList(ctx,left)))},{undoOnWarning:true,stay:true});
+    {label:'See why',run:()=>dockPanel({key:'left-out',title:'Not added to the rota',build:({body})=>{body.append(leftOutList(ctx,left));}})},{undoOnWarning:true,stay:true});
 }
 
 /** Next step shown inside an open picker when empty (replacing "Nothing to choose yet"), permission-gated and closing

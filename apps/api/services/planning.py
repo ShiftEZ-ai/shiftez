@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+from pydantic import ValidationError
 from sqlalchemy import and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
@@ -25,7 +26,7 @@ from packages.domain.assignment_override import assignment_reason_allowed, ZERO_
 from apps.api import input_changes, models as m, snapshots
 from apps.api.db import require_compatible_formats
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
-from apps.api.errors import Problem, require, safe_message, unique_violation
+from apps.api.errors import Problem, require, safe_message, unique_violation, validation_issues
 from apps.api.serialization import json_value, record, job_progress_record
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, retain_job_reconciliation
 from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapshot,
@@ -2206,10 +2207,14 @@ def series_left_out(db, actor, series, definition, occurrences):
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     try:
         for occurrence in occurrences:
+            s.ShiftInput(assignment_type_id=typ.id, location_id=series.location_id, service_ids=definition.service_ids,
+                         start=occurrence['start'], end=occurrence['end'])
             require_session_setup(typ, type_definition, occurrence['start'], occurrence['end'], zone,
                                   definition.service_ids, definition.attributes)
     except Problem as refusal:
         code, message = refusal.code, refusal.message
+    except ValidationError as refusal:
+        code, message = 'SCHEMA_INVALID', validation_issues(refusal.errors())[0]['message'].removeprefix('Value error, ')
     except ValueError as refusal:
         code, message = 'VALUE_INVALID', safe_message(str(refusal))
     else:

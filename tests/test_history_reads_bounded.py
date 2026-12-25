@@ -1,5 +1,7 @@
 """Reads over a department's history look only as far back as their page needs, and answer what a full read answers."""
 from datetime import datetime, timedelta, timezone
+import json
+from urllib.parse import quote_plus
 
 import pytest
 from sqlalchemy import event, func, select, text
@@ -65,6 +67,17 @@ def test_a_folded_page_reads_one_window_of_a_long_history(h, monkeypatch):
     page = h.get('auditor', '/api/audit?fold=true&action=shift&limit=100')
     assert [e['reason'] for e in page['events']] == [f'Change {n}' for n in range(100)] and page['has_more']
     assert read == [audit_log.FOLD_WINDOW]
+
+
+@BOTH
+def test_folded_pages_can_be_chosen_by_their_reason(h):
+    # Choosing the events and reading them each work out the shown reason, one inside the other.
+    add_events(h, [{'reason': f'Change {n // 2}', 'created_at': START - timedelta(minutes=n)} for n in range(8)])
+    condition = quote_plus(json.dumps({'conditions': {'conditions': [{'field': 'reason', 'values': ['Change 1']}]}}))
+    for query, reasons in (('&filter=' + condition, ['Change 1']), ('&q=Change+2', ['Change 2'])):
+        for path in ('/api/audit?fold=true', '/api/audit?fold=false'):
+            events = h.get('auditor', f'{path}&people=false&action=shift&limit=100{query}')['events']
+            assert [e['reason'] for e in events] == reasons * (1 if 'true' in path else 2)
 
 
 @BOTH

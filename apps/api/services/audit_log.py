@@ -704,7 +704,7 @@ def with_displayed_reason(db, actor, query):
     # Keep PostgreSQL from expanding the receipt subqueries separately in search, sort and output.
     overrides = (query.order_by(None).join(receipt, linked).where(relevant)
         .with_only_columns(event.id, hidden_withdrawal_reason(db, actor, event).label('reason'))
-        .cte('audit_reason_overrides').prefix_with('MATERIALIZED'))
+        .cte().prefix_with('MATERIALIZED'))
     return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason)
 
 

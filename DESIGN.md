@@ -146,6 +146,7 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
 - **What waits turns grey, never pale** (#4700). An answer still on screen while the next one is read is true and is read:
   it loses its hue (`filter:grayscale(1)` after 300 ms, with the progress cursor), so every text keeps its contrast (lowest
   5.6:1; at 55 % opacity it was 2.3:1). `aria-busy` and the waiting line say it in words.
+  A filter moves `position:fixed` parts inside it, so it never goes on an element that holds one (the phone's sheet and key).
 - **A page's heading is never inside a button** (#4700). Where the page's name is also the button that changes it (the
   draft on the Schedule and the Fix list), the `h1` stands beside the button for screen readers.
 - **A cancelled or ended item drops its hue; the words name it**. `--muted` fails on the darker

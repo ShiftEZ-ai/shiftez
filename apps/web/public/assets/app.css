@@ -1000,6 +1000,13 @@ button.health-pill:hover{filter:brightness(.97)}
 /* A step or view change waiting for its data: the old view stays, grey once the wait passes 300 ms. Never pale: it is still
    true and still read (#4700); without its hue every text keeps 5.6:1 or more */
 .schedule-view[aria-busy="true"]{filter:grayscale(1);cursor:progress;transition:filter .15s ease .3s}
+/* A filter is what fixed parts inside it are placed against. On a phone the open sheet and the key are fixed inside the view:
+   there each part without them turns grey by itself, so neither moves while the view waits */
+@media(max-width:720px){
+  .schedule-view[aria-busy="true"]{filter:none}
+  .schedule-view[aria-busy="true"]>:not(:has(.side-panel,.view-legend)),
+  .schedule-view[aria-busy="true"] :has(.side-panel,.view-legend)>:not(:has(.side-panel,.view-legend)){filter:grayscale(1);transition:filter .15s ease .3s}
+}
 .schedule-view[data-reading] .iss-mark{filter:grayscale(1)}  /* D59: the last check's marks, kept (grey) until the whole rota is in */
 /* Every collection the same: rows of the last answer while a filter, view or search is read (table_view.ts) */
 .dt-body[aria-busy="true"]{filter:grayscale(1);cursor:progress;transition:filter .15s ease .3s}

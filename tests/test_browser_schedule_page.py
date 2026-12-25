@@ -247,6 +247,45 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
     assert page.faults == []
 
 
+def test_a_missing_team_lead_never_reads_as_a_full_day(browser, client_modules, tmp_path):
+    """Everyone needed is there but nobody leads: the week, the month, Coverage, the session's window and the CSV all say it.
+    Published cover that is not of today is said at the head."""
+    period = days('2026-12-07', 14)
+    data = schedule([session(0, period[0], ['p018'], cover='met', role_known='lead', type_name='Led duty'), session(1, period[1], ['p019'], cover='met', kind=1, type_name='Full duty')], people(20), period)
+    context, page = read_page(browser, made(client_modules, tmp_path, data)[0])
+    try:
+        view_as(page, 'Grid')
+        expect(page.locator('.s', has_text='Person 018').locator('.open')).to_have_text('Needs a team lead')
+        expect(page.locator('.h[data-day="0"] .lack')).to_have_text('!')
+        expect(page.locator('.h[data-day="0"]')).to_have_attribute('aria-label', 'Monday 7 December, 1 needs a team lead')
+        expect(page.locator('.h[data-day="1"] .lack')).to_have_count(0)
+        expect(page.locator('.key')).to_contain_text('!Needs a team lead')
+        page.locator('.s', has_text='Person 018').click()
+        expect(page.get_by_role('dialog').locator('.facts')).to_contain_text('Also neededA team lead')
+        page.keyboard.press('Escape')
+        view_as(page, 'Grid', 'Month')
+        expect(page.locator('.k.lacks')).to_have_attribute('data-tip', re.compile('^Led duty .*Needs a team lead$'))
+        for span, said in (('Week', '1/1 !'), ('Month', '!')):
+            view_as(page, 'Coverage', span)
+            expect(page.locator('.cover .q.short')).to_have_text([said])
+            expect(page.locator('.cover .q.short')).to_have_attribute('data-tip', '1 of 1 places filled · 1 needs a team lead')
+        page.get_by_role('button', name='Needs a team lead 1').click()
+        page.get_by_role('button', name='View', exact=True).click()
+        with page.expect_download() as got:
+            page.get_by_role('button', name='Save what is shown (CSV)').click()
+        rows = list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
+        assert [(r['Duty'], r['Also needed']) for r in rows] == [('Led duty', 'Needs a team lead')]
+        assert page.faults == []
+    finally:
+        context.close()
+    context, page = read_page(browser, made(client_modules, tmp_path, {**data, 'checked': False}, draft=False, status='Published', check='Showing the check from publication')[0])
+    try:
+        expect(page.locator('.who')).to_contain_text('Published · Showing the check from publication')
+        expect(page.get_by_role('radio', name='Coverage', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_today_is_the_departments_day(browser, client_modules, tmp_path):
     """Half past one in the morning in Riyadh, read in Los Angeles where it is still the day before."""
     period = days('2026-12-07', 14)

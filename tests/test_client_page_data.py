@@ -237,7 +237,7 @@ def test_who_fills_no_place_is_marked_on_a_draft_and_only_counted_on_published_p
     assert seen[1] == [[['N', ''], ['', ''], ['TN', 'Needs supervisor']], 0, ['Not checked', ''], [marks]]  # its name goes with Status
     assert seen[2] == seen[4] == [none, 0, ['', ''], []] and seen[3] == [none, 0, ['Check out of date', 'Plan B'], []]
     issued = schedule([session(1, period[0], ['p018', 'p019'], uncounted_people=1)], people(21), period)
-    assert run(client_modules, code, {'data': issued, 'cases': [[['people', 'open'], {}, {'draft': False, 'check': 'Not checked'}], [['people'], {}, {'draft': False}]]}, pageData='page_data', pageHolds='page_data') == [
+    assert run(client_modules, code, {'data': issued, 'cases': [[['people', 'open'], {}, {'draft': False}], [['people'], {}, {'draft': False}]]}, pageData='page_data', pageHolds='page_data') == [
         [[['', '']] * 2, 1, ['', ''], ['Counts who fills no place, never who']], [[['', '']] * 2, 0, ['', ''], []]]
 
 
@@ -255,3 +255,31 @@ def test_a_published_file_points_at_nobody_either(client_modules):
         return pageData({schedule, name: id => id, title: '', department: '', period: '', draft: false, status: 'Published', by: '', filters: [], made: 'now', revision: null}, ['people', 'open', 'places'], true).page.sessions;""",
         {'shifts': shifts, 'check': check}, pageData='page_data', buildPrintData='schedule_print')
     assert [s.get('u', 0) for s in page] == [0, 1] and not any('N' in w.get('m', '') for s in page for w in s['w'])
+
+
+def test_a_missing_team_lead_or_skill_is_in_the_file_wherever_places_are_said(client_modules):
+    """With Open places or Places filled on, whichever: a figure alone would read as a full session. Its people's own words
+    are not repeated, unless they are switched off; a reader without the team, and a file without either part, gets none."""
+    period = days('2026-12-07', 4)
+    alone = {'person_id': 'p019', 'participation': 'trainee', 'team_problem': {'words': 'Needs supervisor'}}
+    data = schedule([session(1, period[0], ['p018'], role_known='lead'), session(2, period[1], [alone], role_known='role', role_said=True),
+                     session(3, period[2], ['p018'], cover='short', role_known='lead'), session(4, period[3], ['p018'], closed=True, role_known='lead')], people(20), period)
+    code = """const src = {schedule: input.data, name: id => id, title: '', department: '', period: '', draft: true, status: '', by: '', filters: [], made: 'now'};
+        return input.cases.map(([on, team]) => { const {page} = pageData(src, on, team); return [page.sessions.map(s => [s.g || '', s.gs || 0]), pageHolds(page).holds.includes('missing team leads and skills')]; });"""
+    lead, skill, none = ['Needs a team lead', 0], 'Needs a skill or supervisor', ['', 0]
+    every = ['people', 'supervisor', 'open', 'places', 'status']
+    seen = run(client_modules, code, {'data': data, 'cases': [[every, True], [['people', 'places', 'status'], True], [['open', 'supervisor', 'status'], True], [['people', 'supervisor', 'status'], True], [every, False]]},
+               pageData='page_data', pageHolds='page_data')
+    # An open place comes first, as on the sheets; nobody is asked of a closed session.
+    assert seen[0] == [[lead, [skill, 1], none, none], True]
+    assert seen[1] == seen[2] == [[lead, [skill, 0], none, none], True]
+    assert seen[3] == seen[4] == [[none] * 4, False]
+
+
+def test_a_published_file_says_that_its_cover_is_not_of_today(client_modules):
+    """Whatever is off, and with no figure of places filled from it."""
+    period = days('2026-12-07', 1)
+    data = schedule([session(1, period[0], ['p018'], cover='short')], people(20), period)
+    code = """const src = check => ({schedule: {...input, checked: !check}, name: id => id, title: '', department: '', period: '', draft: false, status: 'Published', by: '', filters: [], made: 'now', check});
+        return [PUBLICATION_CHECK, ''].map(c => { const {page} = pageData(src(c), ['open', 'places'], true); return [page.check || '', !!page.sessions[0].q, page.sessions[0].o]; });"""
+    assert run(client_modules, code, data, pageData='page_data', PUBLICATION_CHECK='export_render') == [['Showing the check from publication', False, 2], ['', True, 2]]

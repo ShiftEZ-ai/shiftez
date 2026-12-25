@@ -345,6 +345,59 @@ def supervisor_choices(db, actor, workspace, proposed, *, shift_id, trainee_pers
                            input_token=source.get('fingerprint') if has_prep else None)
 
 
+def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pick=False):
+    """Name a supervisor for each trainee among `comers` ([(session id, person id)]) in this `proposed` draft content.
+
+    The one in `chosen` ({trainee: supervisor}), else the only one who may. Where several may, whoever plans chooses, so
+    nothing is saved before; with `pick`, for a swap between two colleagues, the one already named stays while they may, else
+    `pick_order` decides, and nobody is asked. Where nobody may, the trainee has none, for the check to say. Changes the comers' places in `proposed` only."""
+    data, chosen, open_choices, trainees = None, dict(chosen or {}), [], set()
+    shifts = {row['id']: row for row in proposed['shifts']}
+    for shift_id, person_id in comers:
+        shift = shifts[shift_id]
+        if not shift['type_snapshot']['definition'].get('supervision') and person_id not in chosen:
+            continue
+        seat = next(p for p in shift['participants'] if p['person_id'] == person_id)
+        verdict = supervisor_choices(db, actor, workspace, proposed, shift_id=shift_id, trainee_person_id=person_id)
+        if not verdict['is_trainee']:
+            continue
+        trainees.add(person_id)
+        able = verdict['eligible_ids']
+        if person_id in chosen:
+            require(chosen[person_id] in able, 'SUPERVISOR_SELECTION_INVALID',
+                    'This supervisor cannot take this pairing; choose a current option.', 422)
+            seat['supervisor_person_id'] = chosen[person_id]
+        elif pick and seat.get('supervisor_person_id') in able:
+            continue
+        elif len(able) == 1 or pick and able:
+            if len(able) > 1:
+                data = data or domain_snapshot(db, workspace, own_shifts=proposed['shifts'], include_fairness=False,
+                                               include_objectives=False, include_manifest=False)
+                able = pick_order(data, shift, seat, able)
+            seat['supervisor_person_id'] = able[0]
+        elif able:
+            open_choices.append({'shift_id': shift_id, 'person_id': person_id, 'supervisor_person_ids': able})
+        else:
+            seat['supervisor_person_id'] = None
+    require(chosen.keys() <= trainees, 'SUPERVISOR_SELECTION_INVALID', 'Only a trainee gets a named supervisor', 422)
+    require(not open_choices, 'SUPERVISOR_CHOICE_REQUIRED',
+            'Several people may supervise here. Choose who does; nothing was saved.', 409, {'choices': open_choices})
+
+
+def pick_order(data, shift, trainee, supervisors):
+    """Who supervises this trainee when nobody is asked: whom the rules attach them to, required before preferred, then the
+    one with the fewest trainees on this duty, then a fixed order, so that the same data always gives the same person."""
+    from packages.domain.validation import attached_to, presence_intervals
+    links = [attached_to(data, trainee['person_id'], shift, a, b) for a, b in presence_intervals(trainee)]
+    taken = [p.get('supervisor_person_id') for p in shift['participants'] if p['person_id'] != trainee['person_id']]
+
+    def order(pid):
+        attached = [link.get(pid) for link in links]
+        rank = 2 if None in attached else 0 if 'required' in attached else 1
+        return rank, taken.count(pid), pid
+    return sorted(supervisors, key=order)
+
+
 def _choices(source, shift_id, trainee_person_id, visible, disclosure, *, index=None):
     """The pure trial for `supervisor_choices` on its prepared snapshot: no database and no actor."""
     index = people_index(source) if index is None else index

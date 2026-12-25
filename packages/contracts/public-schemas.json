@@ -111741,6 +111741,17 @@
         "default": null,
         "title": "Supervisor Person Id"
       },
+      "supervisors": {
+        "maxProperties": 2,
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "title": "Supervisors",
+        "type": "object"
+      },
       "absence_reason": {
         "default": "",
         "maxLength": 500,

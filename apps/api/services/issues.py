@@ -157,10 +157,10 @@ def best_replacements(source, targets, people):
             # moves the problem. Nobody can: the place is still covered, and the row says what is left to choose.
             holds = seat_duties(shift, seat)
             able = takes_over(index, shift, seat, holds, people) if any(holds.values()) else set()
-            best = check_people(work, shift, seat, able, best=True, index=index, holds=holds)[0] if able else []
+            best = check_people(work, shift, seat, able, best=True, index=index, holds=holds, own_role=True)[0] if able else []
             taken = bool(best)  # only this check judged them with the lead and the trainees too
             if not best:
-                best, _ = check_people(work, shift, seat, people, best=True, index=index)
+                best, _ = check_people(work, shift, seat, people, best=True, index=index, own_role=True)
             if not best:
                 row['why'] = 'No one free who no rule stops'
             else:
@@ -179,6 +179,7 @@ def best_replacements(source, targets, people):
                         if other['id'] in holds['trainee_ids']:
                             other['supervisor_person_id'] = pick['person_id']
                 move_seat(index, shift, seat, pick['person_id'], supervisor, team_lead=taken and holds['team_lead'])
+                row.update(participation=seat['participation'], overtime=seat['overtime'])
         rows.append(row)
     return rows
 
@@ -244,6 +245,7 @@ def batch(db, actor, command):
             require(seat is not None and seat.shift_id == r['shift_id'] and seat.person_id == r['person_id'],
                     'NOT_FOUND', 'Assignment not found', 404)
             seat.person_id, seat.supervisor_person_id, seat.team_lead, seat.fixed = r['replacement_id'], supervisors[r['assignment_id']], bool(r.get('team_lead')), False
+            seat.participation, seat.overtime = r['participation'], r['overtime']
             for key, field in planning.assignment_source(actor, 'manual').items():
                 setattr(seat, key, field)
             seat.revision += 1

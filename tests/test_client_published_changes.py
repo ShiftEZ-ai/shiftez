@@ -22,6 +22,18 @@ def test_a_change_names_the_new_persons_role_unless_they_are_staff(client_module
     assert run(client_modules, "m.roleWords({role:'staff',overtime_left:true},id=>id)") == ' · as ordinary work, it was overtime before'
 
 
+def test_only_a_refusal_that_asks_who_supervises_is_a_question(client_modules):
+    """A swap or a move that nobody saved because several people may supervise: the client asks for each trainee who comes."""
+    asked = [{'shift_id': 'd', 'person_id': 't', 'supervisor_person_ids': ['s1', 's2']}]
+    script = f"""const api=await import({json.dumps((client_modules/'api.js').as_uri())});
+const m=await import({json.dumps((client_modules/'published_changes_api.js').as_uri())});
+const said=(code,details)=>m.supervisorQuestions(new api.ApiError(code,'',409,details));
+console.log(JSON.stringify([said('SUPERVISOR_CHOICE_REQUIRED',{{choices:{json.dumps(asked)}}}),said('SUPERVISOR_CHOICE_REQUIRED'),
+  said('STALE_REVISION',{{choices:{json.dumps(asked)}}}),m.supervisorQuestions(new Error('no answer'))]));process.exit(0);"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == [asked, [], [], []]
+
+
 def test_a_chosen_supervisor_goes_with_the_trainee_and_the_question_is_gone(client_modules):
     trainee = {'status': 'warn', 'findings': [{'code': 'SUPERVISOR_CHOICE_REQUIRED'}], 'supervision': {'choice_required': True,
         'proposal': None, 'choices': [{'supervisor_person_id': s, 'proposal': {'supervisor_person_id': s}} for s in ('s1', 's2')]}}

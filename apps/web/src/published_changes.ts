@@ -12,7 +12,7 @@ import {addDays} from './planner_logic.js';
 import {skeleton,working} from './loading.js';
 import {personPill} from './person_pill.js';
 import type {Row} from './types.js';
-import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,
+import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,supervisorQuestions,type SupervisorQuestion,
   type ChangeSet,type ChangeCommand,type ChangeReply,type PublishedChange,type Urgency,absenceWords,absenceCategoryWord,type AbsenceCategory} from './published_changes_api.js';
 import {ABSENCE_CATEGORIES,type StaffingSupervisionPlan} from './generated.js';
 import {PARTICIPATION} from './terms.js';
@@ -130,13 +130,20 @@ function chooseSupervisor(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void){
   pick.wrap.dataset.lookup='';  // nothing is unsaved by choosing: only Assign makes the change
   pick.input.addEventListener('change',()=>{if(pick.input.value){withSupervisor(c,pick.input.value);redraw();}});
   return pick.wrap;}
+/** One field per trainee a swap or a move brings to a duty where several people may supervise them; `values` are those chosen. */
+export function supervisorFields(questions:readonly SupervisorQuestion[],name:(id:string)=>string){
+  const fields=questions.map(q=>({person:q.person_id,...select(`Who supervises ${name(q.person_id)}`,q.supervisor_person_ids.map(id=>({value:id,label:name(id)})))}));
+  return {nodes:fields.map(f=>f.wrap),values:()=>Object.fromEntries(fields.filter(f=>f.input.value).map(f=>[f.person,f.input.value]))};
+}
 /** One change in words (the change list row and the session panel say it the same way). */
 function changeWhat(c:PublishedChange,hooks:PublishedHooks,byId:Map<string,Row>){
   const s=byId.get(c.shift_id),t=c.target_shift_id?byId.get(c.target_shift_id):undefined;
   const old=s&&personOf(s,c.assignment_id),other=t&&personOf(t,c.target_assignment_id);
+  // A swap or a move: the person with the role they have where they come to.
+  const comes=(id?:string)=>id?hooks.name(id)+roleWords(c.joined?.find(j=>j.person_id===id),hooks.name):'?';
   return c.kind==='replace'?`${old?hooks.name(old):'?'} → ${c.person_id?hooks.name(c.person_id):'?'}${roleWords(c,hooks.name)}`:c.kind==='add'?`+ ${c.person_id?hooks.name(c.person_id):''}${roleWords(c,hooks.name)}`
-    :c.kind==='swap'?`${old?hooks.name(old):'?'} ⇄ ${other?hooks.name(other):'?'}`:c.kind==='cancel'?(s?s.type_snapshot.name:'Session')+' · closed'
-    :c.kind==='move'?`${old?hooks.name(old):'?'} → ${t?sessionWhen(t,hooks.zone):'another session'}`:`${old?hooks.name(old):'?'} · absent${absentWhy(c)}`;
+    :c.kind==='swap'?`${comes(old)} ⇄ ${comes(other)}`:c.kind==='cancel'?(s?s.type_snapshot.name:'Session')+' · closed'
+    :c.kind==='move'?`${comes(old)} → ${t?sessionWhen(t,hooks.zone):'another session'}`:`${old?hooks.name(old):'?'} · absent${absentWhy(c)}`;
 }
 
 /** The top bar's chip: "2 changes · not sent" (teal, opens the list) or "1 change waiting" (gold). `shown` is the rota on
@@ -371,18 +378,37 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
 
   /** Swap and Move pick their other side with the shared picker, from this publication's future sessions in view. */
   const others=()=>hooks.sessions().filter(x=>x.id!==s.id&&changeable(x)&&(x.publication_id||pub)===(s.publication_id||pub));
+  /** Adds a swap or a move. Where several people may supervise a trainee who comes, nothing is saved yet: they are chosen
+   *  here, and it is sent again with them. */
+  async function exchange(cmd:ChangeCommand,who:string){
+    const word=cmd.kind==='swap'?'Swap':'Move';
+    let r:ChangeReply;
+    try{r=await makeChange(pub,cmd,set());}
+    catch(error){
+      const questions=supervisorQuestions(error);if(!questions.length||!body.isConnected)throw error;
+      const fields=supervisorFields(questions,hooks.name),failed=el('div',{class:'pc-failed'});
+      const go=button(word,()=>{},'primary small',{type:'submit',form:'pc-supervisor'});
+      const form=el('form',{class:'pc-step',id:'pc-supervisor'},...fields.nodes,failed) as HTMLFormElement;
+      form.addEventListener('submit',async e=>{e.preventDefault();if(!form.reportValidity())return;go.disabled=true;
+        try{await exchange({...cmd,supervisors:{...cmd.supervisors,...fields.values()}},who);}
+        catch(err){go.disabled=false;failed.replaceChildren(failure(err,`The ${word.toLowerCase()} was not added.`));}});
+      setHead(`${word} ${who}`,stepSub,back);
+      show(form,el('footer',{class:'form-footer pc-foot'},button('Cancel',()=>session(),'ghost small'),el('span',{class:'grow'}),go));
+      fields.nodes[0]?.querySelector('select')?.focus();
+      return;
+    }
+    after(r);session();notify(`${word} added to the changes. It is not sent yet.`,'success',{label:'Undo',run:()=>undo(r.change.id)});
+  }
   function swap(p:Row,anchor:HTMLElement){const who=hooks.name(p.person_id);
     const choices=others().flatMap(x=>x.participants.filter((q:Row)=>q.person_id!==p.person_id).map((q:Row)=>({value:`${x.id}|${q.id}`,label:hooks.name(q.person_id),group:`${sessionWhen(x,zone)} · ${x.type_snapshot.name}`})));
     if(!choices.length){notify('No other duty in view to swap with. Move to the week of the other duty first.','warning');return;}
     openPicker(anchor,anchor.parentElement||document.body,{label:`Swap ${who} with`,multiple:false,selected:new Set(),choices,recent:false,onPick:v=>{const [shift,assignment]=v.split('|');
-      void makeChange(pub,{kind:'swap',shift_id:s.id,assignment_id:p.id,target_shift_id:shift,target_assignment_id:assignment,reason:`${who} swaps duties`},set())
-        .then(r=>{after(r);session();notify(`Swap added to the changes. It is not sent yet.`,'success',{label:'Undo',run:()=>undo(r.change.id)});},reportError);}});}
+      void exchange({kind:'swap',shift_id:s.id,assignment_id:p.id,target_shift_id:shift,target_assignment_id:assignment,reason:`${who} swaps duties`},who).catch(reportError);}});}
   function move(p:Row,anchor:HTMLElement){const who=hooks.name(p.person_id);
     const choices=others().map(x=>({value:String(x.id),label:`${x.type_snapshot.name} · ${hooks.place(x)}`,group:formatDay(x.start,zone),hint:`${formatTime(x.start,zone)}–${formatTime(x.end,zone)}`}));
     if(!choices.length){notify('No other session in view to move to.','warning');return;}
     openPicker(anchor,anchor.parentElement||document.body,{label:`Move ${who} to`,multiple:false,selected:new Set(),choices,recent:false,onPick:shift=>{
-      void makeChange(pub,{kind:'move',shift_id:s.id,assignment_id:p.id,target_shift_id:shift,reason:`${who} moved`},set())
-        .then(r=>{after(r);session();notify(`Move added to the changes. It is not sent yet.`,'success',{label:'Undo',run:()=>undo(r.change.id)});},reportError);}});}
+      void exchange({kind:'move',shift_id:s.id,assignment_id:p.id,target_shift_id:shift,reason:`${who} moved`},who).catch(reportError);}});}
 
   const undo=async(id:string)=>{after(await undoChange(pub,id,set()));if(body.isConnected)session();notify('Change undone.');};
   const withdraw=async(_ids:string[],reason?:string)=>{after(await withdrawChanges(pub,set(),reason));if(body.isConnected)session();notify(reason?'Back in the list, not sent. Change it or undo it, then send again.':'Withdrawn. The change is back in the list, not sent.');};

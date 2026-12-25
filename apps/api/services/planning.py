@@ -3513,17 +3513,28 @@ def copy_shifts(db, actor, command):
     return changed(db, actor, workspace, before, value.reason)
 
 
-def replace_participants(db, shift_ids, replacements):
-    from packages.domain.participation import replaced_participants
-    rows = list(db.scalars(select(m.Assignment).where(m.Assignment.shift_id.in_(shift_ids))))
-    for shift_id in shift_ids:
-        assignments = {row.id: row for row in rows if row.shift_id == shift_id}
-        for value in replaced_participants([record(row) for row in assignments.values()], replacements):
-            row = assignments[value['id']]
-            if row.supervisor_person_id != value['supervisor_person_id']:
-                row.supervisor_person_id = value['supervisor_person_id']
-                row.revision += 1
-            row.person_id = value['person_id']
+def replace_participants(db, actor, workspace, before, replacements, supervisors=None, *, pick=False):
+    """Hand these places of a draft over ({assignment id: person id}): whoever comes is what `joined_participants` says, and
+    `name_supervisors` names their supervisor (`supervisors`, `pick`: see there). `before` is the draft's content."""
+    from packages.domain.validation import joined_participants
+    from .supervisor_options import name_supervisors
+    touched = {row['id']: row for row in before['shifts'] if any(p['id'] in replacements for p in row['participants'])}
+    data = domain_snapshot(db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False)
+    after = {ident: {**row, 'participants': [dict(p) for p in joined_participants(data, row, replacements)]}
+             for ident, row in touched.items()}
+    was = {p['id']: p for row in touched.values() for p in row['participants']}
+    name_supervisors(db, actor, workspace, {**before, 'shifts': [after.get(row['id'], row) for row in before['shifts']]}, [
+        (ident, p['person_id']) for ident, row in after.items() for p in row['participants']
+        if p['person_id'] != was[p['id']]['person_id']], supervisors, pick=pick)
+    for row in after.values():
+        for p in row['participants']:
+            changes = {key: p[key] for key in ('person_id', 'participation', 'overtime', 'supervisor_person_id')
+                       if p[key] != was[p['id']][key]}
+            if changes:
+                seat = db.get(m.Assignment, p['id'])
+                for key, field in changes.items():
+                    setattr(seat, key, field)
+                seat.revision += 1
 
 
 def refusal_details(findings):
@@ -3534,7 +3545,7 @@ def refusal_details(findings):
         for row in findings if row.get('severity') == 'error']}
 
 
-def swap(db, actor, command):
+def swap(db, actor, command, *, pick=False):
     value = s.DraftSwap.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
     before = workspace_content(db, workspace)
@@ -3549,12 +3560,15 @@ def swap(db, actor, command):
     other_a = set(db.scalars(select(m.Assignment.person_id).where(m.Assignment.shift_id == a.id)))
     other_b = set(db.scalars(select(m.Assignment.person_id).where(m.Assignment.shift_id == b.id)))
     require(two.person_id not in other_a and one.person_id not in other_b, "DUPLICATE_PARTICIPATION", "A swap cannot duplicate a participant")
-    replace_participants(db, [a.id, b.id], {one.id: two.person_id, two.id: one.person_id})
+    # Planning group and definition authority over the exchange first, so a refused group never learns who may supervise.
+    exchanged = {one.id: two.person_id, two.id: one.person_id}
+    require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
+        {**row, 'participants': [{**p, 'person_id': exchanged.get(p['id'], p['person_id'])} for p in row['participants']]}
+        for row in before['shifts']]})
+    replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick)
     for participant in (one, two):
         for key, field in assignment_source(actor, 'swap').items():
             setattr(participant, key, field)
-    one.revision += 1
-    two.revision += 1
     for row in (a, b):
         if row.series_id:
             row.series_modified = True
@@ -3585,8 +3599,9 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     Move and the supervisor options share it. The caller has checked the draft and its expected revision. This
     checks the placement, both sessions and their locks, the named supervisor's access at the proposed target,
     change authority over the after-state and access to the moved person, all before it looks at who is on the
-    target. The moved seat keeps its id and takes the target's interval, no segments and exactly
-    `supervisor_person_id` (None clears its link). Nothing is named automatically."""
+    target. The moved seat keeps its id and takes the target's interval, no segments, the person's own role and
+    overtime there (`joining_fields`), no team lead and exactly `supervisor_person_id` (None clears its link).
+    Nothing is named automatically."""
     assignment = db.get(m.Assignment, assignment_id)
     require(assignment is not None, 'NOT_FOUND', 'Assignment not found', 404)
     source, target = db.get(m.Shift, assignment.shift_id), db.get(m.Shift, target_shift_id)
@@ -3605,7 +3620,7 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     shifts = {row['id']: row for row in proposed_shifts if row['id'] in touched_ids}
     participant = next(p for p in shifts[source.id]['participants'] if p['id'] == assignment.id)
     shifts[source.id]['participants'].remove(participant)
-    participant.update(start=shifts[target.id]['start'], end=shifts[target.id]['end'], segments=[],
+    participant.update(start=shifts[target.id]['start'], end=shifts[target.id]['end'], segments=[], team_lead=False,
                        supervisor_person_id=supervisor_person_id)
     shifts[target.id]['participants'].append(participant)
     if supervisor_person_id is not None:
@@ -3619,6 +3634,11 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
         require(supervisor_person_id != assignment.person_id and any(
             p['person_id'] == supervisor_person_id for p in shifts[target.id]['participants']),
             'MOVE_INVALID', 'Name a supervisor who is on the target session; no assignment was moved')
+    from packages.domain.validation import joining_fields
+    there = {**shifts[target.id], 'participants': [p for p in shifts[target.id]['participants'] if p is not participant]}
+    participant.update(joining_fields(domain_snapshot(
+        db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False, include_manifest=False),
+        there, assignment.person_id))
     return before, proposed
 
 
@@ -4444,14 +4464,19 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         has_session = db.scalar(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id).limit(1)) is not None
         if prerequisite := submission_prerequisite(int(has_session)):
             require(False, prerequisite['code'], prerequisite['message'], 422, prerequisite)
-        from .published_changes import drop_carried_reasons, on_reviewed
+        from .published_changes import drop_carried_reasons, on_reviewed, require_own_roles
+        if swaps.keep_supervised(db, actor, workspace):
+            workspace.content_revision += 1
+            workspace.validation = None
+            validation = None
         if drop_carried_reasons(db, workspace):
             validation = None
         result, data = review_gate_check(db, workspace, reuse=True) if validation is None else validation
         require_verified_rounds(data, result)
         acknowledged_gaps.submit(db, actor, workspace, result, value.acknowledgements, value.reason,
                                  changed_rules=frozenset(data.get('_changed_department_rules', ())))
-        swaps.validate_publication(db, workspace)
+        swaps.validate_publication(db, workspace, data)
+        require_own_roles(db, workspace, data)
         review_organisation = _lock_review_check_inputs(db, actor, data)
         check = {**result, 'wishes': data['wishes']}
         from packages.domain.rota_summary import remember_fix_list
@@ -4495,9 +4520,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 return acknowledged_gaps.reject_items(db, actor, workspace, value)
             require_verified_rounds(data, result)
             acknowledged_gaps.require_gap_decisions(workspace, result, value)
-            swaps.validate_publication(db, workspace)
-            from .published_changes import on_reviewed, require_own_reasons
+            swaps.validate_publication(db, workspace, data)
+            from .published_changes import on_reviewed, require_own_reasons, require_own_roles
             require_own_reasons(db, workspace)
+            require_own_roles(db, workspace, data)
             review_organisation = _lock_review_check_inputs(db, actor, data)
         decision = reviews.approve_step(db, actor, workspace, value)
         on_reviewed(db, actor, workspace, value.recorded_reason)
@@ -4512,13 +4538,14 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             real_people = non_test_assignee_count(db, workspace.id, actor.organisation_id)
             require(real_people == 0, "PUBLISH_TEST_PEOPLE_ONLY",
                     f"DEV test accounts publish only test people: {real_people} non-test people assigned", 422)
-        from .published_changes import require_own_reasons
+        from .published_changes import require_own_reasons, require_own_roles
         require_own_reasons(db, workspace)
         swap_request = swaps.validate_publication(db, workspace)
         # Publication mutates duties, availability and ledgers, never these raw configuration rows.
         # Each transaction acquires them independently; post-publication snapshots still read current history.
         # The writer flushes pending writes before revalidating current mandatory rules.
         checked, acquired = review_gate_check(db, workspace, current_openings=True)
+        require_own_roles(db, workspace, acquired)
         require_verified_rounds(acquired, checked)
         fp = acquired['fingerprint']
         from apps.api.serialization import without_round_evidence

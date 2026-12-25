@@ -442,3 +442,107 @@ def test_strictest_team_leads_keep_a_rule_this_version_cannot_read_whole(damage,
     first, second = _strictest_policy(captured, live, "team_lead_requirement")
     assert first == captured
     assert second["definition"] == live["definition"] and second["_source_policy_id"] == "live" and second["id"] != "live"
+
+
+def _reversed(tree):
+    return {**tree, "conditions": [_reversed(node) if "conditions" in node else {**node, "values": node["values"][::-1]}
+                                   for node in tree["conditions"][::-1]]}
+
+
+def _reordered_people(rule):
+    for line in rule["lines"]:
+        line["who"] = _reversed(line["who"])
+        # The groups themselves keep their places here: who leads first is part of what the rule says.
+        order = line["settings"]["team_lead_requirement"].get("selection_order", [])
+        order[:] = [_reversed(group) for group in order]
+
+
+def _empty_fields(rule):
+    for line in rule["lines"]:
+        line.update(weekdays=[], start_time=None, end_time=None, starts_on=None, ends_on=None, calendar_entry_id=None,
+                    note="", source_bindings={})
+
+
+def _settings_on_the_line(rule):
+    inherited = rule.pop("settings")["team_lead_requirement"]
+    for line in rule["lines"]:
+        line["settings"]["team_lead_requirement"] = {**inherited, **line["settings"]["team_lead_requirement"]}
+
+
+def _older_shape(rule):
+    """What an older version stored: none of the fields that have a default."""
+    del rule["catalogue_version"], rule["on"]
+    for line in rule["lines"]:
+        for tree in (line["who"], line["where"]):
+            if tree["match"] == "all":
+                del tree["match"]
+            for node in tree["conditions"]:
+                node.pop("op", None)
+        for number in line["numbers"].values():
+            del number["level"]
+
+
+def _defaults_written_out(rule):
+    for line in rule["lines"]:
+        line.update(weekdays=list(range(7)), start_time="00:00", end_time="24:00")
+        line["settings"]["team_lead_requirement"].setdefault("count_scope", "duty")
+
+
+REWRITES = {
+    "same": lambda rule: None,
+    "lines reordered": lambda rule: rule["lines"].reverse(),
+    "people and groups reordered": _reordered_people,
+    "empty fields": _empty_fields,
+    "inherited settings written out": _settings_on_the_line,
+    "note": lambda rule: [line.update(note="Synthetic reworded note") for line in rule["lines"]],
+    "dates of the rule": lambda rule: [line.update(starts_on="2020-01-01", ends_on="2030-01-01") for line in rule["lines"]],
+    "older shape": _older_shape,
+    "defaults written out": _defaults_written_out,
+}
+
+
+def test_an_unchanged_lead_rule_written_differently_never_stops_a_draft(h):
+    """A draft whose captured rule means the same as the live one gets exactly the live rule's answer."""
+    a, b, c = h.seed["people"]
+    led, misled = (h.configure("assignment_types", {"name": name, "starts_on": "2020-01-01", "definition": {
+        "requirements": [{"minimum": 1, "maximum": 3}]}})["record"]["id"] for name in ("Well led duty", "Badly led duty"))
+    draft = fast_shift(h, fast_workspace(h), typ=led, people=[a, b])["workspace"]
+    draft = fast_shift(h, draft, typ=misled, people=[c], start="2026-10-05T08:00:00+02:00",
+                       end="2026-10-05T12:00:00+02:00")["workspace"]
+    data = h.snapshot(draft)
+    for shift in data["shifts"]:
+        for participant in shift["participants"]:
+            participant["team_lead"] = participant["person_id"] in (a, c)
+
+    groups = [_tree("person_ids", a, c), _tree("person_ids", b)]
+    lines = [_lead_line("ordered", duty=led, people=(a, b, c), minimum=1, maximum=2,
+                        settings={"team_lead_requirement": {"selection_order": groups}}),
+             _lead_line("grouped", duty=misled, settings={"team_lead_requirement": {}},
+                        who={"match": "any", "conditions": [_tree("person_ids", a), _tree("person_ids", b, a)]})]
+    plain = _lead_policy("captured-policy", *lines, department_id=draft["department_id"], ends_on="2030-01-01")
+    plain["definition"]["rule"]["settings"] = {"team_lead_requirement": {"continuity": "continuous"}}
+
+    def answer(policies):
+        return evaluate(deepcopy({**data, "policies": policies}))["findings"]
+
+    def in_the_draft(captured, live):
+        with transaction(h.app.state.engine) as db:
+            workspace = db.get(m.Workspace, draft["id"])
+            inputs = verify(latest(db, workspace.id))
+            return live_safety_inputs(db, workspace, {**inputs, "policies": [deepcopy(captured)]},
+                                      current={**inputs, "policies": [deepcopy(live)]})["policies"]
+
+    for name, rewrite in REWRITES.items():
+        rewritten = {**deepcopy(plain), "name": "Synthetic other title"}
+        rewrite(rewritten["definition"]["rule"])
+        assert name == "same" or rewritten["definition"] != plain["definition"], name
+        for captured, live in ((rewritten, plain), (plain, rewritten)):
+            live = {**live, "id": "live-policy"}  # An approved change is a new row, so the draft compares the two.
+            policies = in_the_draft(captured, live)
+            assert len(policies) == 1 and "_lead_count_sources" not in policies[0], name
+            assert _lead_obligations(policies) == _lead_obligations([live]), name
+            alone = answer([{**live, "id": captured["id"]}])  # a draft names the rule it captured
+            # The rule is really read: only the badly led duty is found, and the well led one never is.
+            assert {(row["code"], row["shift_id"]) for row in alone if row["code"].startswith("LEAD")} == {
+                (code, data["shifts"][1]["id"]) for code in ("LEAD_GAP", "LEAD_NOT_QUALIFIED")}, name
+            assert answer(policies) == alone, name

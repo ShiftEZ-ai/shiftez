@@ -2,7 +2,7 @@
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_rule_catalogue_conflicts import person, rank
 
-WEEK = {'settings': {'max_duties': {'window': 'week'}}}
+WEEK = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
 
 
 def cap(value, level='mandatory', **more):

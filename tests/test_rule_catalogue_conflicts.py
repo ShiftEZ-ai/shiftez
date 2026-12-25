@@ -91,7 +91,7 @@ def lines_for(h, case):
 CASES = {
     'identical': ([[0, 1]], [], [], {}, 422),
     'other days': ([], [], [], {}, 200),
-    'other hours': ([], [], [], {}, 200),
+    'other hours': ([], [], ['no_effect'], {}, 200),  # at most 5 in the morning beside at most 4 all day
     'other dates': ([], [], [], {}, 200),
     'dates partly overlapping': ([[0, 1]], [], [], {}, 422),
     'other measure': ([], [], [], {}, 200),

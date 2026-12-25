@@ -142,11 +142,6 @@ export function numbersEl(parts:NumberPart[],from:(id:string)=>string=()=>'a bro
   return el('span',{class:'rule-num'},...parts.flatMap((x,i)=>one===null&&x.level!=null&&runEnds(parts,i)?[num(x),' ',levelBadge(x.level,parts.find(p=>p.level===x.level&&p.reason)?.reason)]:[num(x)]),...(one?[' ',levelBadge(one.level,one.reason)]:[]));
 }
 const inheritedEl=(text:string,source:string)=>el('span',{class:'rc-inh','data-tip':`Inherited from ${source}`,'aria-label':`${text.replace('↰','')}, inherited from ${source}`},text);
-/** A checked copy's numbers (Which rule applies?): "≤ 5" and its strength. */
-export function copyNumbers(rule:Row,severity:string):HTMLElement{
-  const l=ruleLimits(rule),level=severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};
-  return numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
-}
 /** The list's numbers across a rule and its lines, the unit last: "≥ 2", "≤ 6 days", "≥ 11 h", "≤ 1–2" (lines differ),
  *  "No people", "No duties", "2 – 6 → 4 duties" (a range and a target), "≥ 2 → 3" (a minimum and a target), "→ 3". */
 export function limitPill(ls:Limits[]):string{

@@ -571,6 +571,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     from datetime import date
     import uuid
     from packages.domain.conditions import scope_applies
+    from packages.domain.rule_conflicts import cannot_be_met, session_meets
     from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
     from packages.domain.validation import within_dates
@@ -619,6 +620,18 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
                 'rule_ids': [row['id'], row['id']],
                 'line_refs': line_refs,
                 'reach': {'sessions_count': sessions},
+            })
+        for found in cannot_be_met(row, data, first):
+            at = [found['line'], *(other['line'] for other in found['others'])]
+            line_ids = [lines[n]['id'] for n in at]
+            conflicts.append({
+                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
+                'kind': 'cannot_be_met',
+                'sentence': f"{row.get('name') or 'This rule'}: {found['message'][0].lower()}{found['message'][1:]}.",
+                'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [n + 1 for n in at],
+                'reach': {'sessions_count': sum(any(session_meets(row, (at[0], n), data, shift) for n in at[1:]) for shift in data.get('shifts') or ()
+                                                if (not focus or shift['id'] in focus) and not shift.get('cancelled')
+                                                and within_dates(shift, a, b, zone))},
             })
     return conflicts
 
@@ -1410,7 +1423,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
     findings, planned = draft_findings(db, actor) if capture is None else ([], None)
-    issues = attention(list(tagged.values()), would, day, findings, planned=planned)
+    issues = attention(list(tagged.values()), would, day, findings, planned=planned, data=data)
     if capture is None:
         issues = _acknowledged(db, actor, issues, stored)
     safety = {row['id']: s.safety_rule(row['definition']) for row in [*rows, *in_force]}
@@ -1523,7 +1536,7 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v16', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v17', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -2028,6 +2041,7 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b):
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
+    from packages.domain.rule_conflicts import cannot_be_met
     from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, ending_facts, ends_after_block_year, outranking, outranking_by_number, tier, when
     from packages.domain.solver_rules import definition_issues
     from . import independence
@@ -2057,6 +2071,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     lines = definition["rule"]["lines"]
     counting = counting_attention({'definition': definition, 'ends_on': policy_ends_on})
     from packages.domain.rule_lines import duplicates as same_lines
+    from packages.domain.rule_no_effect import covered_words, settled, without_effect
     issues = ended + definition_issues(value, stored_quota=stored)
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
@@ -2190,6 +2205,13 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                              "message": f"Line {n + 1} ({_numbers_text(loser)}) gives way to " + ", ".join(
                                  f"line {w + 1} ({_numbers_text(lines[w])})" for w in wins) + f" on its {', '.join(numbers)}"
                                  f" for {len(gone)} {'person' if len(gone) == 1 else 'people'} today"})
+        # Staffing lines no session can meet together: a warning, never a refusal. Once for each line that needs people.
+        for x in cannot_be_met(row, data, today):
+            warnings.append({"kind": "impossible", "line": x["line"], "line_id": lines[x["line"]]["id"], "other_id": lines[x["others"][0]["line"]]["id"],
+                             "others": [{"line_id": lines[o["line"]]["id"], "limit": o["limit"]} for o in x["others"]],
+                             "message": x["message"], **{k: x[k] for k in ("number", "need", "first_day")},
+                             "choices": [{"kind": c["kind"], "lines": [{"line_id": lines[l["line"]]["id"], **{k: l[k] for k in ("number", "from", "to")}}
+                                                                       for l in c["lines"]]} for c in x["choices"]]})
         # A blank number taken from a broader line that contradicts the line's own (as Needs attention reads it).
         for n, bad, got in (contradictions(row, would) if inherited_now else []):
             source = next(i for i, x in enumerate(lines) if x["id"] == got[bad[0]]["from"])
@@ -2239,6 +2261,15 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                         warnings.append({"kind": "weaker", "line": n, "line_id": line["id"], "broader": k, "other": k, "other_id": other["id"],
                                          "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
                                                     f"safety lines all apply, so line {k + 1} still binds"})
+        # A line that a must of the same rule always comes before, such as an exception that never helps.
+        said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _ in both for pair in ((k, n), (n, k))}
+        for n, first in without_effect(row, would, {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()},
+                                       settled(data, first, last)).items():
+            behind = sorted({k for ks in first.values() for k in ks})
+            if not any((n, k) in said for k in behind):
+                warnings.append({'kind': 'no_effect', 'line': n, 'line_id': lines[n]['id'], 'other': behind[0], 'other_id': lines[behind[0]]['id'],
+                                 'behind': [lines[k]['id'] for k in behind], 'numbers': sorted(first),
+                                 'message': covered_words(lines, first)})
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],

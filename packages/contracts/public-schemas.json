@@ -41284,12 +41284,21 @@
     "$defs": {
       "ExplainedConflict": {
         "additionalProperties": false,
-        "description": "Two authored lines that the server found applying together.",
+        "description": "Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every\nline that allows fewer; its sentence names them all.",
         "properties": {
           "conflict_id": {
             "maxLength": 200,
             "minLength": 1,
             "title": "Conflict Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "overlap",
+            "enum": [
+              "overlap",
+              "cannot_be_met"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "sentence": {
@@ -41301,7 +41310,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Ids",
             "type": "array"
@@ -41321,7 +41330,7 @@
               "minimum": 1,
               "type": "integer"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Refs",
             "type": "array"
@@ -41806,12 +41815,21 @@
       },
       "ExplainedConflict": {
         "additionalProperties": false,
-        "description": "Two authored lines that the server found applying together.",
+        "description": "Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every\nline that allows fewer; its sentence names them all.",
         "properties": {
           "conflict_id": {
             "maxLength": 200,
             "minLength": 1,
             "title": "Conflict Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "overlap",
+            "enum": [
+              "overlap",
+              "cannot_be_met"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "sentence": {
@@ -41823,7 +41841,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Ids",
             "type": "array"
@@ -41843,7 +41861,7 @@
               "minimum": 1,
               "type": "integer"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Refs",
             "type": "array"

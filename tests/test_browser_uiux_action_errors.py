@@ -149,8 +149,8 @@ def test_async_row_action_discards_reply_after_signing_in_as_another_role(browse
 
 def test_which_rule_lookup_explains_failure_and_ignores_a_previous_person_reply(browser, live_server, h):
     a, b = h.seed["people"][:2]
-    first = h.policy({"kind": "max_hours", "hours": 12, "window": "week"}, scope={"person_id": a})
-    second = h.policy({"kind": "max_hours", "hours": 24, "window": "week"}, scope={"person_id": b})
+    h.policy({"kind": "max_hours", "hours": 12, "window": "week"}, scope={"person_id": a})
+    h.policy({"kind": "max_hours", "hours": 24, "window": "week"}, scope={"person_id": b})
     context, page = sign_in(browser, live_server, "coordinator")
     errors, held = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -166,7 +166,7 @@ def test_which_rule_lookup_explains_failure_and_ignores_a_previous_person_reply(
         expect(dialog.locator(".notice.error")).to_contain_text("The server could not be reached")
         page.unroute(pattern)
         who.select_option(b)
-        expect(dialog.locator(".which-rule-rows")).to_contain_text(second["name"])
+        expect(dialog.locator(".pd-num")).to_contain_text("≤ 24 h")
 
         def delay_previous_person(route):
             if f"person_id={a}&" in route.request.url:
@@ -181,7 +181,7 @@ def test_which_rule_lookup_explains_failure_and_ignores_a_previous_person_reply(
         with page.expect_response(lambda reply: f"person_id={b}&" in reply.url) as current:
             who.select_option(b)
         current.value.finished()
-        expect(dialog.locator(".which-rule-rows")).to_contain_text(second["name"])
+        expect(dialog.locator(".pd-num")).to_contain_text("≤ 24 h")
         assert len(held) == 1
         route, response = held[0]
         with page.expect_response(lambda reply: f"person_id={a}&" in reply.url) as completed:
@@ -190,8 +190,8 @@ def test_which_rule_lookup_explains_failure_and_ignores_a_previous_person_reply(
         # Consume browser microtasks/render frames after the held, real response is delivered.
         page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         expect(who).to_have_value(b)
-        expect(dialog.locator(".which-rule-rows")).to_contain_text(second["name"])
-        expect(dialog.locator(".which-rule-rows")).not_to_contain_text(first["name"])
+        expect(dialog.locator(".pd-num")).to_contain_text("≤ 24 h")
+        expect(dialog.locator(".pd-num")).not_to_contain_text("≤ 12 h")
         assert not errors
     finally:
         context.close()

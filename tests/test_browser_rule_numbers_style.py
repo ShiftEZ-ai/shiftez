@@ -60,9 +60,43 @@ def test_rule_numbers_read_in_one_style_everywhere(browser, live_server, h, sche
         rules_action(page, 'Which rule applies?')
         dialog = page.get_by_role('dialog', name='Which rule applies?')
         dialog.get_by_label('Person', exact=True).select_option(a)
-        number = dialog.locator('.which-rule-rows li').filter(has_text='Line 2').locator('.rule-num')
-        expect(number).to_have_text('≤ 10 Mandatory')
-        plain(number)
+        topic = dialog.locator('.pd-topic').filter(has_text='This month')
+        expect(topic.locator('.pd-num')).to_have_text([re.compile(r'^≥ 1\s*Everyone$'), re.compile(r'^≤ 10\s*Own line$')])
+        expect(topic.locator('.rc-level')).to_have_text('Mandatory')
+    finally:
+        context.close()
+
+
+def test_the_window_opens_what_else_holds_and_what_is_not_used_by_keyboard(browser, live_server, h):
+    """At rest only what limits the person most is large; what else holds and what does not decide open with a press each."""
+    flag(h)
+    a, site = h.seed['people'][0], h.get('coordinator', '/api/catalogues')['locations'][0]['id']
+    top = lambda number: {'max': {'value': number, 'level': 'mandatory'}}
+    catalogue_rule(h, 'duties_per_month', [line(top(20)), line(top(10), who={'conditions': [{'field': 'person_ids', 'values': [a]}]}),
+                                           line(top(6), where={'conditions': [{'field': 'location_ids', 'values': [site]}]}),
+                                           line(top(8), where={'conditions': [{'field': 'service_ids', 'values': [h.seed['services'][0]]}]})])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'rules')
+        rules_action(page, 'Which rule applies?')
+        dialog = page.get_by_role('dialog', name='Which rule applies?')
+        dialog.get_by_label('Person', exact=True).select_option(a)
+        topic = dialog.locator('.pd-topic').filter(has_text='This month')
+        large, unused = topic.locator('.pd-num b').filter(visible=True), topic.locator('.pd-old s').filter(visible=True)
+        expect(large).to_have_text(['≤ 6', '≤ 10'])
+        expect(unused).to_have_count(0)
+        # The 8 allows less than the 10 that counts everything, and the press says so.
+        more, idle = (topic.get_by_role('button', name=name, exact=True) for name in ('+1 also hold, from ≤ 8', '1 not used'))
+        for press, seen, numbers in ((more, large, ['≤ 6', '≤ 8', '≤ 10']), (idle, unused, ['≤ 20'])):
+            expect(press).to_have_attribute('aria-expanded', 'false')
+            press.focus()
+            page.keyboard.press('Enter')
+            expect(press).to_have_attribute('aria-expanded', 'true')
+            expect(press).to_be_focused()
+            expect(seen).to_have_text(numbers)
+        page.keyboard.press('Space')
+        expect(idle).to_have_attribute('aria-expanded', 'false')
+        expect(unused).to_have_count(0)
     finally:
         context.close()
 

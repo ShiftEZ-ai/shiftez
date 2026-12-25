@@ -7537,12 +7537,14 @@ class ExplainedConflictReach(Schema):
 
 
 class ExplainedConflict(Schema):
-    """Two authored lines that the server found applying together."""
+    """Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every
+    line that allows fewer; its sentence names them all."""
     conflict_id: str = Field(min_length=1, max_length=200)
+    kind: Literal['overlap', 'cannot_be_met'] = 'overlap'
     sentence: str
-    line_ids: list[ID] = Field(min_length=2, max_length=2)
+    line_ids: list[ID] = Field(min_length=2, max_length=2000)
     rule_ids: list[ID] = Field(min_length=2, max_length=2)
-    line_refs: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=2, max_length=2)
+    line_refs: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=2, max_length=2000)
     reach: ExplainedConflictReach
 
 

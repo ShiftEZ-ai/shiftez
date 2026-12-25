@@ -530,6 +530,28 @@ def test_the_totals_tell_nothing_of_work_elsewhere_where_the_check_does_not(meas
         assert ('elsewhere' in row) == here
 
 
+@pytest.mark.parametrize('week', [True, False], ids=['a calendar week', 'any 7 days'])
+@pytest.mark.parametrize('away', [None, 'recorded', 'another department'])
+def test_duties_in_a_neighbouring_rota_of_the_department_count_in_both_rows(away, week):
+    """Two duties in the department's neighbouring rota and none here: 2 in both rows, and no word of five hours elsewhere. With a
+    duty here everything counts, as in the check."""
+    policy = weekly(maximum(2, 7, {'min': 0}, 'duties'), week)
+    for here in (False, True):
+        data = known(rota(WINTER, (15, '08:00', '16:00'), *([(4, '08:00', '16:00')] if here else [])))
+        for day in (1, 2):
+            shift = copy.deepcopy(data['shifts'][0])
+            shift.update(id=uid(f'neighbour-{day}'), workspace_id=uid('neighbouring rota'), start=instant(date.fromisoformat(WINTER) + timedelta(days=day), '08:00', ZONE).isoformat(),
+                         end=instant(date.fromisoformat(WINTER) + timedelta(days=day), '16:00', ZONE).isoformat())
+            shift['participants'][0].update(id=uid(f'neighbour-place-{day}'), start=shift['start'], end=shift['end'])
+            data['shifts'].append(shift)
+        data['quota_context']['publications'] = [{'workspace_id': uid('neighbouring rota')}]
+        if away:
+            work_elsewhere(data, 3, '08:00', '13:00', away)
+        rows = [row for row in shown_rows(evaluate({**data, 'policies': [policy]})['quota_report']['rows']) if row['starts_on'] == WINTER]
+        assert {row['comparison']: row['actual'] for row in rows} == {'minimum': 2 + here, 'maximum': 2 + here + (here and bool(away))}
+        assert [row.get('elsewhere') for row in rows if row['comparison'] == 'maximum'] == [1 if here and away else None]
+
+
 @MEASURES
 @pytest.mark.parametrize('days,week', [(7, True), (7, False), (2, False), (1, False)], ids=['a calendar week', 'any 7 days', 'any 2 days', 'one day'])
 def test_the_totals_and_the_check_agree_on_random_rotas(days, week, measure):

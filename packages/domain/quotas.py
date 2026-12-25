@@ -312,10 +312,11 @@ def _limits_beside(active, quotas):
 
 
 def _limit_counts(data, person_shifts=None):
-    """(limit, person, a, b) → (amount, its window, its part elsewhere, whether a duty here is under it): what the check counts
-    for a limit in one period of the report. These are the check's own functions over the check's own list of a person's duties, so the page never names a
+    """(limit, person, a, b) → (amount, its window, its part elsewhere): what the check counts for a limit in one period of the
+    report. These are the check's own functions over the check's own list of a person's duties, so the page never names a
     second amount. A rolling window belongs to the period that begins on the day on which the window begins. Without a duty of
-    this rota in the period the check says nothing of the person, so the page shows 0 and nothing of their work elsewhere."""
+    this rota under the limit in the period the check says nothing, so only the department's own duties count, as in the row
+    of the minimum, and nothing is told of work elsewhere."""
     from .validation import _focal_workload_windows, limit_context, policy_applies, workload_actual, workload_selected, workload_windows
     zone, week_start = data['organisation']['timezone'], data['organisation']['week_start']
     focus, everyone, known = set(data.get('focus_ids') or ()), {}, {}
@@ -331,32 +332,40 @@ def _limit_counts(data, person_shifts=None):
             for p in shift['participants'] if p['person_id'] == pid]
         return sorted(rows, key=lambda row: row[2])
 
+    def views(limit, pid):
+        """(the work that counts, its windows, the duties under the limit): with a duty of this rota, else the department's own."""
+        rule, entries = limit['definition']['rule'], duties(pid)
+        selected, _ = workload_selected(data, limit, pid, entries)
+        under = [row for row in entries if policy_applies(data, limit, pid, row[0], row[2], row[3])
+                 and (rule.get('include_overtime', True) or not row[1]['overtime'])]
+        here, own = [row for row in under if row[0]['id'] in focus], selected
+        if len(here) < len(under):
+            own = [row for row in selected if 'elsewhere' not in limit_context(data, rule, [row], row[2], row[3], zone)]
+        ids = {row[0]['id'] for row in own}
+        return [(rows, list(_focal_workload_windows(data, rule, rows, focal, zone)), [row[2:] for row in focal])
+                for rows, focal in ((selected, here), (own, [row for row in under if row[0]['id'] in ids])) if focal]
+
     def counted(limit, pid, a, b):
         rule = limit['definition']['rule']
         if (id(limit), pid) not in known:
-            entries = duties(pid)
-            selected, _ = workload_selected(data, limit, pid, entries)
-            focal = [row for row in entries if row[0]['id'] in focus and policy_applies(data, limit, pid, row[0], row[2], row[3])
-                     and (rule.get('include_overtime', True) or not row[1]['overtime'])]
-            known[id(limit), pid] = selected, list(_focal_workload_windows(data, rule, selected, focal, zone)), [row[2:] for row in focal]
-        selected, windows, here = known[id(limit), pid]
+            known[id(limit), pid] = views(limit, pid)
+        next_day = None
         if rule['window'] == 'rolling':
             a = a.astimezone(timezone.utc)
             next_day = local_midnight(a.astimezone(zone_info(zone)).date() + timedelta(days=1), zone)
-            near = [(a, a + timedelta(days=rule['window_days'])), *(w for w in windows if a <= w[0] < next_day)]
-        else:
-            near = workload_windows(a, b, rule, zone, week_start)
-        near = [w for w in near if any(overlaps(*w, *duty) for duty in here)]
-        if not near:
-            return 0, (a, b), None, False
-        amount, a, b = max((workload_actual(rule, selected, a, b, zone)[0][1], a, b) for a, b in near)
-        return amount, (a, b), limit_context(data, rule, selected, a, b, zone).get('elsewhere'), True
+        for rows, windows, focal in known[id(limit), pid]:
+            near = ([(a, a + timedelta(days=rule['window_days'])), *(w for w in windows if a <= w[0] < next_day)] if next_day
+                    else workload_windows(a, b, rule, zone, week_start))
+            if near := [w for w in near if any(overlaps(*w, *duty) for duty in focal)]:
+                amount, *window = max((workload_actual(rule, rows, *w, zone)[0][1], *w) for w in near)
+                return amount, window, limit_context(data, rule, rows, *window, zone).get('elsewhere')
+        return 0, None, None
     return counted
 
 
 def _shown_limit(data, policy, pid, a, b, exception_for, budget, counted):
     """The maximum this person has beside a minimum or a target, for the page alone: one the check reports broken before one
-    that holds, one with a duty here before one without, then the strictest. A limit that is not in force in the period is another
+    that holds, one with a duty under it before one without, then the strictest. A limit that is not in force in the period is another
     period's number, unless a rolling window that begins in this one breaks it after the last midnight. The check, the score and the
     schedulers read the limit itself, never this field."""
     from .validation import within_dates
@@ -366,11 +375,11 @@ def _shown_limit(data, policy, pid, a, b, exception_for, budget, counted):
             continue
         rule = limit['definition']['rule']
         most, severity = rule[LIMIT_FIELDS[rule['kind']]], limit['definition']['severity']
-        actual, window, elsewhere, here = counted(limit, pid, a, b)
+        actual, window, elsewhere = counted(limit, pid, a, b)
         over = actual > most + 1e-9
         if not over and not within_dates(limit, a, b, zone):
             continue
-        shown.append(((not over, not here, severity != 'mandatory', most), {
+        shown.append(((not over, window is None, severity != 'mandatory', most), {
             'amount': most, 'actual': round(actual, 4), **({'elsewhere': elsewhere} if elsewhere else {}),
             'severity': severity, 'strength': limit['definition'].get('strength', 'medium'),
             'status': 'met' if not over else 'excepted' if exception_for(data, limit, pid, *window) else 'above_maximum'}))

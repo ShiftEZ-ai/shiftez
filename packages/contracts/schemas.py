@@ -1359,7 +1359,7 @@ class LeaveTypeInput(Schema):
 
 
 class ServiceInput(NamedInput):
-    mode: Literal['unspecified', 'physical', 'virtual'] = Field(default='unspecified', json_schema_extra={"bulk": True})
+    mode: Literal['unspecified', 'physical', 'virtual'] = Field(default='unspecified', title='Consultation mode', json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
     short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
@@ -12368,7 +12368,7 @@ _BULK_FIELD_REFS = {
     'resource_pool_id': 'resource_pools', 'tag_id': 'tags', 'tag_ids': 'tags', 'date_set_id': 'date_sets',
     'default_person_ids': 'people', 'shift_ids': 'sessions', 'replaces_ids': 'policies',
 }
-_BULK_CHOICE_LABELS = {'violet': 'Purple', 'amber': 'Gold', 'recorded_leave': 'Recorded leave', 'actual_absence': 'Actual absence',
+_BULK_CHOICE_LABELS = {'physical': 'In person', 'unspecified': 'Not specified', 'violet': 'Purple', 'amber': 'Gold', 'recorded_leave': 'Recorded leave', 'actual_absence': 'Actual absence',
     'external_commitment': 'External commitment', 'protected_time': 'Protected time', 'off_duty': 'Off duty',
     'approved_leave': 'Approved leave', 'prefer_shift_type': 'Prefer a duty type', 'avoid_shift_type': 'Avoid a duty type',
     'cancel': 'Close', 'reopen': 'Reopen', 'refresh_types': 'Refresh duty types',

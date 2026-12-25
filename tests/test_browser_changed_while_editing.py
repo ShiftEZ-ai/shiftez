@@ -83,6 +83,7 @@ def test_department_settings_shows_immediate_changed_notice_and_preserves_overwr
         expect(pane.get_by_label('Department name', exact=True)).to_have_value('Saved Elsewhere Department')
         both = pane.get_by_role('group', name='Changed by someone else')
         expect(both.locator('tbody tr')).to_have_count(1)
+        expect(page.get_by_role('contentinfo')).to_contain_text('Unsaved changes')  # an answer is open
         page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save settings', exact=True).click()
         expect(page.get_by_role('dialog')).to_have_count(0)  # not before the answer
         both.get_by_role('radio', name='Local unsaved department name: Department name, Use mine', exact=True).check()

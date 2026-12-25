@@ -28,6 +28,7 @@ def test_the_second_editor_sees_the_other_changes_and_saves_both(browser, live_s
         page.get_by_role('row').filter(has_text='Two editors clinic').get_by_role('button', name=re.compile('^Edit')).click()
         dialog = page.get_by_role('dialog')
         name, words = dialog.get_by_label('Name', exact=True), dialog.get_by_label('Description', exact=True)
+        page.set_viewport_size({'width': 390, 'height': 600})
         name.fill('Clinic of mine')
         words.fill('My own words')
         first = elsewhere(h, row, name='Clinic of theirs', mode='virtual')
@@ -36,6 +37,8 @@ def test_the_second_editor_sees_the_other_changes_and_saves_both(browser, live_s
 
         shown = dialog.get_by_role('group', name='Changed by someone else')
         expect(shown).to_contain_text('Choose where you both changed something')
+        expect(shown.get_by_role('radio').first).to_be_focused()  # the first open question, in view on a short window
+        expect(shown.get_by_role('radio').first).to_be_in_viewport()
         expect(shown.locator('tbody tr')).to_have_count(2)  # the name both changed, the mode only the other changed
         expect(shown.get_by_role('radio', name=re.compile('^Virtual: .*Use theirs$'))).to_be_checked()
         expect(dialog.get_by_text('Another session changed this record')).to_have_count(0)
@@ -78,7 +81,12 @@ def test_a_recurring_session_shows_the_other_change_when_its_own_check_meets_it(
         expect(shown).to_contain_text('Weekly of theirs')
         expect(form).to_contain_text('No one is double-booked')
         expect(form).not_to_contain_text('could not be checked')
-        form.get_by_role('button', name='Save version').click()
+        expect(form.get_by_label('Description', exact=True)).to_be_focused()  # typing goes on undisturbed
+        save = form.get_by_role('button', name='Save version')
+        save.click()  # shown before it is saved
+        expect(shown).to_be_in_viewport()
+        assert next(r for r in h.get('admin', '/api/catalogues')['recurring_series'] if r['id'] == row['id'])['description'] == ''
+        save.click()
         expect(page.get_by_role('dialog')).to_have_count(0)
         saved = next(r for r in h.get('admin', '/api/catalogues')['recurring_series'] if r['id'] == row['id'])
         assert (saved['name'], saved['description']) == ('Weekly of theirs', 'My own words')

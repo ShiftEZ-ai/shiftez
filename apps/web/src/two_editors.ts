@@ -67,7 +67,7 @@ export interface TwoEditors{
   /** The version it is based on. */revision:()=>number|undefined;
   /** The record as it was last read. */record:()=>Row|undefined;
   /** Takes a refusal: true when it was a newer version, which is now shown. */refused:(e:unknown)=>Promise<boolean>;
-  /** Throws while a field that both changed has no answer. */settled:()=>void}
+  /** Throws while a field that both changed has no answer, or while the changes were not in view yet. */settled:()=>void}
 /** A field's name and a value in words: bulkWords (bulk_change.ts), handed in so that this file stays free of the forms. */
 export interface Words{label:(kind:string,key:string)=>string;value:(kind:string,key:string,v:unknown)=>string}
 export interface Pair{label:string;mine:string;theirs:string;/** Chosen already. */side?:Side;pick:(side:Side)=>void}
@@ -82,11 +82,13 @@ export function sideBySide(pairs:readonly Pair[]):HTMLElement{
       return el('td',{'data-side':title},el('label',{},input,el('bdi',{},value)));};
       return el('tr',{},el('th',{scope:'row'},p.label),cell('mine','Use mine',p.mine),cell('theirs','Use theirs',p.theirs));})));
 }
+/** The first choice of the first row without an answer. */
+const unanswered=(root:ParentNode)=>[...root.querySelectorAll('tbody tr')].find(r=>![...r.querySelectorAll('input')].some(i=>i.checked))?.querySelector('input');
 /** Throws while a row has no answer, and puts the focus there. */
 export function answered(root:ParentNode){
-  const row=[...root.querySelectorAll('tbody tr')].find(r=>![...r.querySelectorAll('input')].some(i=>i.checked));
-  if(!row)return;
-  row.querySelector('input')!.focus();throw new Error('Choose “Use mine” or “Use theirs” for each field.');
+  const first=unanswered(root);
+  if(!first)return;
+  first.focus();throw new Error('Choose “Use mine” or “Use theirs” for each field.');
 }
 /** `read`: what the form would send now. Call it once the form holds every field: that is what it opened with. */
 export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,read:()=>Values,say:Words,o:{department?:boolean;meant?:string[]}={}):TwoEditors{
@@ -94,7 +96,10 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
   let opened:Values={};if(row)try{opened=read();}catch{/* said on Save */}
   const slot=el('div',{class:'span-2 two-editors',role:'group','aria-label':'Changed by someone else'});
   slot.hidden=true;form.append(slot);
-  let latest=row,drawn='';
+  let latest=row,drawn='',pressed=false,unseen=false;
+  form.addEventListener('submit',()=>{pressed=true;});form.addEventListener('input',()=>{pressed=false;});
+  /** Into view, with the focus on the first open question. */
+  const show=()=>{unseen=false;slot.scrollIntoView({block:'nearest'});unanswered(slot)?.focus();};
   const answers=new Map<string,{side:Side;theirs:string}>();
   const found=()=>row&&latest&&latest!==row?differences(kind,row,latest,opened,read(),o.meant):[];
   // An answer holds only for the value it was given for: a further change by the other person asks again.
@@ -122,9 +127,11 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
       const next=(await get<Catalogues>(`/api/catalogues?include=${kind}${o.department?'&people_scope=department':''}`,{fresh:true}))[kind]?.find(r=>r.id===row.id);
       if(!next||!form.isConnected||next.revision===row.revision)return false;  // removed: the refusal speaks for itself
       latest=next;drawn='';draw();
-      form.dispatchEvent(new Event('configuration-inputs-changed'));slot.scrollIntoView({block:'nearest'});
+      form.dispatchEvent(new Event('configuration-inputs-changed'));
+      // A check while typing never moves the page or the focus: the next Save shows it first.
+      if(pressed)show();else unseen=true;
       announce(slot.querySelector('.notice')?.textContent||'');
       return true;
     },
-    settled:()=>answered(slot)};
+    settled:()=>{if(unseen){show();throw new Error('');}answered(slot);}};
 }

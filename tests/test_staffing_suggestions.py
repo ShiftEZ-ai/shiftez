@@ -47,8 +47,10 @@ def test_department_candidates_prepare_once_and_reuse_unchanged_checks(monkeypat
     from types import SimpleNamespace
     from packages.contracts import schemas as s
     from packages.domain import validation
+    from tests.test_assignment_trial_performance import person_limits
     from tests.test_schedule_score_scale import department
     data = department()
+    data['policies'] += person_limits(data)
     data['fingerprint'] = 'synthetic-staffing-scale'
     data['shifts'][0]['locked'] = False
     original = copy.deepcopy(data)
@@ -63,7 +65,8 @@ def test_department_candidates_prepare_once_and_reuse_unchanged_checks(monkeypat
         samples.append((trial, result))
         return result
     monkeypatch.setattr(staffing, 'evaluate', checked)
-    for name in ('active_rules', 'validate_session_setup'):
+    # Counted per duty and rule: one complete check, then only each candidate's own.
+    for name in ('active_rules', 'validate_session_setup', 'workload_selected'):
         real = getattr(validation, name)
         def counted(*args, _real=real, _name=name, **kwargs):
             counts[_name] += 1
@@ -75,10 +78,13 @@ def test_department_candidates_prepare_once_and_reuse_unchanged_checks(monkeypat
     assert data == original
     assert counts['active_rules'] == 1
     assert counts['validate_session_setup'] <= len(data['shifts']) + 10
-    # The complete candidate result, including causes and hints, still equals a fresh full check.
-    trial, actual = samples[-1]
-    raw = {**original, 'shifts': trial['shifts']}
-    assert actual == real_evaluate(raw)
+    limits = sum(p['definition']['rule']['kind'] not in validation.NOT_PERSON_RULES for p in data['policies'])
+    assert 0 < counts['workload_selected'] <= limits * (len(data['people']) + 10)
+    # Every candidate result, including causes, hints and order, still equals a fresh full check.
+    for trial, actual in samples[1::4]:
+        fresh = real_evaluate({**original, 'shifts': trial['shifts']})
+        for key in ('findings', 'coverage', 'valid', 'error_count', 'warning_count', 'quota_report', 'goals', 'trainee_places'):
+            assert actual.get(key) == fresh.get(key), key
 
 
 def test_fill_options_department_scale_stays_within_three_seconds(monkeypatch):

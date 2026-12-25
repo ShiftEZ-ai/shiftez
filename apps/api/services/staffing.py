@@ -23,6 +23,7 @@ from packages.domain.conditions import counting_key, counting_views, policy_rule
 from packages.domain.fix_list_facts import candidate_reason_short
 from packages.domain.quotas import quota_deviation_direction
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
+from packages.domain.validation_scope import edit_scope
 from .common import scoped, expected
 from .planner_tools import PLANNER_ROLES, assignment_stamp
 
@@ -312,6 +313,15 @@ def _current_validation(workspace, source, options):
     if {row['shift_id'] for row in check.get('coverage', ())} != set(source.get('focus_ids', ())):
         return None
     return copy.deepcopy(check)
+
+
+def _reusable_parts(check):
+    """`check` when a seat trial can keep its findings about everyone else, else None.
+
+    It needs the private index of those findings. Weekly rounds and ranked turns are proved on a complete rota only,
+    so a trial never carries them and a check that does would count findings no trial can have."""
+    return (check if check and isinstance(check.get('_person_parts'), dict) and isinstance(check.get('_session_parts'), list)
+            and not check.get('weekly_rounds') and not check.get('ranked_turns') else None)
 
 
 def _shallow_snapshot_copy(snapshot):
@@ -724,6 +734,7 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
             f'Staffing evaluation is bounded to {MAX_SCOPE_SHIFTS} candidate/current sessions. Narrow the planning period.', 409)
     shift = next((row for row in source['shifts'] if row['id'] == value.shift_id and row['id'] in source['focus_ids']), None)
     require(shift is not None, 'NOT_FOUND', 'Session not found in this draft', 404)
+    was_closed = bool(shift.get('closed'))
     source = {**source, 'shifts': [{**row, 'closed': False, 'series_state_frozen': True} if row['id'] == shift['id'] else row for row in source['shifts']]}
     shift = next(row for row in source['shifts'] if row['id'] == value.shift_id)
     require(not shift['locked'] and not shift['cancelled'], 'ASSIGNMENT_LOCKED',
@@ -765,8 +776,14 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
     if 'policies' in evidence:
         source['_active_policies'] = evidence['policies']
     source = prepare_assignment_trials(source)
-    session_cache = {}
-    baseline = evaluate(source, session_cache=session_cache)
+    # Candidate trials change participants only, so what they leave alone answers from one complete check: the stored
+    # one while it is current, else a fresh one. A change to a published rota narrows its focus per trial instead.
+    session_cache, trial_cache = {}, {}
+    reuse = not getattr(workspace, 'base_publication_id', None)
+    baseline = (_reusable_parts(_current_validation(workspace, source, source['department'].get('generation_defaults')))
+                if reuse and not was_closed else None)
+    if baseline is None:
+        baseline = evaluate(source, session_cache=session_cache, trial_cache=trial_cache, session_parts=reuse)
     rows = []
     index = people_index(source)
     base = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
@@ -793,7 +810,11 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
         trial = {**source, 'shifts': [target if row['id'] == shift['id'] else row for row in source['shifts']]}
         validation_scope(db, workspace, trial, evidence=evidence,
                          own=[r for r in trial['shifts'] if r.get('workspace_id') == workspace.id])
-        result = evaluate(trial, session_cache=session_cache)
+        if reuse:
+            changed = {person_id} | ({replaced['person_id']} if replaced else set())
+            trial['_partial'] = {**edit_scope(source, [shift], [target], changed),
+                                 'previous': baseline, 'complete': True, 'assignment_only': True}
+        result = evaluate(trial, session_cache=session_cache, trial_cache=trial_cache)
         relevant = [finding for finding in result['findings']
                     if finding['person_id'] == person_id or finding['shift_id'] == shift['id']]
         rows.append({'person_id': person_id, 'display_name': candidate['display_name'],
@@ -2075,7 +2096,7 @@ def why(source, options, value: s.WhyInput) -> dict:
         # shortcut: bypass cached validation for runner-up scoring until the snapshot writer and check writer share
         # one atomic input/check receipt; remove when that receipt is persisted.
         validation = None
-    base_score = None
+    base_score, trial_cache = None, {}  # every session's trials change seats on this one rota
     wanted = {value.person_id} if value.person_id else department_people
     budget, work, sessions, index = WHY_SCORED, WHY_SCORE_WORK, [], people_index(source)
     source = index['fast']
@@ -2115,7 +2136,11 @@ def why(source, options, value: s.WhyInput) -> dict:
             trial_source = {**source, '_partial': {
                 'shifts': {sid for sid, (a, b) in index['times'].items() if sid in focus and a < end and start < b},
                 'people': set(source['people']), 'complete': True, 'previous': validation}}
-            effects = placement_effects(trial_source, validation, shift['id'], scored, options, base_score=base_score,
+            # With everyone's findings indexed, a score trial rechecks only the person it moves.
+            own_seat = _reusable_parts(validation) is not None and not source.get('operational')
+            effects = placement_effects(
+                {**trial_source, '_partial': {**trial_source['_partial'], 'assignment_only': own_seat}},
+                validation, shift['id'], scored, options, base_score=base_score, trial_cache=trial_cache,
                 proposals={r['person_id']: r['supervision']['proposal'] for r in rows
                            if r.get('supervision') and r['supervision']['proposal'] is not None})
             for row in rows:

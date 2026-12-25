@@ -271,7 +271,7 @@ def compare(db, actor, workspace_id, other_id, limit=100, offset=0):
     before = scoped(db, m.Workspace, workspace_id, actor)
     after = scoped(db, m.Workspace, other_id, actor)
     left, right = workspace_content(db, before), workspace_content(db, after)
-    # Any rota that can be made can be compared: matching is linear in its sessions.
+    # Any rota that can be made can be compared.
     require(max(len(left["shifts"]), len(right["shifts"])) <= MAX_SHIFTS,
             "COMPARISON_LIMIT", f"Rotas of up to {MAX_SHIFTS} sessions can be compared", 409)
     result = difference(left["shifts"], right["shifts"])

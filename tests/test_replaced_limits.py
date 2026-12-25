@@ -469,3 +469,31 @@ def test_an_advice_about_so_many_in_a_period_still_loses_its_general_line():
              for row in limits('duties a month', 4, DUTIES['a clinic'], 'advisory')]
     named = {row['policy_name'] for row in evaluate(rota(six(), about))['quota_report']['rows'] if row['person_id'] == uid('p0')}
     assert named == {'own'}
+
+
+@pytest.mark.parametrize('scope', [all_of({'field': 'date', 'op': 'between', 'value': ['2027-06-01', '2027-06-20']}), {'weekdays': [0, 1, 2, 3, 4, 5]}],
+                         ids=['dates', 'weekdays'])
+@pytest.mark.parametrize('names', DUTIES)
+def test_a_limit_of_some_days_keeps_its_share_beside_a_rule_for_a_part_of_the_work(names, scope):
+    """The share follows the limit's own days that are left for the person; a rule for a part of the work takes no day away."""
+    share = {'proration_bounds': 'both', 'proration_basis': 'department_days', 'rounding': 'down'}
+    found = []
+    for replaces in (True, False):
+        limit = limits('hours a month', 48, DUTIES[names], replaces=replaces, **share)
+        limit[0]['definition']['scope'] = {**limit[0]['definition']['scope'], **scope}
+        found.append([row for row in evaluate(rota(six(), limit))['quota_report']['rows'] if row['policy_id'] == uid('general')])
+    assert [row['proration'] for row in found[0]] == [row['proration'] for row in found[1]] and found[0]
+
+
+@pytest.mark.parametrize('late', [True, False], ids=['from the 21st', 'until the 20th'])
+@pytest.mark.parametrize('hours,found', [(32, []), (48, ['general'])])
+def test_a_shared_out_limit_counts_the_whole_month_against_the_share_of_the_whole_month(hours, found, late):
+    """100 hours a month are 45 for the ten planned working days. Somebody's own rule for a part of them leaves that share."""
+    share = {'proration_bounds': 'both', 'proration_basis': 'department_days', 'rounding': 'down'}
+    limit = limits('hours a month', 200, all_of(PEOPLE['a person']), **share)
+    limit[0]['definition']['rule']['amount'] = 100
+    limit[1].update({'starts_on': '2027-06-21'} if late else {'ends_on': '2027-06-21'})
+    each = hours // 16
+    duties = [(day, 'day', 'elsewhere') for first in (0, 7) for day in range(first, first + each)]
+    assert [name for name, *_ in reported(rota(duties, limit))] == found
+    assert placed(rota(duties, limit, placed=False)) == min(5, len(duties))

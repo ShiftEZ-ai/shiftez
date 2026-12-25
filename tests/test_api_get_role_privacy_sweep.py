@@ -47,7 +47,7 @@ PUB_ALL = PUB_TEAM | {"staff"}
 STAFF_IMP = roles("coordinator", "credentialer")
 COORD_APPROVER = roles("coordinator", "approver")
 TEAM_STAFF = SWAP_ROLES = roles("coordinator", "approver", "staff")
-FEEDBACK_READERS = AUDIT_READ | {"staff"}
+FEEDBACK_READERS = AUDITOR | OPERATOR | {"staff"}
 
 # Who may read what the first two people keep private: nobody else may find it in any answer. "staff" is the first person.
 # This department shows leave details to those who read its planning findings (apps/api/services/leave_disclosure.py).

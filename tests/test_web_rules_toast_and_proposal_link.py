@@ -304,9 +304,9 @@ def test_rule_proposal_submission_toasts_name_rule_and_link_to_proposal(client_m
     score = (client_modules / 'score_review.js').read_text(encoding='utf-8')
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
 
-    assert 'Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.' in tree
+    assert 'Proposed 1 rule (${done[0].name}); it applies once another authorised person approves it.' in tree
     assert "label: 'Open proposal'" in tree
-    assert 'ruleNotice(proposedId, () => rules[0], rules[0].name).hash' in tree
+    assert 'ruleNotice(proposedId, () => done[0], done[0].name).hash' in tree
 
     assert 'Proposed; ${e.name} applies once another authorised person approves it.' in cat
     assert 'Proposed change to ${e.name}. It applies once another person approves it.' in cat

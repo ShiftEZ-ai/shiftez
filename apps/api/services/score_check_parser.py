@@ -38,6 +38,10 @@ MAX_ROWS = 10000
 MAX_COLUMNS = 512
 MAX_CELLS = 100000
 MAX_CELL_CHARS = 10000
+MAX_WORKBOOK_CELLS = 5 * MAX_CELLS  # empty ones too: a formatted sheet writes many
+MAX_TEXT_CHARS = MAX_FILE_BYTES  # one shared text can stand in every cell
+MAX_FORMAT_CHARS = 255  # Excel's own limit
+FORMAT_LITERALS = re.compile(r'"[^"]*"|\\.|\[[^][]*\]')  # linear, also for brackets that never close
 SPREADSHEET_EXTENSIONS = frozenset({'.csv', '.tsv', '.xlsx'})
 
 
@@ -55,6 +59,8 @@ class PreparedScoreCheckFile:
     sha256: str
     sheets: dict[str, dict[tuple[int, int], str]] = field(repr=False)
     unparsed: list[dict] = field(default_factory=list, repr=False)
+    stored: int = field(default=0, repr=False)
+    chars: int = field(default=0, repr=False)
 
     @property
     def cell_values(self):
@@ -103,8 +109,12 @@ def _store(prepared, sheet, row, col, value, reason=''):
     if (row, col) in cells:
         raise ScoreCheckParseError('Duplicate worksheet cell reference')
     cells[row, col] = value
-    if sum(len(c) for c in prepared.sheets.values()) > MAX_CELLS:
+    prepared.stored += 1
+    prepared.chars += len(value)
+    if prepared.stored > MAX_CELLS:
         raise ScoreCheckParseError('The spreadsheet has too many populated cells')
+    if prepared.chars > MAX_TEXT_CHARS:
+        raise ScoreCheckParseError('The spreadsheet has too much text')
     if reason or value.startswith('='):
         prepared.unparsed.append({'file_ref': prepared.file_ref,
             'cell_ref': f'{sheet}!{_column(col)}{row}', 'value': value,
@@ -166,11 +176,15 @@ def _xlsx(data, prepared, *, times=True):
         date_styles, time_styles, stamp_styles = set(), set(), set()
         if styles_path in archive.namelist():
             styles = _xml(archive, styles_path)
-            formats = {int(el.get('numFmtId')): el.get('formatCode', '')
-                       for el in styles.findall('./{*}numFmts/{*}numFmt')}
+            formats = {}
+            for el in styles.findall('./{*}numFmts/{*}numFmt'):
+                code = el.get('formatCode', '')
+                if len(code) > MAX_FORMAT_CHARS:
+                    raise ScoreCheckParseError('A workbook number format is too long')
+                formats[int(el.get('numFmtId'))] = FORMAT_LITERALS.sub('', code).lower()
             for index, style in enumerate(styles.findall('./{*}cellXfs/{*}xf')):
                 fmt = int(style.get('numFmtId', '0'))
-                pattern = re.sub(r'"[^"]*"|\\.|\[[^]]*\]', '', formats.get(fmt, '')).lower()
+                pattern = formats.get(fmt, '')
                 if fmt in {*range(14, 18), 22, *range(27, 37), *range(50, 59)} or re.search('[yd]', pattern):
                     date_styles.add(index)
                     if times and (fmt == 22 or re.search('[hs]', pattern)):
@@ -179,6 +193,7 @@ def _xlsx(data, prepared, *, times=True):
                     time_styles.add(index)
         props = workbook.find('./{*}workbookPr')
         epoch = date(1904, 1, 1) if props is not None and props.get('date1904') in ('1', 'true') else None
+        read, cell_count = set(), 0
         for sheet in workbook.findall('./{*}sheets/{*}sheet'):
             name = sheet.get('name', '')
             if not name or len(name) > 100 or '!' in name or name in prepared.sheets:
@@ -187,7 +202,14 @@ def _xlsx(data, prepared, *, times=True):
             rel_id = next((v for k, v in sheet.attrib.items() if k.endswith('}id')), None)
             if rel_id not in targets:
                 raise ScoreCheckParseError('The workbook is missing a worksheet')
-            for cell in _xml(archive, targets[rel_id]).findall('./{*}sheetData/{*}row/{*}c'):
+            if targets[rel_id] in read:
+                raise ScoreCheckParseError('Workbook sheets must not share one worksheet')
+            read.add(targets[rel_id])
+            cells = _xml(archive, targets[rel_id]).findall('./{*}sheetData/{*}row/{*}c')
+            cell_count += len(cells)
+            if cell_count > MAX_WORKBOOK_CELLS:
+                raise ScoreCheckParseError('The spreadsheet has too many cells')
+            for cell in cells:
                 row, col = _coordinates(cell.get('r', ''))
                 kind = cell.get('t', '')
                 raw = cell.findtext('./{*}v', '')

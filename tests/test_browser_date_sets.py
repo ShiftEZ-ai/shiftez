@@ -330,6 +330,7 @@ def test_reactivating_a_calendar_preserves_unavailable_entry_names_until_explici
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('replacement_entries', [True, False], ids=['other_entries', 'no_entries'])
 def test_changing_a_condition_date_set_preserves_its_entry_selection_until_explicitly_repaired(browser, live_server, h, replacement_entries):
     original = date_set(h, 'Original days', [{'name': 'A', 'repeat': 'once', 'first_day': '2026-10-06', 'last_day': '2026-10-06'}])

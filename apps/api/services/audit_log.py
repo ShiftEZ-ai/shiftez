@@ -19,7 +19,8 @@ from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_pers
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record
-from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, SYSTEM_ROLE_GRANT_LABELS, audit_summary
+from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
+                                      SYSTEM_ROLE_GRANT_LABELS, audit_summary)
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
@@ -794,6 +795,18 @@ def mask_balance_details(db, actor, events):
             event['detail'] = detail
 
 
+def mask_absence_category(db, actor, events):
+    """Leave out the category of an absence report from a reader the leave wording setting does not show it to."""
+    from .leave_disclosure import leave_display_mode
+
+    marked = [event for event in events if 'absence_category' in (event.get('detail') or {})]
+    if not marked or leave_display_mode(db.get(m.Department, actor.department_id), actor, None, own=False) != 'none':
+        return
+    for event in marked:
+        if event['actor_id'] != actor.identity_id:  # A person can only report their own absence.
+            event['detail'] = {key: value for key, value in event['detail'].items() if key != 'absence_category'}
+
+
 def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
@@ -808,7 +821,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
         system_role_grant_source(e).label('actor_source'),
         (masked_reason(e) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
-        case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None),
+        case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None), e.detail['changes'].as_string().is_not(None),
                   e.action.in_(RULE_SUBJECT_ACTIONS)), e.id), else_='').label('separate_event')).subquery()
     order = (source.c.created_at.desc(), source.c.seq.desc())
     signature = [source.c[key] for key in ('action', 'actor_id', 'actor_source', 'reason', 'catalogue', 'day', 'separate_event')]
@@ -1333,6 +1346,83 @@ def subject_detail(db, kind, result, *, department_id=None):
     return {'target_label': _subject(head, value, names)}
 
 
+_SECRET_FIELD = re.compile(r"(^|_)(password|passwd|pass|passphrase|secret|token|(api|access|private|signing|encryption)_key"
+                           r"|credential|webhook_url)s?($|_(hash|ciphertext|value)$)")
+
+
+def _secret_fields(value):
+    """The names in a value, at any depth, that hold a secret; `clientSecret` is read as `client_secret`."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if _SECRET_FIELD.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower().replace('-', '_')):
+                yield str(key)
+            yield from _secret_fields(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _secret_fields(child)
+
+
+def change_list(changes):
+    """`{field: (before, after)}` as an event stores it: only what differs, in the order given."""
+    if secrets := sorted(set(_secret_fields(changes))):
+        raise ValueError(f"Audit events never hold secret values; say only that they changed: {secrets}")
+    rows = [{'field': field, 'before': json_value(before), 'after': json_value(after)}
+            for field, (before, after) in changes.items()]
+    return [row for row in rows if row['before'] != row['after']]
+
+
+def values_text(detail):
+    """An event's stored values in one CSV cell: `enabled: false -> true; seat_limit: null -> 25`."""
+    return '; '.join(f"{row['field']}: {json.dumps(row['before'], ensure_ascii=False)} -> "
+                     f"{json.dumps(row['after'], ensure_ascii=False)}" for row in (detail or {}).get('changes') or ())
+
+
+def note_changes(db, changes):
+    """For a command handler: the before and after values of the one event the command bus writes for this command."""
+    db.info['audit_changes'] = change_list(changes)
+
+
+def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
+                 correlation_id=None):
+    """Record one audit event for a change made outside the command bus, in the caller's transaction.
+
+    Register the action in packages/contracts/audit.py first: its wording, filter group and reach come from there.
+    `changes` is `{field: (before, after)}`; unchanged fields are left out. An event can never be edited or erased, so
+    `changes`, `target_label` and `detail` hold settings and record names, never a secret or private request text; name
+    a person by id (`target_id`, or `person_id` in `detail`) so that removing their details also hides them here.
+    """
+    if action not in AUDIT_ACTION_CATALOGUE:
+        raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
+    rows = change_list(changes or {})
+    event = m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=action,
+        target_id=target_id, reason=reason, correlation_id=correlation_id or db.info.get('correlation_id') or m.uid(),
+        detail={**(detail or {}), **({'target_label': target_label} if target_label else {}),
+                **({'changes': rows} if rows else {})})
+    db.add(event)
+    return event
+
+
+def event_scope(actor, group=None):
+    """The events a reader's page starts from: their department's, or the organisation-wide ones from any department."""
+    e = m.AuditEvent
+    here = e.department_id == actor.department_id
+    if group == ORGANISATION_AUDIT_GROUP:
+        here = and_(e.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)),
+            # A new department's log starts with a copy of the entry its creator's department has.
+            or_(e.action != 'department.create', e.department_id != e.target_id))
+    return here if group is None else and_(here, e.action.in_(AUDIT_GROUP_ACTIONS[group]))
+
+
+def name_departments(db, actor, events):
+    """Say which other department an organisation-wide change was made from."""
+    if elsewhere := {event['department_id'] for event in events} - {actor.department_id}:
+        names = dict(db.execute(select(m.Department.id, m.Department.name).where(
+            m.Department.id.in_(elsewhere), m.Department.organisation_id == actor.organisation_id)).all())
+        for event in events:
+            event['department'] = names.get(event['department_id'])
+    return events
+
+
 def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
     return m.AuditEvent(department_id=department_id, actor_id=actor_id, action=event_action(kind, result),
         target_id=target_id, reason=reason, correlation_id=correlation_id,
@@ -1393,6 +1483,7 @@ def siem_lines(db, actor, batch):
         for e, name, _, _ in batch
     ]
     mask_balance_details(db, actor, events)
+    mask_absence_category(db, actor, events)
     subjects(db, actor.department_id, events)
     lines = []
     for (e, _name, _actor_pid, visible_reason), event in zip(batch, events):

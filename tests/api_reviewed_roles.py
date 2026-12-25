@@ -27,4 +27,5 @@ RULE_READ = PLAN_READ = TEAM
 CAT_READ = TEAM | {'credentialer'}
 PUB_TEAM = roles('coordinator', 'approver', 'auditor')
 SCHEDULE = TEAM | {'staff'}
-AUDIT_READ = frozenset({'operator', 'auditor'})
+# An organisation reads its own history without asking the installation operator. Reading is all: no one edits an event.
+AUDIT_READ = frozenset({'admin', 'operator', 'auditor'})

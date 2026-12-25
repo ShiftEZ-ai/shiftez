@@ -10,7 +10,7 @@ from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot
 from .test_browser_kept_reads import live_pulse, rebuild
 from .rules_support import rules_by_family
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 LONG_RANK = 'Senior Department A Training Registrar'
 CLINIC_NAMES = [
     'Primary Care', 'Urgent Care', 'Wellness Clinic', 'Pain Clinic', 'Procedure Clinic',

@@ -3,6 +3,7 @@ import io
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from threading import Barrier
 from types import SimpleNamespace
 from fastapi.testclient import TestClient
@@ -269,8 +270,10 @@ def test_first_branding_write_reraises_integrity_errors_that_are_not_a_concurren
 
 
 @pytest.mark.parametrize('grant', ['missing', 'revoked', 'expired', 'future', 'current'])
+@pytest.mark.parametrize('elsewhere', ['department', 'organisation'])
 @pytest.mark.usefixtures('branding_editor')
-def test_all_application_departments_require_current_admin_even_across_organisations(h, grant, monkeypatch):
+def test_all_application_departments_require_current_admin_of_their_own_organisation(h, grant, elsewhere, monkeypatch):
+    """A current grant in another department of the same organisation counts here; one in another organisation does not."""
     # The signed-in department is already on October 4, while the other grant's department is on October 3.
     freeze_clock(monkeypatch, datetime(2026, 10, 3, 22, tzinfo=timezone.utc))
     client = h.client('admin')
@@ -280,19 +283,22 @@ def test_all_application_departments_require_current_admin_even_across_organisat
         initial = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == actor_id,
                             m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE))
         initial.revoked = True
-        org = m.Organisation(name='Another organisation', timezone='UTC')
-        db.add(org)
-        db.flush()
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        if elsewhere == 'organisation':
+            org = m.Organisation(name='Another organisation', timezone='UTC')
+            db.add(org)
+            db.flush()
         dept = m.Department(organisation_id=org.id, name='Another department')
         db.add(dept)
         db.flush()
         if grant != 'missing':
-            today = m.now().date()
+            today = m.now().astimezone(ZoneInfo(org.timezone)).date()
             db.add(m.RoleBinding(department_id=dept.id, identity_id=actor_id, role=s.INSTALLATION_ADMIN_ROLE,
                 starts_on=today + timedelta(days=1) if grant == 'future' else today - timedelta(days=2),
                 ends_on={'expired': today, 'current': today + timedelta(days=1)}.get(grant),
                 revoked=grant == 'revoked'))
-    allowed = grant == 'current'
+    allowed = grant == 'current' and elsewhere == 'department'
+    assert (s.INSTALLATION_ADMIN_ROLE in h.get('admin', '/api/me')['roles']) is allowed
     assert h.get('admin', '/api/admin/branding')['can_edit'] is allowed
     h.get('admin', '/api/admin/branding/history', status=200 if allowed else 403)
     h.command('admin', 'branding.update', names(), revision=1, key='branding-scope-replay', status=200 if allowed else 403)

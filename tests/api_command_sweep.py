@@ -60,8 +60,7 @@ EXPECTED = {
                      'notification.ack_all'), ELSEWHERE),
     **dict.fromkeys(('branding.update', 'branding.undo', 'pwa.system.update', 'pwa.provider.resume'), INSTALLATION),
     **dict.fromkeys(('account.end_sessions', 'account.resend', 'account.reset_link', 'account.revoke_invite',
-                     'account.test_classification', 'identity.link_person'), SHARED_SIGN_IN),
-    **dict.fromkeys(('identity.disable', 'identity.enable'), neighbours(OPERATOR)),
+                     'account.test_classification', 'identity.disable', 'identity.enable', 'identity.link_person'), SHARED_SIGN_IN),
     **dict.fromkeys(('agent_grant.revoke', 'availability_pattern.end', 'availability_pattern.propose',
                      'availability_pattern.restore', 'request.create', 'request.edit', 'request.undo_edit',
                      'request.decide:withdraw', 'wish.create', 'wish.restore', 'wish.update', 'wish.withdraw', 'rotation.request_change'), OWN_ONLY),
@@ -69,9 +68,6 @@ EXPECTED = {
     'policy.group': neighbours((409, 'GROUP_CHANGED'), single={'policies': (409, 'GROUP_CHANGED')}),
     **dict.fromkeys(('planning_group.create', 'planning.settings'), neighbours((422, 'PLANNING_EDITOR_ACCESS'), single={
         'identities': (422, 'PLANNING_EDITOR_ACCESS')})),
-    # A programme lead acts only in the programmes they lead; an administrator is told that the programme does not exist.
-    'catalogue.create:programme_memberships': {'neighbours': {'organisation': FORBIDDEN, 'sibling': FORBIDDEN,
-        'organisation:admin': (404, 'NOT_FOUND'), 'sibling:admin': (404, 'NOT_FOUND')}},
     # The request says whose feed the page showed: anybody else, signed in as themselves, is told that it changed.
     **{kind: {'neighbours': {'organisation': FEED_CHANGED, 'sibling': FEED_CHANGED, **NO_PERSON}, 'colleague': FEED_CHANGED,
               'single': {'people': FEED_CHANGED, 'calendar_feeds': FEED_CHANGED}, **more} for kind, more in (

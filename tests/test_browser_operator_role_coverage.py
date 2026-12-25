@@ -46,7 +46,7 @@ ROLE_PAGES = {role: pages | {'feedback'} for role, pages in ROLE_PAGES.items()}
 NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, 'feedback') for role in ROLE_NAMES}
 # Tabs of merged pages, in order; a page with one tab for a role shows no tab strip (empty list).
 ROLE_TABS = {
-    'admin': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': ['People & roles', 'Review routes', 'Role history'], 'system': ['Imports', 'Bulk editor']},
+    'admin': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': ['People & roles', 'Review routes', 'Role history'], 'system': ['Imports', 'Bulk editor', 'Audit log']},
     'coordinator': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': [], 'system': ['Imports', 'Bulk editor']},
     'approver': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': []},
     'auditor': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': [], 'system': ['Bulk editor', 'Operations', 'Audit log', 'Feedback']},

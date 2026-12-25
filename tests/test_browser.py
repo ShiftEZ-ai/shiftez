@@ -250,7 +250,7 @@ def browser(chromium,request):
         from .ui_coverage import UICoverage
         coverage=UICoverage(coverage_folder,request.node.nodeid)
         request.addfinalizer(coverage.write)
-    clocked=Clocked(raw,coverage)
+    clocked=Clocked(raw,coverage,todays_rules=request.node.get_closest_marker('todays_rules') is not None)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
@@ -277,15 +277,22 @@ def browser(chromium,request):
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
 
+# Today's Rules page stays for phones and for `?look=today` until the new one has replaced it everywhere: a test marked
+# todays_rules starts there, as someone who chose it in this browser (wb_switch.ts). `?look=new` still opens the new one.
+TODAYS_RULES="""(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
+  return read.call(this,key)??(String(key).endsWith('page:wb-look-rules')?'"today"':null);};})()"""
+
+
 class Clocked:
     """The worker's Browser whose every page reads the test calendar (conftest TEST_NOW) as the server does: Date and
     "today" start from the pinned clock and time flows from there.
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser,coverage=None):
+    def __init__(self,browser,coverage=None,todays_rules=False):
         self._browser=browser
         self.coverage=coverage
+        self.todays_rules=todays_rules
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
@@ -304,6 +311,7 @@ class Clocked:
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
+        if self.todays_rules:context.add_init_script(TODAYS_RULES)
         return context
 
 
@@ -934,6 +942,12 @@ def choose_layout(panel, name):
 def pick_view(page, name):
     """Schedule views (Year … List) are a layout and range in View settings; other names are saved views."""
     bar = page.locator(".planner-toolbar")
+    if page.locator(".wb-bar").count():  # the new Schedule: each view is a tab (one without room is in its menu)
+        tab = {"People": "People by rank", "Timeline": "People by rank"}.get(name, name)
+        # The open tab opens its own menu instead.
+        page.locator(".wb-bar").get_by_role("tab", name=tab, exact=True, include_hidden=True).evaluate("t => t.ariaSelected === 'true' || t.click()")
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
+        return
     if name in SCHEDULE_VIEWS:
         if name == "Year":
             view_settings(bar).get_by_role("button", name="Open the year overview", exact=True).click()

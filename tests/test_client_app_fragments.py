@@ -57,6 +57,7 @@ const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.j
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 """
     shown = node(DOM_GLOBALS + setup + words + feed + r"""
 const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
@@ -676,14 +677,14 @@ def test_the_draw_that_first_shows_a_page_gives_it_the_focus_whichever_it_is(cli
     What a person holds by then is theirs, and a page that stands already is not opened again."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     held = cut(source, r"\n(let unopened = [^\n]*;)\n")
-    draw = cut(source, r"\n( *const composite = active\?\.closest.*?else if \(pageHeld\)\s*focusRedrawnMain\(main\);\s*\};)\n")
+    draw = cut(source, r"\n( *const composite = active\?\.closest.*?else if \(pageHeld\)\s*focusRedrawnMain\(main\);.*?\n *\};)\n")
     out = node(r"""
 class E{constructor(tag,area=''){this.tag=tag;this.area=area;this.isConnected=true;}
   closest(s){return s.split(',').some(p=>p.trim()===this.area)?this:null;}matches(s){return s.split(',').some(p=>p.trim().split('[')[0]===this.tag);}
   getAttribute(){return null;}get textContent(){return '';}querySelectorAll(){return [];}focus(){document.activeElement=this;given.push(this.name||this.tag);}}
 class HTMLInputElement extends E{}
 const body=new E('body'),document={body,activeElement:body,querySelector:()=>shown,querySelectorAll:()=>[]},root=body,paths={home:{title:''}};
-let given=[],frames=[],scrolls=[],view='home',renderedView='home',shown=null;
+let viewKeyHeld=false,replacedHeld=false,given=[],frames=[],scrolls=[],view='home',renderedView='home',shown=null;
 const requestAnimationFrame=f=>frames.push(f),setTimeout=f=>f(),scrollTo=(x,y)=>scrolls.push(y),documentTitle=()=>{},viewTitle=()=>'',pageStep=()=>view+'/',focusRedrawnMain=m=>m.focus();
 """ + held + r"""
 const page=name=>{const main=new E('main','#main');main.id='main';main.name=name;return main;};
@@ -705,6 +706,10 @@ start();begin('one');document.activeElement=Object.assign(new E('button','.dock-
 start();begin('one');begin('two').show();given=[];document.activeElement=body;begin('live').show();out.liveAfterwards=result();
 start();begin('one');view='home';begin('home again').show();given=[];document.activeElement=body;begin('live').show();out.leftBeforeItWasShown=result();
 start();begin('one').show();given=[];begin('live').show();out.heldByThePage=result();
+// A view letter: the new view takes the focus its control had, once, and never from someone who went on.
+start();begin('one').show();given=[];document.activeElement=body;viewKeyHeld=true;begin('letter').show();out.letter=result();
+given=[];document.activeElement=body;begin('live').show();out.letterOnce=result();
+start();begin('one').show();given=[];viewKeyHeld=true;const next=begin('letter');document.activeElement=field;next.show();out.letterMovedOn=result();
 console.log(JSON.stringify(out));
 """)
     assert out['plain'] == {'given': ['one'], 'holds': 'one', 'scrolled': 1}
@@ -718,6 +723,9 @@ console.log(JSON.stringify(out));
     assert out['liveAfterwards'] == {'given': [], 'holds': 'body', 'scrolled': 1}
     assert out['leftBeforeItWasShown'] == {'given': [], 'holds': 'body', 'scrolled': 1}
     assert out['heldByThePage'] == {'given': ['live'], 'holds': 'live', 'scrolled': 1}
+    assert out['letter'] == {'given': ['letter'], 'holds': 'letter', 'scrolled': 1}
+    assert out['letterOnce'] == {'given': [], 'holds': 'body', 'scrolled': 1}
+    assert out['letterMovedOn'] == {'given': [], 'holds': 'field', 'scrolled': 1}
 
 
 def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_modules):
@@ -2800,15 +2808,13 @@ console.log(JSON.stringify({{
 }}));
 """
     got = node(script)
-    for permitted_key in ('asAdmin', 'asCoord', 'asOwnerLead'):
+    for permitted_key in ('asAdmin', 'asCoord'):
         assert got[permitted_key] == {
             'catWarn': True, 'catButtons': ['Add members'], 'catClass': 'link-button',
             'bandWarn': True, 'bandButtons': ['Add members'],
         }, (permitted_key, got[permitted_key])
-    # A programme lead whose own current membership is in prog-a (active on today=2026-10-01, ending before the Oct 5 block) leads prog-a.
-    assert got['asMemberLead']['catButtons'] == ['Add members'] and got['asMemberLead']['bandButtons'] == ['Add members'], got['asMemberLead']
-    # Unauthorized viewers never receive Add members, even when the warning badge is shown.
-    for denied_key in ('asLeadOtherProg', 'asApprover', 'asAuditor'):
+    # Unauthorized viewers, a programme's own lead among them, never receive Add members, even when the warning badge is shown.
+    for denied_key in ('asOwnerLead', 'asMemberLead', 'asLeadOtherProg', 'asApprover', 'asAuditor'):
         assert got[denied_key] == {
             'catWarn': True, 'catButtons': [], 'catClass': '',
             'bandWarn': True, 'bandButtons': [],
@@ -2951,6 +2957,7 @@ const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 const singularOf=()=>'record', kindLabel=()=>'', find=()=>undefined, plural=(n,one,many)=>`${{n}} ${{n===1?one:many}}`;
 const link=(label)=>el('button',{{type:'button'}},label);
 """

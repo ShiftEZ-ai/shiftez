@@ -12,7 +12,7 @@ from .test_browser_rule_catalogue import catalogue_rule, duplicate, flag, line, 
 from .test_browser_rule_filter_builder import pick
 from .test_rule_catalogue_conflicts import tag_people
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def crafted(h):

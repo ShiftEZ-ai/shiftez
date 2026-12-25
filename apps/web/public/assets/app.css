@@ -2469,6 +2469,7 @@ button.tag-ref:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .wk-more:hover{background:var(--sub)}
 .wk-rowhead{padding-right:var(--space-7)}
 @media (hover:none){.wk-more{opacity:1}}
+@media (hover:hover){.wk-grid[data-fits] .wk-rowhead:not(:hover,:focus-within) .iss-mark:not([aria-expanded=true]){opacity:0}}  /* its gap already stands on the day and on the open place */
 .wk-shortcuts{border:1px solid var(--line);border-radius:var(--r);padding:var(--space-1);margin-bottom:var(--space-3)}
 .wk-shortcuts .menu-item{width:100%}
 @media print{.wk-more{display:none}}

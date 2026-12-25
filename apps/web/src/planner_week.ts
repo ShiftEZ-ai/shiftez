@@ -745,7 +745,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     return el('section',{class:'ag-day','aria-label':formatDate(day,zone)},
       (planner?(h:HTMLElement)=>tag(h,{kind:'day',label:dayTitle(day),day,days:[day],shifts:items.map(s=>s.id)},{pin:true}):(h:HTMLElement)=>h)(el('h3',{class:'ag-head',...(day===today?{'aria-current':'date'}:{})},el('span',{},formatDay(day,'UTC')),day===today?el('span',{class:'ag-today'},'Today'):null,
         dateMarks(planner?.data.date_set_markers?.[day]),issueMarker(dayIssues,{title:formatDate(day,zone),key}),
-        mine&&!onlyMine?el('span',{class:'ag-mine-count'},mine===1?'Your duty':`${mine} of your duties`):el('span',{class:'muted'},items.length?String(items.length):''),
+        mine&&!onlyMine?el('span',{class:'ag-mine-count'},mine===1?'Your duty':`${mine} of your duties`):null,
         planner?.add?(()=>{const b=el('button',{type:'button',class:'icon-button ag-add','aria-label':'Add session on '+formatDate(day,zone),'data-tip':'Add session'},icon('plus'));b.addEventListener('click',()=>planner.add!(day));return b;})():null)),
       items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine(agendaEmptyWords(1,personal),null,'ag-none'));
   });
@@ -1253,7 +1253,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const toggle=groupToggle(el('strong',{class:'clamp-2'},name),all.length,!isCollapsed,()=>{collapsed.has(id)?collapsed.delete(id):collapsed.add(id);redraw();},
       {cls:'wk-toggle',lead:el('span',{class:`wk-swatch duty-${colour}`,'aria-hidden':'true'}),attrs:{'data-ctip':name}});
     const gt=headTag(by,name,all);
-    const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle,shared?.length?el('small',{class:'wk-shared'},...shared):null),sub?[]:all);
+    const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle,isCollapsed?rollUp(all.filter(x=>days.includes(dayOf(x))),name,x=>`${dayLabel(dayOf(x))} · ${x.type_snapshot.name}`):null,shared?.length?el('small',{class:'wk-shared'},...shared):null),sub?[]:all);
     // Rules for a group open Rules in context, which a draft mounts; a read-only grid (hooks.open) has none, so no dead button.
     if(gt){tag(ghead,gt);if(!hooks.open){const rb=el('button',{type:'button',class:'icon-button bare rk-pin-btn','aria-label':'Rules for '+name,'data-tip':'Rules for '+name},icon('rules'));rb.addEventListener('click',e=>{e.stopPropagation();pin(gt,'rules','',e.shiftKey||e.ctrlKey||e.metaKey);});ghead.append(rb);}}
     const grow=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':''),role:'row'},ghead);
@@ -1641,6 +1641,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // last; Enter opens it; Shift+F10 or the menu key opens its menu (the ⋯ buttons stay for the mouse, out of the tab order).
   for(const n of groupHeads())sizes?.observe(n);
   const scroller=el('planner-scroll-box',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
+  // A gap stands on its day's head and its open place. A row's own mark (all its issues in one list) waits for the pointer
+  // or the keyboard while every day is in view; a grid that scrolls sideways keeps it, since the day may be out of sight.
+  if(!bands&&!weekView.forPrint){const fits=()=>{grid.toggleAttribute('data-fits',scroller.scrollWidth<=scroller.clientWidth+1);};observeSize(scroller,fits);observeSize(grid,fits);}
   roving(grid,scroller);
   // x ticks the focused session (its name, open place or box); Shift+x ticks every session from the last one ticked, in
   // grid order (SI-13). Esc closes the innermost layer: the help card (dom.ts), the selection (selection_bar.ts), then the

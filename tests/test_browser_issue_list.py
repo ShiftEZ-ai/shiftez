@@ -133,6 +133,11 @@ def test_the_same_words_are_one_item_with_their_sessions_as_chips(browser, live_
     try:
         open_view(page, w, 'Week')
         head = page.locator('#schedule-view .wk-rowhead').filter(has_text='Fictional two-place clinic · same words').locator('.iss-mark')
+        # The gap stands on its day and its open place; the row's own list waits for the pointer while every day is in view.
+        expect(page.locator('#schedule-view .wk-day .iss-mark').first).to_have_css('opacity', '1')
+        expect(head).to_have_css('opacity', '0')
+        head.hover()
+        expect(head).to_have_css('opacity', '1')
         head.click()
         pop = page.get_by_role('dialog', name=re.compile('^Issues: '))
         texts = [t.strip() for t in pop.locator('.iss-row .iss-text').all_text_contents()]

@@ -229,3 +229,30 @@ def test_notifications_dispatch_while_generation_job_is_running_postgres(scale_h
 def test_notifications_dispatch_wall_budget(scale_harness):
     state = test_notifications_dispatch_while_generation_job_is_running_postgres(scale_harness)
     assert state['elapsed'] < python_budget(2)
+
+
+@pytest.mark.postgres
+def test_a_job_wakes_the_claim_loop_when_other_changes_commit_with_it_postgres(scale_harness, monkeypatch):
+    """The listener reads every notification of a delivery; the wake of a job behind another change is not lost."""
+    pg = scale_harness('pg')
+    passes, sent, stopped, wake = [], threading.Event(), threading.Event(), threading.Event()
+
+    def dispatch(*_args, **_options):
+        passes.append(1)
+        if len(passes) == 1:  # the listener is connected: commit now, so that all of it arrives together
+            with transaction(pg.app.state.engine, write=True) as db:
+                for scope in ('workspace', 'inbox', 'jobs'):
+                    live.signal(db, pg.seed['department_id'], scope=scope, id=str(uuid.uuid4()))
+            sent.set()
+        return False
+
+    monkeypatch.setattr(worker, 'process_push_one', dispatch)
+    dispatcher = threading.Thread(target=worker.notification_loop, args=(pg.app.state.engine, pg.settings, stopped, wake))
+    dispatcher.start()
+    try:
+        assert sent.wait(10)
+        assert wake.wait(3), 'the job notification was dropped'
+    finally:
+        stopped.set()
+        dispatcher.join(timeout=8)
+    assert not dispatcher.is_alive()

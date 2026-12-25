@@ -3697,8 +3697,8 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                 stopped.wait(timeout)
                 continue
             try:
-                notification = next(listener.notifies(timeout=timeout), None)
-                if notification is not None:
+                # psycopg hands over every notification that arrived together; one left unread is lost, a job's wake too.
+                for notification in listener.notifies(timeout=timeout, stop_after=1):
                     _wake_job_waiter(notification, wake,
                                      wake_scope=live.WORKER_JOB_WAKE_SCOPE if dispatch else None)
             except Exception as exc:

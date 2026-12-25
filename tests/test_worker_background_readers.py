@@ -1,0 +1,141 @@
+"""No background reader looks at an organisation's guarded rows before it names the organisation (background_readers.py)."""
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.main import create_app
+from apps.api.services.read_projection_warming import warm_all, warm_process
+from apps.worker import main as worker, score_check
+from packages.contracts.tenancy import JOB_PAYLOADS
+from packages.domain import cp_sat
+from . import test_catalogue_proof_jobs_rc12 as proof, test_generation_sequence as sequence, test_score_check_ai as reading
+from .background_readers import READERS, opens_the_database, watched
+from .test_current_label_in_answers import start_job
+from .test_postgres_roles import runtime  # noqa: F401 (the worker's own connection)
+from .test_staff_swaps import _build_source_pair
+
+
+def test_every_background_reader_is_listed():
+    unlisted = opens_the_database() - READERS.keys()
+    assert not unlisted, f'List {sorted(unlisted)} in tests/background_readers.py with the case that runs it'
+
+
+@pytest.fixture
+def h(pg):
+    """The owner's connection queues the work; the worker's own connection does it."""
+    pg.settings = replace(pg.settings, generation_engine='cp_sat')
+    pg.app = create_app(pg.settings, engine=pg.app.state.engine)
+    pg.process_jobs = lambda: worker.process_one(pg.app.state.engine, settings=pg.settings, solver_workers=1)
+    return pg
+
+
+def queue(h, kind):
+    if kind == 'catalogue_proof':
+        h.shift(proof.fixture(h))
+        proof.queue(h)
+    elif kind == 'generation_sequence':
+        sequence.begin(h, sequence.linked(h))
+    elif kind == 'swap_audience':
+        publication, first, _, _ = _build_source_pair(h)
+        h.command('staff', 'swap.offer', {'publication_id': publication, 'assignment_id': first,
+            'reason': 'Synthetic open offer', 'expires_at': (m.now() + timedelta(hours=6)).isoformat()})
+    else:
+        start_job(h, kind, *h.seed['people'][:2])
+
+
+def states(h, kind):
+    with transaction(h.app.state.engine) as db:
+        return [tuple(row) for row in db.execute(select(m.Job.status, m.Job.error_code).where(m.Job.kind == kind))]
+
+
+def work(h, engine):
+    for _ in range(12):
+        if not worker.process_one(engine, settings=h.settings, solver_workers=1):
+            return
+    pytest.fail('The worker still had work')
+
+
+@pytest.mark.postgres
+def test_a_run_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
+    """A run that meets a conflict, its follow-up that shows a schedule with gaps, and one that breaks off."""
+    engine = runtime.worker_engine
+
+    def generate(draft, **options):
+        h.command('coordinator', 'job.create', {'workspace_id': draft, 'kind': 'generation', **options},
+                  revision=h.detail(draft)['workspace']['revision'])
+    with watched(engine) as seen:
+        queue(h, 'generation')
+        work(h, engine)
+        with transaction(h.app.state.engine) as db:
+            draft = db.scalar(select(m.Job.workspace_id).where(m.Job.kind == 'generation'))
+        generate(draft, diagnostic_proposal=True)
+        work(h, engine)
+        with monkeypatch.context() as broken:
+            broken.setattr(cp_sat, 'generate', lambda *args, **kwargs: {'status': 'translation_error'})
+            generate(draft)
+            work(h, engine)
+    seen.check('generation')
+    with transaction(h.app.state.engine) as db:
+        found = db.scalars(select(m.Job.result['status'].as_string()).where(m.Job.kind == 'generation')
+                           .order_by(m.Job.created_at, m.Job.id)).all()
+    assert found == ['requirements_conflict', 'candidate_with_gaps', 'translation_error']
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('kind', sorted(JOB_PAYLOADS.keys() - {'generation'}))
+def test_a_job_names_its_organisation_first(h, runtime, kind):  # noqa: F811
+    """The kinds come from the list that scripts/check_tenancy.py holds complete; runs have the test above."""
+    queue(h, kind)
+    with watched(runtime.worker_engine) as seen:
+        work(h, runtime.worker_engine)
+    seen.check(kind)
+    done = states(h, kind)
+    assert done and all(state in ('succeeded', 'applied') for state, _ in done), done
+
+
+@pytest.mark.postgres
+def test_a_lost_run_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
+    engine = runtime.worker_engine
+    queue(h, 'generation')
+    monkeypatch.setattr(worker, '_RECOVERY_RETRIES', {})
+    monkeypatch.setattr(worker, '_LEASES_TO_END', {})
+    claim = worker.claim_pending(engine)
+    assert claim['kind'] == 'generation'
+    recover = worker.recover_job
+    with watched(engine) as seen:
+        with monkeypatch.context() as broken:
+            broken.setattr(worker, 'recover_job', lambda db, job: 1 / 0)
+            worker.claim_pending(engine, recovering_worker=worker.WORKER_ID)  # a restart that cannot recover it
+        assert worker.recover_job is recover and states(h, 'generation') == [('running', None)]
+        worker._RECOVERY_RETRIES.clear()
+        work(h, engine)
+    seen.check('lost run')
+    assert [state for state, _ in states(h, 'generation')] == ['succeeded']
+
+
+@pytest.mark.postgres
+def test_reading_a_file_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).score_check_enabled = True
+    reading.queued_file(h)
+
+    def extract(profile, prompt, files, schema, *, settings, audit, validate):
+        audit({'attempt': 1, 'result': 'started', 'kind': 'extraction', 'model': 'synthetic-model'})
+        raise score_check.provider.ProviderError('SCORE_PROVIDER_REFUSED')
+    monkeypatch.setattr(score_check.provider, 'extract', extract)
+    with watched(runtime.worker_engine) as seen:
+        assert score_check.process_one(runtime.worker_engine, h.settings)
+    seen.check('file reading')
+
+
+@pytest.mark.postgres
+def test_starting_up_names_an_organisation_first(h, runtime):  # noqa: F811
+    h.publish(h.shift(h.workspace())['workspace'])
+    with watched(runtime.worker_engine) as seen:
+        warm_process(runtime.worker_engine)
+        assert warm_all(runtime.worker_engine, settings=h.settings) == 1
+    seen.check('start')

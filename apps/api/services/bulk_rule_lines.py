@@ -48,7 +48,7 @@ def _additions(db, actor, item, payload, reason):
             "Two lines are the same line; remove one or change its dates or days")
     proposal = proposal_payload(policy, previous + added, reason, definition=definition)
     # The editor validates the full rule, including settings, numeric slots and dated scope semantics.
-    found = rule_catalogue.check(db, actor, proposal["catalogue_id"], proposal)
+    found = rule_catalogue.check(db, actor, proposal["catalogue_id"], proposal, reach_preview=False)
     pairs = _personal_overlaps(db, actor, policy, proposal, previous, added) if not found["issues"] else []
     # The proposal check already resolves ordered overrides. Only the remaining pairs need a bulk resolution.
     ordered = {frozenset((overlap["line_id"], winner))
@@ -118,7 +118,7 @@ def _resolve(db, actor, policy, proposal, previous, added, pairs, choice):
                 "Some lines give way to more specific ones; review and acknowledge them", 409)
     proposal["lines"] = [*old.values(), *new.values()]
     if choice:
-        found = rule_catalogue.check(db, actor, proposal["catalogue_id"], proposal)
+        found = rule_catalogue.check(db, actor, proposal["catalogue_id"], proposal, reach_preview=False)
         proposal["acknowledged_overlaps"] = [x["line_id"] for x in found["overlaps"]]
     return proposal
 
@@ -140,7 +140,7 @@ def resolution_options(db, actor, item, value, issue):
     options = []
     try:
         ending = _resolve(db, actor, policy, deepcopy(proposal), deepcopy(previous), deepcopy(added), pairs, "end_previous_lines")
-        checked = rule_catalogue.check(db, actor, ending["catalogue_id"], ending)
+        checked = rule_catalogue.check(db, actor, ending["catalogue_id"], ending, reach_preview=False)
         require(not checked["issues"] and not checked["duplicates"], "BULK_RESOLUTION_STALE",
                 "That suggested fix is no longer available; preview again", 409)
     except Exception as error:

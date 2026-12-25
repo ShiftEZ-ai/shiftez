@@ -614,3 +614,47 @@ def test_bars_go_by_hour_or_by_day_and_their_data_has_times(browser, live_server
         expect(dialog.get_by_role('radiogroup', name='Each bar', exact=True)).to_be_visible()
     finally:
         context.close()
+
+
+def test_the_next_account_in_the_same_tab_finds_no_title_and_no_layout_of_the_last_one(browser, live_server, h):
+    """The choices last for the session, and the session is one person's: signing out ends them, for a colleague of the same
+    department and for an account of another one. Nothing of the title typed is on their page."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .governance_support import identity
+    from .test_browser_bulk_changes import switch_account
+    checked_rota(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Second department (test)')
+        db.add(other); db.flush()
+        elsewhere = other.id
+    identity(h, 'second_coordinator', ['coordinator'])
+    identity(h, 'other_coordinator', ['coordinator'], department=elsewhere)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        for following in ('second_coordinator', 'other_coordinator'):
+            navigate(page, 'planner'); settled(page)
+            dialog, preview = open_export(page)
+            choose(dialog, 'Layout', 'Coverage bars')
+            dialog.get_by_text('Customise', exact=True).click()
+            dialog.get_by_role('textbox', name='Title', exact=True).fill('Words of the last person')
+            expect(preview.locator('.export-title').first).to_have_text('Words of the last person')
+            dialog.get_by_role('button', name='Cancel', exact=True).click()
+            expect(dialog).to_have_count(0)
+            # Kept for the same person: the check below is not true of a dialog that forgets at once.
+            dialog, preview = open_export(page)
+            expect(preview.locator('.export-title').first).to_have_text('Words of the last person')
+            dialog.get_by_role('button', name='Cancel', exact=True).click()
+            expect(dialog).to_have_count(0)
+            switch_account(page, following)
+            navigate(page, 'planner'); settled(page)
+            dialog = open_dialog(page)
+            expect(dialog.get_by_role('radio', name='As on screen', exact=True).first).to_have_attribute('aria-checked', 'true')
+            expect(dialog.get_by_role('radio', name='Coverage bars', exact=True)).to_have_attribute('aria-checked', 'false')
+            expect(dialog.get_by_text('Customise', exact=True)).to_have_count(0)
+            assert 'Words of the last person' not in page.content()
+            dialog.get_by_role('button', name='Cancel', exact=True).click()
+            expect(dialog).to_have_count(0)
+            switch_account(page, 'coordinator')
+    finally:
+        context.close()

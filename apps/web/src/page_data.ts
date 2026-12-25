@@ -3,6 +3,8 @@
  *  later, because the file leaves the app for good. Rows point at each other by place in their list, never by a record's id. */
 import type {PrintData,PrintParticipant,PrintSession} from './schedule_print.js';
 import {plural,toLocal} from './dom.js';
+import {fullNameOf} from './person_label.js';
+import type {Row} from './types.js';
 import {PRINT_PAGE_PARTS} from './generated.js';
 
 /** Each part that can be switched off: the page's own, and those it has in common with paper (Include). */
@@ -93,11 +95,12 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
     ...(away.length?{away}:{}),...(rot.length?{rot}:{}),...(goal.length?{goal}:{})};
   return {page,leftOut:{closed}};
 }
-/** A person's full name, told apart where two would read the same. The view's own label is not used: it may hold a contact. */
+/** A person's full name, told apart where two would read the same; without a record, the screen's words for one, never an
+ *  id. The view's own label is not used: it may hold a contact. */
 export function pageNames(data:PrintData):(id:string)=>string{
-  const by=new Map<string,string[]>();for(const s of data.sessions)for(const p of [...s.participants,...(s.proposed_additions||[])]){const n=data.people[p.person_id]?.display_name||'Name not shown',ids=by.get(n)||[];if(!ids.includes(p.person_id))by.set(n,[...ids,p.person_id]);}
+  const by=new Map<string,string[]>();for(const s of data.sessions)for(const p of [...s.participants,...(s.proposed_additions||[])]){const n=fullNameOf(data.people[p.person_id] as Row|undefined),ids=by.get(n)||[];if(!ids.includes(p.person_id))by.set(n,[...ids,p.person_id]);}
   const out=new Map<string,string>();for(const [n,ids] of by)ids.sort().forEach((id,i)=>out.set(id,ids.length>1?`${n} (${i+1})`:n));
-  return id=>out.get(id)||'Name not shown';}
+  return id=>out.get(id)||fullNameOf(undefined);}
 /** What the file holds, for the window before it is saved: how much, and which kinds of things about whom. */
 export function pageHolds(p:PageData):{counts:string[];holds:string[]}{
   const seats=p.sessions.flatMap(s=>s.w||[]),marked=(m:string)=>seats.some(w=>w.m?.includes(m)),words:[boolean,string][]=[[p.people.length>0,'names'],[p.sessions.some(s=>s.a),'times'],[p.sessions.some(s=>s.h),'hours'],[p.kinds.length>0,'duties'],[p.services.length>0,'services'],[p.places.length>0,'locations'],

@@ -154,3 +154,11 @@ def test_two_people_of_one_name_are_told_apart_and_no_contact_is_in_a_name(clien
     who['p002']['display_name'] = 'Other Name'
     names = run(client_modules, 'const n = pageNames(input); return ["p000", "p001", "p002"].map(n);', schedule([session(0, '2026-12-07', list(who))], who, ['2026-12-07']), pageNames='page_data')
     assert names == ['Same Name (1)', 'Same Name (2)', 'Other Name']
+
+
+def test_someone_whose_record_is_gone_is_named_as_on_the_screen_never_by_an_id(client_modules):
+    """On a draft, a person who has left since: the screen's words for one without a record, two of them told apart."""
+    data = schedule([session(0, '2026-12-07', ['p000', 'gone-1', 'gone-2'])], people(1), ['2026-12-07'])
+    text = run(client_modules, 'return embedded(pageData({...input, name: pageNames(input.schedule)}, PAGE_PARTS, true).page);',
+               {**source()['src'], 'schedule': data, 'rotations': [], 'targets': []}, pageData='page_data', pageNames='page_data', embedded='page_data', PAGE_PARTS='page_data')
+    assert [p['n'] for p in json.loads(text)['people']] == ['A', 'Unavailable record (1)', 'Unavailable record (2)'] and 'gone-' not in text

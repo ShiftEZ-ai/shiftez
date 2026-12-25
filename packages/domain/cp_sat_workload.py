@@ -232,7 +232,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     # Validation reports a run from its first day, so rota work kept earlier in it counts too.
                     kept_runs = {}
                     for day in days:
-                        kept_runs[day] = context_days[day] and (
+                        kept_runs[day] = kept(day_terms[day]) and (
                             kept(focal_terms[day]) or kept_runs.get(day - timedelta(days=1), False))
                     for i in range(len(days) - k):
                         window = days[i:i + k + 1]

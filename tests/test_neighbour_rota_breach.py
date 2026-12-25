@@ -14,8 +14,8 @@ DAILY = {'kind': 'max_duties', 'maximum': 1, 'window': 'day'}
 WEEKLY = {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}
 
 
-def _rota(h, rule, neighbour, kept, open_session, minimum=0):
-    """One person: `neighbour` duties are published in another rota, `kept` ones are locked in this rota."""
+def _rota(h, rule, neighbour, kept, open_session, minimum=0, locked=True):
+    """One person: `neighbour` duties are published in another rota, `kept` ones stay in this rota."""
     person = h.seed['people'][0]
     h.policy(rule)
     w = h.workspace(end='2026-10-25')
@@ -35,7 +35,7 @@ def _rota(h, rule, neighbour, kept, open_session, minimum=0):
             shift['workspace_id'] = 'published-neighbour'
             data['focus_ids'].remove(shift['id'])
         elif role == 'kept':
-            shift['locked'] = True
+            shift['locked'] = locked
         else:
             target = shift
             requirement.update(minimum=minimum, target=1, maximum=1)
@@ -75,12 +75,15 @@ def test_a_required_place_is_a_conflict_not_an_excuse(h, rule, neighbour, open_s
     assert result['status'] == 'requirements_conflict', result.get('message')
 
 
+@pytest.mark.parametrize('locked', [True, False], ids=['locked', 'unlocked'])
 @pytest.mark.parametrize('kept_day, joins', [('10', True), ('13', False)])
-def test_a_breach_the_rota_already_shares_may_be_joined_not_grown(h, kept_day, joins):
+def test_a_breach_the_rota_already_shares_may_be_joined_not_grown(h, kept_day, joins, locked):
     """Days 10 to 13 are worked. With this rota's own kept duty on the first, the breach is reported on every later day
     already; with it on the last, a duty on the 12th would report a new breach on the days before."""
     neighbour = [(f'{day}T08:00', f'{day}T12:00') for day in ('10', '11', '12', '13') if day != kept_day]
-    data, target = _rota(h, DAYS, neighbour, [(f'{kept_day}T08:00', f'{kept_day}T12:00')], ('12T14:00', '12T18:00'))
+    data, target = _rota(h, DAYS, neighbour, [(f'{kept_day}T08:00', f'{kept_day}T12:00')], ('12T14:00', '12T18:00'),
+                         locked=locked)
+    data['generation_options'] = {'mode': 'fill_gaps'}  # people already placed stay, in a locked session or not
     before = _errors(evaluate(data))
     assert before and set(before) == {'CONSECUTIVE_DAYS'}
     result = generate(data, 5)

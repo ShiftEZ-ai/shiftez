@@ -123,9 +123,9 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
     from apps.api.db import transaction
     from .test_browser_new_schedule_layouts import show_new
     from .test_browser_new_schedule_people import tab
-    from .test_browser_schedule import october
+    from .test_browser_schedule import _october_with_overlap
     from .test_browser_workbench_schedule import CHANGE
-    _, d = october(h)
+    _, d, other = _october_with_overlap(h)
     alex = h.seed['people'][0]
     with transaction(h.app.state.engine, write=True) as db:
         who = db.get(m.Person, alex)
@@ -157,5 +157,42 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
         page.evaluate(CHANGE, {'rows': 'person', 'columns': 'weekday', 'group': 'none', 'then': 'none'})
         says(page.locator('#schedule-view .wk-rowhead .clamp-2').filter(has_text=name).first, None)
+        # Two drafts beside each other in a layout without the duty's card: the person's own.
+        show_new(page, f"schedule/day/2026-10-14?edit={d['id']}&mode=side&compare={other['id']}&look=new")
+        says(page.locator(f'.wl-compare button.pchip[data-details="person:{alex}"]').first, None)
+    finally:
+        context.close()
+
+
+def test_a_duty_says_no_more_of_a_person_than_the_readers_lists(browser, live_server, h):
+    """The published Schedule for somebody who holds no lists, in the new look and in today's: a name's card is the duty's
+    alone, with no rank, programme, rotation or tag."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_browser_schedule import october, show
+    october(h)
+    people = h.seed['people'][:2]
+    with transaction(h.app.state.engine, write=True) as db:
+        names = []
+        for person in people:
+            who = db.get(m.Person, person)
+            who.tags = TAGS
+            names.append(who.display_name)
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
+    card = page.locator('.hovercard')
+    try:
+        for look in ('new', 'today'):
+            show(page, f'schedule/week/2026-10-12?look={look}')
+            for person, name in zip(people, names):
+                pill = page.locator(f'#schedule-view .pchip[data-person="{person}"]').first
+                pill.scroll_into_view_if_needed()
+                pill.hover()
+                expect(card).to_have_count(1)
+                expect(card).to_contain_text(name)
+                expect(card).to_contain_text('12 Oct')  # the duty's card, not another tip
+                expect(card.locator('.hc-who, .role-chip, .tag-chip')).to_have_count(0)
+                expect(card).not_to_contain_text(re.compile('|'.join(TAGS)))
+                page.mouse.move(1, 1)
+                expect(card).to_have_count(0)
     finally:
         context.close()

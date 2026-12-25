@@ -1,0 +1,291 @@
+"""A change to several rules at once on the new Rules page: what is not taken is named and kept, what is sent is sent once,
+and nothing of it reaches the next person who signs in. Today's page has the same in test_browser_rules_list_batch.py."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .test_browser import browser, live_server, navigate  # noqa: F401
+from .test_browser_bulk_changes import switch_account
+from .test_browser_bulk_sheet import cell, open_sheet, stage_bar
+from .test_browser_rule_catalogue import flag, line, selection, set_numbers
+from .test_browser_rule_catalogue_v2 import v2_rule
+from .test_browser_rules_workbench import cap, opened, view
+from .test_rule_catalogue_api import person
+
+pytestmark = pytest.mark.browser
+BOTH = ('Workload limit', 'Days in a row')
+
+
+def most(value):
+    return line({'max': {'value': value, 'level': 'mandatory'}})
+
+
+def two_rules(h):
+    """Workload limit with two lines and Days in a row with one, in force."""
+    flag(h, legacy=False)
+    v2_rule(h, 'workload_limit', [cap(5), cap(4, who=person(h.seed['people'][0]))])
+    return v2_rule(h, 'days_in_a_row', [most(6)])
+
+
+def entry(h, key):
+    return next(e for e in h.get('approver', '/api/rules/catalogue?version=2')['entries'] if e['id'] == key)
+
+
+def proposed(h, key):
+    """The maximum of each line that waits for approval; None: nothing waits."""
+    waiting = entry(h, key)['proposed']
+    return waiting and [row['numbers']['max']['value'] for row in waiting['definition']['rule']['lines']]
+
+
+def tick(page, *names):
+    for name in names:
+        page.get_by_label(f'Select {name}', exact=True).check(force=True)
+
+
+def lower_both(page):
+    """One change to every line of both rules: at most 2."""
+    tick(page, *BOTH)
+    expect(selection(page)).to_contain_text('2 rules · 3 lines')
+    set_numbers(page, max=2)
+
+
+def propose_button(page, changes):
+    return page.locator('.topbar').get_by_role('button', name=f'Propose {changes} change{"" if changes == 1 else "s"}', exact=True)
+
+
+def open_proposal(page, changes=3):
+    propose_button(page, changes).click()
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_label(re.compile('^Reason')).fill('Lower both limits')
+    return dialog
+
+
+def toast(page, text):
+    return page.locator('#toast-tray .toast').filter(has_text=text)
+
+
+def answers(page, answer):
+    """Calls `answer(route, how many so far)` for each proposal sent; the rule of each is kept in the list returned."""
+    sent = []
+
+    def held(route):
+        if (route.request.post_data_json or {}).get('kind') != 'rule.propose':
+            return route.continue_()
+        sent.append(route.request.post_data_json['payload']['catalogue_id'])
+        return answer(route, len(sent))
+    page.route('**/api/commands', held)
+    return sent
+
+
+def test_a_batch_set_to_advisory_names_the_safety_limit_that_stays_mandatory(browser, live_server, h):
+    flag(h, legacy=False)
+    v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
+    v2_rule(h, 'days_in_a_row', [most(6)])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        tick(page, 'Rest between duties', 'Days in a row')
+        set_numbers(page, level='Advisory')
+        expect(toast(page, 'Rest between duties: 1 line still Mandatory. Safety limits are always Mandatory.')).to_be_visible()
+        # Only the other rule changed, and only it is sent.
+        dialog = open_proposal(page, 1)
+        expect(dialog).to_contain_text('Days in a row')
+        expect(dialog).not_to_contain_text('Rest between duties')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(toast(page, 'Proposed 1 rule (Days in a row)')).to_be_visible()
+        assert entry(h, 'duty_spacing')['proposed'] is None
+        [changed] = entry(h, 'days_in_a_row')['proposed']['definition']['rule']['lines']
+        assert changed['numbers']['max']['value'] == 6 and changed['numbers']['max']['level'] != 'mandatory'
+        assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('undone', [False, True])
+def test_after_a_stop_only_what_is_left_is_sent(browser, live_server, h, undone):
+    two_rules(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        lower_both(page)
+        dialog = open_proposal(page)
+        sent = answers(page, lambda route, n: route.fulfill(  # not about this rule: nobody's change is taken now
+            status=429, json={'error': {'code': 'RATE_LIMITED', 'message': 'Too many requests.'}}) if n == 2 else route.continue_())
+        propose = dialog.get_by_role('button', name='Propose', exact=True)
+        propose.click()
+        expect(dialog).to_contain_text('1 of 2 proposed. Stopped at')
+        first = toast(page, 'Rule proposed')  # what was sent has its own Undo
+        expect(first).to_be_visible()
+        if undone:
+            first.get_by_role('button', name='Undo', exact=True).click()
+            expect(toast(page, 'Proposal withdrawn')).to_be_visible()
+        propose.click()
+        said = toast(page, 'Proposed 2 rules' if undone else 'Proposed 1 rule (')
+        expect(said).to_be_visible()
+        first_rule, second_rule = sent[:2]
+        assert {first_rule, second_rule} == {'workload_limit', 'days_in_a_row'}
+        assert sent[2:] == ([first_rule, second_rule] if undone else [second_rule])
+        assert proposed(h, 'workload_limit') == [2, 2] and proposed(h, 'days_in_a_row') == [2]
+        # The last message takes back what it counts, no more.
+        said.get_by_role('button', name='Undo', exact=True).click()
+        expect(toast(page, 'Proposals withdrawn' if undone else 'Proposal withdrawn')).to_be_visible()
+        assert proposed(h, second_rule) is None and (proposed(h, first_rule) is None) is undone
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_without_a_clear_answer_nothing_more_is_sent(browser, live_server, h):
+    two_rules(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        lower_both(page)
+        dialog = open_proposal(page)
+        sent = answers(page, lambda route, _: route.fulfill(status=503, json={'error': {'code': 'BUSY_FOR_TEST', 'message': 'The server is busy.'}}))
+        asked = []
+
+        def again(request):  # the client asks again for the same rule, never for the next one
+            if '"rule.propose"' in (request.post_data or ''):
+                asked.append(request)
+            return len(asked) == 2
+        with page.expect_request(again):
+            dialog.get_by_role('button', name='Propose', exact=True).click()
+        assert len(set(sent)) == 1, sent
+        assert proposed(h, 'workload_limit') is None and proposed(h, 'days_in_a_row') is None
+        expect(toast(page, 'proposed')).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_refused_rule_does_not_hold_back_the_others(browser, live_server, h):
+    days = two_rules(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        lower_both(page)
+        dialog = open_proposal(page)
+        # Another window proposes one of them after this one was checked.
+        lines = days['definition']['rule']['lines']
+        lines[0]['numbers']['max']['value'] = 9
+        h.command('admin', 'rule.propose', {'catalogue_id': 'days_in_a_row', 'catalogue_version': 2, 'expected_policy_id': days['id'],
+                  'expected_revision': days['revision'], 'lines': lines, 'reason': 'Another window was faster'})
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        said = toast(page, '1 of 2 proposed. Not sent, and kept as unsent changes: Days in a row: ')
+        expect(said).to_be_visible()
+        expect(dialog).to_have_count(0)
+        assert proposed(h, 'workload_limit') == [2, 2] and proposed(h, 'days_in_a_row') == [9]
+        # What was not sent is still there to compare, and Undo takes back only what was sent.
+        page.get_by_role('navigation', name='Rules', exact=True).get_by_role('button', name=re.compile('^Days in a row,')).click()
+        expect(page.locator('#main .notice.warning').filter(has_text='Days in a row changed while you were editing')).to_be_visible()
+        said.get_by_role('button', name='Undo', exact=True).click()
+        expect(toast(page, 'Proposal withdrawn.')).to_be_visible()
+        assert proposed(h, 'workload_limit') is None and proposed(h, 'days_in_a_row') == [9]
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_batch_of_unsent_changes_never_reaches_the_next_account(browser, live_server, h):
+    two_rules(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    page.on('dialog', lambda d: d.accept())
+    try:
+        lower_both(page)
+        expect(propose_button(page, 3)).to_be_visible()
+        switch_account(page, 'admin')
+        navigate(page, 'rules')
+        expect(page.locator('#main .wr')).to_be_visible()
+        rules = page.get_by_role('navigation', name='Rules', exact=True)
+        for name, number in (('Workload limit', '5'), ('Days in a row', '6')):
+            rules.get_by_role('button', name=re.compile(f'^{name},')).click()
+            expect(page.locator('.wr-card').first).to_contain_text(number)
+        # No change of the other person, no tick, and nothing that Undo would bring back.
+        expect(page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d'))).to_have_count(0)
+        expect(page.locator('.wr-nav input:checked')).to_have_count(0)
+        expect(page.get_by_role('button', name='Undo your last change')).to_be_disabled()
+        assert proposed(h, 'workload_limit') is None and proposed(h, 'days_in_a_row') is None
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_the_bulk_editor_waits_for_unsent_changes_of_the_same_rule(browser, live_server, h):
+    flag(h, legacy=False)
+    v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}}, note='Sheet line')])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        tick(page, 'Days in a row')
+        set_numbers(page, max=5)
+        page.evaluate("location.hash='system/bulk'")
+        # The Rules page keeps its change, so leaving offers no Discard.
+        leave = page.get_by_role('dialog', name='Leave this page?')
+        expect(leave.get_by_role('button', name='Discard changes')).to_have_count(0)
+        leave.get_by_role('button', name=re.compile(r'^Go to ')).click()
+        main, grid = open_sheet(page, 'Rule lines')
+        cell(grid, 'Note', 'Sheet line').click()
+        page.keyboard.press('Enter')
+        box = main.get_by_label(re.compile('^Note for '))
+        box.fill('Changed in the sheet')
+        box.press('Enter')
+        stage_bar(main).get_by_role('button', name='Save 1 change').click()
+        expect(page.locator('#toast-tray')).to_contain_text('unsaved edits on the Rules page')
+        assert proposed(h, 'days_in_a_row') is None
+        expect(stage_bar(main)).to_contain_text('1 change in 1 row')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_undo_of_a_proposed_batch_says_its_changes_are_unsent_again(browser, live_server, h):
+    two_rules(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        lower_both(page)
+        open_proposal(page).get_by_role('button', name='Propose', exact=True).click()
+        toast(page, 'Proposed 2 rules').get_by_role('button', name='Undo', exact=True).click()
+        expect(toast(page, 'Proposals withdrawn. The changes are unsent again.')).to_be_visible()
+        expect(propose_button(page, 3)).to_be_visible()
+        assert proposed(h, 'workload_limit') is None and proposed(h, 'days_in_a_row') is None
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_tick_that_a_search_hides_is_left_out_until_it_shows_again(browser, live_server, h):
+    two_rules(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        tick(page, *BOTH)
+        search = page.get_by_label('Search rules, people, clinics and tags', exact=True)
+        search.fill('Days in a row')
+        expect(page.get_by_label('Select Workload limit', exact=True)).to_have_count(0)
+        expect(selection(page)).to_contain_text('1 rule · 1 line')
+        expect(selection(page)).to_contain_text('hidden, left out')
+        set_numbers(page, max=2)
+        search.fill('')
+        expect(selection(page)).to_contain_text('2 rules · 3 lines')
+        expect(selection(page)).not_to_contain_text('hidden')
+        expect(propose_button(page, 1)).to_be_visible()  # the hidden rule did not change
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_shift_click_ticks_every_line_between(browser, live_server, h):
+    flag(h, legacy=False)
+    v2_rule(h, 'workload_limit', [cap(5), *(cap(4, weekdays=[day]) for day in (1, 2, 3, 4))])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        view(page, 'Table')
+        page.get_by_role('button', name='Workload limit lines', exact=True).click()
+        row = page.locator('#main li.rt-item').filter(has=page.get_by_role('button', name='Workload limit', exact=True))
+        lines = row.locator('li.rt-ln input.bulk-check')
+        expect(lines).to_have_count(5)
+        lines.nth(1).click(force=True)
+        lines.nth(3).click(force=True, modifiers=['Shift'])
+        assert [lines.nth(n).is_checked() for n in range(5)] == [False, True, True, True, False]
+        expect(selection(page)).to_contain_text('1 rule · 3 lines')
+        lines.nth(2).click(force=True, modifiers=['Shift'])  # the range takes the state of the box clicked
+        assert [lines.nth(n).is_checked() for n in range(5)] == [False, True, False, False, False]
+        assert errors == []
+    finally:
+        context.close()

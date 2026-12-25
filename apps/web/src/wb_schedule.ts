@@ -43,12 +43,21 @@ const gridLook=(b:Board|null):GridLook=>{
     row:(head,hour,s)=>{if(b&&!b.view.rowHead.icon)return;head.prepend(iconTile(b?.dims.icon('type',String(s.assignment_type_id))||hourIcon(hour)));},
     summary:cell=>b?.view.closed==='off'&&cell.shut?[]:b?.view.closed==='counts'?summaryNodes({...cell,shut:false}):summaryNodes(cell,b?.view.closed==='marks'),
     folded:()=>page?.keep(),
+    groups:sessions=>b?b.dims.groups(sessions).map(g=>g.name):null,
+    teamRows:()=>b?.view.teamRows,
+    rows:(x,y)=>{if(!b?.view.sort.length)return 0;
+      // A row stands where its first session would by the same sort: its worst, its emptiest, its earliest.
+      const first=(l:Row[])=>l.reduce((a,s)=>b.dims.compare(s,a)<0?s:a);return b.dims.compare(first(x),first(y));},
+    person:(chip,p,s)=>{const form=b?.view.rankMark;if(!b||!form||form==='none')return;const key=b.dims.keys('rank',s,p)[0];if(!key)return;
+      const name=b.dims.name('rank',key),icon=form==='icon'?b.dims.icon('rank',key):null;
+      chip.prepend(el('span',{class:'wg-rank'+(icon?' duty-'+b.dims.hue('rank',key):''),'aria-hidden':'true'},icon?wbIcon(icon,12):name.slice(0,1)));
+      chip.setAttribute('aria-label',`${chip.getAttribute('aria-label')}, ${name}`);},
     columns:(grid,heads,n)=>{const most=Math.max(...n);if(n.length<2||n.length>7||b?.view.size.column||!n.some(x=>x<most*QUIET_DAY))return;
       heads.forEach((h,i)=>h.classList.toggle('wg-slim',n[i]<most*QUIET_DAY));
       grid.style.setProperty('--wg-days',n.map(x=>x<most*QUIET_DAY?'minmax(96px,.5fr)':'minmax(var(--wk-col),1fr)').join(' '));},
     day:(head,day)=>{
       const top=head.querySelector<HTMLElement>('.wk-day-top');if(!top)return;
-      if(b?.view.head.wish===false)top.querySelector('.wk-wish')?.remove();
+      if(b&&!(b.view.head.wish&&b.view.layers.wishes))top.querySelector('.wk-wish')?.remove();
       if(!b||!b.view.head.away||!b.view.layers.leave)return;
       if(away===undefined)away=b.away?.()??null;
       // Read beside the page: a failed read is said once, by the people panel's own leave.
@@ -59,12 +68,20 @@ const gridLook=(b:Board|null):GridLook=>{
 /** Before each draw of the Schedule: the look its grids are drawn in, for the open view when there is one. */
 export function dressSchedule(panel:HTMLElement,board:Board|null=null):Promise<void>{
   weekView.look=gridLook(board);panel.classList.add('wb-schedule');
-  const v=board?.view;if(v)benchView(v.bench,height=>page?.quietly(x=>{x.bench.height=height;}));
+  const v=board?.view;if(v)benchView(v.bench,v.layers,height=>page?.quietly(x=>{x.bench.height=height;}));
   panel.classList.toggle('wg-roomy',v?.size.density==='roomy');panel.classList.toggle('wg-plain-days',v?.shadeWeekends===false);
   for(const k of ['place','time'] as const)panel.classList.toggle('wg-no-'+k,v?.rowHead[k]===false);
   for(const k of ['count','trouble'] as const)panel.classList.toggle('wg-no-'+k,v?.head[k]===false);
   if(v?.size.text)panel.style.setProperty('--wg-text',v.size.text+'px');else panel.style.removeProperty('--wg-text');
   return Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
+}
+/** A grid only this look can draw: names in rows or columns the Week grid does not have, or a dimension today's page has
+ *  not. Today's grids keep the rest, with everything they can do. */
+export function isMatrix(v:ScheduleView):boolean{
+  if(v.layout!=='grid')return false;
+  const extra=(k:string)=>['part','status','date','team','duty'].includes(k),plain=v.rows==='duty'&&(v.columns==='day'||v.columns==='date');
+  if(plain&&v.cells==='names')return ['part','status','team','rank','programme','tag','person'].some(k=>k===v.group||k===v.then);
+  return v.cells==='names'||extra(v.rows)&&v.rows!=='duty'||extra(v.columns)||extra(v.group)||extra(v.then)||v.rows==='duty'&&v.cells==='codes';
 }
 /** The groups the view draws closed: by its rule, and those opened or closed by hand. */
 export const shutGroups=(b:Board,sessions:readonly Row[])=>b.view.group==='none'?[]:b.dims.groups(sessions).filter(g=>!b.dims.isOpen(g)).map(g=>g.name);

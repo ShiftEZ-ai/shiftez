@@ -197,6 +197,9 @@ export type SummaryCell={shut:boolean;sessions:Row[];have:number;need:number;sta
 /** The new Schedule's dressing of the Week grid (wb_grid.ts): it adds to the headings this grid drew, never to what they do. */
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
   /** The colour of a session, or of one duty on it (the view's palette and colour rules). */tint?:(s:Row,p?:Row)=>string;
+  /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;
+  /** Trainees a team shows; 0: the supervisor and how many. */teamRows?:()=>number|undefined;/** The view's sort on two rows, by their sessions; 0 leaves them to the grid. */rows?:(a:Row[],b:Row[])=>number;
+  /** A person's name on a session, for what the view adds to it (their rank). */person?:(chip:HTMLElement,person:Row,session:Row)=>void;
   /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;
   /** A day's heading, for what the view adds to it. */day?:(head:HTMLElement,day:string)=>void;
   /** A group was opened or closed by hand. */folded?:()=>void;
@@ -1164,7 +1167,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(!rows.has(key))rows.set(key,{sub,type:s.type_snapshot.name,place:placeName(s,g),time:time(s),service:serviceName(s),hours:hoursOf(s),colour:hue(s),shifts:[]});
     rows.get(key)!.shifts.push(s);
   }
-  const ordered=[...groups.values()].sort((a,b)=>byValue(a.name,b.name,groupWay(weekView.groupBy)));
+  const ordered=[...groups.values()].sort((a,b)=>byValue(a.name,b.name,groupWay(weekView.groupBy))),chosen=weekView.groupBy!=='none'&&inWeek.length?weekView.look?.groups?.(inWeek):null;
+  if(chosen){
+    if(unit!=='month')for(const name of chosen)if(!groups.has(name)){const g={name,rows:new Map()};groups.set(name,g);ordered.push(g);}
+    const at=new Map(chosen.map((name,i)=>[name,i]));ordered.sort((a,b)=>(at.get(a.name)??1e6)-(at.get(b.name)??1e6));}
   shownGroups.length=0;if(weekView.groupBy!=='none')for(const g of ordered){shownGroups.push(g.name);if(thenBy)for(const r of g.rows.values())if(!shownGroups.includes(`${g.name} › ${r.sub}`))shownGroups.push(`${g.name} › ${r.sub}`);}
   const nav=periodNav(periodTitle(period),unit,period,onPage,
     `${inWeek.length} session${inWeek.length===1?'':'s'} this ${unit} · ${ordered.length} ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'group'} as Record<string,string>)[weekView.groupBy]}${ordered.length===1?'':'s'}`);
@@ -1302,7 +1308,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     return grow;
   }
   function drawRows(list:{type:string;place:string;time:string;service:string;hours:string;colour:string;shifts:Row[]}[]){
-    for(const r of list.sort((a,b)=>weekView.sortBy==='type'?a.type.localeCompare(b.type)||a.time.localeCompare(b.time):weekView.sortBy==='place'?a.place.localeCompare(b.place)||a.time.localeCompare(b.time):a.time.localeCompare(b.time)||a.type.localeCompare(b.type)||a.place.localeCompare(b.place))){
+    const own=weekView.look?.rows;
+    for(const r of list.sort((a,b)=>own?.(a.shifts,b.shifts)||(weekView.sortBy==='type'?a.type.localeCompare(b.type)||a.time.localeCompare(b.time):weekView.sortBy==='place'?a.place.localeCompare(b.place)||a.time.localeCompare(b.time):a.time.localeCompare(b.time)||a.type.localeCompare(b.type)||a.place.localeCompare(b.place)))){
       // The duty, time, place and roll-up issue mark stay together inside the sticky inner header while a tall row scrolls.
       const rh=el('div',{class:`wk-rowhead duty-${r.colour}${list.some(x=>x!==r&&x.type===r.type&&x.time===r.time)?' wk-twin':''}`,role:'rowheader',tabindex:0},
         el('div',{class:'wk-rowhead-in'},el('span',{class:'clamp-2'},r.type),el('small',{class:'truncate'},...rowFacts(r)),
@@ -1512,7 +1519,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // At most three trainee rows on screen; "+N more" opens the session with everyone (print shows everyone).
     return [teamView(team,{density:bands||weekView.compact?'compact':'card',nameOf:teamName,fullName:id=>people.has(id)?fullNameOf(people.get(id)):'Named supervisor',
       rankOf:id=>rankOn(ctx.catalogues,id,dayOf(s)),member:e=>members[team.indexOf(e)],problem,
-      limit:weekView.forPrint?undefined:weekView.teamRows,more:()=>{const x=hooks.open?s:sessionNow(s.id);if(x)(hooks.open||hooks.details)(x);},
+      limit:weekView.forPrint?undefined:weekView.look?.teamRows?.()??weekView.teamRows,more:()=>{const x=hooks.open?s:sessionNow(s.id);if(x)(hooks.open||hooks.details)(x);},
       layout:teamLayout(),key,act:()=>hooks.open?hooks.open(s):openPanel({kind:'session',shift:s.id})})];
   }
   /** The session's rule problems are all ones a team box on it already says (Needs supervisor, Over the limit): its
@@ -1597,6 +1604,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const target:RuleTarget={kind:'assignment',person:p.person_id,shift:s.id,day:dayOf(s),label:fullNameOf(person),sub:`${s.type_snapshot.name} · ${time(s)}`};
       tag(chip,target,{own:true});
       // Its menu (right-click, Shift+F10, or the ⋯ shown on hover, SR-38) and its click are the grid's (nameEvent).
+      if(!weekView.forPrint)weekView.look?.person?.(chip,p,s);
       if(menus)chip.append(el('span',{class:'pchip-more','aria-hidden':'true'},icon('dots')));
       // Its card is the grid's (cardOf › nameCard), built when shown from the draft as held now.
       members.push(hooks.editable&&!s.locked?hooks.dnd(chip,p,fullNameOf(person)):chip);

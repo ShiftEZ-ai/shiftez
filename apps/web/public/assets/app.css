@@ -3947,7 +3947,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-mark{display:inline-grid;place-items:center;width:15px;height:15px;flex:none;border-radius:var(--radius-xs);color:var(--violet-ink);background:var(--violet-bg);vertical-align:-2px}
 .rk-mark .icon{width:10px;height:10px;stroke-width:2.4}
 .wk-day>.rk-mark,.wk-rowhead>.rk-mark,.pg-name>.rk-mark{position:absolute;right:30px;top:7px}
-.person-group>.pg-name:has(>.rk-mark){padding-inline-end:calc(30px + var(--space-4))}  /* the mark never covers a name or its code */
+.person-group>.pg-name:has(>.rk-mark){padding-inline-end:calc(var(--space-7) + var(--space-4-5))}  /* the mark never covers a name or its code */
 .wk-group-head>.rk-mark{margin:0 var(--space-1)}
 .pchip>.rk-mark,.pg-chip>.rk-mark{width:12px;height:12px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);margin-left:var(--space-px)}
 .pchip>.rk-mark .icon,.pg-chip>.rk-mark .icon{width:8px;height:8px}

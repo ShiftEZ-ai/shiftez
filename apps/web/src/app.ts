@@ -5950,7 +5950,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // The new look's own layouts; Grid, People and List stay with today's renderers, and so does a Month of rows, where
   // sessions are added, moved and copied. A Month on paper keeps its own pages (schedule_print.ts), which name everybody,
   // and a data file today's tables.
-  const newLayout=board&&['hours','month','year','coverage','board'].includes(board.view.layout)&&!(weekView.forPrint&&(exportTable||board.view.layout==='month'))&&!(board.view.layout==='month'&&board.view.monthShow==='rows')?board.view.layout as OtherLayout:undefined;
+  const matrix=!!board&&!(weekView.forPrint&&exportTable)&&wb!.isMatrix(board.view);
+  const newLayout=board&&(matrix||['hours','month','year','coverage','board'].includes(board.view.layout))&&!(weekView.forPrint&&(exportTable||board.view.layout==='month'))&&!(board.view.layout==='month'&&board.view.monthShow==='rows')?board.view.layout as OtherLayout:undefined;
   const changeView=(edit:(v:ScheduleView)=>void)=>void tabs!.store.change(edit);
   if(sideBySide&&draftData){
     viewPanel.append(nav);

@@ -1,7 +1,7 @@
 /** The new Schedule's other layouts behind one door: what the page has (its sessions, its view, how the view names and
  *  colours things) becomes the board each layout is drawn from. The page loads this only when it draws one of them. */
 import {el,labelOf,toLocal} from './dom.js';
-import {addDays} from './planner_logic.js';
+import {addDays,isWeekend} from './planner_logic.js';
 import {bucketsOf} from './schedule_grid.js';
 import {isTime} from './schedule_dimensions.js';
 import {fullNameOf} from './person_label.js';
@@ -13,12 +13,13 @@ import {hoursLayout} from './schedule_hours.js';
 import {yearLayout,type YearDays} from './schedule_year.js';
 import {coverageLayout,dayColumns,type CoverColumn} from './schedule_coverage.js';
 import {boardLayout} from './schedule_board.js';
+import {matrixLayout,type MatrixColumn} from './schedule_matrix.js';
 import type {Legend} from './dom.js';
 import type {Context} from './forms.js';
 import type {ScheduleView,WbDim} from './wb_view.js';
 import type {Row,WorkspaceData} from './types.js';
 
-export type OtherLayout='hours'|'month'|'year'|'coverage'|'board';
+export type OtherLayout='hours'|'month'|'year'|'coverage'|'board'|'grid'|'people';
 export const isOtherLayout=(layout:string):layout is OtherLayout=>['hours','month','year','coverage','board'].includes(layout);
 export interface LayoutsInput{
   /** Two drafts: what differs. */marks?:LayoutBoard['marks'];
@@ -97,12 +98,17 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
   let columns:CoverColumn[],columnOf:(s:Row)=>string;
   if(by==='day'){columns=dayColumns(b);columnOf=s=>factsOf(b).of(s).day;}
   else if(isTime(by)){const buckets=bucketsOf([...i.days],by,b.weekStart,i.zone,i.today);columns=buckets.list.map(c=>({key:c.key,head:c.head,sub:c.sub,label:c.label}));columnOf=s=>buckets.of(factsOf(b).of(s).day);}
-  else{const dim=by as WbDim;columns=dims.ordered(dim,new Set(i.sessions.flatMap(s=>dims.keys(dim,s)))).map(k=>({key:k,head:dims.name(dim,k),label:dims.name(dim,k)}));columnOf=s=>dims.keys(dim,s)[0];}
+  else{const dim=by as WbDim;columns=dims.ordered(dim,new Set(i.sessions.flatMap(s=>dims.sessionKeys(dim,s)))).map(k=>({key:k,head:dims.name(dim,k),label:dims.name(dim,k)}));columnOf=s=>dims.keys(dim,s)[0];}
   if(v.layout==='board'){
     const dim=isTime(by as string)||by==='day'?null:by as WbDim,put=new Map<string,Row[]>();
     for(const s of i.sessions){const k=columnOf(s),l=put.get(k);if(l)l.push(s);else put.set(k,[s]);}
     const shown=(c:CoverColumn):Shown=>{const icon=dim&&dims.icon(dim,c.key);return {key:c.key,name:c.label,hue:dim?dims.hue(dim,c.key):'slate',icon:()=>icon?wbIcon(icon,12):null};};
     boardLayout(host,b,{compare:v.sort.length?dims.compare:undefined,columns:by==='status'?undefined:columns.filter(c=>put.has(c.key)).map(c=>({shown:shown(c),sessions:put.get(c.key)!}))});return {};}
+  if(v.layout==='grid'){
+    const day=(d:string):MatrixColumn=>({key:d,day:d,head:'',label:d,weekend:isWeekend(d),today:d===i.today});
+    const time=isTime(by as string)||by==='day',dim=time?null:by as WbDim;
+    matrixLayout(host,b,{view:v,dims,columns:by==='day'?i.days.map(day):columns,columnsOf:(s,p)=>dim?dims.keys(dim,s,p):[columnOf(s)],
+      toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];})});return {};}
   const shut=new Set(dims.groups(i.sessions).filter(g=>!dims.isOpen(g)).map(g=>g.key));
   coverageLayout(host,b,{columns,columnOf,place:s=>places.get(String(s.location_id))||'',totals:v.totals?.length!==0,shut:k=>shut.has(k),
     toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];})});

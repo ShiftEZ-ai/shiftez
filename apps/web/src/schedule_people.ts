@@ -7,7 +7,7 @@ import {teamView,teamProblem} from './team_view.js';
 import {factsOf,markYou,type DraftMarks,type LayoutBoard,type Marked} from './schedule_layout.js';
 import type {Row} from './types.js';
 
-export interface PeopleOptions{/** Inside a picture nobody can press (print, a read-only copy). */still?:boolean;/** A narrow bar: an open place is its number alone (its name still says it). */narrow?:boolean;teams?:boolean;limit?:number}
+export interface PeopleOptions{/** Inside a picture nobody can press (print, a read-only copy). */still?:boolean;/** A narrow bar: an open place is its number alone (its name still says it). */narrow?:boolean;teams?:boolean;/** False: only the people, no open place. */gaps?:boolean;limit?:number}
 /** Two drafts: a person only one of them has. */
 export function draftMark(key:LayoutBoard['legend'],marks:DraftMarks,m:Marked,person:string,n:Element){
   const cls=m.joined?.has(person)?'wl-joined':m.people.has(person)?'wl-differs':'';if(!cls)return;
@@ -34,7 +34,7 @@ export function sessionPeople(b:LayoutBoard,s:Row,o:PeopleOptions={}):HTMLElemen
     const problem=teamProblem(team,roster,id=>f.must.filter(x=>x.person_id===id).map(x=>({...x})));
     out.push(team.length>1||problem?teamView(team,{density:'row',layout:'box',nameOf:b.name,fullName:b.fullName,member:e=>pill(e.p),problem,key,hue,limit:o.limit,more:()=>b.open('session',String(s.id))}):pill(team[0].p));
   }
-  if(!s.context&&f.state!=='closed'){
+  if(o.gaps!==false&&!s.context&&f.state!=='closed'){
     const gap=(words:string,label:string)=>{const n=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':label}),class:'wl-gap'+(f.state==='fix'?' must':'')},icon('plus'),words);
       if(!o.still)n.addEventListener('click',e=>{e.stopPropagation();if(b.fill)b.fill(s);else b.open('session',String(s.id));});
       return key.mark(n,'open',el('span',{class:'wl-gap must lg-mark','aria-hidden':'true'},icon('plus')),'Open place',LEGEND_ORDER.state);};

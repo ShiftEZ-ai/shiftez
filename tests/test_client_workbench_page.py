@@ -36,3 +36,24 @@ def test_a_group_toggled_by_hand_turns_the_views_own_rule_round(client_modules):
     # And back: closing B again leaves nothing changed by hand.
     back = carry(client_modules, {'open': 'trouble', 'flipped': ['B']}, {'flipped': []}, {'flipped': ['B']})
     assert back['flipped'] == []
+
+
+def test_only_a_shape_todays_grids_cannot_draw_leaves_them(client_modules):
+    """The Week grid keeps names on a duty's rows, and today's table keeps the counts and codes it can already draw."""
+    shapes = {
+        'week': {},
+        'week by place': {'group': 'location', 'then': 'type'},
+        'counts by service': {'rows': 'service', 'group': 'none', 'cells': 'counts'},
+        'month': {'layout': 'month', 'rows': 'rank'},
+        'names by service': {'rows': 'service'},
+        'names by weekday': {'columns': 'weekday'},
+        'by status': {'group': 'status'},
+        'counts by time of day': {'rows': 'service', 'columns': 'part', 'cells': 'counts'},
+    }
+    script = (f"const v=await import({json.dumps((client_modules / 'wb_view.js').as_uri())});"
+              f"const m=await import({json.dumps((client_modules / 'wb_schedule.js').as_uri())});"
+              "console.log(JSON.stringify(Object.entries(JSON.parse(process.argv[1]))"
+              ".filter(([,x])=>m.isMatrix(v.withDefaults(v.scheduleDefaults(),x))).map(([k])=>k)));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(shapes)],
+                         capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == ['names by service', 'names by weekday', 'by status', 'counts by time of day']

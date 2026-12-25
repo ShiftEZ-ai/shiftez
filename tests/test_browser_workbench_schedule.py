@@ -199,3 +199,71 @@ def test_settings_turn_the_people_panel_off_and_stay_open(browser, live_server, 
         expect(settings).to_be_visible()
     finally:
         context.close()
+
+
+# Changes the open view as its settings do; nothing is saved.
+CHANGE = """async edit=>{
+  const app=document.querySelector('script[type=module][src*="app.js"]').src;
+  const {openPage}=await import(app.replace('app.js','wb_schedule.js'));openPage().store.change(view=>{for(const [path,value] of Object.entries(edit)){
+    const keys=path.split('.'),last=keys.pop();keys.reduce((o,k)=>o[k],view)[last]=value;}});}"""
+
+
+def test_any_rows_by_any_columns_name_the_people(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        view = page.locator('#schedule-view')
+        expect(view.locator('.wk-grid button.pchip[data-assignment]').first).to_be_visible()
+        page.evaluate(CHANGE, {'rows': 'service', 'columns': 'weekday', 'group': 'none', 'then': 'none'})
+        grid = view.get_by_role('grid', name=re.compile('^Services by'))
+        expect(grid).to_be_visible()
+        expect(grid.get_by_role('columnheader')).to_have_count(8)
+        expect(grid.locator('.mx-item .pchip').first).to_be_visible()
+        # An open place stays on it, and a session opens from it.
+        expect(grid.locator('.wl-gap').first).to_be_visible()
+        grid.locator('.mx-time').first.click()
+        expect(page.get_by_role('complementary').or_(page.locator('.wk-panel')).first).to_be_visible()
+        # A row about one rank names only its people, and no open place outside "No rank".
+        page.evaluate(CHANGE, {'rows': 'rank', 'columns': 'day'})
+        grid = view.get_by_role('grid', name=re.compile('^Ranks by day'))
+        expect(grid).to_be_visible()
+        expect(grid.locator('.mx-item .pchip').first).to_be_visible()
+        # Closing a group keeps its counts.
+        page.evaluate(CHANGE, {'rows': 'duty', 'columns': 'part', 'group': 'service'})
+        toggle = view.locator('.mx-grid .wk-toggle[aria-expanded=true]').first
+        rows = view.locator('.mx-grid .wk-row:not(.wk-group)')
+        before = rows.count()
+        toggle.click()
+        expect(view.locator('.mx-grid .wk-toggle[aria-expanded=false]')).to_have_count(1)
+        assert rows.count() < before
+    finally:
+        context.close()
+
+
+def test_the_week_grid_follows_the_views_order_ranks_and_empty_groups(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        grid = page.locator('#schedule-view .wk-grid')
+        expect(grid.locator('button.pchip[data-assignment]').first).to_be_visible()
+        names = grid.locator('.wk-toggle strong')
+        expect(grid.locator('.wg-rank')).to_have_count(0)
+        shown = names.all_text_contents()
+        page.evaluate(CHANGE, {'groupOrder': 'az', 'groupDir': 'desc', 'rankMark': 'letter', 'hideEmpty': False})
+        expect(grid.locator('.wg-rank').first).to_be_visible()
+        after = names.all_text_contents()
+        assert set(shown) <= set(after)
+        assert after == sorted(after, key=str.casefold, reverse=True)
+        # Whoever is pressed on the grid is marked in the people panel, in view.
+        chip = grid.locator('button.pchip[data-assignment]').first
+        person = chip.get_attribute('data-person')
+        chip.click()
+        row = page.locator('.wg-pr.followed')
+        expect(row.first).to_be_in_viewport()
+        expect(row.first).to_have_attribute('data-bench-person', person)
+    finally:
+        context.close()

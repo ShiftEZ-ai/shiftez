@@ -73,6 +73,9 @@
 .wb-schedule .wk-cell>.team-box>.tm-kids{flex-flow:row wrap;gap:var(--space-px);margin:0;padding:0;border:0}
 .wb-schedule .wk-cell>.team-box .tm-kids .pchip{background:color-mix(in srgb,var(--duty-bg) 45%,var(--surface))}
 
+.wg-rank{flex:none;display:inline-grid;place-items:center;min-width:14px;font-size:var(--text-3xs);font-weight:700;opacity:.75;color:var(--duty-ink)}
+.wb-schedule .wk-rowhead-in>.clamp-2{line-height:20px}
+
 /* Something wrong is red, dashed only for an open place. */
 .wb-schedule .wk-cell .pchip.gap{container-type:normal}
 .wb-schedule .wk-cell>.wk-open-row{flex:0 1 auto}
@@ -126,6 +129,7 @@ button.wg-name:hover{background:var(--hover)}
 .wg-pbody[aria-busy=true] .wg-put{opacity:.6;cursor:progress}
 .wg-pc:is(.leave,.leave-soft){background-image:repeating-linear-gradient(135deg,var(--line-soft) 0 1px,transparent 1px 6px)}
 .wg-pc.leave-soft{background-size:auto;opacity:.8}
+.wg-pr.followed>.wg-ph{box-shadow:inset 3px 0 0 var(--accent);background:var(--subtle)}
 .wg-pg{position:sticky;top:0;z-index:2;padding:var(--space-1) var(--space-3);background:var(--subtle);border-bottom:1px solid var(--line-soft);font-size:var(--text-xs)}
 .wg-pg strong{position:sticky;inset-inline-start:var(--space-3);font-weight:600}
 .wg-pg small{color:var(--muted);font-weight:500}

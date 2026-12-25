@@ -29,8 +29,8 @@ export interface PageSource{
 }
 export interface PagePerson{n:string;r?:string;g?:string;t?:[string,string][]}
 export interface PageKind{n?:string;c?:string;h:string;night?:1}
-/** One person on a session: their place in `people`, their marks, and their supervisor's place. */
-export interface PageSeat{p:number;m?:string;s?:number}
+/** One person on a session: their place in `people`, their marks, their supervisor's place, and what is wrong with it (Needs supervisor). */
+export interface PageSeat{p:number;m?:string;s?:number;n?:string}
 export interface PageSession{d:number;k?:number;s?:number;l?:number;a?:string;b?:string;h?:number;w?:PageSeat[];more?:number;kept?:1;o?:number;q?:[number,number];x?:'closed'|'published'|'none'}
 /** `zone`: whose clock says which day is today. `store`: a one-way mark of the department, so a view saved in one department's page never shows in another's. */
 export interface PageData{v:1;store?:string;draft:boolean;made:string;rev?:number;title?:string;dept?:string;period?:string;status?:string;by?:string;filters?:string[];note?:string;
@@ -74,7 +74,7 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
     if(has('people')&&!s.closed){
       // The draft as it is: a suggestion no one has accepted does not travel in a file.
       const list=s.participants,seats:PageSeat[]=list.map(p=>{const m=marks(p,context);return {p:person(p),...(m?{m}:{})};});
-      if(has('supervisor')&&!context)list.forEach((p,i)=>{const n=p.supervisor_person_id&&list.some(x=>x.person_id===p.supervisor_person_id)?people.at.get(p.supervisor_person_id):undefined;if(n!==undefined)seats[i].s=n;});
+      if(has('supervisor')&&!context)list.forEach((p,i)=>{const n=p.supervisor_person_id&&list.some(x=>x.person_id===p.supervisor_person_id)?people.at.get(p.supervisor_person_id):undefined;if(n!==undefined)seats[i].s=n;if(p.team_problem)seats[i].n=p.team_problem.words;});
       if(seats.length)out.w=seats;
       if(s.hidden_count)out.more=s.hidden_count;
       else if(!seats.length){if(data.people_partial)out.kept=1;else out.x='none';}}

@@ -342,7 +342,7 @@ def test_a_link_keeps_the_draft_and_the_keyboard_is_never_lost(browser, live_ser
     context, page = mounted(browser, live_server)
     try:
         assert page.evaluate("""() => {const was = location.href; history.replaceState(null, '', '#schedule?edit=synthetic-draft&view=old');
-          const link = views.store.link(); history.replaceState(null, '', was); return link.split('#')[1];}""") == 'schedule?edit=synthetic-draft&view=week'
+          const link = views.store.link(); history.replaceState(null, '', was); return link.split('#')[1];}""") == 'schedule/v.week?edit=synthetic-draft'
         # Filter and Sort opened from the toolbar close with one Escape; from the settings they go back to them first.
         page.get_by_role('button', name=re.compile('^Sort')).click()
         page.get_by_role('dialog', name='Sort').get_by_role('button', name='Location').press('Escape')

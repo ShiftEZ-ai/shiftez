@@ -55,7 +55,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     list.classList.toggle('tight',used>left);if(!parts!.sure)parts=null;}
 
   function allViews(){attempt(()=>store.look());
-    const item=(m:ViewMeta,run:()=>void):MenuEntry=>{const b=el('button',{type:'button',role:'menuitemradio',class:'menu-item','aria-checked':String(m.id===store.meta.id)},wbIcon(m.icon),el('span',{},m.name),el('span',{class:'hint'},m.changed?'Changed by someone else':m.locked?'Locked':''));b.addEventListener('click',()=>{close();run();});return b;};
+    const item=(m:ViewMeta,run:()=>void):MenuEntry=>{const b=el('button',{type:'button',role:'menuitemradio',class:'menu-item','aria-checked':String(m.id===store.meta.id)},wbIcon(m.icon),el('span',{},m.name),el('span',{class:'hint'},[store.isDefault('personal',m.id)?'Opens first for you':store.isDefault('department',m.id)?'Opens first for everyone':'',m.changed?'Changed by someone else':m.locked?'Locked':''].filter(Boolean).join(', ')));b.addEventListener('click',()=>{close();run();});return b;};
     const part=(group:string,list:ViewMeta[],run:(m:ViewMeta)=>void)=>list.length?[{group,items:list.map(m=>item(m,()=>run(m)) as HTMLElement)}]:[];
     const open=(m:ViewMeta)=>store.open(m.id),shown=store.tabs;
     const close=menu(more,'All views',[...part('Ready-made',shown.filter(m=>m.builtin),open),...part('Department',shown.filter(m=>!m.builtin&&m.scope==='department'),open),...part('Only you',shown.filter(m=>!m.builtin&&m.scope==='personal'),open),
@@ -98,7 +98,8 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   draw();return bar;
 }
 /** Everything that hides something, off. */
-export const showAll=(store:ViewStore<any>)=>store.change((v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v){v.status=[];v.weekdays=v.window=null;v.layers.mine=false;}else v.quick=[];},{showing:true});
+export const unhide=(v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v){v.status=[];v.weekdays=v.window=null;v.layers.mine=false;}else v.quick=[];};
+export const showAll=(store:ViewStore<any>)=>store.change(unhide,{showing:true});
 
 /** Search, Filter, Group, Sort and View settings, with Save and Undo changes while there are some. */
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
@@ -112,7 +113,8 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     b.addEventListener('click',()=>openSettings(store,settingsPage(store)===page?'':page));
     return {b,say:(value:string,on:boolean)=>{words.textContent=on?value:'';words.hidden=!on;b.classList.toggle('on',on);const name=value?`${label}: ${value}`:label;b.setAttribute('aria-label',name);b.dataset.tip=name;b.setAttribute('aria-expanded',String(settingsPage(store)===page));}};};
   const filter=tool('filter','Filter','filter'),group=tool('group','Group','layers'),sort=tool('sort','Sort','arrow-up-down'),main=tool('main','View settings','sliders-horizontal');
-  bar.append(save,box,filter.b,group.b,sort.b,main.b);
+  // Staff have nothing to filter by.
+  bar.append(save,box,...(store.page==='rules'||host.planner||host.fields().length?[filter.b]:[]),group.b,sort.b,main.b);
   const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v;
     if(document.activeElement!==input)input.value=v.search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!v.search);options?.sync();
     const said=filterWords(store,host.fields(),host.groupWords);filter.say(said,!!said);

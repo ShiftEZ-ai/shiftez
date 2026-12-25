@@ -23,7 +23,7 @@ import {routeHash} from './routes.js';
 import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
-import type {ToolbarSpec,SortKey} from './table_view.js';
+import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {listFacts,tagChips,whoChips} from './person_chips.js';
@@ -131,7 +131,7 @@ export interface WeekHooks {
   /** Lock or unlock a draft session in one click (Undo in the message; no reason or preview for a draft). */
   lock?:(shift:Row,on:boolean)=>Promise<void>;
   /** The List view's table: the planner's toolbar offers its Group and Sort. */
-  onTable?:(parts:{group?:TableParts['group'];sort?:TableParts['sort'];view?:TableParts['view']})=>void;
+  onTable?:(parts:{group?:TableParts['group'];sort?:TableParts['sort'];view?:TableParts['view'];/** What may be hidden and moved. */columns?:{key:string;label:string}[]})=>void;
   /** The Why tab's rule names, rule sheet and "Allow once…" (the exception form). */
   why?:WhyRules;
   /** Exchange this assignment with another (the Exchange dialog, first side filled): the chip menu's Exchange with… */
@@ -217,6 +217,7 @@ export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,session
   /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;
   /** A day's heading, for what the view adds to it. */day?:(head:HTMLElement,day:string)=>void;
   /** The grid of codes and counts (schedule_grid.ts), dressed. */table?:TableLook;
+  /** The List's columns and how the open view arranges its table. */list?:(columns:Column<Row>[],sessions:Row[])=>Pick<TableSpec<Row>,'columns'|'arrange'>;
   /** A group was opened or closed by hand. */folded?:()=>void;
   summary:(cell:SummaryCell)=>HTMLElement[];
   /** What stands under the grid on its days (the people panel), and the choice of a place to fill in it: false leaves it

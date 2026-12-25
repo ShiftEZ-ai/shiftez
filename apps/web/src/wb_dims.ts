@@ -180,7 +180,7 @@ export function dimensions(src:DimSource,view:ScheduleView){
   const SESSION:Partial<Record<SortField,(a:Row,b:Row)=>number>>={time:(a,b)=>a.start<b.start?-1:a.start>b.start?1:0,service:(a,b)=>natural('service')(keys('service',a)[0],keys('service',b)[0]),
     type:(a,b)=>natural('type')(keys('type',a)[0],keys('type',b)[0]),location:(a,b)=>natural('location')(keys('location',a)[0],keys('location',b)[0]),
     code:(a,b)=>collator.compare(String(a.type_snapshot?.definition?.code||''),String(b.type_snapshot?.definition?.code||'')),
-    trouble:(a,b)=>trouble(b)-trouble(a),filled:(a,b)=>filled(a)-filled(b),hours:(a,b)=>hoursOf(a)-hoursOf(b)};
+    trouble:(a,b)=>trouble(b)-trouble(a),filled:(a,b)=>filled(a)-filled(b),hours:(a,b)=>hoursOf(a)-hoursOf(b),people:(a,b)=>(a.participants||[]).length-(b.participants||[]).length};
   /** The view's sort on sessions; ties by start, then duty type. */
   function compare(a:Row,b:Row):number{
     for(const {key,dir} of view.sort){const n=(SESSION[key]?.(a,b)||0)*(dir==='desc'?-1:1);if(n)return n;}

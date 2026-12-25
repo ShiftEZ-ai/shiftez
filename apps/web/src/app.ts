@@ -108,7 +108,7 @@ import {noteRunAnswer,runSilent,runSilentWords,nextTryDue,runWaits,runWaitsWords
 import {recordUse} from './record_use.js';
 import {SHORT_LISTS,factChips,factsOf,gapsOf,missingOf,needsMark,numberCell,peopleMark,saidOnce,usualHours} from './record_list.js';
 import {autoscheduleSection} from './autoschedule_settings.js';
-import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
+import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,runStage,runTimes,runStops,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
@@ -11662,9 +11662,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   const outsideGroup=outsideGroupLine(result);
   if(outsideGroup)body.append(outsideGroup);
   if(r?.phase_timings){
-    const stages=generationPhaseTimings(r.search_waited_seconds==null?r.phase_timings:{...r.phase_timings,search_seconds:r.search_waited_seconds},runSeconds);
-    if(r.first_solution_seconds!=null)stages.push(`first candidate after ${runSeconds(Number(r.first_solution_seconds))}`);
-    details.append(el('p',{class:'muted run-phases'},stages.join(' · ')));
+    details.append(el('p',{class:'muted run-phases'},runTimes(result).join(' · ')));
   }
   // Why the fair share search stopped (its warning, when there is one, is with the other warnings above the details).
   const fair=r?.fair_share_search as Row|undefined;
@@ -12349,7 +12347,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const priorities=cpSat?el('div',{class:'auto-run-options'},el('span',{class:'pick-label',id:presetId},'Priorities'),presets,weights,fairnessHelp,el('div',{class:'auto-numbers'},minutes.wrap,fairness.wrap),
       permits(CAPABILITY.ADMIN)?withIcon(button('Change scoring settings',()=>navigate('configuration/auto_schedule'),'ghost small'),'settings'):''):'';
   const presetName=()=>PRESETS.find(p=>p.key===st().preset)?.label||PRESETS[0].label;
-  /** A run under review is said as it was run (its job: who, what it kept, its priorities), never as the setup now:
+  /** A run under review is said as it was run (its job: who, what it kept, its priorities, when it
+   *  stops), still going or finished, never as the setup now:
    *  the setup may have changed since. Its dates and clinics are the duties it actually had (run_context: the selected
    *  duties' extent and their clinics); an older run without that record claims none. */
   const reviewedSummary=(j:Row)=>{const scope=j.generation_scope,o=j.effective_options||{},ctxt=j.run_context as JobRunContext|null|undefined,sel=ctxt?.selection_window;
@@ -12357,10 +12356,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const days=sel?` · duties ${formatDate(sel.start,zone())} – ${formatDate(new Date(Date.parse(sel.end)-1).toISOString(),zone())}`:'';
     // ME-19: a run over every clinic of the rota says "all clinics" (as What to fill does); a long list says how many.
     const ran=ctxt?.service_ids||[],every=services.length>0&&services.every(x=>ran.includes(x.value));
-    const clinics=!ran.length||every?' · all clinics':ran.length>3?` · ${plural(ran.length,'clinic')}`:` · ${ran.map(id=>name('services',id)).join(', ')}`;
+    const clinics=!ctxt?'':!ran.length||every?' · all clinics':ran.length>3?` · ${plural(ran.length,'clinic')}`:` · ${ran.map(id=>name('services',id)).join(', ')}`;
     return [el('b',{},`Run of ${stamp(j.created_at)}`),days,clinics,' · ',scopeLine(scope),
-      keptOld===undefined?'':keptOld?' · kept existing assignments':' · could change existing assignments',
-      cpSat&&o.weight_preset?` · ${PRESETS.find(p=>p.key===o.weight_preset)?.label||PRESETS[0].label}`:cpSat&&j.effective_options?` · ${PRESETS[0].label}`:''];};
+      keptOld===undefined?'':['queued','running'].includes(j.status)?keptOld?' · keeps existing assignments':' · may change existing assignments'
+        :keptOld?' · kept existing assignments':' · could change existing assignments',
+      cpSat&&o.weight_preset?` · ${PRESETS.find(p=>p.key===o.weight_preset)?.label||PRESETS[0].label}`:cpSat&&j.effective_options?` · ${PRESETS[0].label}`:'',
+      runStops(j)?` · ${runStops(j)}`:''];};
 
   // 3 · Review & apply: progress while it runs, then the review (filled in by load()).
   const feedback=el('div',{class:'scheduling-result','aria-live':'polite'}),history=el('div',{class:'scheduling-history'});
@@ -12386,7 +12387,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const found=Array.isArray(reported)?(reported as Row[]).filter(i=>i&&typeof i==='object'&&i.code):[];if(!found.length)return '';
     const key=job.id+JSON.stringify(found);if(early.key!==key)early={key,node:precheckIssues(data,found)};return early.node!;};
     // reasons: the places a run found nobody can fill, kept on screen while the chosen "Fill everything else" runs.
-  let active=false,review:Row|null=null,continuation:HTMLButtonElement|null=null,shortfall:Row|null=null,staleNote='',staleChanges:{job:Row;total:number}|null=null,reasons:HTMLElement|null=null;
+  // `cardRun`: the run the card shows, going or ended; its settings are its own (reviewedSummary), never the form's.
+  let active=false,cardRun:Row|null=null,review:Row|null=null,continuation:HTMLButtonElement|null=null,shortfall:Row|null=null,staleNote='',staleChanges:{job:Row;total:number}|null=null,reasons:HTMLElement|null=null;
   // The "fill everything else" run the person chose after a run found places nobody can fill: its reasons stay.
   const continuedNotes=(diagnostic:boolean)=>diagnostic?[el('p',{class:'hint'},'Some places cannot be filled, so this run fills everything else and leaves those open for you.'),
     ...(reasons?[reasons]:[])]:[];
@@ -12522,7 +12524,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       syncChildren(body,[setupLine,...(staleNote?[el('p',{class:'auto-stale',role:'status'},icon('alert'),staleNote)]:[]),...(staleAction()?[staleAction()!]:[]),
         ...setupNotes,...(st().editing?[fill]:[]),...(priorities?[priorities]:[]),...(active||st().starting?[el('p',{},button('Show run',showRun,'link-button'))]:review||feedback.querySelector('.auto-outcome')?[el('p',{},button('Back to the result',()=>{st().step=3;drawStep();},'link-button'))]:[])]);
     }else{
-      const summary=line(review?reviewedSummary(review):[...fillSummary(),cpSat?` · ${presetName()}`:''],()=>{st().step=1;st().editing=true;drawStep();});
+      // A run just asked for and not read yet is said by the form it was asked with, never by the run before it.
+      const going=st().starting||active&&!['queued','running'].includes(cardRun?.status),ran=going?null:review||cardRun;
+      const summary=line(ran?reviewedSummary(ran):[...fillSummary(),cpSat?` · ${presetName()}`:''],()=>{st().step=1;st().editing=true;drawStep();});
       if(feedback.parentNode===body)body.firstChild!.replaceWith(summary);
       else body.replaceChildren(summary,feedback,history);
     }
@@ -12772,6 +12776,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     for(const node of [...feedback.childNodes])if(node!==cancelRun?.row)node.remove();
     panel.dataset.run=String((liveRunning||latestRead)?.id||'');  // whose buttons these are (pressIn)
     history.replaceChildren();feedback.inert=history.inert=false;feedback.removeAttribute('aria-busy');review=null;continuation=null;shortfall=null;let latestRun:Row|null=null;
+    cardRun=[liveRunning,latestRead].find(j=>j?.kind==='generation')||null;
     feedback.setAttribute('aria-live',liveRunning?'off':'polite');
     if(!liveRunning)announceRun('');
     if(liveRunning){const running=liveRunning;
@@ -12814,7 +12819,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           progress.append(el('p',{class:'muted'},`Queued. Cancelling leaves the draft unchanged.${ops?' ':' If it stays queued, ask an operator to check the scheduler.'}`,opsLink()));
         }
       }
-      progress.append(checkingRules?el('p',{role:'status'},running.status==='queued'?'Waiting to start…':`Checking rules · ${elapsed}s elapsed`):generationProgress(running,elapsed,running.diagnostic_proposal,false,defaults,liveWorker),
+      progress.append(checkingRules?el('p',{role:'status'},running.status==='queued'?'Waiting to start…':`Checking rules · ${elapsed}s elapsed`):generationProgress(running,elapsed,running.diagnostic_proposal,false,liveWorker),
         // maintenance: edits made meanwhile no longer end the run; the finished proposal is checked against them (A4).
         ...(!checkingRules&&running.status==='running'&&!liveness?.nonresponding?[el('p',{class:'muted auto-keep-working'},'You can keep working. Edits are checked against the result when it finishes.')]:[]),
         ...(checkingRules?[el('progress',{'aria-label':'Rule check in progress'})]:[]));
@@ -13003,7 +13008,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const linked=sequenceStepResult(full);
       const liveText=jl?.nonresponding?(j.status==='running'?'No sign of life':'Not responding')
         :j.status==='queued'?(jl?.restarted?`Waiting for attempt ${jl.attempt}`:'Waiting to start')
-        :[stageLabel(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(serverNow()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
+        :[runStage(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(serverNow()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
       return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},runTime(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[]),...(jl?.restarted&&!['queued','running'].includes(j.status)?[` · restarted (attempt ${jl.attempt})`]:[])),
           j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result,keptExisting(full))):''),
         badge(state,tone),

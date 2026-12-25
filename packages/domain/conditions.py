@@ -1445,12 +1445,15 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None):
             points = _change_points(data, person)
         boundaries = {local_midnight(str(s[f]), zone) for s in sources
                       for f in ('starts_on', 'ends_on') if s.get(f)}
-        timeline = timelines[timeline_key] = (tuple(sorted(set(points) | boundaries)), {})
+        timed = not all(_val().every_day_all_day(s['definition']['scope']) for s in sources)
+        timeline = timelines[timeline_key] = (tuple(sorted(set(points) | boundaries)), {}, timed)
     def at(lo, hi, duty=context_shift):
         duty_context = (duty['assignment_type_id'], tuple(sorted(duty.get('service_ids') or [])),
                         duty.get('location_id'), usual_assignee_ids(duty)) if duty is not None else None
         day = aware(duty.get('start') or lo).astimezone(tz).date() if duty is not None else None
-        interval = (duty_context, day, bisect_right(timeline[0], lo), bisect_left(timeline[0], hi))
+        interval = (duty_context, day, bisect_right(timeline[0], lo), bisect_left(timeline[0], hi),
+                    # Lines for some weekdays or hours answer by the exact stretch (#4802), others alike between two dates.
+                    (lo.timestamp(), hi.timestamp()) if timeline[2] and duty is not None else None)
         if interval in timeline[1]:
             return timeline[1][interval]
         matched = [s for s in sources if valid_dates(s, lo, hi, zone)

@@ -48,6 +48,20 @@ def test_the_reasons_of_several_refused_lines_stand_beside_their_count(client_mo
                    f'Lines 1, 2 and 4: {most.format(500)}; {said(5, 100)}', '; '.join(said(n, n) for n in (1, 2, 3)) + '; and 2 more']
 
 
+def test_a_covered_line_is_said_in_the_servers_words_and_names_the_tighter_one(client_modules):
+    warning = {'kind': 'no_effect', 'line': 1, 'line_id': 'b', 'other': 0, 'other_id': 'a', 'numbers': ['max'], 'message': 'Covered by line 1: at most 2 is always reached first'}
+    mark, other, words = run(client_modules, '[m.issueMark(i.w.kind,"≤ 2"),m.otherLineOf(i.w,"b"),m.checkWords(i.entry,()=>[{id:"a",numbers:{}},{id:"b",numbers:{}}],names).warn(i.w)]',
+                             {'w': warning, 'entry': ENTRY})
+    assert (mark, other) == ({'text': '⚠ Covered by ≤ 2', 'tone': 'warn'}, 'a')
+    assert words == warning['message']
+
+
+def test_a_covered_line_always_names_what_covers_it(client_modules):
+    """"Covered" alone is the Schedule's word for a session that has all its people."""
+    assert run(client_modules, "[m.issueMark('no_effect','≤ 4 and ≥ 1').text,m.issueMark('no_effect').text,m.issueMark('no_effect','Not allowed').text]", {}) == [
+        '⚠ Covered by ≤ 4 and ≥ 1', '⚠ Covered by another line', '⚠ Covered by “Not allowed”']
+
+
 def test_a_split_placement_order_is_a_warning_in_the_servers_words(client_modules):
     warning = {'kind': 'split_order', 'line': 0, 'line_id': 'a', 'message': 'Positions are only compared within one rule'}
     out = run(client_modules, '[m.issueMark(i.w.kind),m.otherLineOf(i.w,"a"),'

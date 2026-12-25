@@ -931,13 +931,19 @@ def qualification_evidence_state(data, person_id, shift, failure):
     return 'confirmed_ineligible' if recorded else 'unknown'
 
 
+def _programme_key(definition, shift):
+    """Every duty input `_required_programme_spec` reads, for the keys of remembered qualification answers."""
+    supervision = definition.get('supervision') or {}
+    supervised = bool(supervision.get('programme_required'))
+    return (bool(definition.get('programme_required') or shift.get('programme_required')),
+            (*(definition.get('required_programme_ids') or ()), *(shift.get('required_programme_ids') or ())),
+            supervised, tuple(supervision.get('trainee_category_ids') or ()) if supervised else ())
+
+
 def _qualification_key(data, person_id, shift, definition, a, b):
     return (person_id, type_department(data, shift),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])),
-            bool(definition.get('programme_required') or shift.get('programme_required')),
-            tuple(definition.get('required_programme_ids') or shift.get('required_programme_ids') or ()),
-            bool((definition.get('supervision') or {}).get('programme_required')),
-            a, b)
+            *_programme_key(definition, shift), a, b)
 
 
 def record_completeness_issues(data, shifts, *, population_filter=None):
@@ -1091,13 +1097,9 @@ def qualified(data, person_id, shift, definition, a, b):
                 points = entry[1]
         idx_a = bisect_right(points, a)
         if idx_a == bisect_left(points, b):
-            sup = definition.get('supervision') or {}
             ikey = ('q_interval', person_id, type_department(data, shift),
                     tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
-                    bool(definition.get('programme_required') or shift.get('programme_required')),
-                    tuple(definition.get('required_programme_ids') or shift.get('required_programme_ids') or ()),
-                    bool(sup.get('programme_required')),
-                    tuple(sup.get('trainee_category_ids') or ()) if sup.get('programme_required') else (),
+                    *_programme_key(definition, shift),
                     id(duty_cats) if duty_cats is not None else None,
                     idx_a)
             if failures_cache is not None:

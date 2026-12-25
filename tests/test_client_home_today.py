@@ -21,7 +21,7 @@ def today(client_modules, shifts, at, zone='UTC', day=DAY, coverage=None, findin
               "const [data,day,zone,at]=JSON.parse(process.argv[1]);const before=JSON.stringify(data);"
               "const t=m.todayModel(data,day,zone,Date.parse(at)),iso=x=>new Date(x).toISOString().slice(0,16);"
               "console.log(JSON.stringify({words:m.todayWords(t),onNow:t.onNow,open:t.open,other:t.otherGaps,from:iso(t.from),to:iso(t.to),"
-              "ticks:t.ticks.map(x=>x.label),same:JSON.stringify(data)===before,"
+              "ticks:t.ticks.map(x=>x.label),view:m.clinicsInView(t,false).map(c=>c.name),act:t.clinics.flatMap(c=>m.openGaps(c).map(g=>c.name+' '+g.label)),same:JSON.stringify(data)===before,"
               "clinics:t.clinics.map(c=>({name:c.name,state:c.state,gap:c.gap,lanes:c.lanes,people:c.people.map(x=>x.p.person_id),"
               "groups:c.groups.map(g=>({label:g.label,on:g.on,open:g.open,named:g.named,state:g.state,lane:g.lane}))}))}));")
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([data, day, zone, at])],
@@ -92,6 +92,20 @@ def test_a_gap_that_is_over_no_longer_leads_or_counts(client_modules):
     ], f'{DAY}T09:00:00Z')
     assert got['open'] == 0 and [c['name'] for c in got['clinics']] == ['ENT', 'Recovery']
     assert got['clinics'][1]['groups'][0]['open'] == 2  # its own block still says so
+
+
+def test_only_a_gap_still_ahead_is_offered_and_none_is_behind_show_all(client_modules):
+    """Last night's gap is a fact about a duty that is over, not an open place, also while tonight's duty is on and full."""
+    night = session('n', 'Emergency', '2026-12-21T20:00:00Z', f'{DAY}T08:00:00Z', ('p1',), open_places=1)
+    tonight = session('m', 'Emergency', f'{DAY}T20:00:00Z', '2026-12-23T08:00:00Z', ('p2',))
+    day = [session(f'd{n}', f'Clinic {n:02}', f'{DAY}T09:00:00Z', f'{DAY}T21:00:00Z') for n in range(12)]
+    assert today(client_modules, [night, tonight], f'{DAY}T07:00:00Z')['act'] == ['Emergency Mon 20:00–08:00']
+    for at in ('10:00', '20:30'):
+        got = today(client_modules, [night, tonight, *day], f'{DAY}T{at}:00Z')
+        assert got['act'] == [] and got['words']['gaps'] == 'No open places', at
+    only_night = today(client_modules, [night, *day], f'{DAY}T10:00:00Z')
+    assert only_night['clinics'][-1]['name'] == 'Emergency' and len(only_night['view']) == 11
+    assert only_night['view'][-1] == 'Emergency'
 
 
 def test_overlapping_sessions_of_one_clinic_take_lanes_and_equal_times_share_a_block(client_modules):

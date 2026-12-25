@@ -4543,7 +4543,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-block.now{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text)}
 .home-block.done{background:transparent;color:var(--muted)}
 .home-block.short{border:1px dashed var(--err)}
-.home-block.short:not(.now){background:var(--surface)}
+.home-block.short:not(.now){background:var(--surface)}.home-block.short.done{border-color:var(--muted)}
 .home-block.before{border-top-left-radius:0;border-bottom-left-radius:0;border-left-style:none}
 .home-block.after{border-top-right-radius:0;border-bottom-right-radius:0;border-right-style:none}
 .home-block:hover{box-shadow:var(--sh-md);z-index:2}.home-block:focus-visible{outline:2px solid var(--accent);outline-offset:1px;z-index:2}
@@ -4563,7 +4563,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-now-people{max-width:min(420px,calc(100vw - 48px));max-height:50vh;overflow:auto;padding:var(--space-2)}
 .home-gap-words{color:var(--err-text);font-size:var(--text-xs)}
 .lg-block{width:16px;height:10px;border:1px solid var(--line-2);border-radius:var(--radius-2xs);background:var(--sub)}
-.lg-block.now{background:var(--accent-soft);border-color:var(--accent)}.lg-block.short{border:1px dashed var(--err);background:var(--surface)}
+.lg-block.now{background:var(--accent-soft);border-color:var(--accent)}.lg-block.short{border:1px dashed var(--err);background:var(--surface)}.lg-block.short.done{border-color:var(--muted)}
 .lg-now-line{width:2px;height:12px;border-radius:0;background:var(--ink)}
 /* Every other hour label steps aside on a narrow strip. */
 @container strip (max-width:860px){.home-strip-hour:nth-of-type(even){display:none}}

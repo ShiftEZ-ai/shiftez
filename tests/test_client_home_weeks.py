@@ -7,21 +7,21 @@ ZONE = 'Europe/Berlin'
 TODAY = '2026-12-22'  # a Tuesday
 
 
-def model(client_modules, events, publications, week_start=0):
+def model(client_modules, events, publications, week_start=0, card=None):
     script = (f"const m=await import({json.dumps((client_modules / 'home_weeks.js').as_uri())});const a=JSON.parse(process.argv[1]);"
-              "const r=m.weeksModel(...a,e=>e.place);"
-              "console.log(JSON.stringify({...r,days:r.days.map(d=>({...d,items:d.items.map(x=>[x.kind,x.time,x.label,x.cont])}))}));")
-    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([events, publications, TODAY, ZONE, week_start])],
+              "const card=a.pop(),r=m.weeksModel(...a,e=>e.place,card);"
+              "console.log(JSON.stringify({...r,empty:m.weeksEmpty(r),days:r.days.map(d=>({...d,items:d.items.map(x=>[x.kind,x.time,x.label,x.cont])}))}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([events, publications, TODAY, ZONE, week_start, card])],
                          capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
     return got, {d['day']: d for d in got['days']}
 
 
-def words(client_modules, turnaround, which):
+def words(client_modules, turnaround):
     script = (f"const m=await import({json.dumps((client_modules / 'home_weeks.js').as_uri())});"
               "console.log(JSON.stringify(m.restWords(...JSON.parse(process.argv[1]))));")
-    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([turnaround, which])], capture_output=True, text=True, timeout=15)
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([turnaround])], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 
@@ -82,10 +82,31 @@ def test_whole_days_away_have_no_hours_and_end_on_their_last_day(client_modules)
     assert days['2027-01-02']['items'] == []
 
 
-def test_rest_is_said_in_a_few_words(client_modules):
-    base = {'rest_before_hours': 43, 'rest_after_hours': 11.5, 'consecutive_duty_days': 1, 'tight_turnaround': True}
-    assert words(client_modules, base, 'before') == {'text': '43 h rest before', 'tight': False}
-    assert words(client_modules, base, 'after') == {'text': '11.5 h rest after', 'tight': True}
-    assert words(client_modules, {**base, 'rest_before_hours': None, 'consecutive_duty_days': 4}, 'before') == {'text': '4 days in a row', 'tight': False}
-    assert words(client_modules, {**base, 'rest_before_hours': None}, 'before') is None
-    assert words(client_modules, None, 'before') is None
+def test_a_later_duty_is_named_once_and_never_denied(client_modules):
+    """The next duty's card names 9 Feb: the line under the weeks goes on to the one after it, and nothing says there is no rota."""
+    card = event('2027-02-09T08:00:00+01:00', '2027-02-09T13:00:00+01:00', id='card', source_id='p')
+    after = event('2027-02-15T08:00:00+01:00', '2027-02-15T13:00:00+01:00', id='after', source_id='p')
+    far = [rota('2027-02-01', '2027-03-01')]
+    got, _ = model(client_modules, [after, card], far, card=card)
+    assert got['later']['id'] == 'after' and got['empty'] == ''
+    alone, _ = model(client_modules, [card], far, card=card)
+    assert alone['later'] is None and alone['empty'] == 'No other duties found.'
+    # Nobody above names it (a planner's Home): the line does.
+    assert model(client_modules, [after, card], far)[0]['later']['id'] == 'card'
+    assert model(client_modules, [], far)[0]['empty'] == 'You have no duties coming up.'
+    assert model(client_modules, [], [])[0]['empty'] == 'No published rota includes you yet.'
+
+
+def test_short_rest_is_the_servers_answer_and_both_sides_are_said(client_modules):
+    """The server's limit is the department's own (at least 12 h): 12.75 h is short where 11 h is the minimum, and 11.5 h
+    is not short unless the server says so."""
+    base = {'rest_before_hours': 12.75, 'rest_after_hours': 40, 'consecutive_duty_days': 1, 'tight_turnaround': True}
+    assert words(client_modules, base) == {'text': 'Short rest · 12.75 h before · 40 h after', 'tight': True, 'least': '12.75 h'}
+    after = words(client_modules, {**base, 'rest_before_hours': None, 'rest_after_hours': 11, 'consecutive_duty_days': 2})
+    assert after == {'text': 'Short rest · 11 h after · 2 days in a row', 'tight': True, 'least': '11 h'}
+    enough = words(client_modules, {**base, 'rest_before_hours': 11.5, 'tight_turnaround': False})
+    assert enough == {'text': '11.5 h rest before · 40 h after', 'tight': False, 'least': '11.5 h'}
+    alone = {'rest_before_hours': None, 'rest_after_hours': None, 'consecutive_duty_days': 1, 'tight_turnaround': False}
+    assert words(client_modules, {**alone, 'rest_after_hours': 43})['text'] == '43 h rest after'
+    assert words(client_modules, {**alone, 'consecutive_duty_days': 2})['text'] == '2 days in a row'
+    assert words(client_modules, alone) is None and words(client_modules, None) is None

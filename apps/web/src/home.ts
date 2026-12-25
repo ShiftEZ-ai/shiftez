@@ -18,7 +18,7 @@ import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {todayView} from './home_today.js';
 import {personLink,personRef,personName} from './person_label.js';
-import {isClosed,addDays} from './planner_logic.js';
+import {addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
@@ -221,7 +221,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     const counts=data instanceof Error?null:await setupCounts(ctx);if(data instanceof Error||!counts)return null;
     hooks.setupProgress?.(data.rotas,counts);return setupCard(ctx,counts,data.rotas,new Set(data.attention.map(i=>i.key)),hooks.openCatalogue);})));
   const rota=planner?rotaStrip(ctx,today,say):null;
-  if(showToday)main.append(todayCard(ctx,today,hooks));
+  if(showToday)main.append(todayCard(ctx,hooks));
   // One useful card for the roles whose Home was nearly empty (UX review H-04).
   if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx));
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
@@ -300,6 +300,7 @@ function card(cls:string,title:string,load:(aside:HTMLElement,newest:()=>boolean
     waiting(node,load(right,newest).then(async content=>{if(!newest())return;recovered(cls);await put(body,content);if(content.every(n=>n.parentNode===body))rendered?.(body);if(retried)heading.focus();},(e:Error)=>{if(sessionChanged(e)||!newest())return;
       node.hidden=false;const again=loadFailed(title,e,retry,cls);void put(body,[again],refused(e));if(retried)again.querySelector('button')?.focus();}));};
   const retry=()=>run(true);
+  node.addEventListener('new-day',()=>{run();closeOrphanPopover();});  // home_today.ts: the day it shows is over
   run();
   return node;
 }
@@ -709,13 +710,14 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
 
 /** Today's published sessions, including any still running from yesterday (home_today.ts): one read for one day. What the
  *  reader opened on it (Show all clinics) stays open across a background redraw. */
-function todayCard(ctx:Context,today:string,hooks:HomeHooks){
+function todayCard(ctx:Context,hooks:HomeHooks){
   return card('today','Today',async()=>{
-    const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));
-    if(!(data.shifts as Row[]).some(s=>!isClosed(s)))return [emptyLine('No published sessions today.',null,'home-none')];
+    // The department's day when it is read: a page left open reads the next one, also when midnight passes under the read.
+    let today:string,data:Row;
+    do{today=departmentToday();data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));}while(today!==departmentToday());
     return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:run=>whenFree(()=>holdPlace(run)),
       all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
-  },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${today}`)));
+  },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
 }
 
 // ---- My next duties (Coming up) and the staff hero ----
@@ -739,8 +741,8 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
   // a subscription already open keeps its button through a refresh.
   const subscribe=calendarButton(hooks.subscription,true);subscribe.hidden=staff&&!hooks.subscription.panel;
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async(_,newest)=>{
-    const account=ctx.me,generation=offlineDutiesGeneration(),weeks=wide?readWeeks(ctx,today):null;weeks?.catch(()=>{/* said below */});
-    const {duties,pairs}=await upcoming(ctx,wide?1:DUTY_LIST_LIMIT+(staff?1:0),async path=>{
+    const account=ctx.me,generation=offlineDutiesGeneration();
+    const found=upcoming(ctx,wide?1:DUTY_LIST_LIMIT+(staff?1:0),async path=>{
       try{return await hooks.readDutyCalendar(path);}
       catch(error){
         // A later calendar window can be refused even when the first one has duties.
@@ -748,6 +750,9 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
         throw error;
       }
     }).catch(error=>{subscribe.hidden=!!hero&&!hero.hidden;if(hero?.hidden)hero.dataset.none='';if(list.isConnected)restoreHomeSubscription(hooks.subscription);throw error;});
+    // The weeks read beside it; they need to know which duty the card above them already names.
+    const weeks=wide?readWeeks(ctx,today,found.then(u=>staff?u.duties[0]:undefined,()=>undefined)):null;weeks?.catch(()=>{/* said below */});
+    const {duties,pairs}=await found;
     if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
     // A background redraw reads who is on the duty before its card gives way: names already shown never turn into a placeholder.
@@ -765,7 +770,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
     const offerable=staff?canOffer():null;
     return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{class:Number(e.turnaround?.rest_before_hours)>=24?'rested':''},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
       el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
-      offerable?dutyMenu(ctx,e,where,offerable):null,restNode(e.turnaround,'before','home-duty-turnaround'));})),key.root];
+      offerable?dutyMenu(ctx,e,where,offerable):null,restNode(e.turnaround,'home-duty-turnaround'));})),key.root];
   },el('span',{class:'home-links'},subscribe,
     // A copy of one published rota as a file, for a calendar app that cannot subscribe (Insights › Exports is desktop).
     ctx.me.person_id&&ctx.permits(...PUBLICATION_READERS)?link('Calendar file',()=>calendarFileDialog(ctx),{'aria-label':'Download my calendar file'}):null,
@@ -778,16 +783,23 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
   return {hero,list};
 }
 
-/** The weeks ahead at a glance: one read of the reader's own calendar, and the published rotas they are on (what is known). */
-async function readWeeks(ctx:Context,today:string):Promise<Node[]>{
+/** The weeks ahead at a glance: the reader's own calendar, and the published rotas they are on (what is known). `card`: the duty
+ *  the next duty's card names. A duty after the weeks is named under them, looked for as far as that card looks (107 days). */
+async function readWeeks(ctx:Context,today:string,card:Promise<Row|undefined>):Promise<Node[]>{
   const zone=ctx.me.organisation.timezone,start=weekOf(today,ctx.me.organisation.week_start);
   const read=(from:string)=>get<DutyCalendar>('/api/calendar?'+new URLSearchParams({start:from,end:addDays(from,READ_DAYS),person_id:ctx.me.person_id!}));
-  const [calendar,after,{publications}]=await Promise.all([read(start),read(addDays(start,READ_DAYS)),get<{publications:Row[]}>('/api/publications')]);
-  // One that runs over the seam between the two reads is in both.
-  const own=[...new Map([...calendar.events,...after.events].filter(e=>e.person_id===ctx.me.person_id).map(e=>[JSON.stringify([e.kind,e.source_id,e.id]),e])).values()];
+  const windows=(from:number)=>Promise.all([from,from+1].map(n=>read(addDays(start,n*READ_DAYS))));
+  const [near,{publications},next]=await Promise.all([windows(0),get<{publications:Row[]}>('/api/publications'),card]);
+  // One that runs over the seam between two reads is in both.
+  const model=(calendars:DutyCalendar[])=>weeksModel([...new Map(calendars.flatMap(c=>c.events).filter(e=>e.person_id===ctx.me.person_id).map(e=>[JSON.stringify([e.kind,e.source_id,e.id]),e])).values()],
+    publications,today,zone,ctx.me.organisation.week_start,dutyPlace,next);
+  let weeks=model(near);
+  // Nothing after the weeks yet: read on, unless no published rota goes that far (the server lists the newest hundred).
+  const unread=addDays(start,2*READ_DAYS);
+  if(!weeks.later&&(publications.length>=100||publications.some(p=>p.current&&p.ends_on>unread)))weeks=model([...near,...await windows(2)]);
   const open=(e:Row)=>ctx.navigate(`schedule/day/${toLocal(e.start,zone).slice(0,10)}?edit=none&shift=${encodeURIComponent(String(e.shift_id))}&panel=session`);
   // The same actions a row's ⋯ has, read when pressed (a duty may have started since); with none left it opens in the Schedule.
-  return weeksView(weeksModel(own,publications,today,zone,ctx.me.organisation.week_start,dutyPlace),zone,(e,b)=>void canOffer().then(ok=>{
+  return weeksView(weeks,zone,(e,b)=>void canOffer().then(ok=>{
     const items=dutyItems(ctx,e,dutyPlace(e),ok);
     if(!items.length){open(e);return;}
     menu(b,`Actions for ${dutyWhen(ctx,e)}`,[...items,{label:'Open in Schedule',icon:'grid' as const,run:()=>open(e)}]);
@@ -875,7 +887,7 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,who:HTMLEle
   // The place first, then the duty's own name when the place does not already say it.
   const duty=String(e.label||'');
   const facts=el('p',{class:'home-hero-place'},icon('place'),el('span',{class:'home-hero-where'},el('strong',{},clinic),duty&&duty!==clinic?el('span',{class:'home-hero-duty'},duty):null),withWhoNodes.length?el('span',{},...withWhoNodes):null,e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
-  const turnaround=restNode(e.turnaround,'after','home-hero-turnaround');
+  const turnaround=restNode(e.turnaround,'home-hero-turnaround');
   const reported=e.own_report_status;
   const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';
   hero.replaceChildren(el('small',{class:'home-hero-when'},reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when),
@@ -903,7 +915,7 @@ function colleaguesLine(ctx:Context,e:Row):{line:HTMLElement;read:Promise<void>}
       line.replaceChildren(icon('people'),el('span',{},'With ',...shown.flatMap((id,i)=>[i?', ':'',personRef(names[id]?id:null,names[id]?.display_name||'',ctx.navigate,{full:true,missing:'a colleague'})]),
         ids.length>shown.length?` and ${ids.length-shown.length} more`:''));
     }catch(err){if(sessionChanged(err as Error))return;
-      if(refused(err as Error)){none();return;}
+      if(refused(err as Error)){line.replaceChildren(icon('people'),el('span',{class:'muted'},'Who you’re with: not available for your role.'));return;}
       // Said quietly: the duty itself is there, so this is no alert.
       const failed=loadFailed(name,err as Error,()=>void load(),KEY);quiet(failed);line.replaceChildren(failed);}
   };

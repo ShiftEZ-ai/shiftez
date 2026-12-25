@@ -1,14 +1,14 @@
 /* Home › Today: who is on now, what is next and where the gaps are, from the one published read of today's sessions.
  * `todayModel` works everything out from that answer and the time (no DOM: tests/test_client_home_today.py); the rest
  * draws it, as a day strip per clinic on a desktop and a short list on a phone. */
-import {el,button,icon,legend,plural,popover,popup,table,toLocal,formatTime,keepFocus,type Child,type Legend} from './dom.js';
+import {el,button,icon,emptyLine,legend,plural,popover,popup,table,toLocal,formatTime,keepFocus,type Child,type Legend} from './dom.js';
 import {addDays,isClosed} from './planner_logic.js';
 import {pageReadSignal} from './api.js';
 import {personRef,nameText,shownName} from './person_label.js';
 import type {Row} from './types.js';
 
 const HOUR=36e5;
-/** Clinics listed before "Show all": one with a gap still to come is never behind it. */
+/** Clinics listed before "Show all": one with a gap is never behind it. */
 export const TODAY_ROWS=10;
 export type TodayState='now'|'next'|'done';
 /** The sessions of one clinic at one time. */
@@ -110,23 +110,36 @@ function openGroup(g:TodayGroup,zone:string,navigate:(path:string)=>unknown){
   if(g.short.length){q.set('shifts',list.map(s=>String(s.id)).join(','));q.set('time',`${formatTime(first.start,zone)}–${formatTime(first.end,zone)}`);}
   navigate(`schedule/day/${day}?${q.toString()}`);
 }
-const gapWords=(g:TodayGroup)=>[g.open?`${g.open} open`:'',...g.named].filter(Boolean);
+/** A gap in words. Once the duty is over it is a fact about it, no longer an open place. */
+const gapWords=(g:TodayGroup)=>g.state==='done'?[g.open?`${g.open} not filled`:'',...g.named.map(w=>`Not met: ${w}`)].filter(Boolean):[g.open?`${g.open} open`:'',...g.named].filter(Boolean);
+/** The clinics a desktop shows before "Show all": the first ones, and every clinic with a gap today, also one that is over. */
+export const clinicsInView=(m:TodayModel,all:boolean)=>m.clinics.filter((c,i)=>all||i<TODAY_ROWS||c.groups.some(g=>g.short.length));
+/** The gaps of a clinic a reader can still act on. */
+export const openGaps=(c:TodayClinic)=>c.groups.filter(g=>g.state!=='done'&&g.short.length);
 
 /** One clock for whichever Today is on screen. A card replaced by a live update, or built for one and never shown, is not
  *  on the page, so it is never moved; leaving Home stops the clock (api.ts leavePage). */
 const ticks=new WeakMap<Element,()=>void>();let clock=0;
 function keepTime(host:HTMLElement,tick:()=>void){
   ticks.set(host,tick);if(clock)return;
-  const mine=clock=window.setInterval(()=>{for(const node of document.querySelectorAll('.home-today-view'))ticks.get(node)?.();},30_000);
-  pageReadSignal().addEventListener('abort',()=>{clearInterval(mine);if(clock===mine)clock=0;},{once:true});
+  const run=()=>{for(const node of document.querySelectorAll('.home-today-view'))ticks.get(node)?.();},signal=pageReadSignal();
+  const mine=clock=window.setInterval(run,30_000);
+  signal.addEventListener('abort',()=>{clearInterval(mine);if(clock===mine)clock=0;},{once:true});
+  // A tab that was in the background, or a device that slept, may be hours behind: right at once, not at the next half minute.
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)run();},{signal});
+  for(const back of ['focus','pageshow'])window.addEventListener(back,run,{signal});
 }
 /** What Home gives Today: `hold` keeps the reader's place while its rows change, `all` is whether the card this one replaces
  *  showed every clinic. */
 export interface TodayKept {hold:(run:()=>void)=>void;all:boolean}
 
-/** Today's card body. It redraws itself when a duty starts or ends, and moves the now line in between. */
+/** Today's card body. It redraws itself when a duty starts or ends, and moves the now line in between. When the department's
+ *  day is over it asks its card to read the new one (`new-day`), which shows nothing of the old day meanwhile. */
 export function todayView(data:Row,today:string,zone:string,navigate:(path:string)=>unknown,phone:boolean,kept:TodayKept):Node[]{
   const host=el('div',{class:'home-today-view'});let {all}=kept,drawn='';
+  const dayOver=()=>{if(toLocal(new Date().toISOString(),zone).slice(0,10)===today)return false;
+    kept.hold(()=>host.closest('.home-today')?.dispatchEvent(new Event('new-day')));return true;};
+  if(!(data.shifts as Row[]).some(s=>!isClosed(s))){host.append(emptyLine('No published sessions today.',null,'home-none'));keepTime(host,()=>void dayOver());return [host];}
   const nameOf=(id:string)=>String(data.people[id]?.display_name||'');
   const tip=(s:Row)=>`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`;
   // The now line never runs through a count or a time: just after a start the count stands past it, near the end the time goes.
@@ -141,7 +154,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
 
   // ---- desktop: a strip of the day per clinic, then who is there now ----
   function dayStrip(m:TodayModel):Node[]{
-    const key=legend('Key'),inView=m.clinics.filter((c,i)=>all||c.gap||i<TODAY_ROWS),hidden=m.clinics.length-inView.length;
+    const key=legend('Key'),inView=clinicsInView(m,all),hidden=m.clinics.length-inView.length;
     // A small department names everyone on duty; a large one the first few of each clinic, the rest behind +N.
     const names=Math.min(12,Math.max(3,Math.floor(24/Math.max(1,inView.filter(c=>c.people.length).length))));
     const line=()=>nowIn(m)?key.mark(el('span',{class:'home-strip-line','aria-hidden':'true'}),'line','lg-now-line','Now',3):null;
@@ -149,7 +162,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
     const nowAt=share(m,m.at),strip=el('div',{class:'home-strip','data-all':all});
     at(strip,'--now',nowAt);
     const block=(g:TodayGroup)=>{
-      const x=share(m,g.start),w=share(m,g.end)-x,gaps=gapWords(g),duties=[...new Set(g.list.map(s=>String(s.type_snapshot.name)))].join(', '),who=[...new Set(g.list.flatMap(s=>(s.participants as Row[]).map(p=>nameOf(p.person_id)||'Someone')))].sort();
+      const x=share(m,g.start),w=share(m,g.end)-x,gaps=gapWords(g),over=g.state==='done',duties=[...new Set(g.list.map(s=>String(s.type_snapshot.name)))].join(', '),who=[...new Set(g.list.flatMap(s=>(s.participants as Row[]).map(p=>nameOf(p.person_id)||'Someone')))].sort();
       const names=who.slice(0,8).join(', ')+(who.length>8?` +${who.length-8}`:'');  // who, on every block: now, earlier and later
       const b=el('button',{type:'button',class:['home-block',g.state,gaps.length?'short':'',g.start<m.from?'before':'',g.end>m.to?'after':'',clear(m,g)].filter(Boolean).join(' '),
         'aria-label':shownName([g.on,g.label],`${g.clinic}, ${duties}, ${g.on} on duty${names?': '+names:''}${gaps.length?', '+gaps.join(', '):''}. Open in Schedule`),
@@ -158,12 +171,12 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
       at(b,'--x',x);at(b,'--w',w);b.style.setProperty('--lane',String(g.lane));
       b.addEventListener('click',()=>openGroup(g,zone,navigate));
       key.mark(b,g.state==='now'?'now':'other','lg-block '+(g.state==='now'?'now':''),g.state==='now'?'On duty now':'Earlier or later',g.state==='now'?0:1);
-      return gaps.length?key.mark(b,'open','lg-block short','Open place or gap',2):b;};
+      return !gaps.length?b:over?key.mark(b,'missed','lg-block short done','Was not filled',4):key.mark(b,'open','lg-block short','Open place or gap',2);};
     const nowCell=(c:TodayClinic):Child[]=>{
       const chip=({p,s}:{p:Row;s:Row},k=key)=>personChip(p.person_id,nameOf(p.person_id),p,k,tip(s),navigate);
       const list=c.people.slice().sort((a,b)=>nameOf(a.p.person_id).localeCompare(nameOf(b.p.person_id))),rest=list.length-names;
       const shown=rest===1?list:list.slice(0,names);  // "+1" takes the room of the name it hides
-      const gaps=c.groups.filter(g=>g.short.length).flatMap(g=>gapWords(g).map(w=>{
+      const gaps=openGaps(c).flatMap(g=>gapWords(g).map(w=>{
         const words=`${w} · ${formatTime(new Date(g.start).toISOString(),zone)}`;
         const b=el('button',{type:'button',class:'rp open','aria-label':shownName([words],`${c.name}, ${g.label}. Open in Schedule`),'data-tip':words},el('span',{class:'truncate'},words));
         b.addEventListener('click',()=>openGroup(g,zone,navigate));return b;}));
@@ -189,7 +202,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
   function phoneList(m:TodayModel):Node[]{
     const live=m.groups.filter(g=>g.state!=='done'),gaps=live.filter(g=>g.short.length);
     const shown=[...gaps,...live.filter(g=>!g.short.length).sort((a,b)=>a.start-b.start)].slice(0,Math.max(5,gaps.length));
-    const rest=new Set(m.groups.filter(g=>!shown.some(x=>x.clinic===g.clinic)).map(g=>g.clinic)).size;
+    const others=m.groups.filter(g=>!shown.some(x=>x.clinic===g.clinic)),rest=new Set(others.map(g=>g.clinic)).size;
     const when=(g:TodayGroup)=>g.state==='next'?`From ${formatTime(new Date(g.start).toISOString(),zone)}`:`Until ${formatTime(new Date(g.end).toISOString(),zone)}`;
     const people=(g:TodayGroup)=>{const list=g.list.flatMap(s=>s.participants as Row[]),LIMIT=4;if(!list.length)return null;
       return el('small',{class:'muted home-today-names'},...list.slice(0,LIMIT).flatMap((p,i)=>[i?', ':'',personRef(p.person_id,nameOf(p.person_id),navigate,{missing:'Someone'})]),
@@ -202,12 +215,13 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
         el('span',{class:'home-today-main'},name,time),el('span',{class:'rp open'},words[0]),icon('chevronRight'));
       row.addEventListener('click',()=>openGroup(g,zone,navigate));
       return el('li',{class:'home-today-short',...place},row,people(g));}),
-      rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')}${m.coverKnown?' · all filled':''}`):null)];
+      rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')}${m.coverKnown&&!others.some(g=>g.short.length)?' · all filled':''}`):null)];
   }
 
   draw(todayModel(data,today,zone,Date.now()));
   // The now line moves by itself; the rows change only when someone comes on or goes off, and never under an open menu.
   keepTime(host,()=>{
+    if(dayOver())return;
     const m=todayModel(data,today,zone,Date.now());
     if(state(m)!==drawn){if(!host.querySelector('.is-open'))kept.hold(()=>draw(m));return;}
     const strip=host.querySelector<HTMLElement>('.home-strip'),time=host.querySelector('.home-strip-clock');

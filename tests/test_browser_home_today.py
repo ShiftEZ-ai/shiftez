@@ -442,14 +442,122 @@ def test_only_short_rest_is_put_in_words(browser, live_server, h):
             if size is DESKTOP:
                 duties = coming.locator('.hw-item.duty')
                 expect(duties).to_have_count(3)
-                expect(duties.nth(1).locator('.hw-note')).to_have_text('10 h rest')
-                expect(duties.nth(1)).to_have_accessible_name(re.compile('10 h rest before'))
+                for one in (0, 1):  # both duties around the short gap
+                    expect(duties.nth(one).locator('.hw-note')).to_have_text('Short rest · 10 h')
+                expect(duties.nth(1)).to_have_accessible_name(re.compile('Short rest · 10 h before · 92 h after · 2 days in a row'))
                 expect(duties.nth(2).locator('.hw-note')).to_have_count(0)
                 expect(duties.nth(2)).to_have_accessible_name(re.compile(r'\d+ h rest before'))
             else:
                 rows = coming.locator('.home-duty-list li')
                 expect(rows).to_have_count(2)
-                expect(rows.nth(0).locator('.turnaround-meta.tight')).to_have_text('Short rest: 10 h rest before')
+                expect(page.locator('#main .home-hero .turnaround-meta.tight')).to_have_text('Short rest · 10 h after · 2 days in a row')
+                expect(rows.nth(0).locator('.turnaround-meta.tight')).to_have_text('Short rest · 10 h before · 92 h after · 2 days in a row')
                 expect(rows.nth(1).locator('.turnaround-meta')).to_have_count(0)
                 expect(rows.nth(1).locator('.sr-only')).to_contain_text(re.compile(r'\d+ h rest before'))
             assert page.evaluate(CUT) == []
+
+
+@pytest.mark.parametrize('size', [DESKTOP, PHONE], ids=['desktop', 'phone'])
+def test_short_rest_before_the_next_duty_stands_on_its_card(browser, live_server, h, size):
+    """The duty before it is over, so no list shows the gap: 12.5 h, short where the department's minimum is 11 h."""
+    me, day = h.seed['people'][0], local_today()
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    at = lambda hours: (datetime(day.year, day.month, day.day) + timedelta(hours=hours)).isoformat() + '+02:00'
+    w = h.workspace('Rest rota', (day - timedelta(days=1)).isoformat(), (day + timedelta(days=6)).isoformat())
+    for start, end in ((-7, -.5), (12, 16)):
+        w = h.shift(w, start=at(start), end=at(end), people=[me])['workspace']
+    h.publish(w)
+    with home(browser, live_server, 'staff', size) as page:
+        expect(page.locator('#main .home-hero .turnaround-meta.tight')).to_have_text('Short rest · 12.5 h before · 2 days in a row')
+        if size is DESKTOP:
+            expect(page.locator('#main td.today .hw-item.duty .hw-note')).to_have_text('Short rest · 12.5 h')
+        assert page.evaluate(CUT) == []
+
+
+def test_a_gap_that_is_over_is_no_open_place(browser, live_server, h):
+    """Last night's gap keeps its mark on the strip, never behind Show all, and nothing beside the clinic calls it open."""
+    populated(h)
+    day = local_today()
+    night = {'start': f'{day - timedelta(days=1)}T22:00:00+02:00', 'end': f'{day}T06:00:00+02:00'}
+
+    def many(body):
+        first = next(s for s in body['shifts'] if len(s['participants']) == 2)
+        body['shifts'], body['services'] = [], {f'c{n:02}': {'id': f'c{n:02}', 'name': f'Clinic {n:02}'} for n in range(1, 15)}
+        for n in range(1, 15):
+            over = night if n == 14 else {}
+            body['shifts'].append({**first, **over, 'id': f's{n}', 'service_ids': [f'c{n:02}'], 'participants': [{**p, **over} for p in first['participants']],
+                                   'staffing': {'on_duty': 2, 'places_open': 1 if over else 0}})
+        body['coverage'] = [{'shift_id': s['id'], 'status': 'covered', 'required': 1, 'scheduled': 1} for s in body['shifts']]
+    with home(browser, live_server, 'coordinator', DESKTOP, changed(many)) as page:
+        today = page.locator('#main .home-today')
+        expect(today.locator('.home-today-now')).to_have_text('No open places')
+        expect(today.locator('.rp.open')).to_have_count(0)
+        row = today.locator('.home-strip-row[data-row="Clinic 14"]')
+        expect(row.locator('.home-strip-now')).to_have_text('Finished 06:00')
+        expect(row.get_by_role('button', name=re.compile('1 not filled'))).to_be_visible()
+        expect(today.locator('.view-legend')).to_contain_text('Was not filled')
+        expect(today.locator('.view-legend')).not_to_contain_text('Open place')
+        assert page.evaluate(CUT) == []
+
+
+def test_a_duty_far_ahead_is_never_denied_by_the_weeks(browser, live_server, h):
+    """The next duty's card looks 107 days ahead; the weeks under it name the duty after that one, and never say no rota."""
+    me, start = h.seed['people'][0], local_today() + timedelta(days=68)
+    w = h.workspace('Far rota', start.isoformat(), (start + timedelta(days=14)).isoformat())
+    for days in (2, 7):
+        day = start + timedelta(days=days)
+        w = h.shift(w, start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00', people=[me])['workspace']
+    h.publish(w)
+    after = start + timedelta(days=7)
+    with home(browser, live_server, 'staff') as page:
+        expect(page.locator('#main .home-hero')).to_contain_text('in 70 days')
+        weeks = page.get_by_role('region', name='Coming up', exact=True)
+        expect(weeks.locator('.hw-later')).to_contain_text(re.compile(rf'^Next after this: \w{{3}} {after.day} \w{{3}}'))
+        expect(weeks).not_to_contain_text('No published rota')
+
+
+@pytest.mark.parametrize('size, first', [(DESKTOP, 'sessions'), (PHONE, 'sessions'), (PHONE, 'nothing')], ids=['desktop', 'phone', 'phone-empty-day'])
+def test_a_new_day_is_read_before_anything_is_said_about_now(browser, live_server, h, size, first):
+    """Home left open over midnight, its tab asleep: yesterday's answer goes at once, and the new day speaks only when read."""
+    populated(h)
+    tomorrow, held, kept = local_today() + timedelta(days=1), [], []
+
+    def day(route):
+        if f'start={tomorrow}' in route.request.url:
+            held.append(route)
+            return
+        response = route_fetch(route)
+        body = response.json()
+        kept[:] = [json.loads(json.dumps(body))]
+        if first == 'nothing':
+            body['shifts'] = []
+        route.fulfill(response=response, body=json.dumps(body))
+    with home(browser, live_server, 'coordinator', size, (SESSIONS, day)) as page:
+        today = page.get_by_role('region', name='Today', exact=True)
+        expect(today).to_contain_text('No published sessions today.' if first == 'nothing' else 'clinic')
+        reads_settled(page)
+        pause_clock(page)
+        page.clock.set_system_time(datetime.fromisoformat(f'{tomorrow}T00:20:00+02:00'))  # no timer has run: the tab slept
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        wait_held(page, held)
+        expect(today.locator('.home-today-view')).to_have_count(0)
+        expect(today).not_to_contain_text(re.compile('on duty now|No published sessions|Finished'))
+        body = kept[0]
+        shift = next(s for s in body['shifts'] if len(s['participants']) == 2)
+        now = {'start': f'{tomorrow}T00:00:00+02:00', 'end': f'{tomorrow}T08:00:00+02:00'}
+        body['shifts'] = [{**shift, **now, 'participants': [{**p, **now} for p in shift['participants']]}]
+        held[0].fulfill(json=body)
+        page.clock.run_for(2_000)
+        if size is PHONE:
+            expect(today.locator('.home-today-now')).to_contain_text('2 people on duty now')
+        else:
+            expect(today.locator('.home-strip-now .rp.person')).to_have_count(2)
+
+
+def test_who_you_are_with_says_when_it_may_not_be_read(browser, live_server, h):
+    populated(h)
+    refused = json.dumps({'error': {'code': 'FORBIDDEN', 'message': 'Not permitted'}})
+    with home(browser, live_server, 'staff', PHONE, (SESSIONS, lambda route: route.fulfill(status=403, content_type='application/json', body=refused))) as page:
+        line = page.locator('#main .home-hero-with')
+        expect(line).to_have_text('Who you’re with: not available for your role.')
+        expect(line.get_by_role('button')).to_have_count(0)

@@ -47,7 +47,8 @@ def blank(everyone, advice, own, *where, side='max', kind=WEEK, until=FRIDAY, ho
     """Everyone `everyone`, a must; their rank `advice`, an advice before Friday; one person `own`, without a strength."""
     policy = rule(kind, [(1, everyone, MUST, None, None), (2, advice, ADVICE, None, until), (3, own, BLANK, None, None)], hours)
     for line in policy['definition']['rule']['lines']:
-        line['where'] = {'match': 'all', 'conditions': copy.deepcopy(list(where))}
+        # A group stands by itself: one more around it would be a level that the contract refuses.
+        line['where'] = copy.deepcopy(where[0] if len(where) == 1 and 'conditions' in where[0] else {'match': 'all', 'conditions': list(where)})
         if side == 'min':
             line['numbers'] = {'min': line['numbers']['max']}
     return policy
@@ -224,7 +225,7 @@ def skilled(numbers, where, *, side='max', kind=WEEK, until=None, rank=None):
     policy = blank(*numbers, side=side, kind=kind, until=until)
     lines = policy['definition']['rule']['lines']
     for line in lines:
-        line['where'] = copy.deepcopy(where if where.get('match') == 'all' else both(where))
+        line['where'] = copy.deepcopy(where if 'conditions' in where else both(where))
     lines[1]['who'] = {'match': 'all', 'conditions': [any_of('capability_ids', SKILL)]}
     if rank:  # the skill and the rank side by side: the stricter of the two speaks
         lines.append({**copy.deepcopy(lines[0]), 'id': uid('dated-3'), 'who': {'match': 'all', 'conditions': [any_of('category_ids', RANK)]},

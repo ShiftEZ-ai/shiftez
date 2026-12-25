@@ -3,7 +3,9 @@
 One reading of the rules for all people, from the same copies and the same condition evaluator as the check. A person is
 covered when every duty they can be given, of any duty type on any day, comes under a mandatory limit; several rules
 together may do that (one for each rank). What only the duty itself can decide (its clinic, place, hours or date) is
-never taken as cover: such a limit may miss some of the person's duties.
+never taken as cover: such a limit may miss some of the person's duties. Neither is a limit somebody never meets: one
+their approved exception lifts, or several that each count some duty types only, where going from type to type stays
+under all of them.
 """
 from datetime import date
 
@@ -11,6 +13,7 @@ from .conditions import (INHERITED_LEVEL, INTERNAL, OUTRANKED, OVERRIDDEN, SESSI
                          _source_points, absolute_values, active_rules, change_points, evaluate, has_session_lines, is_universal_scope,
                          outranking_source, rule_holds, safety_scope_inputs, scope_tree, selector_sources)
 from .time import local_midnight
+from packages.contracts.schemas import safety_rule
 
 # What stands between a person and too much work: rest between duties, hours, and days in a row. Duty counts, weekends
 # and fair shares steer a rota, but leave someone without a break.
@@ -26,6 +29,21 @@ def limits_work(rule):
         return rule['comparison'] == 'maximum' and rule['metric'].endswith('_hours')
     # Advice on days in a row is a run length with a longest run.
     return rule['kind'] in WORK_LIMIT_KINDS or rule['kind'] == 'run_length' and rule.get('maximum') is not None
+
+
+RUNS = frozenset({'rest_after_duty_run', 'max_consecutive_days', 'max_consecutive_duty_days', 'run_length'})
+
+
+def _share(rule):
+    """The part of all time a limit lets somebody work: hours a day of 24. At 1 it stops nobody. A rest is asked for at
+    every duty (0). Days in a row have no part of their own: two such limits side by side never end a run (1)."""
+    if rule['kind'] == 'max_hours':
+        return rule['hours'] / {'day': 24, 'week': 168}.get(rule['window'], 24 * rule.get('window_days', 7))
+    if rule['kind'] == 'block_quota':
+        whole = (date.fromisoformat(str(rule['ends_on'])) - date.fromisoformat(str(rule['starts_on']))).days
+        days = {'calendar_week': 7, 'calendar_month': 28}.get(rule.get('window_alignment')) or rule.get('window_days') or whole
+        return rule['amount'] / (24 * days)
+    return 1 if rule['kind'] in RUNS else 0
 
 
 def _chooses_duties(scope):
@@ -55,7 +73,9 @@ class _Limit:
         # Every duty in its scope counts: no overtime, participation or fixed schedule is left out.
         counts_all = not (rule.get('include_overtime') is False or rule.get('overtime', 'include') != 'include'
                           or rule.get('participation') or rule.get('exclude_fixed_schedule'))
-        self.whole = counts_all and not _chooses_duties(scope)
+        # "Hours off after a run" asks for nothing while the run goes on: no one is sure to meet it.
+        self.whole = counts_all and not _chooses_duties(scope) and rule['kind'] != 'rest_after_duty_run'
+        self.share = _share(rule)
         types = [set(values) for values in (rule.get(TYPES), [scope.get('assignment_type_id')]) if values and values != [None]]
         self.types = set.intersection(*types) if types else None
         self.typed = self.types is not None or has_session_lines(self.tree, {TYPES})
@@ -64,9 +84,18 @@ class _Limit:
         self.takes_over = (self.mandatory and counts_all and not rule.get(TYPES)
                            and not has_session_lines(self.tree, {INHERITED_LEVEL}))
         self.everyone = self.whole and not self.typed and is_universal_scope(scope)
+        self.id, self.revision, self.waivable = copy['id'], copy['revision'], bool(
+            copy['definition'].get('exception_allowed')) and not safety_rule(copy['definition'])
+        self.waived = {}  # person: the dates their approved exceptions lift this limit
+        self.each_day = rule['kind'] == 'max_hours' and rule['window'] == 'day'
 
     def on(self, lo, hi):
         return (self.starts is None or self.starts <= lo) and (self.ends is None or hi <= self.ends)
+
+    def lifted(self, person_id, lo, hi):
+        """Whether an approved exception reaches into [lo, hi). The check needs one to span the whole week or run, so the
+        limit may still hold there; one for each day is gone."""
+        return any(a < hi and lo < b for a, b in self.waived.get(person_id, ()))
 
 
 def _tiled(limits, a, b):
@@ -82,7 +111,7 @@ def _tiled(limits, a, b):
 
 class WorkLimits:
     """The limits of one department in [first, last), before anybody's records are read. `data`: a rule context whose
-    `policies` are the check's copies (`active_rules`)."""
+    `policies` are the check's copies (`active_rules`), with the approved `exceptions`."""
 
     def __init__(self, data, department_id, first, last=ALWAYS):
         self.policies, self.department_id, self.zone = data['policies'], department_id, data['organisation']['timezone']
@@ -90,12 +119,22 @@ class WorkLimits:
         cache = {}
         found = [_Limit(copy, self.zone, self.policies, cache) for copy in self.policies
                  if copy['department_id'] == department_id and copy['status'] == 'active' and copy.get('active', True)
-                 and limits_work(copy['definition']['rule'])]
+                 and limits_work(copy['definition']['rule'])
+                 and (copy['definition']['rule']['kind'] in RUNS or _share(copy['definition']['rule']) < 1)]
         found = [x for x in found if (x.starts is None or x.starts < self.b) and (x.ends is None or x.ends > self.a)]
         self.limits = [x for x in found if x.mandatory]
         self.advised = any(not x.mandatory for x in found)
-        self.everyone = _tiled([x for x in self.limits if x.everyone], self.a, self.b)
-        self.taking_over = {x.key for x in found if x.takes_over} - {x.key for x in found if not x.takes_over}
+        for row in data.get('exceptions') or ():
+            for limit in self.limits if row['status'] == 'approved' else ():
+                if limit.waivable and (limit.id, limit.revision) == (row['policy_id'], row['policy_revision']):
+                    a, b = (local_midnight(str(row[field]), self.zone) for field in ('starts_on', 'ends_on'))
+                    if a < self.b and self.a < b:
+                        limit.waived.setdefault(row['person_id'], []).append((a, b))
+        self.everyone = _tiled([x for x in self.limits if x.everyone and not x.waived], self.a, self.b)
+        found_by_key = {}
+        for limit in found:
+            found_by_key.setdefault(limit.key, []).append(limit)
+        self.taking_over = {key: rows for key, rows in found_by_key.items() if all(row.takes_over for row in rows)}
         self.selectors = {}
 
     @property
@@ -132,7 +171,13 @@ class WorkLimits:
     def _person(self, person_id, end, rule_points, type_ids):
         from .validation import department_memberships
         mine = [limit for limit in self.limits if limit.named is None or person_id in limit.named]
-        points = sorted({*change_points(self.data, person_id, self.a, end), *(p for p in rule_points if self.a < p < end)})
+        points = {*change_points(self.data, person_id, self.a, end), *(p for p in rule_points if self.a < p < end)}
+        if self.data.get('_current_safety_scope_inputs'):
+            # A safety rule reads today's dates of a cohort, programme or rotation, not those the draft was made with.
+            live = safety_scope_inputs(self.data, {'_current_safety_scope': True})
+            points.update(change_points(live, person_id, self.a, end))
+        points.update(p for limit in mine for span in limit.waived.get(person_id, ()) for p in span if self.a < p < end)
+        points = sorted(points)
         seen = some = missed = False
         for lo, hi in zip(points, [*points[1:], end]):
             # Without a current rank here every duty is already a must-fix.
@@ -142,10 +187,15 @@ class WorkLimits:
             now = [limit for limit in mine if limit.on(lo, hi)]
             plain, typed = ([limit for limit in now if limit.typed == by_type] for by_type in (False, True))
 
+            def holding(limits, type_id, surely):
+                return (limit for limit in limits if (limit.whole or not surely)
+                        and not (limit.lifted(person_id, lo, hi) and (surely or limit.each_day))
+                        and self._holds(limit, person_id, type_id, lo, hi, surely, held))
+
             def holds(limits, type_id, surely):
-                return any((limit.whole or not surely) and self._holds(limit, person_id, type_id, lo, hi, surely, held)
-                           for limit in limits)
-            covered = holds(plain, None, True) or bool(typed and type_ids) and all(holds(typed, t, True) for t in type_ids)
+                return next(holding(limits, type_id, surely), None) is not None
+            covered = holds(plain, None, True) or bool(typed and type_ids) and _together(
+                [list(holding(typed, t, True)) for t in type_ids])
             missed |= not covered
             some = some or covered or holds(plain, None, False) or any(holds(typed, t, False) for t in type_ids)
             if some and missed:
@@ -171,10 +221,10 @@ class WorkLimits:
             held[id(data)] = data, rule_holds(data, person_id, None, lo, hi)  # with its data, or the id could be another's
 
         def line_holds(line, value):
-            return self._line(line, value, data, person_id, type_id, lo, hi, surely)
+            return self._line(line, value, data, limit, person_id, type_id, lo, hi, surely)
         return evaluate(limit.tree, held[id(data)][1], match_line=line_holds)
 
-    def _line(self, line, holds, data, person_id, type_id, lo, hi, surely):
+    def _line(self, line, holds, data, limit, person_id, type_id, lo, hi, surely):
         field = line['field']
         if field == TYPES:
             return _line_values(line, lambda *_: {type_id})[0]
@@ -185,10 +235,10 @@ class WorkLimits:
             everywhere = surely != (line.get('op', 'any') in _NEGATIVE)
             held = self._skills(data, person_id, lo, hi, everywhere)
             return _line_values(line, lambda *_: held)[0]
-        if field in INTERNAL:
-            answer, line = self._selector(line)[0 if surely else 1]
-            if answer is not None:
-                return answer
+        if field in {OUTRANKED, OVERRIDDEN}:
+            line = self._without(line, limit, person_id, lo, hi, surely)
+            if not line['values']:
+                return True
         try:
             return _line_values(line, holds)[0]
         except ScopeContextLimit:
@@ -201,30 +251,36 @@ class WorkLimits:
                 and not (everywhere and grant.get('service_id')) and valid_dates(grant, lo, hi, self.zone)
                 and valid_dates(data['capabilities'].get(grant['capability_id'], {'active': False}), lo, hi, self.zone)}
 
-    def _selector(self, line):
-        """How a line that looks at other rules is read ((answer, line) `surely`, then on some duty): a source that
-        takes the duty over with its own mandatory limit leaves nobody without one."""
+    def _without(self, line, limit, person_id, lo, hi, surely):
+        """The line without the narrower rules that leave this limit in place: `surely`, those that take some duties over
+        with a mandatory limit as good, and that together with this one still end; else all that look at the duty."""
         known = self.selectors.get(id(line))
-        if known is not None:
-            return known[1]
-        field, values = line['field'], list(absolute_values(line) or [])
-        sources = selector_sources(self.policies, {'match': 'all', 'conditions': [line]}, self.data['_line_index_cache'])
-        if field in {OUTRANKED, OVERRIDDEN}:
-            def found(value):
-                if field == OVERRIDDEN:
-                    return [source for source in sources if source['id'] == value]
-                return [source for source in sources if source.get('key') == outranking_source(value)[0]]
+        if known is None:
+            sources = selector_sources(self.policies, {'match': 'all', 'conditions': [line]}, self.data['_line_index_cache'])
+            overridden, by_duty = line['field'] == OVERRIDDEN, {}
+            for value in absolute_values(line) or ():
+                found = [x for x in sources if (x['id'] == value if overridden else x.get('key') == outranking_source(value)[0])]
+                if any(_looks_at_duty(x['definition']['scope']) for x in found):
+                    by_duty[value] = (value, None) if overridden else (found[0].get('policy_id'), found[0].get('id'))
+            known = self.selectors[id(line)] = line, by_duty  # with its line, or the id could be another's
+        dropped = set(known[1])
+        if surely:
+            over = {value: self.taking_over[key] for value, key in known[1].items() if key in self.taking_over
+                    and not any(row.lifted(person_id, lo, hi) for row in self.taking_over[key])}
+            shares = limit.share + sum(max(row.share for row in rows) for rows in over.values())
+            dropped = set(over) if shares < 1 else set()
+        return {**line, 'values': [value for value in absolute_values(line) or () if value not in dropped]} if dropped else line
 
-            def key(value):
-                return ((source := next(iter(found(value)), None)) and (source.get('policy_id'), source.get('id'))
-                        if field == OUTRANKED else (value, None))
-            left = ([value for value in values if key(value) not in self.taking_over],
-                    [value for value in values if not any(_looks_at_duty(x['definition']['scope']) for x in found(value))])
-            answer = tuple((None if some else True, {**line, 'values': some}) for some in left)
-        else:
-            answer = (None, line), (None, line)
-        self.selectors[id(line)] = line, answer
-        return answer
+
+def _together(by_type):
+    """Whether these limits, those that hold for each duty type, end the work of somebody who goes from type to type: one
+    of them counts every type, or the time they allow side by side leaves some."""
+    if not all(by_type):
+        return False
+    if set.intersection(*({id(limit) for limit in limits} for limits in by_type)):
+        return True
+    chosen = {id(limit): limit.share for limit in (min(limits, key=lambda x: x.share) for limits in by_type)}
+    return sum(chosen.values()) < 1
 
 
 def rota_work_limits(data):

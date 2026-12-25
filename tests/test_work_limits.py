@@ -225,6 +225,165 @@ def test_who_a_limit_holds_for_and_when(case):
     assert judged(data) == expected
 
 
+# ---- Work that goes on: every day of a month, without a break in it ----
+
+MONTH = [FIRST + timedelta(days=n) for n in range(30)]
+STRETCHES = [MONTH[0:10], MONTH[10:20], MONTH[20:30]]  # what begins or ends in these tests does so where one ends
+WORKERS = [SEN, JUN, CHANGES, TAGGED, SKILLED]
+TOO_MUCH = {'MIN_REST', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_DUTY_DAYS', 'REST_AFTER_DUTY_RUN'}
+# What somebody works in the morning and in the afternoon of the nth day: always the same, or from one to the other.
+WAYS = {
+    'ward': lambda n: [(WARD, []), (WARD, [])], 'night': lambda n: [(NIGHT, []), (NIGHT, [])],
+    'types by day': lambda n: [((WARD, NIGHT)[n % 2], [])] * 2, 'types within a day': lambda n: [(WARD, []), (NIGHT, [])],
+    'clinics by day': lambda n: [(WARD, [(NORTH, SOUTH)[n % 2]])] * 2, 'one clinic': lambda n: [(NIGHT, [NORTH])] * 2,
+}
+
+
+def month(policies, exceptions=()):
+    data = world(policies)
+    return {**data, 'workspace': {**data['workspace'], 'ends_on': str(FIRST + timedelta(days=30))}, 'exceptions': list(exceptions),
+            'people': {p: data['people'][p] for p in WORKERS},
+            'memberships': [*(member(p, SENIOR) for p in (SEN, TAGGED, SKILLED)), member(JUN, JUNIOR),
+                            member(CHANGES, JUNIOR, last=str(MONTH[10])), member(CHANGES, SENIOR, str(MONTH[10]))]}
+
+
+def exception(rule, person, first=0, last=30, **row):
+    return {'id': str(uuid.uuid4()), 'policy_id': rule['id'], 'policy_revision': 1, 'person_id': person, 'status': 'approved',
+            'starts_on': str(FIRST + timedelta(days=first)), 'ends_on': str(FIRST + timedelta(days=last)), **row}
+
+
+def worked(data, days, way):
+    """Everybody works 04:00–11:30 and 12:00–14:00 on each of these days."""
+    shifts = []
+    for person in WORKERS:
+        for n, day in enumerate(days):
+            for (typ, clinics), (a, b) in zip(WAYS[way](n), (('04:00', '11:30'), ('12:00', '14:00'))):
+                start, end, ident = f'{day}T{a}:00+02:00', f'{day}T{b}:00+02:00', f'{person}/{day}/{a}'
+                shifts.append({'id': ident, 'workspace_id': 'w', 'assignment_type_id': typ, 'location_id': 'place', 'start': start,
+                    'end': end, 'service_ids': clinics, 'attributes': {}, 'locked': False, 'cancelled': False, 'revision': 1,
+                    'type_revision': 1, 'type_snapshot': data['types'][typ],
+                    'participants': [{'id': 'a' + ident, 'person_id': person, 'participation': 'staff', 'start': start, 'end': end,
+                                      'supervisor_person_id': None, 'overtime': False, 'override_reason': ''}]})
+    return {**data, 'shifts': shifts, 'focus_ids': [shift['id'] for shift in shifts]}
+
+
+def judged_at_work(data):
+    """Whether the check stops each person somewhere in each stretch, however they work it."""
+    stopped = {p: [] for p in WORKERS}
+    for days in STRETCHES:
+        for way in WAYS:
+            hit = {f['person_id'] for f in evaluate(worked(data, days, way))['findings'] if f['code'] in TOO_MUCH and f['severity'] == 'error'}
+            for person in WORKERS:
+                stopped[person].append(person in hit)
+    return {p: 'covered' if all(got) else 'partly' if any(got) else 'without' for p, got in stopped.items()}
+
+
+def said_at_work(data):
+    limits, states = WorkLimits({**data, 'policies': active_rules(data['policies'], context=data)}, 'd', FIRST, FIRST + timedelta(days=30)), {}
+    for person in WORKERS:
+        got = limits.read(data, people=[person])
+        states[person] = 'without' if not got['mandatory'] or got['without'] else 'partly' if got['partly'] else 'covered'
+    return states
+
+
+def monthly(rng):
+    """Rules that people meet only when they go on working, and exceptions from them."""
+    policies, exceptions = [], []
+    for _ in range(rng.randint(1, 4)):
+        some = rng.choice([[WARD], [NIGHT], [WARD, NIGHT]])
+        rule = rng.choice([HOURS, HOURS, {'kind': 'max_hours', 'hours': 5, 'window': 'week'},
+                           {'kind': 'max_hours', 'hours': 24, 'window': 'day'}, {'kind': 'max_consecutive_days', 'maximum': 3},
+                           {'kind': 'max_consecutive_days', 'maximum': 3}, REST,
+                           {'kind': 'max_consecutive_duty_days', 'maximum': 3, 'assignment_type_ids': some},
+                           {'kind': 'max_consecutive_duty_days', 'maximum': 3, 'assignment_type_ids': some},
+                           {'kind': 'rest_after_duty_run', 'run_days': 2, 'hours': 20, 'assignment_type_ids': some}])
+        trees = [tree for tree in (rng.choice(WHO[:8] + [None] * 4), rng.choice([None, None, None, *WHERE])) if tree]
+        waivable = rule['kind'] in ('max_hours', 'max_consecutive_days')
+        a, b = sorted(rng.sample((0, 10, 20, 30), 2))
+        made = policy({'rule': rule, 'scope': {'conditions': {'match': 'all', 'conditions': trees}} if trees else {}, 'exception_allowed': waivable},
+                      **({'starts_on': str(FIRST + timedelta(days=a)), 'ends_on': str(FIRST + timedelta(days=b))} if rng.random() < .3 else {}))
+        policies.append(made)
+        for person in rng.sample(WORKERS, 2) if waivable else ():
+            a, b = sorted(rng.sample((-10, 0, 10, 20, 30, 40), 2))
+            exceptions.append(exception(made, person, a, b, **rng.choice([{}, {}, {}, {}, {'status': 'proposed'}, {'policy_revision': 2}])))
+    return policies, exceptions
+
+
+def untold(real, words):
+    """The people told something the check does not bear out. "May miss" is the careful answer and promises nothing."""
+    return {p: (words[p], real[p]) for p in real if words[p] != 'partly' and words[p] != real[p]}
+
+
+@pytest.mark.parametrize('seed', range(12))
+def test_nobody_is_said_to_be_limited_who_can_work_on_without_one(seed):
+    data = month(*monthly(random.Random(seed)))
+    assert not untold(judged_at_work(data), said_at_work(data))
+
+
+DAYS_IN_A_ROW, LONG_DAY = {'kind': 'max_consecutive_days', 'maximum': 3}, {'kind': 'max_hours', 'hours': 1, 'window': 'day'}
+
+
+def waived(rule, *spans, **row):
+    made = policy({'rule': rule, 'exception_allowed': True})
+    return [made], [exception(made, JUN, *span, **row) for span in spans]
+
+
+def by_type(rule, listed=False):
+    return [policy({'rule': {**rule, 'assignment_type_ids': [t]}} if listed else {'rule': rule, 'scope': {'assignment_type_id': t}})
+            for t in (WARD, NIGHT)]
+
+
+EVERY, NOBODY, SOMETIMES = ({p: state for p in WORKERS} for state in ('covered', 'without', 'partly'))
+AT_WORK = {  # what is said, and what the check does where the careful answer differs
+    'an exception for a time': (lambda: waived(LONG_DAY, (0, 10)), {**EVERY, JUN: 'partly'}, None),
+    'an exception for all the time': (lambda: waived(LONG_DAY, (-10, 40)), {**EVERY, JUN: 'without'}, None),
+    'exceptions one after the other': (lambda: waived(LONG_DAY, (0, 10), (10, 40)), {**EVERY, JUN: 'without'}, None),
+    'an exception from days in a row': (lambda: waived(DAYS_IN_A_ROW, (-10, 40)), {**EVERY, JUN: 'partly'}, {**EVERY, JUN: 'without'}),
+    'an exception nobody approved': (lambda: waived(LONG_DAY, (0, 40), status='proposed'), EVERY, None),
+    'an exception from an earlier revision': (lambda: waived(LONG_DAY, (0, 40), policy_revision=2), EVERY, None),
+    'hours off after a run': (lambda: ([policy({'rule': {'kind': 'rest_after_duty_run', 'run_days': 2, 'hours': 20,
+                                                         'assignment_type_ids': [WARD, NIGHT]}})], []), SOMETIMES, NOBODY),
+    'days in a row of each type': (lambda: (by_type({'kind': 'max_consecutive_duty_days', 'maximum': 3}, listed=True), []), SOMETIMES, None),
+    'days in a row of every type': (lambda: ([policy({'rule': {'kind': 'max_consecutive_duty_days', 'maximum': 3,
+                                                               'assignment_type_ids': [NIGHT, WARD]}})], []), EVERY, None),
+    'days in a row in each type': (lambda: (by_type(DAYS_IN_A_ROW), []), SOMETIMES, None),
+    'half a day of each type': (lambda: (by_type({'kind': 'max_hours', 'hours': 12, 'window': 'day'}), []), SOMETIMES, NOBODY),
+    'few hours of each type': (lambda: (by_type(LONG_DAY), []), EVERY, None),
+    'all the hours there are': (lambda: ([policy({'rule': {'kind': 'max_hours', 'hours': 24, 'window': 'day'}}),
+                                          policy({'rule': {'kind': 'max_hours', 'hours': 168, 'window': 'week'}})], []), NOBODY, None),
+}
+
+
+@pytest.mark.parametrize('case', AT_WORK)
+def test_who_is_limited_when_the_work_goes_on(case):
+    make, words, real = AT_WORK[case]
+    data = month(*make())
+    assert said_at_work(data) == words
+    assert judged_at_work(data) == (real or words)
+
+
+def test_days_in_a_row_with_a_clinics_own_number_can_go_on_from_clinic_to_clinic():
+    """Each clinic's days are counted for themselves: a day here and a day there never reach either number."""
+    lines = {**rule('days_in_a_row', line(numbers={'max': {'value': 3, 'level': 'mandatory'}}),
+                    line(numbers={'max': {'value': 3, 'level': 'mandatory'}}, where=who('service_ids', NORTH))), 'starts_on': '2020-01-01'}
+    data = month([lines])
+    assert judged_at_work(data) == said_at_work(data) == SOMETIMES
+
+
+def test_a_draft_is_counted_by_the_dates_its_safety_rules_read_today():
+    """A cohort that begins later than when the draft was made: the rest rule for everybody outside it reads the new date."""
+    cohort = '00000000-0000-4000-8000-000000000031'
+    outside = policy({'rule': REST, 'scope': {'conditions': who('cohort_ids', cohort, op='none')}})
+    outside['definition']['scope']['_current_safety_scope'] = True
+    dates = {'active': True, 'programme_id': None, 'ends_on': None}
+    rotation = {'id': 'r', 'person_id': JUN, 'department_id': 'd', 'cohort_id': cohort, 'rotation_type_id': None, 'starts_on': '2020-01-01', 'ends_on': None}
+    data = {**world([outside]), 'cohorts': {cohort: {**dates, 'starts_on': str(DAYS[3])}}, 'rotations': [rotation]}
+    assert said(data)[JUN] == judged(data)[JUN] == 'partly'
+    made_before = {**data, 'cohorts': {cohort: {**dates, 'starts_on': '2020-01-01'}}, '_current_safety_scope_inputs': {'cohorts': data['cohorts']}}
+    assert said(made_before)[JUN] == judged(made_before)[JUN] == 'partly'
+    assert said(made_before)[SEN] == judged(made_before)[SEN] == 'covered'
+
+
 def test_a_run_of_duty_types_limits_only_those_types():
     run = {'kind': 'max_consecutive_duty_days', 'maximum': 1}
     nights = world([policy({'rule': {**run, 'assignment_type_ids': [NIGHT]}})])

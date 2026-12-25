@@ -424,6 +424,20 @@ def test_the_counts_say_how_many_people_have_no_limit_from_today_on(h):
     assert limited(h) == [1, 0, people + 2, 0, others + 1]
 
 
+def test_an_approved_exception_counts_from_the_moment_it_is_approved(h):
+    without_rules(h)
+    rule = add_policy(h, {'kind': 'max_hours', 'hours': 10, 'window': 'day'}, definition={'exception_allowed': True})
+    assert limited(h) == [1, 0, 0, 0, 0]  # one rule for everybody answers alone
+    asked = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': h.seed['people'][0], 'starts_on': '2026-01-01',
+                                                          'ends_on': '2090-01-01', 'reason': 'Synthetic agreement'})['record']
+    assert limited(h) == [1, 0, 0, 0, 0]
+    given = h.command('approver', 'exception.approve', {'reason': 'Independent synthetic review'}, asked['id'], asked['revision'])['record']
+    counts = limited(h)
+    assert counts[:2] == [1, 0] and counts[2] > 1 and counts[3:] == [0, 1]  # until 2090 without, then limited again
+    h.command('approver', 'exception.end', {'reason': 'Synthetic end'}, given['id'], given['revision'])
+    assert limited(h) == [1, 0, 0, 0, 0]
+
+
 def test_the_built_in_fair_share_is_not_a_work_limit(h):
     without_rules(h)
     with transaction(h.app.state.engine, write=True) as db:

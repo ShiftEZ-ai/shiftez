@@ -214,15 +214,17 @@ def test_week_busy_cell_keeps_its_first_chips_as_people_move(browser, cp_server,
         hidden = grid.locator(f'.pchip[data-shift="{s1}"][hidden]')
         more = grid.locator(f'.wk-cell[data-session~="{s1}"] .pchip.more')
         expect(hidden).to_have_count(2)
-        expect(more).to_have_text('+2')  # +N everywhere (DESIGN D8); its name says it in full
-        expect(more).to_have_accessible_name('2 more people: show all')
+        # +N everywhere (DESIGN D8); its name says it in full, with what is wrong with the two it hides (not eligible here).
+        expect(more).to_have_text(re.compile(r'^\+2'))
+        expect(more).to_have_accessible_name(re.compile(r'^2 more people: show all · 2 issues\. Must fix: '))
         person = hidden.first.get_attribute('data-person')
         stream.progress = IMPROVING
         stream.event(adds=[(s2, person)], removes=[(s1, person)])
         expect(grid.locator(f'.pchip[data-shift="{s2}"][data-person="{person}"]')).to_be_visible()
         expect(hidden).to_have_count(1)
         expect(more).to_have_text('+1')
-        expect(more).to_have_accessible_name('1 more person: show all')
+        expect(more).to_have_accessible_name(re.compile(r'^1 more person: show all · Must fix: '))  # the one still behind it
+        expect(more.locator('.iss-mark.error')).to_have_count(1)
         more.click()  # the live copies show too
         expect(grid.locator(f'.wk-cell[data-session~="{s1}"] .pchip[hidden]')).to_have_count(0)
     finally:

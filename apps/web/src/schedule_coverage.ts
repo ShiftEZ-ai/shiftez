@@ -3,7 +3,7 @@
 import {el,button,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
 import {columnSizing} from './table_menu.js';
 import {wbIcon} from './wb_icons.js';
-import {COVERAGE_CODES,coverageRowsOf,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
+import {coverageRowsOf,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
 import {markToday,markWeekend} from './planner_week.js';
 import {dayCard,dayEntries,dressSessions,markAround,sessionsCard,withMenu} from './schedule_dress.js';
 import {dateMarks} from './date_sets.js';
@@ -32,7 +32,7 @@ export function coverSum(b:Pick<LayoutBoard,'data'|'zone'>,given:readonly Row[])
   const said:string[]=live.flatMap((s,i)=>coverageProjection(coverageRowsOf(b.data.workspace,s.id),[...all[i].must,...all[i].could] as unknown as Row[]).labels);
   const troubles=all.flatMap(f=>f.troubles),role=said.includes('Mandatory qualification gap')||troubles.some(x=>x.kind==='lead'||x.kind==='supervisor');
   // A broken rule of another kind than the gap the cell names already.
-  const other=must.some(f=>f.troubles.some(x=>x.kind==='rule'&&!f.must.some(m=>COVERAGE_CODES.has(m.code)&&m.message===x.words)));
+  const other=troubles.some(x=>x.kind==='rule'&&!x.gap);
   const words=[...peopleWords(all),role?'Role gap':'',open?openWord(open):'',other?'To fix':'',said.includes('Advisory gap')?'Advisory gap':''].filter(Boolean);
   // People on a session whose places are not known now would fill another's: they count only when nothing is known.
   const base={have:all.reduce((n,f)=>n+(f.known||!known?f.have:0),0),need:t.need,open,old:t.old,beside:given.length-sessions.length};

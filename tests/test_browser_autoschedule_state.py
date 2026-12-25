@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.contracts import schemas as s
 from .browser_seed import seeded
@@ -876,7 +878,8 @@ def test_run_is_disabled_with_reason_for_empty_scope(browser, cp_server, h):
 def test_failed_auto_check_is_said_once(browser, cp_server, h):
     """SR-19: a refused automatic rota check says so once, instead of leaving a silent "Needs a check". B7 (FE-B): it is
     one line under the toolbar naming why, with Check again, never a toast that goes away; the footer reads Check stopped · Check again (DL-018: the pill follows the line).
-    The automatic check is the one the person's own Reopen asks for (an opening alone starts none, #432)."""
+    The automatic check is the one the person's own Reopen starts on the server while a worker runs (an opening alone
+    starts none, #432): the worker's failure is written on that job. Check again is then refused in the page's own request."""
     w = h.shift(h.workspace('Check refused'))['workspace']  # staffed: nothing must be fixed, so it can be submitted
     # A Monday restriction leaves the Sunday session feasible; the checked draft is submitted, then reopened in the page.
     h.policy({'kind': 'restriction', 'weekdays': [0]}, checked=[w])
@@ -891,10 +894,19 @@ def test_failed_auto_check_is_said_once(browser, cp_server, h):
     page.route('**/api/commands', refuse)
     try:
         open_rota(page, w['id'])
-        decide(page, 'Reopen as draft')
-        line = page.locator('#main .check-stopped')
+        with page.expect_response(lambda r: re.search(r'/api/jobs/[^/]+/status$', r.url)):  # the page follows the server's job
+            decide(page, 'Reopen as draft')
+        job, = [j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'] if j['status'] == 'queued']
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Job, job['id'])
+            row.status, row.error_code, row.completed_at = 'failed', 'DATABASE_UNAVAILABLE', m.now()
+            row.revision += 1
+        line, why = page.locator('#main .check-stopped'), s.JOB_STOPS['validation']['DATABASE_UNAVAILABLE']
         expect(line).to_have_count(1)
+        expect(line).to_contain_text(re.compile(r'^The check stopped( after \d+:\d\d)?\. ' + re.escape(why['what'])))
+        line.get_by_role('button', name='Check again', exact=True).click()
         expect(line).to_contain_text(re.compile(r'^The check stopped after \d+:\d\d\. Check unavailable\.'))
+        expect(line).to_have_count(1)
         expect(line.get_by_role('button', name='Check again', exact=True)).to_be_visible()
         # DL-018: one state, one verb: the pill says what the line says
         expect(page.locator('.app-footer').get_by_role('button', name='Check stopped · Check again')).to_be_visible()

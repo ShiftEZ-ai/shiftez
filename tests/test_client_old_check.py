@@ -45,7 +45,8 @@ SETUP = """
   // Two people fill a Month cell; what the session still lacks stands behind its "+N".
   if(input.role){shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});data.workspace.validation.findings=[];
     Object.assign(data.workspace.validation.coverage[0],{status:'gap',required:2,places_needed:2,places_filled:2,places_open:0,scheduled:2,available_eligible:2});}
-  if(input.short){data.workspace.validation.findings=[{code:'SUPERVISION_GAP',severity:'error',message:'No supervisor',shift_id:'broke'}];Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});}
+  if(input.short){data.workspace.validation.findings=[{code:'SUPERVISION_GAP',severity:'error',message:'No supervisor',shift_id:'broke'}];Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});
+    if(input.short==='and a rule')data.workspace.validation.findings.push({code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'});}
   // The two changed sessions with cover of their own: numbers no other session here has.
   if(input.cover){const [need,on]={open:[3,1],filled:[3,3],over:[2,3]}[input.cover],v=data.workspace.validation;v.findings=[];
     for(const s of shifts.slice(0,2)){s.participants=staff.slice(0,on).map(p=>({id:s.id+p.id,person_id:p.id,start:s.start,end:s.end,participation:'staff'}));
@@ -376,7 +377,7 @@ def test_a_waiting_session_counts_its_people_never_nobody(client_modules):
 def test_the_list_counts_what_else_is_wrong_after_the_whole_of_what_it_names(client_modules):
     listed = drawn(client_modules, ['list'], absent=True)['list']['said']
     # The two more: the place the absence leaves open and the rule it breaks, counted as every other layout does.
-    assert 'Absent · needs cover · 2 more' in listed, listed[:600]
+    assert 'Absent · needs cover · 1 more' in listed, listed[:600]
 
 
 def test_a_coverage_cell_names_every_problem_the_worst_first(client_modules):
@@ -493,7 +494,10 @@ def test_every_filter_on_a_check_asks_the_shared_rule():
 
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):
     said = drawn(client_modules, ['list', 'agenda', 'matrix'], short=True)
-    assert 'Mandatory qualification gap · 1 more' in said['list']['said'] and 'Covered · ' not in said['list']['said']
+    # The place a missing supervisor leaves open is that gap: named once, not counted as one more.
+    assert 'Mandatory qualification gap' in said['list']['said'] and ' more' not in said['list']['said'] and 'Covered · ' not in said['list']['said']
+    # A broken rule beside it is a second problem.
+    assert 'Mandatory qualification gap · 1 more' in drawn(client_modules, ['list'], short='and a rule')['list']['said']
     assert '1 open' in said['agenda']['said'] and said['agenda']['marks'] > drawn(client_modules, ['agenda'], cover='open')['agenda']['marks']
     assert '1 open place, choose who' in said['matrix']['said'] and 'Supervisor to choose' in said['matrix']['said']
 

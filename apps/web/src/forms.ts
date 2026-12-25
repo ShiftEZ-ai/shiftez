@@ -16,7 +16,7 @@ import {configurationImpact,notifyPublishedImpact,type Impacts} from './configur
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {runBulk} from './bulk_change.js';
 import {renderPager} from './table_view.js';
-import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes} from './findings.js';
+import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes,warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
@@ -1032,7 +1032,7 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
           const target=48,h=Number(c.week_hours)||0,bar=el('span',{class:'hours-bar','aria-label':`${h} of ${target} hours this week`},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('width',Math.min(100,Math.round(h/target*100))+'%');
           return el('div',{class:'wk-cand '+(c.status==='ok'?'ok':'warn')},el('div',{class:'wk-cand-top'},el('strong',{},c.display_name),b),
             el('div',{class:'cand-hours'},bar,el('small',{},`${h} h this week · ${c.rota_hours} h this rota${c.rest_before_hours!=null?` · rested ${Math.round(c.rest_before_hours)} h`:''}${c.can_lead?' · can lead':''}`)),
-            c.status==='warn'?el('p',{class:'wk-why'},c.findings.slice(0,2).map((f:Row)=>'! '+f.message).join(' · ')):'');}):[note('Nobody else passes every rule for this session. Open the session’s fill panel on the schedule to see who is blocked and why.','warning')]));
+            c.status==='warn'?el('p',{class:'wk-why'},...warningLines(c,String(c.display_name),r=>el('span',{},'! '+r.text))):'');}):[note('Nobody else passes every rule for this session. Open the session’s fill panel on the schedule to see who is blocked and why.','warning')]));
     }).catch(e=>box.replaceChildren(note((e as Error).message,'error',e)));
   }
   function loadChecks(){
@@ -1348,12 +1348,20 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // Said only when the session's new times cut someone's partial attendance or presence segments, naming them,
     // before saving; an edit that leaves the times alone keeps everyone's attendance as it is (keptAttendance).
     const cutNote=el('p',{class:'hint','aria-live':'polite'});cutNote.hidden=true;form.append(cutNote);
-    let cutAsk=0;
-    const syncCut=async()=>{const n=++cutAsk;if(!shift||!dateValue(start.input)||!dateValue(end.input)){cutNote.hidden=true;return;}
-      const cuts=await Promise.all(rows.map(r=>r.cut())).catch(()=>null);if(n!==cutAsk)return;
-      if(!cuts){cutNote.hidden=true;return;}const names=cuts.filter((x):x is string=>x!==null);
-      cutNote.hidden=!names.length;
-      cutNote.textContent=names.length?`The new times cut the partial attendance of ${names.join(', ')}: the parts outside the new times are removed when you save.`:'';};
+    // `cutSaid`: whom the note names now. A failed check says so and names nobody, so Save asks again (cutsToldBefore).
+    let cutAsk=0,cutSaid='';
+    const sayCut=(text:string,names='')=>{cutSaid=names;cutNote.hidden=!text;if(cutNote.textContent!==text)cutNote.textContent=text;};
+    const cutNames=async()=>(await Promise.all(rows.map(r=>r.cut()))).filter((x):x is string=>x!==null).join(', ');
+    const cutWords=(names:string)=>names&&`The new times cut the partial attendance of ${names}: the parts outside the new times are removed when you save.`;
+    const syncCut=async()=>{const n=++cutAsk;if(!shift||!dateValue(start.input)||!dateValue(end.input)){sayCut('');return;}
+      try{const names=await cutNames();if(n===cutAsk)sayCut(cutWords(names),names);}
+      catch{if(n===cutAsk)sayCut('Couldn’t check whether the new times cut somebody’s partial attendance. It is checked again when you save.');}};
+    /** Nobody's part goes with a save before the note named them. `told`: whom it named as Save was pressed; named only
+     *  since, nobody could read it, and the next press saves. */
+    const cutsToldBefore=async(told:string)=>{if(!shift)return;const n=++cutAsk,names=await cutNames();
+      if(n!==cutAsk)throw new Error('The session changed. Check the participants again.');
+      sayCut(cutWords(names),names);
+      if(names&&names!==told)throw new Error(`${cutWords(names)} Press Save again to do that.`);};
     for(const f of [start,end])f.input.addEventListener('change',()=>void syncCut());form.addEventListener('participants-changed',()=>void syncCut());
     typ.input.addEventListener('change',syncLeads);start.input.addEventListener('change',syncLeads);syncLeads();
     // Asked again when anything it depends on changes (the answer is cached per draft revision and form state).
@@ -1441,11 +1449,12 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     if(typed){d.touched();form.dispatchEvent(new Event('rota-moved'));}
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
-    return async()=>{if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)
+    return async()=>{const told=cutSaid;if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)
         throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
       // Save pressed while the people list is on its way waits for it. A form that is held says why by itself.
       if(rows.length&&reads.valid())await untilLoaded(form,{...people,name:'the people list',allowed:reads.requireAccess,
         chosen:()=>JSON.stringify([shiftAt({start:dateValue(start.input),end:dateValue(end.input)}),clockPicks()])});
+      await cutsToldBefore(told);
       const next=assignNext;assignNext='';const result=await save();
       d.clean();
       if(result.workspace_reread_required===true)return;

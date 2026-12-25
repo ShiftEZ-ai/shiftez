@@ -810,7 +810,7 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .dialog[open]{display:flex;flex-direction:column}
 .dialog>.dialog-head{flex:none}
 /* Only the body scrolls. A window scrolls by itself in every browser, and what stands `absolute` in a form (a hidden label)
-   took its place from the window, below its edge: a step's jump then scrolled the window away (#4569). */
+   took its place from the window, below its edge: a step's jump then scrolled the window away. */
 .dialog:has(>.dialog-body){overflow:clip}
 .dialog>.dialog-body{position:relative;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding-block:64px 80px}
 /* Sticky blocks in a scroll container (tab bars, steppers, the Schedule's toolbar) stick at the scrollport's edge.

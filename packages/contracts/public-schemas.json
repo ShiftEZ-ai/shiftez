@@ -33289,6 +33289,19 @@
         "default": null,
         "title": "Ends On"
       },
+      "department_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Department Id"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -119210,6 +119223,119 @@
       "departments"
     ],
     "title": "OrganisationOverview",
+    "type": "object"
+  },
+  "OrganisationMembers": {
+    "$defs": {
+      "OrganisationMember": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "disabled": {
+            "title": "Disabled",
+            "type": "boolean"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/$defs/OrganisationMemberRole"
+            },
+            "title": "Roles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "disabled",
+          "roles"
+        ],
+        "title": "OrganisationMember",
+        "type": "object"
+      },
+      "OrganisationMemberRole": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "staff",
+              "coordinator",
+              "approver",
+              "credentialer",
+              "admin",
+              "auditor",
+              "programme_lead",
+              "operator",
+              "installation_admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "department_id",
+          "role",
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "OrganisationMemberRole",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "members": {
+        "items": {
+          "$ref": "#/$defs/OrganisationMember"
+        },
+        "title": "Members",
+        "type": "array"
+      }
+    },
+    "required": [
+      "members"
+    ],
+    "title": "OrganisationMembers",
     "type": "object"
   },
   "FeatureFlagUpdate": {

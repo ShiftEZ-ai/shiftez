@@ -8400,6 +8400,7 @@ class RoleInput(Schema):
     role: RoleName = Field(json_schema_extra={"bulk": True})
     starts_on: date = Field(json_schema_extra={"bulk": True})
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
+    department_id: ID | None = None  # another department of the organisation, for its organisation-wide admins; None: this one
     reason: Reason
 
     @model_validator(mode="after")
@@ -8484,6 +8485,26 @@ class OrganisationDepartment(Schema):
 class OrganisationOverview(Schema):
     settings: OrganisationSettings
     departments: list[OrganisationDepartment]
+
+
+class OrganisationMemberRole(Schema):
+    id: ID
+    revision: int
+    department_id: ID
+    role: RoleName
+    starts_on: date
+    ends_on: date | None
+
+
+class OrganisationMember(Schema):
+    id: ID
+    name: str
+    disabled: bool
+    roles: list[OrganisationMemberRole]
+
+
+class OrganisationMembers(Schema):
+    members: list[OrganisationMember]
 
 
 Username = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{1,62}$")]

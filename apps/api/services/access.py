@@ -471,6 +471,15 @@ def require_role_change(db, actor, role, *, grant=False):
             + "; ask the system owner to recover missing Developer access", 403)
 
 
+def role_target(db, actor, binding_id):
+    """The grant to change and who changes it: an organisation-wide admin acts as that department's admin."""
+    from . import organisation_settings
+    row = db.get(m.RoleBinding, binding_id) if binding_id else None
+    if row is not None:
+        actor = organisation_settings.acting_in(db, actor, row.department_id)
+    return actor, scoped(db, m.RoleBinding, binding_id, actor)
+
+
 def access_command(db, actor, command, settings):
     if not command.kind.startswith("role."):
         require_role(actor, "admin")
@@ -493,20 +502,23 @@ def access_command(db, actor, command, settings):
             write_classification(db, row, True)
         return {"record": {**record(row, exclude=("password_hash",)), "is_test": value.is_test}}
     if command.kind in {"role.grant", "role.restore"}:
-        restoring = command.kind == "role.restore"
+        from . import organisation_settings
+        home, restoring = actor, command.kind == "role.restore"
         if restoring:
             decision = s.Decision.model_validate(command.payload)
-            row = scoped(db, m.RoleBinding, command.target_id, actor)
+            actor, row = role_target(db, actor, command.target_id)
             require_role_change(db, actor, row.role, grant=True)
             expected(row, command.expected_revision)
             require(row.revoked, "WORKFLOW_STATE", "Only a revoked access binding can be restored", 409)
         value = s.RoleInput.model_validate({**{key: getattr(row, key) for key in s.RoleInput.model_fields if key != "reason"},
                                            "reason": decision.reason} if restoring else command.payload)
+        actor = organisation_settings.acting_in(db, actor, value.department_id)
         require_role_change(db, actor, value.role, grant=True)
         identity = db.scalar(select(m.Identity).where(m.Identity.id == value.identity_id, organisation_identities(actor)))
         require(identity is not None, "NOT_FOUND", "Identity not found", 404)
         require_sign_in(identity)
-        require(db.scalar(select(m.Identity.id).where(m.Identity.id == identity.id, department_identities(actor))),
+        reach = department_identities(actor) if actor.department_id == home.department_id else organisation_settings.member_identities(actor)
+        require(db.scalar(select(m.Identity.id).where(m.Identity.id == identity.id, reach)),
                 "NOT_FOUND", "Identity not found", 404)
         require(not identity.disabled, "NOT_FOUND", "Identity not found", 404)
         existing = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity.id,
@@ -525,14 +537,14 @@ def access_command(db, actor, command, settings):
             row.revoked = False
             row.revision += 1
         else:
-            row = m.RoleBinding(department_id=actor.department_id, **value.model_dump(exclude={"reason"}))
+            row = m.RoleBinding(department_id=actor.department_id, **value.model_dump(exclude={"reason", "department_id"}))
             db.add(row)
             db.flush()
         history(db, actor, "access", row, value.reason)
         return {"record": record(row)}
     if command.kind == "role.revoke":
         value = s.Decision.model_validate(command.payload)
-        row = scoped(db, m.RoleBinding, command.target_id, actor)
+        actor, row = role_target(db, actor, command.target_id)
         require_role_change(db, actor, row.role)
         expected(row, command.expected_revision)
         require(not row.revoked, "WORKFLOW_STATE", "This access binding has already been revoked", 409)

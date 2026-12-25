@@ -5,14 +5,16 @@ Every other organisation-wide setting is a field of schemas.OrganisationSettings
 default, so a changed default reaches each organisation that never chose. Both are saved together, on the organisation's
 revision, with one history. Never read the stored values directly: `effective` fills in the defaults.
 """
-from sqlalchemy import func, select, update
+from dataclasses import replace
+
+from sqlalchemy import and_, func, or_, select, update
 
 from apps.api import models as m
 from apps.api.auth import department_person
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
-from .access import can_edit_organisation_settings
+from .access import SWAP_AUTOMATION_ISSUER, can_edit_organisation_settings, organisation_identities
 from .common import expected, history
 
 # Payload name -> the organisation's column.
@@ -84,6 +86,43 @@ def change(db, actor, command):
         db.flush()
         keep(db, actor, organisation, value.reason)
     return {'organisation': record(organisation), 'previous': previous}
+
+
+def acting_in(db, actor, department_id):
+    """The actor as an administrator of another department of their organisation, for a role change there. Developer
+    access stays with each department's own Developers."""
+    if department_id in (None, actor.department_id):
+        return actor
+    require(not db.info.get('bulk') and can_edit_organisation_settings(db, actor) and db.scalar(select(m.Department.id).where(
+        m.Department.id == department_id, m.Department.organisation_id == actor.organisation_id)) is not None,
+        'NOT_FOUND', 'Record not found', 404)
+    return replace(actor, department_id=department_id, roles=frozenset({'admin', s.INSTALLATION_ADMIN_ROLE}))
+
+
+def member_identities(actor):
+    """Sign-ins that belong to this organisation: a role in one of its departments, now or before, or one of its people."""
+    departments = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
+    return and_(organisation_identities(actor), or_(m.Identity.person_id.is_not(None),
+        m.Identity.id.in_(select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id.in_(departments)))))
+
+
+def members(db, actor):
+    """Everyone who can sign in to the organisation, with the roles they hold or will hold in each department."""
+    require_editor(db, actor)
+    from scripts.system_command import MAINTENANCE_ISSUER
+    from .independence import today
+    departments = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
+    days = {department_id: today(db, department_id) for department_id in departments}
+    held = {}
+    for row in db.scalars(select(m.RoleBinding).where(m.RoleBinding.department_id.in_(departments), m.RoleBinding.revoked.is_(False))
+                          .order_by(m.RoleBinding.department_id, m.RoleBinding.role, m.RoleBinding.starts_on)):
+        if row.ends_on is None or row.ends_on > days[row.department_id]:
+            held.setdefault(row.identity_id, []).append({name: getattr(row, name) for name in s.OrganisationMemberRole.model_fields})
+    rows = db.execute(select(m.Identity.id, m.Identity.display_name, m.Identity.disabled).where(
+        member_identities(actor), m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]))
+        .order_by(func.lower(m.Identity.display_name), m.Identity.id))
+    return {'members': [{'id': row.id, 'name': row.display_name, 'disabled': row.disabled, 'roles': held.get(row.id, [])}
+                        for row in rows]}
 
 
 def overview(db, actor):

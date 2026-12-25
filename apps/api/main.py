@@ -5142,6 +5142,12 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return organisation_settings.overview(db, actor_for(request, db))
 
+    @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
+    def organisation_members(request: Request):
+        from .services import organisation_settings
+        with transaction(engine) as db:
+            return organisation_settings.members(db, actor_for(request, db))
+
     @app.get("/api/organisation/feature-flags", response_model=s.FeatureFlagList)
     def organisation_feature_flags(request: Request):
         from .services import feature_flags

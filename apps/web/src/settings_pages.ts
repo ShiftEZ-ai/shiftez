@@ -2,10 +2,11 @@
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
 import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
-import {background,command,get,sessionChanged,undoInPlace} from './api.js';
-import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,type OrganisationOverview} from './generated.js';
+import {background,command,get,sessionChanged,undoInPlace,type Undone} from './api.js';
+import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
+import {organisationPanels,readOrganisation} from './organisation_members.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
 import {SWAP_KIND_WORDS} from './governance.js';
 import {drawnBase} from './settings_base.js';
@@ -14,7 +15,6 @@ import {defOf,same,savedSettings,settingsPayload,type Values} from './settings_d
 import {historyButton} from './settings_history.js';
 import {leadTimesControl,numberControl,selectControl,setControl,settingRows,switchControl,textControl,type SettingEntry} from './settings_rows.js';
 import {flow,hoursShort,timeline} from './settings_visuals.js';
-import {dataTable} from './table_view.js';
 import {TERMS} from './terms.js';
 import type {Me,Row} from './types.js';
 
@@ -34,7 +34,7 @@ export interface Page{kind:string;/** Named in the dialog, the notice and the co
   /** A rule across fields; it says its message on the field. */check?:(now:Values)=>void;
   /** The server keeps no reason for it, or a note is enough: the save dialog does not ask for one. */routine?:boolean;
   /** Whether what was read has changed since, when it is not the department or organisation. */moved?:()=>Promise<boolean>;
-  /** Below the rows: records the page also shows, and what the footer counts of them. */below?:Node[];count?:Node;
+  /** Below the rows: records the page also shows, and what the footer counts of them. */below?:Node[];/** An Undo that only those records show: they are drawn again, the settings above stay as they are. */undone?:(done:Undone)=>Promise<boolean>;count?:Node;
   /** The command that saves it. */command:string;/** The department and organisation its values were read from. */base:Base;send:(now:Values,reason:string)=>Promise<Row>;at:(string|null|undefined)[]}
 type DrawnRows=ReturnType<typeof settingRows>;
 export type Revision=ReturnType<typeof drawnBase>;
@@ -62,7 +62,8 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
   form.addEventListener('submit',e=>{e.preventDefault();if(!save.disabled)save.click();});
   host.setLeave(()=>!save.disabled);touched();
   // Undo of a save made on another section, while this one is being edited: the edits stay, on the new revision.
-  undoInPlace(done=>{
+  undoInPlace(async done=>{
+    if(form.isConnected&&await p.undone?.(done))return true;
     if(!form.isConnected||save.disabled||done.some(d=>d.kind===p.command||!DEPARTMENT_COMMANDS.includes(d.kind)))return false;
     for(const {result} of done){if(result.department)p.base.dept=drawnBase(result.department);if(result.organisation&&p.base.org)p.base.org=drawnBase(result.organisation);host.patched(result);}
     return true;});
@@ -180,7 +181,7 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
  *  sees the organisation's own values; only who may change them reads the rest. */
 export async function organisationSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){
   const {organisation:org,department:dept,can_edit_organisation_settings:may}=host.me(),base:Base&{org:Revision}={dept:drawnBase(dept),org:drawnBase(org)};
-  const read=may?await get<OrganisationOverview>('/api/organisation'):null;if(!current())return;
+  const reads=may?await readOrganisation():null,read=reads?.[0];if(!current())return;
   const locked=may?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!may,d=(k:string)=>defOf('organisation',k);
   // Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice.
   const zones=((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone'))||[];
@@ -193,18 +194,14 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     ['timezone',selectControl(d('timezone'),saved.timezone,zoneChoices,{disabled}),{locked}],
     ['week_start',selectControl(d('week_start'),saved.week_start,weekdayOptions(),{disabled}),{locked}],
     ['share_people_between_departments',switchControl(d('share_people_between_departments'),saved.share_people_between_departments,{disabled}),{locked}]];
+  const lists=reads&&organisationPanels(host.me(),reads);
   const details=own.map(([k])=>k),rest:SettingEntry[]=read?[
     ['invitation_days',numberControl(d('invitation_days'),saved.invitation_days,limits.invitation_days)],
     ['password_reset_hours',numberControl(d('password_reset_hours'),saved.password_reset_hours,limits.password_reset_hours)],
     ['invitation_email_domains',textControl(d('invitation_email_domains'),saved.invitation_email_domains,{required:false,placeholder:'Any domain',spellcheck:'false'})]]:[];
-  const departments=read?.departments||[];
   draw(target,host,{kind:'organisation',what:'organisation settings',title:'Save organisation settings',confirm:'Save settings',done:'Organisation settings saved.',
     says:'Applies to every department. Drafts are checked again after a change to the name, timezone or week. Published rotas keep their dates and timezone.',saved,entries:[...own,...rest],
-    below:read?[el('section',{class:'set-group','aria-labelledby':'org-departments'},el('h3',{id:'org-departments'},'Departments'),dataTable<OrganisationOverview['departments'][number]>({id:'organisation-departments',noun:['department','departments'],rows:departments,rowId:r=>r.id,
-      searchLabel:'Search departments',searchPlaceholder:'Department or admin',empty:['No departments yet',''],columns:[
-        {key:'name',label:'Department',text:r=>r.name,sort:r=>r.name,cell:r=>el('span',{},el('strong',{},r.name),r.id===dept.id?el('small',{class:'muted'},' · You are here'):null)},
-        {key:'people',label:'People',sort:r=>r.people,cell:r=>String(r.people)},
-        {key:'admins',label:'Admins',text:r=>r.admins.join(' '),cell:r=>r.admins.length?r.admins.join(', '):el('span',{class:'ct-warn'},'No active admin')}]}).root)]:[],
+    below:lists?[lists.root]:[],undone:lists?.undone,
     command:'organisation.settings',base,
     // Only what changed: another setting keeps following its default.
     send:(now,reason)=>{

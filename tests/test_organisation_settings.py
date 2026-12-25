@@ -127,3 +127,50 @@ def test_each_organisation_has_its_own(tenants):  # noqa: F811
         assert effective(db, other['organisation_id']).invitation_days == s.OrganisationSettings().invitation_days
     names = {row['id'] for row in h.get('admin', '/api/organisation')['departments']}
     assert h.seed['department_id'] in names and other['department_id'] not in names
+
+
+def grant(h, department_id, identity_id, role='coordinator', status=200, who='admin'):
+    return h.command(who, 'role.grant', {'identity_id': identity_id, 'department_id': department_id, 'role': role,
+                     'starts_on': '2020-01-01', 'reason': REASON}, status=status)
+
+
+def test_members_and_roles_are_managed_across_the_organisations_departments(tenants):  # noqa: F811
+    h, owner, other, sibling = tenants
+    staff, foreign = h.seed['identities']['staff'], next(iter(other['identities'].values()))
+    with transaction(owner, write=True) as db:
+        loose = m.Identity(issuer='local-development', subject='synthetic-unplaced', display_name='Synthetic unplaced')
+        db.add(loose)
+        db.flush()
+        unplaced = loose.id
+    # A department's own admin reaches no other department and no list of the organisation.
+    assert grant(h, sibling['id'], staff, status=404)['error']['code'] == 'NOT_FOUND'
+    assert h.client('admin').get('/api/organisation/members').status_code == 403
+
+    grant_branding_editor(h)
+    listed = {row['id']: row for row in h.get('admin', '/api/organisation/members')['members']}
+    assert staff in listed and not {unplaced, *other['identities'].values()} & set(listed)
+    given = grant(h, sibling['id'], staff)['record']
+    assert given['department_id'] == sibling['id']
+    member = next(row for row in h.get('admin', '/api/organisation/members')['members'] if row['id'] == staff)
+    assert (sibling['id'], 'coordinator') in {(role['department_id'], role['role']) for role in member['roles']}
+    with transaction(owner) as db:  # the change is on that department's record, not on the admin's own
+        assert [row.department_id for row in db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'role.grant',
+                                                                                 m.AuditEvent.target_id == given['id']))] == [sibling['id']]
+        assert [row.department_id for row in db.scalars(select(m.DefinitionHistory).where(
+            m.DefinitionHistory.object_id == given['id']))] == [sibling['id']]
+        lone = db.scalar(select(m.RoleBinding).where(m.RoleBinding.department_id == sibling['id'], m.RoleBinding.role == 'admin'))
+        lone_id, lone_revision = lone.id, lone.revision
+        outside = db.scalar(select(m.RoleBinding).where(m.RoleBinding.department_id == other['department_id'], m.RoleBinding.role == 'admin'))
+        outside_id, outside_revision = outside.id, outside.revision
+
+    # Another organisation, its people and an unplaced sign-in stay out of reach; Developer stays with Developers.
+    for department, identity in ((other['department_id'], staff), (sibling['id'], foreign), (sibling['id'], unplaced)):
+        assert grant(h, department, identity, status=404)['error']['code'] == 'NOT_FOUND'
+    h.command('admin', 'role.revoke', {'reason': REASON}, outside_id, outside_revision, status=404)
+    assert grant(h, sibling['id'], staff, 'operator', status=403)['error']['code'] == 'SYSTEM_ROLE_GRANT'
+    refused = h.command('admin', 'role.revoke', {'reason': REASON}, lone_id, lone_revision, status=409)
+    assert refused['error']['code'] == 'LAST_ADMIN'
+
+    gone = h.command('admin', 'role.revoke', {'reason': REASON}, given['id'], given['revision'])['record']
+    back = h.command('admin', 'role.restore', {'reason': REASON}, gone['id'], gone['revision'])['record']
+    assert (gone['revoked'], back['revoked'], back['department_id']) == (True, False, sibling['id'])

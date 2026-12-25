@@ -157,6 +157,8 @@ globalThis.fetch = async (url, opts) => {{
   if (path === '/api/bulk/settings') return reply({{settings: {json.dumps(BULK)}}});
   if (path === '/api/organisation') return reply({{settings: {{invitation_days: 3, password_reset_hours: 24, invitation_email_domains: []}},
     departments: [{{id: 'dept-1', name: 'Clinical Unit', people: 4, admins: ['Synthetic admin']}}, {{id: 'dept-2', name: 'Front desk', people: 0, admins: []}}]}});
+  if (path === '/api/organisation/members') return reply({{members: [{{id: 'i-1', name: 'Synthetic member', disabled: false,
+    roles: [{{id: 'b-1', revision: 1, department_id: 'dept-2', role: 'coordinator', starts_on: '2020-01-01', ends_on: null}}]}}]}});
   if (path === '/api/me') return reply(me);
   return reply({{}});
 }};
@@ -316,6 +318,7 @@ await save('A synthetic reason');
 out.sent = commands;
 """)
     assert out['missing'] == []
+    assert 'Synthetic member' in out['said'] and 'Coordinator · Front desk' in out['said']
     assert 'Front desk' in out['said'] and 'No active admin' in out['said']
     [command] = out['sent']
     assert (command['kind'], command['target_id'], command['expected_revision']) == ('organisation.settings', 'org-1', 4)

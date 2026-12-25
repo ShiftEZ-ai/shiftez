@@ -17,6 +17,7 @@ from .test_todays_lists import room, step
 from .test_todays_lists_published import catalogue, list_entry, publication, publish
 from .test_template_scheduler_audit import use_cp_sat
 
+both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 DAYS = tuple((f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00') for day in (5, 6))
 SEAT = {'requirements': [{'minimum': 1, 'maximum': None}]}
 LEAD = {'minimum': 1, 'maximum': 1, 'capability_ids': [], 'category_ids': []}
@@ -191,6 +192,7 @@ def errors_everywhere(h, made):
     return {**found, 'fix list': [cause['title'] if 'title' in cause else cause for cause in causes if cause['level'] == 'must']}
 
 
+@both
 @pytest.mark.parametrize('need', REPAIRED)
 def test_what_came_back_goes_out_and_a_later_change_leaves_the_published_rota_alone(h, need):
     duty, leave, join = setting(h, need)

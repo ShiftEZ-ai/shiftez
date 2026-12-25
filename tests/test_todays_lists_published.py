@@ -15,6 +15,7 @@ from packages.domain.validation import evaluate, finding_observations
 from .test_todays_lists import add_entry, room, rule_for, step, stored_blank
 from .test_todays_lists_history import SEASON, SHARE, draft, named
 
+both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 # Tags on people are not here: a draft always read their members of today, and a published rota reads them in its own way.
 GROUPS = {'place tag': ('locations', 'location_ids'), 'duty type tag': ('assignment_types', 'assignment_type_ids'), 'programme tag': ('programmes', 'programme_ids')}
 LISTS = ('rank', 'skill', 'programme', 'cohort', 'rotation type', 'clinic tag', 'area', 'date set', *GROUPS)
@@ -179,6 +180,7 @@ def every_row_that_names(h, text):
                 if db.execute(select(1).select_from(table).where(or_(*(cast(column, Text).contains(text) for column in table.columns))).limit(1)).first()}
 
 
+@both
 def test_the_kept_lists_stay_private_and_with_their_publication(h):
     scope, leave, _ = list_entry(h, 'rank')
     [rank] = scope['conditions']['conditions'][0]['values']
@@ -212,6 +214,7 @@ def test_the_kept_lists_stay_private_and_with_their_publication(h):
     assert 'checked_lists' not in publication(h, change)[1]['fairness_qualification']
 
 
+@both
 def test_a_list_that_changes_between_approval_and_publishing_is_checked_first(h):
     """The kept lists are the ones the publish check read; a change in between stops the publishing."""
     scope, leave, join = list_entry(h, 'rank')

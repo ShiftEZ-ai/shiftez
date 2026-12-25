@@ -13,6 +13,7 @@ from .test_template_scheduler_audit import use_cp_sat
 from .test_todays_lists import step
 from .test_todays_lists_published import catalogue, publication, publish
 
+both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 WEEK = [{'weekday': day, 'windows': [{'start_time': '00:00', 'end_time': '24:00'}]} for day in range(7)]
 DUTIES = tuple((f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00') for day in (5, 6, 7))
 # The rota is the first half of the period. Closed days in the other half make its share larger, closed days in it smaller.
@@ -199,6 +200,7 @@ def test_a_publication_without_the_kept_days_reads_as_before(h, monkeypatch):
     assert publication(h, made) == before
 
 
+@both
 def test_what_is_kept_of_places_and_working_days_stays_on_the_server(h):
     """No page, stream or file shows it, to nobody; it names only the rooms and pools the rota itself uses."""
     from .test_duty_type_reads_today import entry_of
@@ -224,6 +226,7 @@ def test_what_is_kept_of_places_and_working_days_stays_on_the_server(h):
     h.configure('locations', {'name': spare['name'], 'starts_on': '2020-01-01', 'capacity': 5, 'location_type_id': spare['location_type_id'],
                               'parent_id': area}, spare['id'], spare['revision'])
     made = publish(h, old)
+    assert not any(errors_everywhere(h, made).values())
     ident, snapshot = publication(h, made)
     kept = snapshot['fairness_qualification']['checked_lists']
     assert kept['places']['rooms'].keys() == {h.seed['locations'][0]} and kept['working_days']['moved'] == ['department']

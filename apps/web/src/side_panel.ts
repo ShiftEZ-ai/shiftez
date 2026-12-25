@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {keepSections,el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -312,7 +312,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   const cur=live(),active=document.activeElement as HTMLElement|null,within=!!cur&&!!active&&cur.aside.contains(active);
   // ↑ ↓ keep focus on the arrow pressed, so it can be pressed again.
   const step=within&&active?.closest('.side-head-actions')?active.getAttribute('aria-label'):null;
-  const scrollTop=o.refresh&&cur?.key===o.key?cur.aside.querySelector<HTMLElement>('.dock-body')?.scrollTop||0:0;
+  const scrollTop=o.refresh&&cur?.key===o.key?cur.aside.querySelector<HTMLElement>('.dock-body')?.scrollTop||0:0,sections=o.refresh&&cur?.key===o.key?keepSections(cur.inner):null;
   const page=cur?null:pageShown(),width=cur&&cur.key!==o.key?cur.aside.getBoundingClientRect().width:page?.getBoundingClientRect().width;
   // ↑ ↓ (focus inside) keep the way back; a record opened from the page starts afresh.
   if(cur&&how!=='back'&&(cur.key!==o.key||o.item&&(how==='within'||!o.refresh&&!within)))stack=how==='within'?[...stack,{o:cur.o,title:cur.h2.textContent||'',focus:returnOf(active,o.mark)}]:[];
@@ -350,6 +350,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{...(subId?{id:subId}:{})},sub);if(old)old.replaceWith(next);else text.append(next);
     if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
   o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset(),touched:()=>g.touch()});
+  sections?.(body);  // before the scroll: an open section is part of the height
   if(scrollTop)body.scrollTop=scrollTop;
   markOpen(document,!o.refresh);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;

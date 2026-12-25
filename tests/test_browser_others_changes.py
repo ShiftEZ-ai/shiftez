@@ -553,6 +553,7 @@ def test_ones_own_edits_read_no_more_than_the_draft(desk):
     assert not d.reads[drawn:]
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('screen', ['rules', 'people'])
 def test_ones_own_save_on_rules_or_people_is_read_once_more_at_most(browser, live_server, h, screen):
     """Such a save moves what the rules are judged by, and its pulse cannot say that nobody else moved it too."""

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, expect_loaded, live_server, navigate, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, pause_clock, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_home import DESKTOP, PHONE, local_today, populated
 from .test_browser_live_scopes import RECORD_PULSES, command
 
@@ -137,29 +137,28 @@ def test_a_duty_that_ends_never_moves_the_strip_under_a_held_button(browser, liv
     """The strip is drawn again by its own clock when a duty ends, and waits for a button held down on it (#4532)."""
     populated(h)
     with home(browser, live_server, 'coordinator') as page:
+        # Its half-minute clock is moved by hand: a press may hold a redraw for five seconds only.
+        page.evaluate("""() => {const real = window.setInterval; window.halfMinutes = [];
+          window.setInterval = (run, ms, ...rest) => {if (ms === 30000) window.halfMinutes.push(run); return real(run, ms, ...rest);};}""")
+        navigate(page, 'inbox')
+        navigate(page, 'home')
         today = page.locator('#main .home-today')
-        now, strip = today.locator('.home-strip-now .rp.person'), today.locator('.home-strip')
+        now = today.locator('.home-strip-now .rp.person')
         expect(now).to_have_count(2)
-        noon = page.evaluate('new Date(new Date().setHours(12, 0, 0, 0)).getTime()')
-        page.clock.pause_at((noon - 120_000) / 1_000)
-        at = lambda: strip.evaluate("n => n.style.getPropertyValue('--now')")
-        first = at()
-        for _ in range(40):  # to the second the clock moves the line, so the next moves are known: every half minute
-            page.clock.run_for(1_000)
-            if at() != first:
-                break
-        assert at() != first
-        left = noon + 1_000 - page.evaluate('Date.now()')
-        page.clock.run_for(-(-left // 30_000) * 30_000 - 2_000)  # two seconds before the first move after noon
-        expect(now).to_have_count(2)
+        reads_settled(page)
+        pause_clock(page)
         today.locator('.home-strip-row:not(.home-strip-head) button.home-block').first.hover()
         page.mouse.down()
-        page.clock.run_for(4_000)
-        expect(now).to_have_count(2)
+        noon = page.evaluate('new Date().setHours(12, 0, 1, 0)')
+        page.clock.set_system_time(noon / 1_000)  # the morning is over; no timer has run
+        assert page.evaluate('() => {window.halfMinutes.forEach(run => run()); return window.halfMinutes.length;}') > 0
+        page.clock.run_for(1_000)
+        assert now.count() == 2
         page.mouse.move(2, 2)
         page.mouse.up()
         page.clock.run_for(1_000)
-        expect(now).to_have_count(1)
+        expect(now).to_have_count(0)
+        expect(today.locator('.home-strip-now')).to_contain_text(['From 17:00'])
 
 
 def test_an_empty_day_is_said_in_one_line(browser, live_server, h):

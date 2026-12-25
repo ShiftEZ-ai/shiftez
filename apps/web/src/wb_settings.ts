@@ -8,7 +8,7 @@ import {FORM_NAMES,ITEM_DRAWS,PROPERTY_FORMS,PROPERTY_NAMES,propertiesOf,type It
 import {labelBody} from './view_settings.js';
 import type {LabelPart} from './person_label.js';
 import {totalsOf} from './planner_totals.js';
-import {LABEL_PART_DEFINITIONS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_TEAM_ROWS_LIMIT,PLANNER_TOTALS_LIMIT,type Conditions,type PersonLabel,type PlannerTotal,type ViewProperty} from './generated.js';
+import {LABEL_PART_DEFINITIONS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_TEAM_ROWS_LIMIT,PLANNER_TOTALS_LIMIT,type Conditions,type PersonLabel,type PlannerTotal,type ViewProperty} from './generated.js';
 import {RANGE_NAMES,type SchedRange} from './schedule.js';
 import {TIME_AXES} from './schedule_dimensions.js';
 import type {Row} from './types.js';
@@ -39,6 +39,8 @@ export function filterWords(store:ViewStore<any>,fields:ConditionField[]):string
   const v=store.view as WbView,of=(k:string)=>fields.find(f=>f.key===k);
   const quick=v.layout in {ladder:1,table:1,week:1}?(v as RulesView).quick.map(q=>QUICK_RULES.find(x=>x.key===q)!.name):(v as ScheduleView).status.map(s=>STATUS_FILTERS.find(x=>x.key===s)!.name);
   return [...quick,v.filter?.conditions.length?conditionsText(v.filter,(k,x)=>of(k)?.choices.find(c=>c.value===x)?.label||'Unavailable',k=>of(k)?.label||k):''].filter(Boolean).join(', ');}
+/** The weekdays a view leaves out, and the hours it is cut to, in words. */
+export const daysHidden=(v:ScheduleView)=>v.weekdays?weekOrder().filter(d=>!v.weekdays!.includes(d)).map(d=>WEEKDAYS[d].slice(0,3)).join(', '):'';
 export const QUICK_RULES:readonly {key:RulesView['quick'][number];name:string;icon:WbIcon}[]=[{key:'safety',name:'Safety',icon:'lock'},{key:'advisory',name:'Advisory and targets',icon:'target'},{key:'waiting',name:'Waiting for approval',icon:'hourglass'},{key:'recent',name:'Recently changed',icon:'history'}];
 const SORT_NAMES:Record<string,string>={time:'Time',service:'Service',type:'Duty type',location:'Location',trouble:'Needs fixing',filled:'Places filled',name:'Name',rank:'Rank',duties:'Duties',hours:'Hours',code:'Short code',reach:'People reached',lines:'Lines',attention:'To settle',own:'Own order'};
 export const sortName=(key:string)=>SORT_NAMES[key]||key;
@@ -108,6 +110,9 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   const customDays=():Child=>S().range==='custom'&&!wide()?sliderRow('Days',{min:1,max:62,value:S().days},n=>quietly(v=>{v.days=n;})):null;
   const labelled=(text:string,...nodes:Child[])=>el('div',{class:'wb-pair'},el('span',{},text),...nodes);
   const props=()=>propertiesOf(S().props,surfaceOf(S())),offered=(k:PropKey)=>k!=='label'&&ITEM_DRAWS[surfaceOf(S())].has(k)&&(host.supports?.(k)??true);
+  /** How a team is drawn: under its supervisor, as one joined name, or the supervisor and how many. */
+  const teamForms=()=>segmentRow<'tree'|'box'|'count'>('Supervision teams as',[['tree','List'],['box','Joined'],['count','Number']],S().teamRows===0?'count':props().find(p=>p.key==='supervisor')!.form as 'tree'|'box',f=>{
+    const next=props().map(p=>p.key==='supervisor'&&f!=='count'?{...p,form:f}:p);setS(v=>{v.teamRows=f==='count'?0:v.teamRows||PLANNER_TEAM_ROWS_DEFAULT;v.props=canonical(next)===canonical(propertiesOf(null,surfaceOf(v)))?null:next;});});
   /** The list completed; when it says what the layout does by itself, the view names none. */
   const setProps=(next:ViewProperty[])=>setS(v=>{v.props=canonical(next)===canonical(propertiesOf(null,surfaceOf(v)))?null:next;});
   const toggleProp=(k:PropKey,on:boolean)=>setProps(props().map(p=>p.key===k?{...p,on}:p));
@@ -149,7 +154,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
         labelled('Size',segmentRow<Density>('Size',DENSITY,v.size.density,k=>setS(x=>{x.size.density=k;})),wbIconButton('Text, columns and rows','sliders-horizontal',()=>go('size'),{size:14,cls:'small'})),el('hr',{}),
         settingsRow('Filter','filter',filterWords(store,host.fields()),()=>go('filter')),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),
         ...(wide()?[]:[settingsRow('Groups','layers',v.group==='none'?'None':({all:'All open',trouble:'Trouble open',none:'All closed'} as const)[v.open],()=>go('group'))]),settingsRow('Headings','rows-3',`${headCount()} shown`,()=>go('heads')),
-        ...(teams&&offered('supervisor')?[settingsRow('Supervision teams','network',teams.on?FORM_NAMES[teams.form!]:'Off',()=>go('teams'))]:[]),...(host.totals&&people()?[settingsRow('Totals for each person','gauge',`${totalsOf(v.totals).filter(t=>t.on!==false).length} shown`,()=>go('totals'))]:[]),
+        ...(teams&&offered('supervisor')?[settingsRow('Supervision teams','network',!teams.on?'Off':v.teamRows===0?'Number':teams.form==='box'?'Joined':'List',()=>go('teams'))]:[]),...(host.totals&&people()?[settingsRow('Totals for each person','gauge',`${totalsOf(v.totals).filter(t=>t.on!==false).length} shown`,()=>go('totals'))]:[]),
         ...(v.layout==='list'&&host.columns?[settingsRow('Columns','columns-3',v.columnsShown.hidden.length?`${v.columnsShown.hidden.length} hidden`:'',()=>go('columns'))]:[]),
         ...(bench?[settingsRow('People panel','panel-bottom',v.bench.on==='always'?v.bench.pos==='bottom'?'Below':'Right':BENCH[v.bench.on],()=>go('bench'))]:[]),
         settingsRow('Leave, wishes, drafts','square-stack',[v.layers.leave?'Leave':'',v.layers.wishes?'Wishes':'',v.layers.rotations?'Rotations':'',v.layers.mine?'My duties':''].filter(Boolean).join(', '),()=>go('layers')));},
@@ -169,8 +174,8 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     group(b){const v=S();b.append(el('div',{class:'wb-axes'},axis('group','Group by'),wbIconButton('Swap Group by and Then by','arrow-left-right',()=>setS(x=>{if(x.then==='none')return;const {group,then,groupDir,thenDir}=x;Object.assign(x,{group:then,then:group,groupDir:thenDir,thenDir:groupDir,ownOrder:[],hiddenGroups:[],flipped:[]});}),{cls:'small',why:v.then==='none'?'Choose Then by first.':''}),v.group==='none'?el('span',{}):axis('then','Then by')));
       if(v.group==='none')return;
       b.append(groupHead('Order'),segmentRow<ScheduleView['groupOrder']>('Order',[['own','Own'],['az','By name'],...(host.planner?[['trouble','Trouble']] as ['trouble',string][]:[]),['most','Most']],v.groupOrder,k=>setS(x=>{x.groupOrder=k;})),
-        ...(v.groupOrder==='az'||v.groupOrder==='own'&&!v.ownOrder.length?[segmentRow<'asc'|'desc'>(`${wbDim(v.group).label}: direction`,[['asc','A–Z'],['desc','Z–A']],v.groupDir,k=>setS(x=>{x.groupDir=k;}))]:[]),
-        ...(v.then==='none'?[]:[groupHead(`${wbDim(v.then).many} inside`),segmentRow<'asc'|'desc'>(`${wbDim(v.then).label}: direction`,[['asc','A–Z'],['desc','Z–A']],v.thenDir,k=>setS(x=>{x.thenDir=k;}))]),
+        ...(v.groupOrder==='az'||v.groupOrder==='own'&&!v.ownOrder.length?[segmentRow<'asc'|'desc'>(`${wbDim(v.group).label}: direction`,v.groupOrder==='az'?[['asc','A–Z'],['desc','Z–A']]:[['asc','In order'],['desc','Reversed']],v.groupDir,k=>setS(x=>{x.groupDir=k;}))]:[]),
+        ...(v.then==='none'?[]:[groupHead(`${wbDim(v.then).many} inside`),segmentRow<'asc'|'desc'>(`${wbDim(v.then).label}: direction`,[['asc','In order'],['desc','Reversed']],v.thenDir,k=>setS(x=>{x.thenDir=k;}))]),
         groupHead('Open'),segmentRow<ScheduleView['open']>('Open',[['all','All'],...(host.planner?[['trouble','Trouble']] as ['trouble',string][]:[]),['none','None']],v.open,k=>setS(x=>{x.open=k;x.flipped=[];})),
         groupHead('Closed groups show'),segmentRow<ScheduleView['closed']>('Closed groups show',[['quiet','Trouble'],['marks','Icons'],['counts','Counts'],['off','Nothing']],v.closed,k=>setS(x=>{x.closed=k;})),
         toggleRow('Hide empty groups','eye-off',v.hideEmpty,on=>setS(x=>{x.hideEmpty=on;})),...groupRows());},
@@ -178,7 +183,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       b.append(settingsRow('Names','type',label().parts.map(p=>LABEL_PART_DEFINITIONS[p].label).join(', '),()=>go('names')),settingsRow('Headings','rows-3',`${headCount()} shown`,()=>go('heads')),
         groupHead('On each duty',wbButton(list.some(p=>p.on)?'Hide all':'Show all',null,()=>{const on=!list.some(p=>p.on);setProps(now.map(p=>offered(p.key)?{...p,on}:p));},{kind:'link'})),
         dragList('Details',list.map(p=>{const name=PROPERTY_NAMES[p.key],forms=PROPERTY_FORMS[p.key];return {key:p.key as string,name,off:!p.on,row:[wbIcon(PROP_ICONS[p.key]),el('span',{class:'wb-order-name truncate'},name),
-          p.on&&forms.length>1&&!(p.key==='supervisor'&&surfaceOf(S())==='chip')?segmentRow(`${name} as`,forms.map(f=>[f,FORM_NAMES[f]] as [string,string]),p.form!,f=>setProps(now.map(x=>x===p?{...x,form:f as ViewProperty['form']}:x))):null,eyeButton(name,!!p.on,on=>toggleProp(p.key,on))]};}),
+          p.on&&p.key==='supervisor'?surfaceOf(S())==='chip'?null:teamForms():p.on&&forms.length>1?segmentRow(`${name} as`,forms.map(f=>[f,FORM_NAMES[f]] as [string,string]),p.form!,f=>setProps(now.map(x=>x===p?{...x,form:f as ViewProperty['form']}:x))):null,eyeButton(name,!!p.on,on=>toggleProp(p.key,on))]};}),
           keys=>setProps([...now.filter(p=>p.key==='label'),...moveTo(list,keys,x=>x.key),...rest.filter(p=>p.key!=='label')])));},
     names(b){if(!host.label)return;labelBody(b,{value:label,preview:host.label.preview,part:host.label.part,set:(next,focus)=>{setS(v=>{v.label=next;});if(focus)body.querySelector<HTMLElement>(focus)?.focus();}});
       if(S().label)b.append(wbButton('As the department','rotate-ccw',()=>setS(v=>{v.label=null;}),{kind:'link'}));
@@ -211,9 +216,9 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     layers(b){const v=S(),l=(k:'leave'|'wishes'|'rotations'|'mine',name:string,i:WbIcon)=>toggleRow(name,i,v.layers[k],on=>setS(x=>{x.layers[k]=on;}));
       host.layers?.(b);b.append(...(host.planner?[l('leave','Leave','palmtree'),l('wishes','Staff wishes','heart'),l('rotations','Rotations and protected time','repeat')]:[]),l('mine','Only my duties','user'),
         ...(host.planner?[groupHead('Second draft'),segmentRow<ScheduleView['layers']['mode']>('Second draft',[['edit','Off'],['side','Side by side'],['overlay','Overlay']],v.layers.mode,k=>setS(x=>{x.layers.mode=k;})),...(v.layers.mode==='edit'?[]:[toggleRow('Only what differs','git-compare',v.layers.onlyDiff,on=>setS(x=>{x.layers.onlyDiff=on;}))])]:[]));},
-    teams(b){const v=S(),p=props().find(x=>x.key==='supervisor')!,forms=surfaceOf(v)==='chip'?[]:PROPERTY_FORMS.supervisor;
+    teams(b){const v=S(),p=props().find(x=>x.key==='supervisor')!;
       b.append(toggleRow('Show supervision teams','network',!!p.on,on=>toggleProp('supervisor',on)));if(!p.on)return;
-      if(forms.length)b.append(groupHead('Drawn as'),segmentRow('Drawn as',forms.map(f=>[f,f==='box'?'Joined names':'List'] as [string,string]),p.form!,f=>setProps(props().map(x=>x.key==='supervisor'?{...x,form:f as ViewProperty['form']}:x))));
+      if(surfaceOf(v)!=='chip')b.append(groupHead('Drawn as'),teamForms());if(v.teamRows===0)return;
       b.append(sliderRow('Trainees shown',{min:1,max:PLANNER_TEAM_ROWS_LIMIT,value:v.teamRows},n=>quietly(x=>{x.teamRows=n;})),el('p',{class:'wb-note'},'The rest are behind “+N”. Press it to see everyone.'));},
     totals(b){const t=host.totals;if(!t)return;const list=totalsOf(S().totals).filter(x=>t.name(x.key)),set=(next:PlannerTotal[])=>setS(v=>{v.totals=canonical(totalsOf(next))===canonical(totalsOf(null))?null:next;});
       b.append(dragList('Totals',list.map(x=>({key:x.key,name:t.name(x.key),off:x.on===false,row:[el('span',{class:'wb-order-name truncate'},t.name(x.key),t.hint(x.key)?el('small',{},t.hint(x.key)):null),eyeButton(t.name(x.key),x.on!==false,on=>set(list.map(y=>y===x?{...y,on}:y)))]})),keys=>set(moveTo(list,keys,x=>x.key))));
@@ -255,7 +260,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   const PAGES=schedule?SCHEDULE:RULES;
 
   // ---- drawing
-  function foots(){const m=store.meta;body.querySelector('.wb-result')?.replaceWith(result());foot.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbButton('Undo changes',null,()=>store.discard())]),el('span',{class:'grow'}),wbButton('Save as new',null,()=>saveAs(store)),...(m.canEdit&&!m.changed?[wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'})]:[])]
+  function foots(){const m=store.meta;body.querySelector('.wb-result')?.replaceWith(result());foot.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbButton('Undo changes',null,()=>store.discard())]),el('span',{class:'grow'}),wbButton('Save as new',null,()=>saveAs(store)),...(m.canEdit&&!m.changed&&!m.locked?[wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'})]:[])]
     :[wbIconButton('Copy link to this view','link',()=>copyLink(store)),wbIconButton('Duplicate view','copy',()=>void store.duplicate()),wbIconButton('Back to how it came','history',()=>store.restore()),el('span',{class:'grow'}),el('small',{class:'wb-saved'},wbIcon('check',14),'Saved')]));}
   function draw(){const page=panel.page;root.hidden=!page;if(!page){shown='';return;}
     const known=PAGES[page]?page:'main',m=store.meta,top=known===shown?body.scrollTop:0,fresh=shown===''||known!==shown,had=root.contains(document.activeElement);shown=known;

@@ -8,7 +8,7 @@ import {wbIcon,type WbIcon} from './wb_icons.js';
 import {iconPicker,segmentRow,tiles,toggleRow,wbButton,wbIconButton} from './wb_controls.js';
 import {setLayout,scheduleDefaults,type ScheduleView,type ViewMeta} from './wb_view.js';
 import {STATUS_FILTERS,WB_DIMS} from './wb_dims.js';
-import {copyLink,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,saveAs,settingsPage,sortName,type ToolsHost} from './wb_settings.js';
+import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,saveAs,settingsPage,sortName,type ToolsHost} from './wb_settings.js';
 import type {TabStyle,ViewStore} from './wb_store.js';
 
 const tryTo=(run:()=>Promise<unknown>)=>void run();
@@ -62,7 +62,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
       const name=el('input',{type:'text',value:m.name,maxlength:160,'aria-label':'View name',disabled:!mine||!!m.gone,...(naming?{'data-autofocus':''}:{})}) as HTMLInputElement;
       const rename=()=>{if(name.value.trim()&&name.value.trim()!==store.meta.name)tryTo(()=>store.rename(name.value));};
       name.addEventListener('change',rename);name.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();rename();close();}});
-      const ids=store.tabs.map(t=>t.id),at=ids.indexOf(id),save=mine&&!m.changed;
+      const ids=store.tabs.map(t=>t.id),at=ids.indexOf(id),save=mine&&!m.changed&&!m.locked;
       panel.replaceChildren(el('div',{class:'wb-name'},wbIconButton('Change icon',m.icon,()=>{picking=!picking;draw();},{cls:'boxed',size:18,attrs:{'aria-expanded':String(picking)}}),name),
         ...(picking?[iconPicker('Icon',m.icon,i=>{store.setIcon(i);picking=false;draw();})]:[]),
         ...(m.changed?[el('p',{class:'wb-note warn'},'Changed by someone else.'),act('Show it as it is now','history',()=>store.discard())]:[]),
@@ -85,7 +85,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   draw();return bar;
 }
 /** Everything that hides something, off. */
-export const showAll=(store:ViewStore<any>)=>store.change((v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v)v.status=[];else v.quick=[];});
+export const showAll=(store:ViewStore<any>)=>store.change((v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v){v.status=[];v.weekdays=v.window=null;v.layers.mine=false;}else v.quick=[];},{showing:true});
 
 /** Search, Filter, Group, Sort and View settings, with Save and Undo changes while there are some. */
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
@@ -106,7 +106,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':({topic:'Topic',family:'Family',strength:'Strength',state:'State'} as Record<string,string>)[v.group];
     group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
-      m.canEdit&&!m.changed?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));};
+      m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));};
   const off=store.on(()=>{if(!bar.isConnected&&seen){off();offPanel();return;}seen||=bar.isConnected;sync();}),offPanel=onSettings(store,sync);let seen=false;
   sync();return bar;
 }
@@ -114,14 +114,16 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
 export function filteredStrip(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const strip=el('div',{class:'wb-strip',role:'status'});
   const draw=()=>{const v=store.view,{shown,of,noun}=host.counts(),fields=host.fields();
-    const chips:HTMLElement[]=[],chip=(text:string,remove:()=>void)=>{const b=el('button',{type:'button',class:'wb-chip on','aria-label':`Remove ${text}`,'data-focus-key':'wb:strip:'+text},el('span',{class:'truncate'},text),wbIcon('x',12));b.addEventListener('click',remove);chips.push(b);};
-    if(v.search)chip(`Search: ${v.search}`,()=>store.change((x:any)=>{x.search='';x.searchOptions=null;}));
-    for(const s of v.status||[])chip(STATUS_FILTERS.find(x=>x.key===s)!.name,()=>store.change((x:any)=>{x.status=x.status.filter((y:string)=>y!==s);}));
-    for(const s of v.quick||[])chip(QUICK_RULES.find(x=>x.key===s)!.name,()=>store.change((x:any)=>{x.quick=x.quick.filter((y:string)=>y!==s);}));
+    const show=(edit:(x:any)=>void)=>()=>store.change(edit,{showing:true}),chips:HTMLElement[]=[],chip=(text:string,remove:()=>void)=>{const b=el('button',{type:'button',class:'wb-chip on','aria-label':`Remove ${text}`,'data-focus-key':'wb:strip:'+text},el('span',{class:'truncate'},text),wbIcon('x',12));b.addEventListener('click',remove);chips.push(b);};
+    if(v.search)chip(`Search: ${v.search}`,show(x=>{x.search='';x.searchOptions=null;}));
+    for(const s of v.status||[])chip(STATUS_FILTERS.find(x=>x.key===s)!.name,show(x=>{x.status=x.status.filter((y:string)=>y!==s);}));
+    for(const s of v.quick||[])chip(QUICK_RULES.find(x=>x.key===s)!.name,show(x=>{x.quick=x.quick.filter((y:string)=>y!==s);}));
     const all=v.filter?.conditions||[],each=v.filter?.match!=='any'||all.length<2,value=(k:string,x:string)=>fields.find(f=>f.key===k)?.choices.find(c=>c.value===x)?.label||'Unavailable',label=(k:string)=>fields.find(f=>f.key===k)?.label||k;
-    if(each)all.forEach((c:any,i:number)=>chip(conditionsText({match:'all',conditions:[c]},value,label),()=>store.change((x:any)=>{x.filter.conditions.splice(i,1);if(!x.filter.conditions.length)x.filter=null;})));
-    else if(all.length)chip(conditionsText(v.filter,value,label),()=>store.change((x:any)=>{x.filter=null;}));
-    if(v.hiddenGroups.length)chip(v.hiddenGroups.length===1?'1 group hidden':`${v.hiddenGroups.length} groups hidden`,()=>store.change((x:any)=>{x.hiddenGroups=[];}));
+    if(each)all.forEach((c:any,i:number)=>chip(conditionsText({match:'all',conditions:[c]},value,label),show(x=>{x.filter.conditions.splice(i,1);if(!x.filter.conditions.length)x.filter=null;})));
+    else if(all.length)chip(conditionsText(v.filter,value,label),show(x=>{x.filter=null;}));
+    if(v.hiddenGroups.length)chip(v.hiddenGroups.length===1?'1 group hidden':`${v.hiddenGroups.length} groups hidden`,show(x=>{x.hiddenGroups=[];}));
+    if(v.layers?.mine)chip('Only my duties',show(x=>{x.layers.mine=false;}));
+    if(v.weekdays)chip(`Without ${daysHidden(v)}`,show(x=>{x.weekdays=null;}));if(v.window)chip(`${v.window.start}–${v.window.end}`,show(x=>{x.window=null;}));
     strip.hidden=!chips.length;strip.replaceChildren(...(chips.length?[el('span',{class:'wb-strip-count'},`${shown} of ${of} ${of===1?noun[0]:noun[1]}`),...chips,wbButton('Show all',null,()=>showAll(store),{kind:'link'})]:[]));};
   draw();return Object.assign(strip,{refresh:draw});
 }

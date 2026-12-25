@@ -132,9 +132,17 @@ def test_what_is_hidden_is_said_and_tabs_move_with_the_keyboard(browser, live_se
         strip.get_by_role('button', name='Show all').click()
         expect(strip).to_be_hidden()
         assert page.evaluate('views.store.dirty') is False
+        # A locked view can still show all of it, and is not changed by that; a cut to some days or to one's own says so.
+        page.evaluate("(async () => {views.store.change(v => {v.weekdays = [0, 1, 2]; v.layers.mine = true; v.status = ['open'];}); await views.store.save(); await views.store.lock(true);})()")
+        expect(strip.locator('.wb-chip')).to_have_text(['Open places', 'Only my duties', 'Without Sun, Thu, Fri, Sat'])
+        strip.get_by_role('button', name='Show all').click()
+        expect(strip).to_be_hidden()
+        expect(page.get_by_role('button', name='Save', exact=True)).to_have_count(0)
+        page.get_by_role('button', name='Undo changes to this view').click()
+        expect(strip.locator('.wb-chip')).to_have_count(3)
         tab(page, 'Week').focus()
         page.keyboard.press('Alt+ArrowRight')
-        expect(page.get_by_role('tab').nth(1)).to_have_accessible_name('Week')
+        expect(page.get_by_role('tab').nth(1)).to_have_accessible_name(re.compile('^Week( ?,|$)'))
         expect(tab(page, 'Week')).to_be_focused()
     finally:
         context.close()

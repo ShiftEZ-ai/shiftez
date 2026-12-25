@@ -53,11 +53,11 @@ export class ViewStore<V extends WbView=WbView>{
   close(){this.#stop.forEach(f=>f());this.#stop=[];this.#listeners.clear();}
 
   /** Changes the open view on screen; it is saved only by `save`. A locked view stays as it is and says why. */
-  change(edit:(view:V)=>void):boolean{
+  change(edit:(view:V)=>void,o:{/** Only shows what the view hides: a locked view allows it too, and stays as saved. */showing?:boolean}={}):boolean{
     const next=structuredClone(this.#view);edit(next);if(canonical(next)===canonical(this.#view))return true;
     // Looking for something is not a change to the view.
     const {search,searchOptions}=this.#view;
-    if(this.meta.locked&&canonical({...next,search,searchOptions})!==canonical(this.#view)){notify(`“${this.meta.name}” is locked. Unlock it from its tab to change it.`,'warning');return false;}
+    if(this.meta.locked&&!o.showing&&canonical({...next,search,searchOptions})!==canonical(this.#view)){notify(`“${this.meta.name}” is locked. Unlock it from its tab to change it.`,'warning');return false;}
     const was=this.dirty;this.#set(next);this.#keep();this.#say('view');if(this.dirty!==was)this.#say('tabs');return true;
   }
   open(id:string){if(!this.#tab(id)||id===this.#open)return;

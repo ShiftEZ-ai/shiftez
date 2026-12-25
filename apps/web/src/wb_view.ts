@@ -44,7 +44,7 @@ export interface ScheduleView{
   layers:{draft:boolean;leave:boolean;wishes:boolean;rotations:boolean;mine:boolean;mode:'edit'|'side'|'overlay';/** Two drafts: only the days and duties that differ. */onlyDiff:boolean};
   /** The axes each other layout was left with: going back to one finds them again. */axes:Partial<Record<ScheduleView['layout'],Axes>>;
   monthShow:'names'|'diff'|'marks'|'rows';yearShow:'fix'|'fill'|'away';
-  staffing:boolean;teamRows:number;totals:PlannerTotal[]|null;columnsShown:TableColumns;
+  staffing:boolean;/** Trainees a team shows before "+N"; 0: the supervisor and how many. */teamRows:number;totals:PlannerTotal[]|null;columnsShown:TableColumns;
 }
 export interface RulesView{
   layout:'ladder'|'table'|'week';mode:'rules'|'attention'|'acknowledged';
@@ -148,7 +148,7 @@ function writeSchedule(v:ScheduleView):Partial<TableViewDefinition>{
     collapsed:v.open==='all'&&v.flipped.length?v.flipped.slice(0,200):null,sort_by:sort,people_sort:peopleSort??null,
     group_sort:sorted.length?sorted:null,widths:Object.keys(widths).length?widths:null,
     colour_by:v.colour==='rank'?'role':v.colour==='part'?'time_of_day':v.colour==='none'?'type':v.colour,colour_tags:v.colourTags.length?v.colourTags:null,
-    density:v.size.density==='compact'?'compact':'comfortable',row_height:v.size.row==='same'?'same':null,team_rows:v.teamRows===PLANNER_TEAM_ROWS_DEFAULT?null:v.teamRows,staffing:v.staffing?null:false,
+    density:v.size.density==='compact'?'compact':'comfortable',row_height:v.size.row==='same'?'same':null,team_rows:!v.teamRows||v.teamRows===PLANNER_TEAM_ROWS_DEFAULT?null:v.teamRows,staffing:v.staffing?null:false,
     only_open:v.status.length===1?v.status[0]==='open':v.statusMatch==='all'&&v.status.includes('open'),only_issues:v.status.length===1?v.status[0]==='breaks':v.statusMatch==='all'&&v.status.includes('breaks'),
     person_display:v.personDisplay===PLANNER_PERSON_DISPLAY_DEFAULT?null:v.personDisplay,label:v.label,properties:v.props,totals:v.totals,
     weekdays:v.weekdays,week_start:v.weekStart,time_window:v.window,days:v.range==='custom'?v.days:null,
@@ -172,7 +172,7 @@ function writeRules(v:RulesView):Partial<TableViewDefinition>{
 }
 const read=(page:'schedule'|'rules',d:Partial<TableViewDefinition>):WbView=>page==='schedule'?readSchedule(d):readRules(d);
 /** The options today's page can change: when it did, what `extra` said of them no longer holds. */
-const SHARED:Record<'schedule'|'rules',string[]>={schedule:['layout','range','days','rows','columns','group','then','cells','status','statusMatch','sort','flipped','open','colour','size','filter','groupDir','thenDir','axes'],rules:['group','sort','mode','filter']};
+const SHARED:Record<'schedule'|'rules',string[]>={schedule:['layout','range','days','rows','columns','group','then','cells','status','statusMatch','sort','flipped','open','colour','size','filter','groupDir','thenDir','axes','teamRows'],rules:['group','sort','mode','filter']};
 const basisOf=(page:'schedule'|'rules',v:WbView)=>canonical(SHARED[page].map(k=>(v as unknown as Record<string,unknown>)[k]));
 /** A saved view as an open one. */
 export function fromSaved(page:'schedule',d:Partial<TableViewDefinition>,extra?:WbExtra):ScheduleView;

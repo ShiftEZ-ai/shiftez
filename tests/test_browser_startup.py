@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from queue import Queue
 import re
+import warnings
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -322,6 +323,7 @@ def test_a_slow_start_opens_the_kept_page_and_reloads_onto_a_newer_version_once(
                 held[1].put(None)
             expect(failed).to_be_visible()
             page.wait_for_timeout(1500)
+            warnings.warn(f"start page asked for {state['starts']} times, {len(held)} held")  # draft only
             assert len(held) == 2 and len(opened) == 1, 'it reloads once for one version'
     finally:
         context.close()

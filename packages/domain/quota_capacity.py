@@ -6,7 +6,7 @@ from fractions import Fraction
 from functools import cached_property
 from zoneinfo import ZoneInfo
 
-from .conditions import active_rules, counting_views, reported_rule_id
+from .conditions import EvaluationSnapshot, active_rules, counting_views, reported_rule_id
 from .generation_scope import population_allows, selected_session_ids
 from .recurrence import inactive
 from .time import aware, duration_hours, merge_intervals
@@ -17,7 +17,7 @@ _EXCLUSION_CODES = {'UNAVAILABLE', 'RESTRICTION', 'CAPABILITY_NOT_GRANTED', 'LEA
 
 def quota_lookup_context(data):
     """Share immutable records and indexes, but never populate another evaluation's lookup tables."""
-    # A plain mapping also gives rule resolution a private read-quality store.
+    # A mapping without the caller's sidecar also gives rule resolution a private read-quality store.
     context = dict(data)
     for key, value in data.items():
         if key in {'_allocation_index', '_date_set_cache', '_series_state_cache'}:
@@ -25,7 +25,7 @@ def quota_lookup_context(data):
             del context[key]
         elif key.startswith('_') and key.endswith('_cache') and isinstance(value, dict):
             context[key] = {}
-    return context
+    return EvaluationSnapshot(context)
 
 
 class DutyCapacity:

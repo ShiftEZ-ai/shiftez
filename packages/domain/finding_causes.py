@@ -86,7 +86,7 @@ def quota_shortfalls(data):
     # the same expanded policies as the generation candidate checks.
     data = quota_lookup_context(data)
     if '_overtime_originals' not in data:
-        data = prepare_assignment_trials(with_tags(data))
+        data = prepare_assignment_trials(with_tags(dict(data)))
     selected = set(selected_session_ids(data))
     editable = {s['id'] for s in data['shifts'] if s['id'] in selected and not s['locked']
                 and not data['workspace'].get('base_publication_id')}

@@ -130,6 +130,39 @@ class OrganisationFeatureFlag(Record, Base):
                                        name="uq_organisation_feature_flags_organisation_id_flag_key"),)
 
 
+class BillingPlan(Record, Base):
+    """A plan organisations can choose. Money is in the currency's smallest unit; a missing limit is no limit."""
+    __tablename__ = "billing_plans"
+    name: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    currency: Mapped[str] = mapped_column(String(3))
+    interval: Mapped[str] = mapped_column(String(8))
+    price_minor: Mapped[int] = mapped_column(Integer)
+    person_price_minor: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    trial_days: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    limits: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    available: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    __table_args__ = (CheckConstraint("interval IN ('month','year')", name="ck_billing_plans_interval"),
+                      CheckConstraint("price_minor >= 0 AND person_price_minor >= 0 AND trial_days >= 0",
+                                      name="ck_billing_plans_amounts"))
+
+
+class OrganisationSubscription(Record, Base):
+    """The plan one organisation is on; no row means none, and no limits (services/billing.py)."""
+    __tablename__ = "organisation_subscriptions"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    plan_id: Mapped[str] = mapped_column(ForeignKey("billing_plans.id"))
+    # The terms agreed to, copied from the plan when it was chosen.
+    terms: Mapped[dict] = mapped_column(JSON)
+    started_on: Mapped[date] = mapped_column(Date)
+    trial_ends_on: Mapped[date | None] = mapped_column(Date)
+    # The first day of the first paid period; null while only a trial was taken.
+    activated_on: Mapped[date | None] = mapped_column(Date)
+    ends_on: Mapped[date | None] = mapped_column(Date)
+    __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
+                                      name="ck_organisation_subscriptions_state"),)
+
+
 class Department(Record, Base):
     __tablename__ = "departments"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)

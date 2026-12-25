@@ -54,6 +54,7 @@ CRITICAL_PATHS = (
     "apps/api/services/agent_tokens.py",
     "apps/api/services/audit_log.py",
     "apps/api/services/auth_configuration.py",
+    "apps/api/services/billing.py",
     "apps/api/services/feature_flags.py",
     "apps/api/services/independence.py",
     "apps/api/services/leave_disclosure.py",

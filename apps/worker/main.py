@@ -2777,7 +2777,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         departments = set() if claim_first else housekeeping(engine, settings)
         claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
         claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
-    held = stop.hold(claim['id'], claim['attempt']) if claim else None
+    held = stop.hold(claim['id'], claim['attempt'], brief=claim['kind'] != 'generation') if claim else None
     if recovered is not None:
         recovered()
     # Recover a crash after final validation before TTL pruning can release its private checkpoint.
@@ -3263,6 +3263,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         '_recovering_checkpoint': recovering_checkpoint} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
+                held.computed()  # from here on a stop lets the result be stored
                 if native_cp_sat:
                     # Storing the result reads the frozen rota again, so the finished model must be gone by then.
                     claim['resume_state'] = claim['resume_checkpoint'] = candidate_evidence = None
@@ -3511,6 +3512,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
                     **job_exception_fields(exc)})
         finally:
+            held.computed()
             finished.set()
             if progress_wake is not None:
                 progress_wake.set()
@@ -3560,7 +3562,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             return stored
 
         try:
-            if defer_finish or unconfirmed.is_set() or held.leaving.is_set():
+            if defer_finish or unconfirmed.is_set() or not held.computed():
                 # An unconfirmed write was logged with its phase (write_commit_unconfirmed); lease recovery reads
                 # whatever it saved.
                 return True

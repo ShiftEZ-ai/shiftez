@@ -1,4 +1,5 @@
 """A worker that is stopped in an orderly way hands its jobs over at once, and no late write of it counts (issue 4562)."""
+import logging
 import os
 import signal
 import sqlite3
@@ -777,10 +778,191 @@ def test_the_schedule_is_as_good_as_without_the_stop(h, two, monkeypatch, moment
         at.setattr(place, name, stopped_here)
         worker.process_one(engine, settings=settings, stop=stop)
         stop.wait()
-    row = columns(h, job_id)
-    assert stop.asked.is_set() and (row['status'], row['attempts'], row['worker_id']) == ('running', 1, None)
+    row, stored = columns(h, job_id), moment == 'storing the result'
+    # What is computed, the stopped worker still stores; any other run goes on with the next worker.
+    assert stop.asked.is_set() and row['attempts'] == 1
+    assert (row['status'], row['worker_id']) == (('succeeded', 'old') if stored else ('running', None))
     two('new')
     row, stopped = finish(job_id)
-    # A finished schedule was stored before the stop: the next worker takes it as it is and does not search again.
-    attempts = 1 if moment == 'storing the result' else 2
-    assert stopped == whole and (row['attempts'], row['error_code']) == (attempts, None)
+    assert stopped == whole and (row['attempts'], row['error_code']) == (1 if stored else 2, None)
+
+
+@contextmanager
+def when_computed(act):
+    """`act()` in the moment a job's work has ended and nothing of its result is stored yet."""
+    class Moment(logging.Handler):
+        def emit(self, record):
+            if record.getMessage() == 'job_computation_finished':
+                act()
+
+    log, moment = logging.getLogger('rota.worker'), Moment()
+    level = log.level
+    log.addHandler(moment)
+    log.setLevel(logging.INFO)
+    try:
+        yield
+    finally:
+        log.removeHandler(moment)
+        log.setLevel(level)
+
+
+def queued_check(h):
+    w = h.workspace()
+    return h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
+                     revision=w['revision'])['job']['id']
+
+
+@BOTH
+@pytest.mark.parametrize('kind', ['validation', 'generation'])
+def test_a_signal_never_throws_away_a_computed_result(h, two, monkeypatch, kind):
+    job_id, engine = generation_job(h) if kind == 'generation' else queued_check(h), two('old')
+    monkeypatch.setattr(cp_sat, 'generate', lambda *args, **kwargs: {'status': 'needs_more_time', 'additions': [], 'removals': []})
+    stop = OrderlyStop(lambda job_id, attempt, deadline: worker.hand_over_job(engine, job_id, attempt, deadline=deadline))
+    with when_computed(stop.ask):
+        assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'), stop=stop)
+    stop.wait()
+    row = columns(h, job_id)
+    assert stop.asked.is_set() and row['status'] != 'running' and row['attempts'] == 1 and row['result']
+    assert hand_over.KEY not in row['read_metadata'] and worker.claim_pending(two('new')) is None
+
+
+@BOTH
+def test_an_error_of_the_main_lane_never_throws_away_a_computed_check(h, two, monkeypatch):
+    job_id, engine = queued_check(h), two('old')
+    computed, stops, real_pass = threading.Event(), [], worker.process_one
+
+    def one_pass(engine, *, stop, kinds=None, recovered=None, **kwargs):
+        stops.append(stop)
+        if kinds is None:
+            recovered()
+            assert computed.wait(20)
+            raise RuntimeError('Synthetic fault of the main lane')
+        return real_pass(engine, stop=stop, kinds=kinds, **kwargs)
+
+    def hold_until_the_stop():
+        computed.set()
+        stops[0].asked.wait(10)
+
+    with when_computed(hold_until_the_stop):
+        main_in_process(monkeypatch, engine, one_pass)
+    row = columns(h, job_id)
+    assert (row['status'], row['attempts'], row['error_code']) == ('succeeded', 1, None) and row['result']
+
+
+@pytest.mark.parametrize('job', ['a search', 'a short job that does not end', 'a result that is never stored', 'a short job that ends'])
+def test_how_long_a_stop_waits_for_a_job(monkeypatch, job):
+    monkeypatch.setattr(orderly_stop, 'BRIEF_SECONDS', .2)
+    monkeypatch.setattr(orderly_stop, 'STORE_SECONDS', .4)
+    written, ends = [], job == 'a short job that ends'
+    stop = OrderlyStop(lambda job_id, attempt, deadline: written.append((job_id, held.leaving.is_set())))
+    held = stop.hold('job', 1, brief=job.startswith('a short job'))
+    if job == 'a result that is never stored':
+        assert held.computed()
+    stop.ask()
+    assert held.stopped.is_set() == (job == 'a search')  # only a search is broken off at once
+    if ends:
+        assert held.computed()
+        stop.drop(held)
+    stop.wait()
+    assert written == [('job', not ends)]  # an ended job is only asked about: hand_over_job leaves it alone
+    assert held.stopped.is_set() == held.leaving.is_set() == (not ends) and held.computed() == ends
+
+
+REAL_RUN = """
+import logging, sys, threading
+from packages.domain.time import pin_clock
+moment, now = sys.argv[1:]
+sys.argv[1:] = ['--once'] if moment == 'none' else []
+pin_clock(now)
+from packages.domain.solver_control import SolverControl
+from apps.worker import main, orderly_stop
+asked, seen = threading.Event(), []
+ask, configure = orderly_stop.OrderlyStop.ask, main.configure_logging
+def ask_and_say(stop):
+    ask(stop)
+    asked.set()
+orderly_stop.OrderlyStop.ask = ask_and_say
+def here(name):
+    # The parent reads this line and sends the signal; the work goes on once the stop is asked.
+    if name == moment:
+        seen.append(name)
+        if len(seen) == (2 if name == 'searching' else 1):
+            print('MOMENT', flush=True)
+            asked.wait(30)
+def before(place, function, name):
+    real = getattr(place, function)
+    def slow(*args, **kwargs):
+        here(name)
+        return real(*args, **kwargs)
+    setattr(place, function, slow)
+before(main, 'prepare_deferred_generation', 'preparing')
+before(SolverControl, 'solve', 'searching')
+class Computed(logging.Handler):
+    def emit(self, record):
+        if record.getMessage() == 'job_computation_finished' and record.kind == 'generation':
+            here('storing')
+def configure_logging():
+    configure()
+    logging.getLogger('rota.worker').addHandler(Computed())
+main.configure_logging = configure_logging
+main.main()
+"""
+
+
+@ON_POSIX
+def test_real_workers_give_the_same_schedule_whenever_one_of_them_is_stopped(h, tmp_path):
+    """Processes of their own and the real solver. The same rota four times: in one go, and with a SIGTERM to the worker
+    while it prepares the run, while it searches, and when it is about to store the result. Another process goes on."""
+    from apps.api.main import create_app
+    from packages.domain.time import now as clock_now
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings, engine=h.app.state.engine)  # the app freezes the scheduler into the run
+    h.clients.clear()
+    typ = h.configure('assignment_types', {'name': 'Synthetic duty for two', 'starts_on': '2020-01-01',
+                                           'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
+
+    def start(name, moment, path):
+        env = {**os.environ, 'ROTA_SOLVER_WORKERS': '1', 'ROTA_WORKER_ID': name, 'ROTA_GENERATION_ENGINE': 'cp_sat',
+               'DATABASE_URL': h.settings.database_url}
+        with open(path, 'w', encoding='utf-8') as log:
+            return subprocess.Popen([sys.executable, '-c', REAL_RUN, moment, clock_now().isoformat()], env=env, stdout=log,
+                                    stderr=log, cwd=Path(__file__).resolve().parents[1])
+
+    def run(moment):
+        w = h.workspace(moment)
+        for day in (5, 6, 7):
+            w = h.shift(w, start=f'2026-10-0{day}T08:00:00+02:00', end=f'2026-10-0{day}T12:00:00+02:00', people=[], typ=typ)['workspace']
+        job_id = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                           revision=w['revision'])['job']['id']
+        path = tmp_path / f'{moment}.log'
+
+        def said():
+            return path.read_text(encoding='utf-8')[-3000:]
+
+        if moment != 'none':
+            process = start('old', moment, path)
+            try:
+                assert reached(lambda: 'MOMENT' in path.read_text(encoding='utf-8') or process.poll() is not None, 90), said()
+                assert process.poll() is None, said()
+                process.send_signal(signal.SIGTERM)
+                assert process.wait(30) == 0, said()
+            finally:
+                process.kill()
+                process.wait()
+            row = columns(h, job_id)
+            assert (row['status'], row['worker_id']) == (('succeeded', 'old') if moment == 'storing' else ('running', None)), said()
+        for _ in range(3):  # a pass may have other work first
+            if columns(h, job_id)['status'] not in ('queued', 'running'):
+                break
+            assert start('new', 'none', path).wait(90) == 0, said()
+        row = columns(h, job_id)
+        assert row['status'] == 'succeeded', (moment, row['status'], row['error_code'], said())
+        result = row['result']
+        return row['attempts'], (result['status'], result['optimality_proven'],
+                                 sorted(addition['participant']['start'][:10] for addition in result['additions']),
+                                 {goal['name']: goal['value'] for goal in result['objectives']})
+
+    tries, whole = run('none')
+    assert tries == 1 and whole[0] == 'candidate_feasible' and whole[1] and len(whole[2]) == 6
+    assert {moment: run(moment) for moment in ('preparing', 'searching', 'storing')} == {
+        'preparing': (2, whole), 'searching': (2, whole), 'storing': (1, whole)}

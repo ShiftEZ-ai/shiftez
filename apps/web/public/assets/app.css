@@ -213,7 +213,7 @@ time,.ag-time{white-space:nowrap}
    A failed start keeps the same column with the reason and its buttons. Reduced motion: all of it, standing still. */
 :root{--signin-top:max(var(--space-12),calc(50vh - 240px));--signin-pad:var(--space-8)}
 @media (max-width:720px){:root{--signin-top:max(var(--space-6),calc(50vh - 240px));--signin-pad:var(--space-6)}}
-.boot{box-sizing:border-box;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;gap:var(--space-4);padding:calc(var(--signin-top) + var(--signin-pad) + 1px) var(--space-4) var(--space-8);text-align:center}
+.boot{box-sizing:border-box;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;gap:var(--space-4);padding:calc(var(--signin-top) + var(--signin-pad) + var(--space-px)) var(--space-4) var(--space-8);text-align:center}
 @media screen{:is(.starting .boot,.boot.starting):not(.boot-failed)>:not(.brand-logo){opacity:0}}
 .boot>h1{margin:0;font-size:var(--text-xl);font-weight:650;letter-spacing:-.2px;color:var(--ink)}
 /* The one logo of start-up and the signed-out screens (brand.ts paintLogo): one box, whichever logo it holds. Until the

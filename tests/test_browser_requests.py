@@ -2044,11 +2044,15 @@ def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason
         reason = dialog.get_by_label('Reason', exact=True)
         expect(reason).to_have_value('')
         dialog.get_by_role('button', name='Save', exact=True).click()
+        # Said once, by the one spoken line, which names the missing field; and seen at the field and beside Save.
+        expect(dialog.locator('#sr-live-polite')).to_have_text('Add a reason')
+        expect(dialog.locator('.notice.error')).to_be_visible()
+        expect(dialog.locator('.notice.error')).to_contain_text('Add a reason')
+        expect(dialog.locator('[role=alert]')).to_have_count(0)
         expect(dialog).to_be_visible()
         expect(reason).to_have_attribute('aria-invalid', 'true')
         expect(reason).to_be_focused()
         expect(dialog.locator('.field-error:visible')).to_have_text('Add a reason')
-        expect(dialog.locator('[role=alert]')).to_contain_text('Add a reason')
         # Whitespace-only reason is refused locally too.
         reason.fill('   ')
         dialog.get_by_role('button', name='Save', exact=True).click()

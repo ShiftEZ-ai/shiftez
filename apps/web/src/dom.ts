@@ -1039,13 +1039,18 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
 /** The button opens a form or another dialog, which a screen reader then says. (A menu or popover: opens, below.) */
 export const opensForm=<T extends HTMLElement>(b:T):T=>{b.setAttribute('aria-haspopup','dialog');return b;};
 export const formButton=(...made:Parameters<typeof button>)=>opensForm(button(...made));
-/** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
+/** Icon-only button: accessible name and hover/focus tooltip come from `label`. It takes every press: a second one often
+ *  means the next step (Undo, Redo, the next page), and what queues or refuses it is the action's own. `once` is for an
+ *  action whose second press would send the SAME save again: held while it runs, not disabled, so the focus stays. */
 /** A text button with a leading icon (the one way buttons get icons). */
 export const withIcon=(node:HTMLButtonElement,name:IconName)=>{node.prepend(icon(name));return node;};
 export function iconButton(label: string, name: IconName, action: (event: MouseEvent) => unknown, attrs: Record<string, unknown> = {}) {
-  const {class:extra,...rest}=attrs;
+  const {class:extra,once,...rest}=attrs;
   const b = el('button',{type:'button','aria-label':label,'data-tip':label,...rest,class:`icon-button ${extra||''}`},icon(name));
-  b.addEventListener('click',event=>{try{const r=action(event);if(r instanceof Promise)r.catch(e=>{reportError(e);});}catch(e){reportError(e);}});
+  let running=false;
+  b.addEventListener('click',event=>{if(running)return;try{const r=action(event);if(!(r instanceof Promise))return;
+    const done=r.catch(e=>{reportError(e);});if(!once)return;
+    running=true;b.setAttribute('aria-busy','true');void done.finally(()=>{running=false;b.removeAttribute('aria-busy');});}catch(e){reportError(e);}});
   return b;
 }
 /** Decorative beside the app's name (the link or heading it sits in names it). */
@@ -1865,7 +1870,8 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
   if((e.key!=='ArrowDown'&&e.key!=='ArrowUp')||e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
   const t=e.target instanceof HTMLElement&&e.target.matches('[aria-haspopup=menu]:not([aria-expanded=true])')?e.target:null;
   if(!t)return;e.preventDefault();openAtEnd=e.key==='ArrowUp';t.click();openAtEnd=false;});
-export type HoverContent={build:()=>Node[];delay:number;plain?:boolean};
+export type HoverContent={build:()=>Node[];delay:number;plain?:boolean;/** The card's own class; `who-card` (a person's facts) is passive help, as a label's tip is. */cls?:string;
+  /** Shown for keyboard focus only: a wide control about a person, whose name shows the card under the pointer. */focusOnly?:boolean};
 const hoverCards=new WeakMap<HTMLElement,HoverContent>();
 let hoverTimer=0,hoverLeaveTimer=0,hoverSequence=0,hoverNode:HTMLElement|null=null,hoverTarget:HTMLElement|null=null;
 let hoverRedraw:(()=>void)|null=null,hoverWatch:MutationObserver|null=null,dismissedHover:HTMLElement|null=null;
@@ -1913,8 +1919,8 @@ export function keepHover(){
     if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key){suppressHoverAt=null;at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));}};
 }
 /** Hover/focus card for dense grids. Content is built lazily; never steals focus. */
-export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
-  hoverCards.set(target,{build,delay});
+export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280,o:Pick<HoverContent,'cls'|'focusOnly'>={}){
+  hoverCards.set(target,{build,delay,...o});
 }
 /** One resolver for every card inside `root` (a planner grid): asked for each element the pointer or focus is on, it
  *  builds the card from what that element names (ids), read when shown, so no element holds a card of its own. */
@@ -1964,11 +1970,11 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   window.clearTimeout(hoverLeaveTimer);
   if(!content||content.target===dismissedHover||content.target===hoverTarget)return;
   helpFromFocus=fromFocus;
-  dropHoverCard();const {target,build,delay,plain}=content;hoverTarget=target;
+  dropHoverCard();const {target,build,delay,plain,cls}=content;hoverTarget=target;
   hoverTimer=window.setTimeout(()=>{
     if(!target.isConnected||shut(target)||covered(target)){dropHoverCard();return;}
     const parts=build();if(!parts.some(n=>n.nodeType===1||n.textContent?.trim())){dropHoverCard();return;}  // never an empty box
-    const card=el('div',{class:plain?'help-tooltip':'hovercard',role:'tooltip',id:`hover-help-${++hoverSequence}`},...parts);
+    const card=el('div',{class:plain?'help-tooltip':cls?'hovercard '+cls:'hovercard',role:'tooltip',id:`hover-help-${++hoverSequence}`},...parts);
     (target.closest('dialog')||document.body).append(card);hoverNode=card;
     // Like the shared picker: escape ancestor clipping in the top layer, with fixed positioning as the fallback.
     if('showPopover' in card){card.setAttribute('popover','manual');card.showPopover();}
@@ -2025,7 +2031,7 @@ export function enhanceTooltips(){
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
-    const content=hoverContent(e.target);if(content)showHover(content);
+    const content=hoverContent(e.target);if(content&&!content.focusOnly)showHover(content);
   });
   document.addEventListener('pointerout',e=>{
     if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;
@@ -2052,7 +2058,7 @@ export function enhanceTooltips(){
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(hoverNode||hoverTarget)){
     if(hoverNode){
       const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
-      const passiveHelp=hoverNode.classList.contains('help-tooltip')&&!hoverTarget?.matches('button[data-help]');
+      const passiveHelp=hoverNode.matches('.help-tooltip,.who-card')&&!hoverTarget?.matches('button[data-help]');
       const dockedOpen=!layer&&passiveHelp&&!document.querySelector('dialog[open],.popover')&&!!document.querySelector('.dock-panel');
       // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
       // guard. Nor may help on a control outside that layer (behind a modal/popover, or beside a docked panel at desktop widths).
@@ -3397,7 +3403,7 @@ export function table(headings: Child[], rows: Child[][], emptyText='Nothing to 
   const body=rows.length?rows.map(row=>el('tr',{},...row.map((c,i)=>el('td',{class:numeric[i]?'num':''},c)))):[el('tr',{class:'empty-row'},el('td',{colspan:String(headings.length)},emptyText))];
   const grid=el('table',{class:'plain-table'},el('thead',{},el('tr',{},...headings.map((h,i)=>el('th',{scope:'col',class:numeric[i]?'num':''},h)))),el('tbody',{},...body));
   tableColumnMenus(grid,true,true);  // only a table that can wrap gets column menus (X-18)
-  return el('div',{class:'table-scroll',tabindex:0,'aria-label':'Scrollable data table'},grid);
+  return el('div',{class:'table-scroll',role:'region',tabindex:0,'aria-label':'Scrollable data table'},grid);
 }
 /** Each open dialog's own close, so leaving a page closes it the same way (closeDialogs). */
 const closers=new WeakMap<HTMLDialogElement,()=>void>();
@@ -3832,7 +3838,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     };
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
-      if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
+      if(!form.reportValidity()){const summary=validationSummary(form);if(summary){const said=note(summary,'error');said.removeAttribute('role');error.replaceChildren(said);}return;}  // shown here; said once, with the focus on the field (watchErrors)
       // Disabling the focused Save drops the focus to the page; a refused save gives it back (only if nothing else took it).
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();

@@ -372,6 +372,10 @@ and a desktop window narrowed below it gets the same rule at once.
       whole of it in its tip; a name is shown whole, wrapping, never cut. The first who fits is the one primary
       Assign; who would add a warning folds behind **Would add a warning · N** (open when nobody fits). The people who
       cannot work the session stay in the session panel.
+    - No reason is dropped without a word: up to three warnings stand in words, more open from "+2 more" (`warningLines`).
+      Where a rule can be broken, every reason stands in words before **Break rule and assign**, never in a tip. In Why,
+      **Allow once…** stands beside the one rule it admits, and a line says when that is not enough. The
+      list is not a live region: only its counts are said, once typing pauses.
     - `could_score_gain` is not drawn: score numbers stay out of rows.
 - **Rules and people for one rota**: the Planner's rules panel for the rota has two tabs, **Rules** and
   **Who's available** (Rota tools ⋯ › Check opens either). Rules: Needs attention › Changed for this rota › Checked; a
@@ -1285,6 +1289,13 @@ and a desktop window narrowed below it gets the same rule at once.
   view's; elsewhere the person's own choice, else the department's) with the full name as its tip and read out after
   it (`nameText`, `personLink`; WCAG 2.5.3). Headings, panels, hover cards, sentences, stored reasons, Audit/History,
   the person card heading and exports keep the full name.
+  **Hover or keyboard focus on a name** shows one small card (`person_summary.ts`, its chips `person_chips.ts`): full name, then chips for rank,
+  programme, rotation and tags (two rows, then "+N"), then today's duty and the nearest leave, each with its icon. An
+  empty fact is left out. The chips come at once from the lists the reader holds; the rest is one read of the person
+  card, asked only when the pointer rests on a name and kept until something changes. Programme, rotation and cohort
+  each have their own icon and say their kind. It draws what the reader's lists and person card
+  already show. A phone has no hover: a tap opens the person card. **One card per cell**: on a duty (a Schedule chip, a bar) the
+  duty's own card wins, because the pointer asks about that duty; a Week name's card starts with the same chips.
   The whole pipeline lives in `person_label.ts`: the label, its parts, each person's unique code and current
   rank (`shortCode`, `labelFacts`), and the Schedule's `displayName`. A person is never named as a record: `labelOf` refuses a person's row
   (types.ts `PersonRow`), so names use `personName`/`nameText`/`fullNameOf`. Initials are drawn by the one `avatar()`

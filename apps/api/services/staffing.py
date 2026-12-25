@@ -29,7 +29,7 @@ from .planner_tools import PLANNER_ROLES, assignment_stamp
 MAX_SCOPE_SHIFTS = 1000
 MAX_DIRECTORY_MATCHES = 10000
 MAX_FINDINGS = 100
-MAX_CANDIDATE_REASONS = 12
+MAX_CANDIDATE_REASONS = 100  # advice only: a reason that blocks is never cut
 FILL_OPTIONS_JOB_KIND = 'fill_options'
 # Retained-memory budget calibrated against tracemalloc across shift-heavy and people-heavy drafts
 # (e.g. 532s/150p ~11.4 MiB idx + ~9.4 MiB why; 5,000s/260p ~46.4 MiB idx + ~54.3 MiB why;
@@ -181,6 +181,17 @@ def _placement_findings(shared, trial, unchanged):
         left = {(_candidate_finding_key(f), f['severity']) for f in _new_candidate_findings(unchanged(), trial)}
         new = [f for f in new if (_candidate_finding_key(f), f['severity']) in left]
     return new
+
+
+def candidate_reasons(findings, refusal=None):
+    """The reasons a person's row is sent with, and how many there are when advice is cut.
+
+    What blocks comes before advice, each in the order it was found, and is never cut: whoever breaks a rule or asks
+    for an exception reads every one first. `refusal` (no reason can admit it) leads."""
+    ordered = sorted(findings, key=lambda finding: (finding is not refusal, finding['severity'] != 'error'))
+    blocking = sum(finding['severity'] == 'error' for finding in ordered)
+    kept = ordered[:max(MAX_CANDIDATE_REASONS, blocking)]
+    return {'findings': kept, **({'findings_total': len(ordered)} if len(ordered) > len(kept) else {})}
 
 
 def _new_candidate_findings(before, after):
@@ -951,15 +962,13 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             if id(row) in finalized:
                 continue
             finalized.add(id(row))
-            reasons = row['findings']
-            refusal = next((i for i, f in enumerate(reasons)
-                            if prohibits_override(row['person_id'], f)), None)
+            found = row['findings']
+            refusal = next((f for f in found if prohibits_override(row['person_id'], f)), None)
             row['override_allowed'] = refusal is None
-            if refusal:
-                reasons = [reasons[refusal], *reasons[:refusal], *reasons[refusal + 1:]]
-                row['reason_short'] = candidate_reason_short({**row, 'findings': reasons},
+            row.update(candidate_reasons(found, refusal))
+            if refusal is not None and refusal is not found[0]:
+                row['reason_short'] = candidate_reason_short(row,
                     timezone=source['organisation']['timezone'], types=source.get('types'))
-            row['findings'] = reasons[:MAX_CANDIDATE_REASONS]
         # Every page uses the final row facts and the same best-fit ordering.
         return sorted(rows, key=lambda r: (order[r['status']], any(f['kind'] == 'NOT ELIGIBLE' for f in r['findings']),
                                           *best_order_key(r['week_hours'], r['rota_hours'], r['person_id'], shift['id'])))
@@ -1600,7 +1609,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
         def explained(row, report=None):
             if not include_reason_short:
-                return ({**row, 'findings': row['findings'][:MAX_CANDIDATE_REASONS]} if 'findings' in row else row)
+                return {**row, **candidate_reasons(row['findings'])} if 'findings' in row else row
             return {**row, 'lead_failures': lead_failures, 'reason_short': candidate_reason_short(row, (report or {}).get('rows', []),
                 timezone=source['organisation']['timezone'], types=source.get('types'))}
         def reason(finding):

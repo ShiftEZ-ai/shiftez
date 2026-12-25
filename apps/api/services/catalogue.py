@@ -213,6 +213,9 @@ def rotation_membership(db, actor, person_id, programme_id, start, end, rotation
 
 def validate_references(db, actor, kind, value, existing_id=None, *, rotation_context=None, series_context=None,
                         reference_import_day=None):
+    if kind == 'department_content':
+        from .events import check_audience
+        check_audience(db, actor, value.audience)
     if kind == 'operating_calendars':
         from .date_sets import references
         for rule in value.definition.date_set_rules:
@@ -268,6 +271,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
             scoped(db, m.Category, category_id, actor)
         for location_type_id in definition.allowed_location_type_ids:
             scoped(db, m.LocationType, location_type_id, actor)
+        for programme_id in definition.required_programme_ids:
+            scoped(db, m.Programme, programme_id, actor)
         for segment in definition.requirements:
             for clause in segment.capabilities:
                 scoped(db, m.Capability, clause.capability_id, actor)

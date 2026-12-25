@@ -194,6 +194,19 @@ out.afterShowAll = inspect(pop.host);
 // 6. Trainee own board (mine=true) with zero rotations keeps period switcher and Request leave.
 out.traineeOwnEmpty = (await mount(emptyBoard({{ can_plan: false, can_enrol: false }}), {{ programmes: [] }}, {{ mine: true }})).snap;
 
+// 7. A search left on the board, then a sign-out: the next person on this device sees every trainee.
+const left = await mount(populatedBoard, {{ programmes: activeProgramme }});
+const again = left.host.querySelector('.dt-search');
+again.value = 'NoSuchTrainee';
+again.dispatchEvent(new Event('input'));
+const enterAgain = new Event('keydown');
+enterAgain.key = 'Enter';
+again.dispatchEvent(enterAgain);
+await frames();
+out.searchedBeforeSignOut = inspect(left.host);
+(await import({json.dumps((client_modules / 'api.js').as_uri())})).clearSessionState();
+out.nextPerson = (await mount(populatedBoard, {{ programmes: activeProgramme }})).snap;
+
 console.log(JSON.stringify(out));
 process.exit(0);
 """
@@ -284,3 +297,9 @@ def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(client_modu
     assert mine['emptyHeading'] == 'No rotations in these months'
     assert mine['controls']['requestLeave'] is True
     assert mine['controls']['newProgramme'] is False
+
+
+def test_a_sign_out_forgets_the_board_of_the_person_who_left(client_modules):
+    got = _run_rotation_board_scenarios(client_modules)
+    assert got['searchedBeforeSignOut']['emptyHeading'] == 'No one matches'
+    assert got['nextPerson']['emptyHeading'] == ''

@@ -177,7 +177,7 @@ def test_an_installation_grant_reads_flags_only_in_its_own_organisation(tenants,
     h.client(role)  # sign in to the first organisation before a second department would ask for a choice
     grant(other["department_id"])
     me = h.get(role, "/api/me")
-    assert s.INSTALLATION_ADMIN_ROLE in me["roles"]  # the session does carry the other organisation's grant
+    assert s.INSTALLATION_ADMIN_ROLE not in me["roles"]  # the other organisation's grant counts there only
     assert "feature_flags.read" not in me["permissions"]
     refused = h.client(role).get(PATH)
     assert refused.status_code == 403 and FLAG not in refused.text and "Private pilot note" not in refused.text

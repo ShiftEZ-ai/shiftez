@@ -56,7 +56,8 @@ def require_unlinked_person(db, person_id, *, identity_id=None):
 def identity_for_change(db, actor, target_id):
     """The shared sign-in change boundary, before exposing a target's revision or values."""
     require_role(actor, "admin")
-    row = db.get(m.Identity, target_id)
+    # Another organisation's sign-in is unknown here, exactly like an id that exists nowhere.
+    row = db.scalar(select(m.Identity).where(m.Identity.id == target_id, organisation_identities(actor)))
     require(row is not None, "NOT_FOUND", "Identity not found", 404)
     require_sign_in(row)
     bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id)))
@@ -162,7 +163,8 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
         if not live_role_holder(db, binding, today, lock_account=lock_accounts):
             continue
         roles = effective_roles(held_roles(db, binding.identity_id, department_id, day=today))
-        if s.INSTALLATION_ADMIN_ROLE in system_roles and has_installation_admin(db, binding.identity_id):
+        if s.INSTALLATION_ADMIN_ROLE in system_roles and has_installation_admin(
+                db, binding.identity_id, organisation_id=db.get(m.Department, department_id).organisation_id):
             roles = roles | {s.INSTALLATION_ADMIN_ROLE}
         if roles.intersection(resend_roles) and (not protected or roles.intersection(system_roles)):
             return True
@@ -459,7 +461,8 @@ def require_role_change(db, actor, role, *, grant=False):
             db.flush()
             identity = db.get(m.Identity, actor.identity_id)
             held = current_roles(db, actor.identity_id, actor.department_id) - {role}
-            installation_admin = role in allowed and actor.permits(role) and has_installation_admin(db, actor.identity_id)
+            installation_admin = role in allowed and actor.permits(role) and has_installation_admin(
+                db, actor.identity_id, organisation_id=actor.organisation_id)
             require(identity is not None and not identity.disabled and
                     (installation_admin or bool(held.intersection(allowed, actor.roles))), "INSTALLATION_ADMIN_REQUIRED",
                     f"Ask an {s.ROLE_LABELS[role]} to change this role", 403)

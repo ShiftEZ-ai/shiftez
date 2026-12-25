@@ -279,19 +279,23 @@ def in_force_dependency_stamp(day, timezone, input_revision, versions):
     Workspaces and acknowledgements are deliberately absent because the in-force path
     never reads them.
     """
-    return ('rules-in-force-v5', str(day), timezone, input_revision,
+    return ('rules-in-force-v6', str(day), timezone, input_revision,
             tuple((kind, versions.get(kind)) for kind in ('policies', 'tags', 'tag_members')))
 
 
 def _work_limits(db, actor, data, day):
-    """Who has a mandatory rest or hours limit from this day on. The people are read only when the rules alone leave it open."""
+    """Who has a mandatory rest or hours limit from this day on; None where it could not be counted. The people are read
+    only when the rules alone leave it open."""
     from packages.domain.conditions import active_rules
-    from packages.domain.work_limits import ALWAYS, WorkLimits
+    from packages.domain.work_limits import ALWAYS, WorkLimits, attempted
     from .policies import people_data
     exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved', m.PolicyException.ends_on > day))]
-    limits = WorkLimits({**data, 'policies': active_rules(data), 'exceptions': exceptions}, actor.department_id, day)
-    return limits.read(people_data(db, actor, day, last=ALWAYS)[0]) if limits.needs_people else limits.result()
+    limits = attempted(lambda: WorkLimits({**data, 'policies': active_rules(data), 'exceptions': exceptions}, actor.department_id, day))
+    if limits is None or not limits.needs_people:
+        return limits and limits.result()
+    people = people_data(db, actor, day, last=ALWAYS)[0]
+    return attempted(lambda: limits.read(people))
 
 
 def _in_force(data, rows, a, b):

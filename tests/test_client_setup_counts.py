@@ -58,7 +58,7 @@ def limits(mandatory=1, advised=0, people=0, without=0, partly=0):
 
 def test_rules_leave_the_step_open_until_everyone_has_a_rest_or_hours_limit(client_modules):
     cases = [limits(0), limits(0, 1), limits(1, 1), limits(people=44, without=12), limits(people=44, without=1, partly=5),
-             limits(people=44, partly=5), limits(people=1, without=1), limits(people=44), {'limit_unread': 1}]
+             limits(people=44, partly=5), limits(people=1, without=1), limits(people=44), {'limit_unread': 1}, {'limit_uncounted': 1}]
     got = run(client_modules, {**BOOT, 'policies': [{'id': 'r'}]}, "Promise.resolve(" + json.dumps(cases) + ".map(counts=>{"
               "const s=m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null,counts).find(s=>s.id==='rules');"
               "return [m.stepDone(s),s.missing||'',!!s.calm];}))")
@@ -68,7 +68,7 @@ def test_rules_leave_the_step_open_until_everyone_has_a_rest_or_hours_limit(clie
         [False, '1 of 44 people has no rest or hours limit, 5 may miss one on some days or duties', True],
         [False, '5 of 44 people may miss a rest or hours limit on some days or duties', True],
         [False, '1 of 1 person has no rest or hours limit', True], [True, '', False],
-        [False, 'rest and hours limits could not be checked', True]]
+        *[[False, 'rest and hours limits could not be counted', True]] * 2]
 
 
 def test_who_has_a_limit_is_always_asked_and_kept_for_a_badge_drawn_without_a_read(client_modules):

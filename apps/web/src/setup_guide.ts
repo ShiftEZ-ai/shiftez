@@ -77,7 +77,7 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   const hoursGo=hoursNeedService
     ?(canCap(ctx,open,'catalogue.update','services')?()=>{openFiltered('catalogue-services',{c1:['Not set']});open.catalogue('services');}:undefined)
     :cat('operating_calendars').go;
-  const limits=limitsIn(counts)||knownLimits,unlimited=!limits&&counts.limit_unread?'Rest and hours limits could not be checked':workLimitWords(limits);
+  const limits=limitsIn(counts)||(counts.limit_uncounted?undefined:knownLimits),unlimited=!limits&&(counts.limit_unread||counts.limit_uncounted)?'Rest and hours limits could not be counted':workLimitWords(limits);
   const deptOwner={ownerNote:'An admin or coordinator sets this up.',doneOwnerNote:'An admin or coordinator manages this'};
   return [
     {id:'location_types',title:'Location types',icon:'grid',count:n('location_types'),unit:'location types',...cat('location_types'),goLabel:'Add location types'},

@@ -1,5 +1,6 @@
 """Who a mandatory rest or hours limit holds for (packages/domain/work_limits.py), judged by the real check: a person
 said to be covered gets a must-fix for too much work on every day, in every duty type and at every clinic."""
+import logging
 import random
 import uuid
 from datetime import date, timedelta
@@ -33,7 +34,7 @@ def world(policies):
     types = {t: {'id': t, 'department_id': 'd', 'active': True, 'revision': 1, 'name': t, 'definition': definition}
              for t in (WARD, NIGHT)}
     return {'organisation': {'id': 'o', 'timezone': 'Etc/GMT-2', 'week_start': 0}, 'department_ids': ['d'],
-            'workspace': {'id': 'w', 'department_id': 'd', 'starts_on': str(FIRST), 'ends_on': LAST},
+            'workspace': {'id': 'w', 'department_id': 'd', 'status': 'draft', 'starts_on': str(FIRST), 'ends_on': LAST},
             'people': {p: {'id': p, 'active': True, 'tags': ['night team'] if p == TAGGED else []} for p in PEOPLE},
             'types': types, 'categories': {SENIOR: {'active': True}, JUNIOR: {'active': True}},
             'capabilities': {SKILL: {'active': True, 'name': 'Skill'}},
@@ -230,7 +231,7 @@ def test_who_a_limit_holds_for_and_when(case):
 MONTH = [FIRST + timedelta(days=n) for n in range(30)]
 STRETCHES = [MONTH[0:10], MONTH[10:20], MONTH[20:30]]  # what begins or ends in these tests does so where one ends
 WORKERS = [SEN, JUN, CHANGES, TAGGED, SKILLED]
-TOO_MUCH = {'MIN_REST', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_DUTY_DAYS', 'REST_AFTER_DUTY_RUN'}
+TOO_MUCH = {'QUOTA_ABOVE_MAXIMUM', 'MIN_REST', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_DUTY_DAYS', 'REST_AFTER_DUTY_RUN'}
 # What somebody works in the morning and in the afternoon of the nth day: always the same, or from one to the other.
 WAYS = {
     'ward': lambda n: [(WARD, []), (WARD, [])], 'night': lambda n: [(NIGHT, []), (NIGHT, [])],
@@ -242,7 +243,8 @@ WAYS = {
 def month(policies, exceptions=()):
     data = world(policies)
     return {**data, 'workspace': {**data['workspace'], 'ends_on': str(FIRST + timedelta(days=30))}, 'exceptions': list(exceptions),
-            'people': {p: data['people'][p] for p in WORKERS},
+            'quota_context': {'complete': True, 'start': '2026-09-01T00:00:00+02:00', 'end': '2027-01-01T00:00:00+02:00', 'publications': []},
+            'people': {p: {**data['people'][p], 'display_name': p} for p in WORKERS},
             'memberships': [*(member(p, SENIOR) for p in (SEN, TAGGED, SKILLED)), member(JUN, JUNIOR),
                             member(CHANGES, JUNIOR, last=str(MONTH[10])), member(CHANGES, SENIOR, str(MONTH[10]))]}
 
@@ -360,6 +362,60 @@ def test_who_is_limited_when_the_work_goes_on(case):
     data = month(*make())
     assert said_at_work(data) == words
     assert judged_at_work(data) == (real or words)
+
+
+def quota(amount, **period):
+    return policy({'rule': {'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': amount, 'starts_on': '2026-10-01',
+                            **period}})
+
+
+REPEATS = {'week': {'window_alignment': 'calendar_week'}, 'month': {'window_alignment': 'calendar_month'}, 'any days': {'window_days': 7},
+           'blocks': {'window_alignment': 'fixed', 'window_days': 7}}
+
+
+@pytest.mark.parametrize('period', [*({'repeat': True, **window} for window in REPEATS.values()), {'ends_on': '2026-11-10'}], ids=[*REPEATS, 'one block'])
+def test_hours_in_a_period_are_a_limit_with_or_without_an_end(period):
+    data = month([quota(40, **period)])
+    assert judged_at_work(data) == said_at_work(data) == EVERY
+
+
+def from_the_28th(rule, last='2026-11-01', **row):
+    """A rota from 28 October, everybody at work 38 hours in its four days: (said, whether the check stops somebody)."""
+    made = rule if isinstance(rule, dict) and 'definition' in rule else policy({'rule': rule}, **row)
+    days = [date(2026, 10, day) for day in (28, 29, 30, 31)]
+    data = {**month([made]), 'workspace': {**month([])['workspace'], 'starts_on': '2026-10-28', 'ends_on': '2026-11-01'}}
+    limits = WorkLimits({**data, 'policies': active_rules(data['policies'], context=data)}, 'd', days[0], last)
+    got = limits.read(data, people=[SEN])
+    codes = {f['code'] for way in WAYS for f in evaluate(worked(data, days, way))['findings'] if f['severity'] == 'error' and f['person_id'] == SEN}
+    return ('without' if not got['mandatory'] or got['without'] else 'partly' if got['partly'] else 'covered'), bool(codes & TOO_MUCH)
+
+
+def test_the_part_of_a_period_a_quota_cuts_off_is_measured_by_its_own_length():
+    """In force from 28 October, a month's hours count only four days of October: 160 hours do not fit into them."""
+    monthly = {'repeat': True, 'window_alignment': 'calendar_month', 'starts_on': '2026-10-28'}
+    assert from_the_28th(quota(160, **monthly)) == ('partly', False)
+    assert from_the_28th(quota(30, **monthly)) == ('covered', True)
+    # From November on the months are whole; until then it may miss.
+    assert from_the_28th(quota(160, **monthly), '2027-01-01')[0] == 'partly'
+    whole = month([quota(160, **monthly)])
+    later = WorkLimits({**whole, 'policies': active_rules(whole['policies'], context=whole)}, 'd', date(2026, 11, 1))
+    assert not later.needs_people and later.result()['mandatory']
+    # Days of duty types in a row before the rule began do not count either: four days never pass a number of four.
+    run = {'kind': 'max_consecutive_duty_days', 'maximum': 4, 'assignment_type_ids': [WARD, NIGHT]}
+    assert from_the_28th(run, starts_on='2026-10-28', ends_on='2026-11-01') == ('partly', False)
+
+
+def test_a_count_that_fails_stops_nothing_and_says_so(caplog, monkeypatch):
+    from packages.domain.solver_control import Cancelled, StopGraceExpired
+    data = {**worked(month([policy({'rule': REST})]), MONTH[:1], 'ward')}
+    assert rota_work_limits(data)['mandatory']
+    with caplog.at_level(logging.ERROR):
+        assert rota_work_limits({**data, 'policies': [{'broken': True}], '_active_policies': [{'broken': True}]}) is None
+    assert 'work_limits_not_counted' in caplog.text
+    for stop in (Cancelled, StopGraceExpired):  # a person's Stop and the time limit still end the run
+        monkeypatch.setattr(WorkLimits, 'read', lambda *_, stop=stop, **__: (_ for _ in ()).throw(stop()))
+        with pytest.raises(stop):
+            rota_work_limits(data)
 
 
 def test_a_clinics_own_number_leaves_the_general_one_in_place_unless_its_rule_replaces_it():

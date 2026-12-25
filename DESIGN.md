@@ -509,7 +509,7 @@ and a desktop window narrowed below it gets the same rule at once.
   (`packages/domain/work_limits.py`), each day from today and each duty type, and the line gives the number ("12 of 44
   people have no rest or hours limit"). Beside a result it is the rota's own people and days. An approved exception, a
   limit nobody can reach (24 hours a day) and limits somebody escapes by changing duty types cover nobody for sure. A
-  count that could not be read, or a result from before the count, is said, never taken for covered.
+  count that failed, or a result without one, is said, never taken for covered; it never stops a run or a page.
 - The opening hours form shades the weekend. Its copy button names the days it fills, from the first day that is not
   weekend.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the

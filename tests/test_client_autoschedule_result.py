@@ -1026,7 +1026,8 @@ def test_a_result_says_who_in_the_rota_has_no_rest_or_hours_limit(client_modules
             {**reach, 'without': 3}, reach, None]  # None: a result from before the count
     got = run(client_modules, "const words=n=>n?n.textContent:'';console.log(JSON.stringify([...a.runs.map(work_limits=>"
               "words(m.noLimitNote({summary:{work_limits}},()=>{}))),words(m.noLimitNote({summary:{work_limits:a.runs[0]}})),"
-              "words(m.noLimitNote({}))]));", {'runs': runs})
+              "words(m.noLimitNote({})),words(m.noLimitNote({status:'candidate_feasible'})),words(m.noLimitNote({status:'requirements_conflict'}))]));", {'runs': runs})
     assert got == ['No rest or hours limit yetOpen rules', 'Rest and hours limits are advice onlyOpen rules',
                    '3 of 9 people have no rest or hours limitOpen rules', '',
-                   'Rest and hours limits were not counted for this resultOpen rules', 'No rest or hours limit yet', '']
+                   'Rest and hours limits could not be counted for this resultOpen rules', 'No rest or hours limit yet', '',
+                   'Rest and hours limits could not be counted for this result', '']  # a stopped run keeps no summary

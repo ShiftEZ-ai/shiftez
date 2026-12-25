@@ -393,8 +393,9 @@ export const breaksNote=(r:Row|null|undefined)=>{const n=r?.on_conflict==='conti
   return n?el('p',{class:'auto-stale auto-breaks',role:'status'},icon('alert'),`Continued past ${plural(n,'rule conflict')} · each blocks publishing until fixed`):'';};
 /** Who in this rota has no mandatory rest, hours or days-in-a-row limit, as the run counted them: said beside the
  *  outcome, which could otherwise read as safe. */
-export const noLimitNote=(run:Row|null|undefined,add?:()=>void)=>{const counts=run?.summary,
-  words=counts&&!counts.work_limits?'Rest and hours limits were not counted for this result':workLimitWords(counts?.work_limits);  // a result from before the count
+export const noLimitNote=(run:Row|null|undefined,add?:()=>void)=>{const reach=run?.summary?.work_limits,
+  proposes=!!run&&(!!run.summary||String(run.status||'').startsWith('candidate')),  // a run that proposes nothing has nothing to say here
+  words=proposes&&!reach?'Rest and hours limits could not be counted for this result':workLimitWords(reach);  // it failed, the run was stopped, or it is older than the count
   return words?el('p',{class:'auto-no-limit',role:'note'},icon('notice'),words,add?button('Open rules',add,'link-button'):''):'';};
 /** A score change as the other tiles say a change: "+3.2", "−1", and "±0" when nothing moved. */
 const scoreChangeWords=(d:number)=>{const r=round(d);return r?`${r>0?'+':'−'}${Math.abs(r)}`:'±0';};

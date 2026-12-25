@@ -1,6 +1,7 @@
 """The Rules read retains every department policy the checker resolves today."""
 from collections import OrderedDict
-from datetime import date
+from dataclasses import replace
+from datetime import date, timedelta
 import copy
 import uuid
 
@@ -10,11 +11,14 @@ from sqlalchemy import event, select
 from apps.api import models as m
 from apps.api.auth import authenticate
 from apps.api.db import transaction
+from apps.api.main import create_app
 from apps.api.serialization import record
 from apps.api.services.policies import people_data
 from apps.api.services.scoring_defaults import seeded_rows
 from packages.contracts import schemas as s
+from packages.domain import work_limits
 from packages.domain.conditions import active_rules, with_tags
+from packages.domain.time import now
 from packages.domain.validation import within_dates
 from .governance_support import retire_rule
 from .test_rule_conditions import line, tree
@@ -426,16 +430,42 @@ def test_the_counts_say_how_many_people_have_no_limit_from_today_on(h):
 
 def test_an_approved_exception_counts_from_the_moment_it_is_approved(h):
     without_rules(h)
+    day = now().date()
     rule = add_policy(h, {'kind': 'max_hours', 'hours': 10, 'window': 'day'}, definition={'exception_allowed': True})
     assert limited(h) == [1, 0, 0, 0, 0]  # one rule for everybody answers alone
-    asked = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': h.seed['people'][0], 'starts_on': '2026-01-01',
-                                                          'ends_on': '2090-01-01', 'reason': 'Synthetic agreement'})['record']
+    asked = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': h.seed['people'][0], 'starts_on': str(day - timedelta(days=60)),
+                                                          'ends_on': str(day + timedelta(days=300)), 'reason': 'Synthetic agreement'})['record']
     assert limited(h) == [1, 0, 0, 0, 0]
     given = h.command('approver', 'exception.approve', {'reason': 'Independent synthetic review'}, asked['id'], asked['revision'])['record']
     counts = limited(h)
-    assert counts[:2] == [1, 0] and counts[2] > 1 and counts[3:] == [0, 1]  # until 2090 without, then limited again
+    assert counts[:2] == [1, 0] and counts[2] > 1 and counts[3:] == [0, 1]  # without one until it ends, then limited again
     h.command('approver', 'exception.end', {'reason': 'Synthetic end'}, given['id'], given['revision'])
     assert limited(h) == [1, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize('engine', ['legacy', 'cp_sat'])
+def test_an_hours_quota_without_an_end_is_counted_and_a_failing_count_stops_neither_page_nor_run(h, engine, monkeypatch):
+    without_rules(h)
+    h.settings = replace(h.settings, generation_engine=engine)
+    h.app = create_app(h.settings)
+    h.clients.clear()
+    add_policy(h, {'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': 40, 'starts_on': '2026-01-01',
+                   'repeat': True, 'window_alignment': 'calendar_month'})
+    assert limited(h) == [1, 0, 0, 0, 0]
+
+    def run():
+        rota = h.shift(h.workspace(), people=[])['workspace']
+        job = h.command('coordinator', 'job.create', {'workspace_id': rota['id'], 'kind': 'generation'}, revision=rota['revision'])['job']
+        h.process_jobs()
+        job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+        assert job['status'] == 'succeeded', job
+        return job['result']['summary'].get('work_limits')
+    assert run() == {'mandatory': True, 'advised': False, 'people': 0, 'without': 0, 'partly': 0}  # one rule for everybody
+    monkeypatch.setattr(work_limits.WorkLimits, '__init__', lambda *_, **__: 1 / 0)
+    assert run() is None
+    add_policy(h, {'kind': 'max_duties', 'maximum': 5})  # so the counts are made anew
+    counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
+    assert counts['limit_uncounted'] == 1 and 'limit_people' not in counts
 
 
 def test_the_built_in_fair_share_is_not_a_work_limit(h):

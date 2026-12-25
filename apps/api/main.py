@@ -1915,7 +1915,9 @@ def create_app(settings: Settings | None = None, engine=None):
                                                       in_force_only=True)
                 if 'policies' in counts and reads_rules:
                     # Who has a rest or hours limit from today on (packages/domain/work_limits.py).
-                    counts |= {f'limit_{key}': int(value) for key, value in projection['work_limits'].items()}
+                    limits = projection['work_limits']
+                    counts |= {'limit_uncounted': 1} if limits is None else {
+                        f'limit_{key}': int(value) for key, value in limits.items()}
                 elif 'policies' in counts:
                     counts['policies'] = projection['catalogue_counts']['in_force']
                 return JSONResponse({'counts': counts,

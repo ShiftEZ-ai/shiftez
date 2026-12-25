@@ -7,13 +7,16 @@ never taken as cover: such a limit may miss some of the person's duties. Neither
 their approved exception lifts, or several that each count some duty types only, where going from type to type stays
 under all of them.
 """
-from datetime import date
+from datetime import date, timedelta
+import logging
 
 from .conditions import (INHERITED_LEVEL, INTERNAL, OUTRANKED, OVERRIDDEN, SESSION_FIELDS, ScopeContextLimit, _line_values,
                          _source_points, absolute_values, active_rules, change_points, evaluate, has_session_lines, is_universal_scope,
                          outranking_source, rule_holds, safety_scope_inputs, scope_tree, selector_sources)
 from .time import local_midnight
 from packages.contracts.schemas import safety_rule
+
+logger = logging.getLogger(__name__)
 
 # What stands between a person and too much work: rest between duties, hours, and days in a row. Duty counts, weekends
 # and fair shares steer a rota, but leave someone without a break.
@@ -40,10 +43,67 @@ def _share(rule):
     if rule['kind'] == 'max_hours':
         return rule['hours'] / {'day': 24, 'week': 168}.get(rule['window'], 24 * rule.get('window_days', 7))
     if rule['kind'] == 'block_quota':
-        whole = (date.fromisoformat(str(rule['ends_on'])) - date.fromisoformat(str(rule['starts_on']))).days
-        days = {'calendar_week': 7, 'calendar_month': 28}.get(rule.get('window_alignment')) or rule.get('window_days') or whole
+        days = {'calendar_week': 7, 'calendar_month': 28}.get(rule.get('window_alignment')) or rule.get('window_days')
+        if not days:  # one block, with both its dates; a repeating quota has a window and may have no end
+            days = (_day(rule['ends_on']) - _day(rule['starts_on'])).days
         return rule['amount'] / (24 * days)
     return 1 if rule['kind'] in RUNS else 0
+
+
+def _day(value):
+    return date.fromisoformat(str(value))
+
+
+def _pieces(copy, first, last, week_start):
+    """The days a limit is in force, [first, last), as (from, to, its share there; None where it may never be met). Hours,
+    rest and days in a row count the work before and after those days too. A quota counts only what lies in force, so the
+    part of a week, month or block that its dates cut off is measured by its own length."""
+    rule = copy['definition']['rule']
+    length = (last - first).days if first and last else None
+    share = _share(rule)
+    if length is not None and length <= 0:
+        return []
+    if rule['kind'] == 'max_consecutive_duty_days' and length is not None and length <= rule['maximum']:
+        share = None
+    if rule['kind'] != 'block_quota':
+        return [(first, last, share)]
+    alignment, days = rule.get('window_alignment', 'rolling'), rule.get('window_days')
+    if alignment == 'rolling':
+        needed = days or (_day(rule['ends_on']) - _day(rule['starts_on'])).days
+        return [(first, last, share if length is None or length >= needed else None)]
+    anchor = _day(rule.get('window_anchor_on') or (first if rule.get('repeat') else rule['starts_on']))
+
+    def block(day):
+        if alignment == 'calendar_month':
+            return day.replace(day=1), date(day.year + day.month // 12, day.month % 12 + 1, 1)
+        size = 7 if alignment == 'calendar_week' else days
+        start = day - timedelta(days=(day.weekday() - week_start if alignment == 'calendar_week' else (day - anchor).days) % size)
+        return start, start + timedelta(days=size)
+
+    def part(a, b):
+        cut = rule['amount'] / (24 * (b - a).days)
+        return a, b, cut if cut < 1 else None
+    found, start, stop = [], *block(first)
+    if start < first:
+        end = min(stop, last) if last else stop
+        found.append(part(first, end))
+        first = end
+    if last and first < last and (tail := block(last - timedelta(days=1)))[1] > last:
+        found.append(part(tail[0], last))
+        last = tail[0]
+    return [*found, *([(first, last, share)] if last is None or first < last else [])]
+
+
+def attempted(count):
+    """What the count gives, or None where it failed: it stands beside a run or a page, and must never stop either."""
+    try:
+        return count()
+    except Exception as error:
+        from .solver_control import Cancelled, TimeLimit  # the solver's library, which the pages never load
+        if isinstance(error, (Cancelled, TimeLimit)):
+            raise
+        logger.exception('work_limits_not_counted')
+        return None
 
 
 def _chooses_duties(scope):
@@ -61,21 +121,19 @@ def _looks_at_duty(scope):
 class _Limit:
     """One copy of a rule, with what it leaves open read once."""
 
-    def __init__(self, copy, zone, policies, cache):
+    def __init__(self, copy, first, last, share, zone, policies, cache):
         from .validation import named_people
         rule, scope = copy['definition']['rule'], copy['definition']['scope']
-        own = rule if rule['kind'] == 'block_quota' else {}
-        first = max((str(day) for day in (copy.get('starts_on'), own.get('starts_on')) if day), default=None)
-        last = min((str(day) for day in (copy.get('ends_on'), own.get('ends_on')) if day), default=None)
-        self.starts, self.ends = (local_midnight(day, zone) if day else None for day in (first, last))
+        self.starts, self.ends = (local_midnight(str(day), zone) if day else None for day in (first, last))
         self.mandatory = copy['definition']['severity'] == 'mandatory'
         self.scope, self.tree, self.named = scope, scope_tree(scope), named_people(scope)
         # Every duty in its scope counts: no overtime, participation or fixed schedule is left out.
         counts_all = not (rule.get('include_overtime') is False or rule.get('overtime', 'include') != 'include'
                           or rule.get('participation') or rule.get('exclude_fixed_schedule'))
         # "Hours off after a run" asks for nothing while the run goes on: no one is sure to meet it.
-        self.whole = counts_all and not _chooses_duties(scope) and rule['kind'] != 'rest_after_duty_run'
-        self.share = _share(rule)
+        self.whole = (counts_all and not _chooses_duties(scope) and rule['kind'] != 'rest_after_duty_run'
+                      and share is not None)
+        self.share = 1 if share is None else share
         types = [set(values) for values in (rule.get(TYPES), [scope.get('assignment_type_id')]) if values and values != [None]]
         self.types = set.intersection(*types) if types else None
         self.typed = self.types is not None or has_session_lines(self.tree, {TYPES})
@@ -98,6 +156,13 @@ class _Limit:
         return any(a < hi and lo < b for a, b in self.waived.get(person_id, ()))
 
 
+def _in_force(copy):
+    """The days on which a copy holds, by its own dates and, for a quota, those of its block."""
+    own = copy['definition']['rule'] if copy['definition']['rule']['kind'] == 'block_quota' else {}
+    first, last = ([_day(row[key]) for row in (copy, own) if row.get(key)] for key in ('starts_on', 'ends_on'))
+    return max(first, default=None), min(last, default=None)
+
+
 def _tiled(limits, a, b):
     """Whether the limits' own days together leave no day of [a, b) out."""
     for limit in sorted(limits, key=lambda x: (x.starts is not None, x.starts)):
@@ -116,11 +181,12 @@ class WorkLimits:
     def __init__(self, data, department_id, first, last=ALWAYS):
         self.policies, self.department_id, self.zone = data['policies'], department_id, data['organisation']['timezone']
         self.a, self.b = (local_midnight(str(day), self.zone) for day in (first, last))
-        cache = {}
-        found = [_Limit(copy, self.zone, self.policies, cache) for copy in self.policies
+        cache, week_start = {}, data['organisation'].get('week_start', 0)
+        found = [_Limit(copy, *piece, self.zone, self.policies, cache) for copy in self.policies
                  if copy['department_id'] == department_id and copy['status'] == 'active' and copy.get('active', True)
                  and limits_work(copy['definition']['rule'])
-                 and (copy['definition']['rule']['kind'] in RUNS or _share(copy['definition']['rule']) < 1)]
+                 and (copy['definition']['rule']['kind'] in RUNS or _share(copy['definition']['rule']) < 1)
+                 for piece in _pieces(copy, *_in_force(copy), week_start)]
         found = [x for x in found if (x.starts is None or x.starts < self.b) and (x.ends is None or x.ends > self.a)]
         self.limits = [x for x in found if x.mandatory]
         self.advised = any(not x.mandatory for x in found)
@@ -284,7 +350,12 @@ def _together(by_type):
 
 
 def rota_work_limits(data):
-    """The limits over a rota as its duties are placed in `data`: its own people, its duty types and every day of it."""
+    """The limits over a rota as its duties are placed in `data`: its own people, its duty types and every day of it. None
+    where they could not be counted."""
+    return attempted(lambda: _rota_work_limits(data))
+
+
+def _rota_work_limits(data):
     period, focus = data['workspace'], set(data['focus_ids'])
     shifts = [shift for shift in data['shifts'] if shift['id'] in focus and not shift.get('cancelled')]
     policies = data.get('_active_policies')

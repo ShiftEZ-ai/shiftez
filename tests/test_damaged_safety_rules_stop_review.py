@@ -6,6 +6,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.rule_catalogue import RULE_CATALOGUE
+from packages.contracts.schemas import RULE_DAMAGED_STOPS, RULES_DAMAGED_FIX
 from packages.domain import rule_damage
 from packages.domain.rule_damage import notices
 from .governance_support import second_department
@@ -141,7 +142,9 @@ def test_beside_two_kinds_of_damage_the_refusal_tells_nobody_to_retire_the_wrong
     found = {store(h, UNKNOWN_KIND, name='Night rest'), store(h, DAMAGE['hours as text'], name='Weekend rest')}
     error = refused(h, rota)
     assert {one['rule_id'] for one in error['details']['rule_notices']} == found
-    assert not [word for word in ('etire', 'Night rest', 'Weekend rest') if word in error['message']]
+    # The whole of it: neither correction of one rule alone ("Retire it", "Do not retire it"), and no name.
+    assert error['message'] == f'{RULE_DAMAGED_STOPS} {RULES_DAMAGED_FIX}'
+    assert 'do not retire a rule yet' in error['message']
 
 
 # What a later version may write. After a rollback this version reads it beside its own.

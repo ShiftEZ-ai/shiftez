@@ -4366,9 +4366,9 @@ def require_official_context(db, workspace):
             'Publish the earlier draft or remove it as context before continuing with this rota', 409)
 
 
-def require_readable_safety_rules(db, workspace):
+def require_readable_safety_rules(db, workspace, *, captured=True):
     from .duty_relative import damaged_safety_rules
-    found = damaged_safety_rules(db, workspace)
+    found = damaged_safety_rules(db, workspace, captured=captured)
     fixes = {notice['correction'] for notice in found}
     require(not found, 'VALIDATION_FAILED', f"{s.RULE_DAMAGED_STOPS} {fixes.pop() if len(fixes) == 1 else s.RULES_DAMAGED_FIX}", 422,
             {'rule_notices': found})
@@ -4444,7 +4444,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         has_session = db.scalar(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id).limit(1)) is not None
         if prerequisite := submission_prerequisite(int(has_session)):
             require(False, prerequisite['code'], prerequisite['message'], 422, prerequisite)
-        require_readable_safety_rules(db, workspace)
+        # A check made for this command already read the captured rules, and its stamp says that they are still the same.
+        require_readable_safety_rules(db, workspace, captured=validation is None)
         result, data = review_gate_check(db, workspace, reuse=True) if validation is None else validation
         require_verified_rounds(data, result)
         acknowledged_gaps.submit(db, actor, workspace, result, value.acknowledgements, value.reason,
@@ -4477,7 +4478,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         require(workspace.status == "submitted", "WORKFLOW_STATE", "Only a submitted candidate can be approved", 409)
         require_assignment_check_settled(workspace)
         if all(item.accept for item in value.decisions):  # else it goes back to its coordinator
-            require_readable_safety_rules(db, workspace)
+            require_readable_safety_rules(db, workspace, captured=validation is None)
         if validation is None:
             acquired = []
             result = revalidate(db, workspace, include_internal=True, reuse=True, store=False, data_out=acquired)

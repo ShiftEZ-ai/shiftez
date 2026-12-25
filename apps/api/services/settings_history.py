@@ -14,7 +14,7 @@ from sqlalchemy import func, or_, select, tuple_, union_all
 from apps.api import models as m
 from apps.api.errors import require
 from packages.contracts import schemas as s
-from .access import can_edit_organisation_settings
+from .access import can_edit_organisation_settings, may_change_shared_settings
 from .display_settings import STORED_BEFORE_DEFAULTS
 
 # The command that saves each section. Sign-in is saved outside the command bus, by its own permission.
@@ -87,9 +87,12 @@ def writers(section):
     return command_roles(SimpleNamespace(kind=COMMANDS[section], payload={}))
 
 
-def readable(actor):
+def readable(db, actor):
     # A connected agent changes no setting, so it reads no settings history either.
-    return [] if actor.agent_grant_id else [section for section in SECTIONS if actor.permits(*writers(section))]
+    if actor.agent_grant_id:
+        return []
+    shared = may_change_shared_settings(db, actor)
+    return [section for section in SECTIONS if actor.permits(*writers(section)) and (shared or section not in ('branding', 'sign_in'))]
 
 
 def _at(value, path):
@@ -461,7 +464,7 @@ def _name_references(db, actor, entries):
 
 
 def read(db, actor, section=None, *, cursor=None, limit=30):
-    allowed = readable(actor)
+    allowed = readable(db, actor)
     require(bool(allowed) if section is None else section in allowed, 'FORBIDDEN', 'Your current role does not permit this action', 403)
     sections, starts = allowed if section is None else [section], cursor.split('.') if cursor else [None] * len(SOURCES)
     require(len(starts) == len(SOURCES), 'INVALID_CURSOR', 'Open the history again')

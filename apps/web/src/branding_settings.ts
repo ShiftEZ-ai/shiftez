@@ -1,6 +1,6 @@
 /** Application-wide name and logos, including sign-in, as setting rows saved from the shared bar (settings_pages.ts).
  *  The server decides who can edit. Each save is one version with a reason, Undo and history (branding.* commands). */
-import {el,field,button,note,readFailed,sectionHead,confirmAction,notify,withIcon,roleLabel,probeValidity} from './dom.js';
+import {el,field,button,note,readFailed,sectionHead,confirmAction,notify,withIcon,probeValidity} from './dom.js';
 import {background,get,request,command,sessionChanged,keptRead,type KeptReadOptions} from './api.js';
 import {BRANDING_DEFAULTS} from './brand.js';
 import {cssToken} from './theme.js';
@@ -9,7 +9,7 @@ import {SETTINGS,defOf,type SettingDef,type Values} from './settings_defs.js';
 import {draw,type SettingsHost} from './settings_pages.js';
 import {textControl,type SettingControl,type SettingEntry} from './settings_rows.js';
 import type {Row} from './types.js';
-import {BRANDING_IMAGE_FORMATS,BRANDING_IMAGE_LIMITS,INSTALLATION_ADMIN_ROLE,type BrandingImage,type BrandingSettings,type BrandingStatus} from './generated.js';
+import {BRANDING_IMAGE_FORMATS,BRANDING_IMAGE_LIMITS,ROLE_WITH_ARTICLE,type BrandingImage,type BrandingSettings,type BrandingStatus} from './generated.js';
 
 // The image types and limits POST /api/admin/branding/images accepts (its contract): checked here first, so a file it
 // would refuse is never read into a preview or sent.
@@ -109,7 +109,7 @@ export async function brandingSection(target:HTMLElement,host:SettingsHost,curre
       el('dl',{class:'brand-facts'},...(['app_name','short_name','institution_name','emblem_alt','wordmark_alt'] as const).flatMap(k=>[el('dt',{},SETTINGS.branding[k].label),el('dd',{},b[k]||'None (decorative)')]),
         el('dt',{},SETTINGS.branding.icon_background.label),el('dd',{},iconBackground(st.icon_background))),
       el('div',{class:'brand-logos'},...LOGOS.map(([k,label])=>{const image=preview(k,b[`${k}_url`],b[`${k}_alt`]);return image?el('figure',{},image,el('figcaption',{},label)):null;})),
-      el('h3',{},SETTINGS.branding.icon_background.group),look,note(`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change the name and logo`)));
+      el('h3',{},SETTINGS.branding.icon_background.group),look,note(`Ask ${ROLE_WITH_ARTICLE[status.editor_role]} to change the name and logo`)));
     return;}
   const d=(k:string)=>defOf('branding',k),logos=LOGOS.map(([kind])=>({kind,control:logoControl(kind,d(kind),b[`${kind}_url`])}));
   const saved:Values={app_name:st.app_name??b.app_name,short_name:st.short_name??b.short_name,institution_name:st.institution_name??b.institution_name,

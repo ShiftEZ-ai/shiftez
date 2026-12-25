@@ -13,7 +13,7 @@ from .cp_sat import runs
 
 from .conditions import counting_views, has_session_lines, scope_tree
 from .time import aware, local_midnight
-from .validation import (ancestor_ids, exception_for, named_people, policy_applies,
+from .validation import (ancestor_ids, exception_for, named_people, policy_applies, week_parts,
                          workload_matches, workload_windows, person_rows, workload_gap_blockers,
                          workload_day_groups, workload_weekend_groups, consecutive_day_count)
 
@@ -91,6 +91,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 original_penalise(expression, {**policy, '_score_person': pid}, worst, bound)
             if named is not None and pid not in named:
                 continue  # the rule names other people (policy_applies would say no to every duty)
+            entries = week_parts(data, policy, entries)
             applies = {}  # regular and overtime forms of a duty share one answer
             for row in entries:
                 key = row[0]['id'], row[2], row[3]

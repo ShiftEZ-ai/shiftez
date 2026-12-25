@@ -12,7 +12,7 @@
  */
 import {ApiError,OWN_BUILD,sessionKey} from './api.js';
 import {el,readFailed,reportError,whenPageMounts} from './dom.js';
-import {skeleton,track} from './loading.js';
+import {observeSize,skeleton,track} from './loading.js';
 import {slotTurn} from './side_panel.js';
 import {offerUpdate} from './stale_bundle.js';
 
@@ -95,8 +95,7 @@ export const later=<M,A extends unknown[],R>(part:Part<M>,pick:(m:M)=>(...a:A)=>
 /** Runs once `box` is on the page: now, as the page being built is shown, or when what holds it is put there later (it
  *  then gets a size). A box that never is runs nothing, and nothing keeps it. */
 function onPage(box:HTMLElement,run:()=>void){
-  whenPageMounts(box,run,()=>{
-    const seen=new ResizeObserver(()=>{if(box.isConnected){seen.disconnect();setTimeout(run);}});seen.observe(box);});
+  whenPageMounts(box,run,()=>{const stop=observeSize(box,()=>{stop();run();});});
 }
 /** What a part draws, in place: a waiting line until the part is here, or why it is not, with Retry. The waiting line is
  *  the read's own mark: once a newer read, or anything else, took its place, a late answer draws nothing. A box that is

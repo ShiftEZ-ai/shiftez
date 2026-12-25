@@ -269,9 +269,13 @@ host.replaceChildren(lost);await turn();lost.replaceChildren('newer');broke();aw
 
 def test_a_box_off_the_page_is_never_drawn(client_modules):
     run(client_modules, SLOW + r"""
-const watched=new Set();  // the browser reports a box once it has a size: on the page, never off it
-globalThis.ResizeObserver=class{constructor(run){this.run=run;}observe(){watched.add(this);}unobserve(){}disconnect(){watched.delete(this);}};
-const laidOut=async()=>{for(const w of [...watched])w.run([]);await turn();};
+// The browser reports a box once it has a size: on the page, never off it. loading.ts observeSize answers in the next frame.
+const watched=new Set(),frames=[];let report;
+globalThis.requestAnimationFrame=f=>frames.push(f);
+globalThis.ResizeObserver=class{constructor(run){report=run;}observe(n){watched.add(n);}unobserve(n){watched.delete(n);}disconnect(){watched.clear();}};
+const laidOut=async()=>{const sized=[...watched].filter(n=>n.isConnected);
+  if(sized.length)report(sized.map(target=>({target,contentRect:{width:100,height:20}})));
+  for(const f of frames.splice(0))f();await turn();};
 const host=dom.el('div',{}),built=[],node=(p,name)=>lazy.partNode(p.part,'it',()=>{built.push(name);return dom.el('p',{},name);});main.append(host);
 // Put on the page and dropped again in the same turn, before anything could look; and dropped later.
 const a=slow(),b=slow();host.replaceChildren(node(a,'A'));host.replaceChildren();await a.arrive();

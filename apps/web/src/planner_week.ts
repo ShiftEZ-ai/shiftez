@@ -926,7 +926,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
       const aside=sessionPanel(ctx,now,shift,panel,hooks,{when:formatDutySpan(shift.start,shift.end,zone,{weekday:true,sameDaySep:' · '}),place:placeName(shift),cover:cover.get(shift.id),rulesFor,close:()=>closePanel(),leave,closeAsked:leavePanel,open:openPanel,range,highlight:()=>highlightFocus(root,w.id)});
       if(resolve.active&&queue.length){
         const cur=queue[0];
-        const skip=button('Skip',()=>leave(()=>{resolve.skipped.add(cur.key);redraw();}),'ghost small'),stop=button('Stop',()=>leave(()=>{resolve.active=false;panel=null;redraw();}),'ghost small');
+        const skip=button('Skip',()=>leave(()=>{resolve.skipped.add(cur.key);redraw();}),'ghost small'),stop=button('Stop',()=>leave(()=>{if(panel)slotMoved();resolve.active=false;panel=null;redraw();}),'ghost small');
         const open=queue.filter(i=>i.kind==='fill').length;
         aside.querySelector('.wk-panel-head')?.after(el('div',{class:'resolve-bar',role:'status'},el('span',{class:'resolve-count'},`${queue.length} to resolve`),el('span',{class:'resolve-what truncate'},cur.kind==='fill'?'Open place: pick someone below':'Rule problem: '+cur.label),skip,stop),
           // Many open places: one auto-schedule run fills them faster than going one by one. It runs on the open

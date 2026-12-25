@@ -15,6 +15,7 @@ import type {Row} from './types.js';
 import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,
   type ChangeSet,type ChangeCommand,type ChangeReply,type PublishedChange,type Urgency,absenceWords,absenceCategoryWord,type AbsenceCategory} from './published_changes_api.js';
 import {ABSENCE_CATEGORIES} from './generated.js';
+import {PARTICIPATION} from './terms.js';
 import {menu as openMenu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
@@ -112,11 +113,13 @@ const reportedOn=(s:Row,name:(id:string)=>string,changed:Set<unknown>)=>((s.abse
 const recordedReason=(label:string):AbsenceCategory=>REASONS.find(c=>c===label.trim().toLowerCase())??(/sick/i.test(label)?'sick':/leave|annual/i.test(label)?'leave':'other');
 /** A change's absence reason as the server disclosed it to this reader, " · sick", or nothing (no dangling "·"). */
 const absentWhy=(c:{absence_reason?:string})=>{const why=absenceWords(c.absence_reason);return why&&!/^absent$/i.test(why)?` · ${why.toLowerCase()}`:'';};
+/** The new person's role, " · Trainee", when it is not ordinary staff: the server decided it, so it is read before sending. */
+export const roleWords=(c:Pick<PublishedChange,'role'>|undefined)=>c?.role&&c.role!=='staff'?` · ${PARTICIPATION[c.role]||c.role}`:'';
 /** One change in words (the change list row and the session panel say it the same way). */
 function changeWhat(c:PublishedChange,hooks:PublishedHooks,byId:Map<string,Row>){
   const s=byId.get(c.shift_id),t=c.target_shift_id?byId.get(c.target_shift_id):undefined;
   const old=s&&personOf(s,c.assignment_id),other=t&&personOf(t,c.target_assignment_id);
-  return c.kind==='replace'?`${old?hooks.name(old):'?'} → ${c.person_id?hooks.name(c.person_id):'?'}`:c.kind==='add'?`+ ${c.person_id?hooks.name(c.person_id):''}`
+  return c.kind==='replace'?`${old?hooks.name(old):'?'} → ${c.person_id?hooks.name(c.person_id):'?'}`:c.kind==='add'?`+ ${c.person_id?hooks.name(c.person_id):''}${roleWords(c)}`
     :c.kind==='swap'?`${old?hooks.name(old):'?'} ⇄ ${other?hooks.name(other):'?'}`:c.kind==='cancel'?(s?s.type_snapshot.name:'Session')+' · closed'
     :c.kind==='move'?`${old?hooks.name(old):'?'} → ${t?sessionWhen(t,hooks.zone):'another session'}`:`${old?hooks.name(old):'?'} · absent${absentWhy(c)}`;
 }
@@ -297,7 +300,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const told=el('p',{class:'pc-told muted'},leaving?`${joining} and ${old} are told once it is approved.`:`${joining} is told once it is approved.`);
     const discard=button('Discard',async()=>{if(reply){after(await undoChange(pub,reply.change.id,set()));}session();},'ghost small');
     show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?old:gone?`${gone} · absent`:'Open place',leaving&&cmd.absence_reason?el('span',{class:'muted'},' · '+cmd.absence_reason.toLowerCase()):'')),
-      el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},joining))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
+      el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},joining),roleWords(reply?.change)?el('span',{class:'muted'},roleWords(reply?.change)):'')),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
     paint();readReach();
     const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){try{reply=await makeChange(pub,cmd,set());after(reply);readReach();}catch(e){if(!offline(e))reportError(e);}}paint();};
     addEventListener('online',online);addEventListener('offline',paint);stop=()=>{removeEventListener('online',online);removeEventListener('offline',paint);};

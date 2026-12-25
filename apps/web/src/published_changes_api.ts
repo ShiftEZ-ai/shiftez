@@ -17,6 +17,8 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   target_shift_id?:string|null;target_assignment_id?:string|null;absence_reason?:string;reason?:string;status:ChangeStatus;workspace_id:string;created_at:string;
   /** The sessions it changed, with who was on them before and after (still readable after an urgent subset publishes). */
   sessions?:{id:string;start:string;end:string;location_id:string;service_ids:string[];before_person_ids:string[];after_person_ids:string[];cancelled:boolean}[];
+  /** The new person's role on the duty, decided by the server from their rank and skills; null when nobody comes to it. */
+  role?:'staff'|'trainee'|'supervisor'|null;
   /** The change's own Must fix: mandatory findings of the scoped check on its sessions or people (the finding shape). */
   must_fix?:Row[];
   /** How a submitted change was sent and when (maintenance); null once withdrawn, absent on older rows. */

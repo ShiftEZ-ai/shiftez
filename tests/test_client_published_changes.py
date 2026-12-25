@@ -15,6 +15,11 @@ def test_the_send_button_is_named_after_its_step(client_modules):
         ['Send for urgent approval', 'Send for approval', 'Send 3 changes for approval']
 
 
+def test_a_change_names_the_new_persons_role_unless_they_are_staff(client_modules):
+    assert run(client_modules, "['trainee','supervisor','staff',null].map(role=>m.roleWords({role})).concat(m.roleWords(undefined))") == \
+        [' · Trainee', ' · Supervisor', '', '', '']
+
+
 def staged(client_modules, row, d):
     return run(client_modules, f'm.stagedRow({json.dumps(row)},{d})')
 

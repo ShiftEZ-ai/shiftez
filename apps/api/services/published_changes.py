@@ -674,6 +674,9 @@ def public_changes(row, validation=None, *, db=None, actor=None):
         rows.append({key: val for key, val in change.items() if key not in {'before', 'after', 'availability_ids', 'absences', 'submitted_session_ids', 'return_note'}} |
                     {'status': 'submitted' if returned and status == 'draft' else status,
                      'returned': returned,
+                     # The new person's role on this duty: decided here, so the coordinator reads it before sending.
+                     'role': next((p['participation'] for sh in change['after'] for p in sh['participants']
+                                   if p['person_id'] == change.get('person_id')), None),
                      'can_edit': editable, 'can_undo': editable, 'can_resubmit': editable,
                      'sessions': sessions, 'must_fix': [f for f in findings if f['severity'] == 'error'], 'findings': findings})
     return rows
@@ -814,7 +817,7 @@ def command(db, actor, command, settings):
     kept = copy.deepcopy([source, *([target] if target else [])])
     changed = copy.deepcopy(kept)
     source = changed[0]
-    selected = None
+    selected = data = None
     if value.kind in {'replace', 'absence', 'move', 'swap'}:
         assignment = db.get(m.Assignment, value.assignment_id)
         require(assignment is not None and assignment.shift_id == issued['id'], 'NOT_FOUND', 'Choose a person on this session', 404)
@@ -832,14 +835,14 @@ def command(db, actor, command, settings):
         if selected:
             source['participants'] = replaced_participants(source['participants'], {selected['id']: value.person_id})
         else:
-            source['participants'].append({**source['participants'][0], 'id': command_id(db), 'person_id': value.person_id,
-                'start': source['start'], 'end': source['end'], 'fixed': False, 'supervisor_person_id': None,
-                # Overtime was decided for the person already there, not for this one.
-                'team_lead': False, 'segments': [], 'overtime': False} if source['participants'] else {
-                    'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
-                    'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
-                    'participation': 'staff', 'overtime': False, 'fixed': False, 'supervisor_person_id': None,
-                    'team_lead': False, 'segments': []})
+            # Overtime and role were decided for the people already there: this one gets their own role on this duty.
+            from packages.domain.validation import participation_for
+            data = domain_snapshot(db, workspace)
+            source['participants'].append({
+                'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
+                'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
+                'participation': participation_for(data, value.person_id, source, aware(source['start']), aware(source['end'])),
+                'overtime': False, 'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
     elif value.kind == 'move':
         moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
                  'end': changed[1]['end'], 'segments': [], 'team_lead': False}
@@ -862,7 +865,7 @@ def command(db, actor, command, settings):
         if value.kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
             sh['series_snapshot'] = {**sh['series_snapshot'], 'definition': {**sh['series_snapshot']['definition'], 'close_when_all_usual_unavailable': False}}
     if value.kind in {'replace', 'add', 'move', 'swap'}:
-        blockers = change_assignment_blockers(domain_snapshot(db, workspace), kept, changed)
+        blockers = change_assignment_blockers(data or domain_snapshot(db, workspace), kept, changed)
         require(not blockers, 'PERSON_UNAVAILABLE',
                 'A published change cannot assign someone during leave or an external rotation', 409,
                 {'findings': blockers})

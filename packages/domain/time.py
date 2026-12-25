@@ -231,6 +231,11 @@ def duration_refusal(name: str, start: datetime, end: datetime, maximum_minutes:
             f'{hours(timedelta(minutes=maximum_minutes))} (Configuration › Duty types).')
 
 
+def configured_duration_refusal(name: str, definition: dict) -> str:
+    timing = definition['default_timing']
+    return f'These are not the full hours of the duty type {name}, {timing["start_time"]}–{timing["end_time"]} (Configuration › Duty types).'
+
+
 def configured_duration_matches(definition: dict, start: datetime, end: datetime, zone: str) -> bool:
     """Configured clocks define a complete duty; elapsed hours still govern rest/workload."""
     duration = configured_wall_duration(definition)

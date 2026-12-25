@@ -84036,6 +84036,13 @@
         "title": "Invalid Duration Dates",
         "type": "array"
       },
+      "invalid_duration_reasons": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Invalid Duration Reasons",
+        "type": "object"
+      },
       "conflict_check_incomplete": {
         "default": false,
         "title": "Conflict Check Incomplete",
@@ -84408,6 +84415,13 @@
             },
             "title": "Invalid Duration Dates",
             "type": "array"
+          },
+          "invalid_duration_reasons": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Invalid Duration Reasons",
+            "type": "object"
           },
           "conflict_check_incomplete": {
             "default": false,

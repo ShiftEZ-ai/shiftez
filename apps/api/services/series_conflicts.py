@@ -15,7 +15,7 @@ from packages.domain.overlap import evaluate_overlaps, merged_windows, overlap_e
 from packages.domain.recurrence import (MAX_PREVIEW_DAYS, expand_dated, occurrence_endpoints, occurrence_timing,
                                        series_edit_defaults, stored_series_definition)
 from packages.domain.validation import maximum_duration_minutes
-from packages.domain.time import (LocalTimeUnresolved, aware, configured_wall_duration,
+from packages.domain.time import (LocalTimeUnresolved, aware, configured_duration_matches, configured_duration_refusal, configured_wall_duration, duration_refusal,
                                   local_midnight, local_minute_instants, local_stamp, within_duty_duration_limit)
 from .common import scoped, expected
 from .leave_disclosure import overlap_labels
@@ -447,8 +447,24 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
         [row for rows in grouped for row in rows]), disclose=disclose))
     return {'items': [{'index': index, 'series_id': item.series_id, 'occurrences': occurrences[index],
         'timezone': item.value.definition.timezone, 'conflicts': [next(decorated) for _ in grouped[index]],
-        **time_issues[index], 'conflict_check_incomplete': incomplete[index]}
+        **time_issues[index], 'conflict_check_incomplete': incomplete[index],
+        'invalid_duration_reasons': duration_reasons(item.value.definition, data['types'][item.value.assignment_type_id],
+                                                     time_issues[index]['invalid_duration_dates'], org.timezone)}
         for index, item in enumerate(items)], 'conflict_token': token}
+
+
+def duration_reasons(definition, duty_type, dates, zone):
+    """Why each refused date does not fit: its length, the limit and the duty type that sets it, in one sentence."""
+    reasons, settings = {}, duty_type['definition']
+    maximum = maximum_duration_minutes(settings)
+    for named in dates:
+        day = date.fromisoformat(named)
+        for row in expand_dated(definition, day, day + timedelta(days=1), [], invalid_choice_dates=set()):
+            if not within_duty_duration_limit(row['start'], row['end'], maximum, zone):
+                reasons[named] = duration_refusal(duty_type['name'], row['start'], row['end'], maximum, zone)
+            elif not configured_duration_matches(settings, row['start'], row['end'], zone):
+                reasons[named] = configured_duration_refusal(duty_type['name'], settings)
+    return reasons
 
 
 def complete_series_timezone(db, actor, value, saved=None):

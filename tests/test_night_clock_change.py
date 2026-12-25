@@ -32,6 +32,15 @@ def test_the_refusal_names_the_limit_the_type_and_the_clock_change():
 
 
 @pytest.fixture
+def new_york(h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'America/New_York'
+    return h
+
+
+@pytest.fixture
 def london(h):
     from apps.api import models as m
     from apps.api.db import transaction
@@ -64,3 +73,34 @@ def test_a_nightly_session_over_a_year_is_saved_added_and_checked(london, first,
     night = next(r for r in detail['shifts'] if r['occurrence_on'] == change)
     assert duration_hours(night['start'], night['end']) == hours
     assert 'DURATION_LIMIT' not in {f['code'] for f in detail['workspace']['validation']['findings']}
+
+
+@pytest.mark.parametrize('limit,refused', [(48, True), (49, False)])
+def test_a_night_that_fits_by_the_wall_still_counts_thirteen_hours_for_a_weekly_limit(london, limit, refused):
+    """Three ordinary nights of 12 hours and the night of the change, 13: 49 hours. Safety counts what is worked."""
+    h = london
+    own = h.seed['people'][0]
+    typ, _ = nights(h)
+    h.policy({'kind': 'max_hours', 'hours': limit, 'window': 'rolling', 'window_days': 7})
+    w = h.workspace(start='2027-10-25', end='2027-11-08')
+    for start, end in (('2027-10-26T20:00:00+01:00', '2027-10-27T08:00:00+01:00'), ('2027-10-27T20:00:00+01:00', '2027-10-28T08:00:00+01:00'),
+                       ('2027-10-28T20:00:00+01:00', '2027-10-29T08:00:00+01:00'), ('2027-10-30T20:00:00+01:00', '2027-10-31T08:00:00+00:00')):
+        w = h.shift(w, start, end, people=[own], typ=typ['id'], seed_restricted=True)['workspace']
+    codes = {f['code'] for f in h.detail(w)['workspace']['validation']['findings'] if f.get('person_id') == own and f['severity'] == 'error'}
+    assert ('MAX_HOURS' in codes) is refused and 'DURATION_LIMIT' not in codes
+    if refused:
+        assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_a_date_that_breaks_the_limit_says_which_and_why(new_york):
+    """20:00 to 09:00 is 13 hours on the wall and 14 in autumn: over 12 on every date. The preview names the date of the change."""
+    from .test_series_overlap_api import preview
+    h = new_york
+    typ = h.configure('assignment_types', {'name': 'Night', 'starts_on': '2020-01-01', 'definition': {'maximum_duration_minutes': 720}})['record']
+    value = {'name': 'Every night', 'starts_on': '2027-11-01', 'ends_on': '2027-11-15', 'assignment_type_id': typ['id'],
+             'location_id': h.seed['locations'][0], 'definition': {'timezone': 'America/New_York', 'anchor': '2027-11-01',
+             'service_ids': [h.seed['services'][0]], 'days': [{'weekday': 5, 'start_time': '20:00', 'end_time': '09:00'}]}}
+    shown = preview(h, value)
+    assert shown['invalid_duration_dates'] == ['2027-11-06']
+    assert shown['invalid_duration_reasons'] == {'2027-11-06': 'This session lasts 14 hours, because the clocks go back during it. '
+                                                               'The duty type Night allows 12 (Configuration › Duty types).'}

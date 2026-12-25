@@ -162,7 +162,7 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
         expect(page).to_have_url(re.compile(r"#people\?open=" + person["id"] + "$"))
         panel = page.get_by_role("region", name=person["display_name"], exact=True)
         expect(panel).to_be_visible()
-        expect(panel.locator(".pc-group").first).to_be_visible()  # Drawn only after the card read succeeds.
+        expect(panel.locator(".pc-who")).to_be_visible()  # Drawn only after the card read succeeds.
         expect(panel).to_contain_text("Beta section")
         expect(panel.get_by_role("button", name="More", exact=True)).to_have_count(0)
         if role in EXTENSION_ROLES:
@@ -177,7 +177,7 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
             expect(panel.get_by_role("button", name=re.compile("^Edit"))).to_have_count(0)
         page.reload()
         expect(panel).to_be_visible()
-        expect(panel.locator(".pc-group").first).to_be_visible()  # Drawn only after the card read succeeds.
+        expect(panel.locator(".pc-who")).to_be_visible()  # Drawn only after the card read succeeds.
         expect(panel).to_contain_text("Beta section")
         expect(panel.get_by_role("button", name="More", exact=True)).to_have_count(0)
         if role in EXTENSION_ROLES:

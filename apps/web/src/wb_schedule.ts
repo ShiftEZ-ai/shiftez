@@ -6,6 +6,7 @@ import {onSessionReset} from './api.js';
 import {collapsed,weekView,type GridLook} from './planner_week.js';
 import {benchView,choosePlace,peopleBench} from './wb_bench.js';
 import {HEAD_ICON,hourIcon,iconTile,summaryNodes} from './wb_grid.js';
+import {STATUS_FILTERS,wbDim} from './wb_dims.js';
 import {PageView,type PageState} from './wb_page.js';
 import {filteredStrip,viewTabs,viewTools} from './wb_tabs.js';
 export {showAll} from './wb_tabs.js';
@@ -86,6 +87,8 @@ const gridLook=(b:Board|null):GridLook=>{
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };
   return look;};
+/** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. */
+export const dressPaper=(board:Board)=>{weekView.look=gridLook(board);};
 /** Before each draw of the Schedule: the look its grids are drawn in, for the open view when there is one. */
 export function dressSchedule(panel:HTMLElement,board:Board|null=null):Promise<void>{
   weekView.look=gridLook(board);panel.classList.add('wb-schedule');
@@ -147,6 +150,12 @@ export function keptSessions<T>(b:Board,list:T[]):T[]{
   const v=b.view,by=v.group,quick={...v,filter:null};
   return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.isStatus(s,k)):v.status.some(k=>b.dims.isStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
+}
+/** What `keptSessions` leaves out, in words for a printed page. `said`: the quick filters the page's own filter names. */
+export function keptWords(b:Board,list:readonly unknown[],said:readonly string[]):string[]{
+  const v=b.view,by=v.group,names=v.status.filter(k=>!said.includes(k)).map(k=>STATUS_FILTERS.find(x=>x.key===k)!.name),there=new Set(by==='none'||!v.hiddenGroups.length?[]:(list as Row[]).flatMap(s=>b.dims.sessionKeys(by,s))),
+    hidden=by==='none'?[]:v.hiddenGroups.filter(k=>there.has(k)).map(k=>b.dims.name(by,k));
+  return [...(names.length?[`Quick filter: ${names.join(v.statusMatch==='all'?' and ':' or ')}`]:[]),...(hidden.length?[`${wbDim(by as WbDim).label}: without ${hidden.join(', ')}`]:[])];
 }
 /** The row above the view, in place of today's toolbar: tabs, the period, the tools; and what is hidden, in words. */
 export function scheduleBar(p:PageView,host:SettingsHost,nav:HTMLElement):{bar:HTMLElement;strip:HTMLElement;panel:HTMLElement}{

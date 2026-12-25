@@ -1,6 +1,6 @@
 /** The open view of the new Schedule's tabs and the page's own state, kept as one. The page's renderers, menus and saves
  *  read and change its state as they always did; before each draw whichever side changed is carried to the other. */
-import {canonical,fromSaved,toSaved,type ScheduleView} from './wb_view.js';
+import {canonical,extraOf,fromSaved,toSaved,type ScheduleView} from './wb_view.js';
 import {collapsed} from './planner_week.js';
 import type {ViewStore} from './wb_store.js';
 import {unhide} from './wb_tabs.js';
@@ -29,15 +29,37 @@ export function carry(view:ScheduleView,before:ScheduleView,after:ScheduleView):
   }
   return out as unknown as ScheduleView;
 }
+/** What an export draws: `start`, the view it was made from, with what the page changed since (`before` to `after`). */
+export function paperView(start:ScheduleView,before:ScheduleView,after:ScheduleView):ScheduleView{
+  const out=carry(start,before,after);out.flipped=[...start.flipped];
+  // Another layout has the page's own rows, columns and cells; those the view was left with belong to the one before.
+  if(after.layout!==before.layout)Object.assign(out,{rows:after.rows,columns:after.columns,cells:after.cells});
+  if(start.hiddenGroups.length&&out.group!==start.group){
+    // The List draws no groups: those the view hides stay out of it. Groups of another kind have none hidden.
+    if(out.layout==='list')Object.assign(out,{group:start.group,then:start.then});else out.hiddenGroups=[];}
+  return out;
+}
 export class PageView{
-  #page:PageState;readonly redraw:()=>void;#store:ViewStore<ScheduleView>;#read='';#shown='';#busy=false;
+  #page:PageState;readonly redraw:()=>void;#store:ViewStore<ScheduleView>;#read='';#shown='';#busy=false;#paper:{start:ScheduleView;read:ScheduleView;view:ScheduleView}|null=null;
   constructor(store:ViewStore<ScheduleView>,page:PageState,redraw:()=>void){this.#store=store;this.#page=page;this.redraw=redraw;
     store.on(what=>{if(what==='view'&&!this.#busy)redraw();});}
   get store(){return this.#store;}
-  get view(){return this.#store.view;}
+  /** The view that is drawn: the open tab's, or an export's own. */
+  get view(){return this.#paper?.view||this.#store.view;}
+  /** An export draws from here on, never the tab: from the open view, or a saved one (`saved`, on the page already), and
+   *  what the page's state then becomes. `whole`: nothing hidden or closed. The tab keeps its view, changes and range. */
+  lend(saved?:Definition|null,whole=false){const start=structuredClone(saved?fromSaved('schedule',saved,extraOf('schedule',saved)):this.#store.view);
+    if(whole)Object.assign(start,{status:[],hiddenGroups:[],open:'all',flipped:[]});
+    this.#paper={start,read:this.#now(),view:start};}
+  /** The export is over, and the page's state is the tab's again. */
+  giveBack(){this.#paper=null;this.#read=canonical(this.#page.read());}
+  #now(){return fromSaved('schedule',structuredClone(this.#page.read()));}
+  /** The drawn view as one line for each person, which is what a data file holds; null when it has no people by day. */
+  people():Definition|null{const v=this.view;return v.layout==='people'&&v.columns==='day'&&v.cells!=='counts'?toSaved('schedule',{...v,cells:'names'}).definition:null;}
   /** Before a draw. `address`: what the page's address asks for beside the view, on its first draw. `link`: the address
    *  names a person, a clinic, a place, a duty type or a session; `reveal`: nothing else the view hides may hide it. */
   settle(first=false,address?:()=>void,link:{reveal:boolean}|null=null){
+    const p=this.#paper;if(p){p.view=paperView(p.start,p.read,this.#now());return;}
     if(first){this.#show(true);address?.();}
     this.keep(!!link);
     if(link?.reveal)this.quietly(v=>{const {filter}=v;unhide(v);v.filter=filter;},true);
@@ -54,6 +76,7 @@ export class PageView{
   note(){const now=canonical(this.#page.read());this.keep();if(canonical(this.#page.read())!==now)this.redraw();}
   /** What the page's own controls changed goes to the view (a tab then shows its unsaved change). */
   keep(link=false){
+    if(this.#paper)return;
     const now=canonical(this.#page.read());if(!this.#read||now===this.#read)return;
     const before=fromSaved('schedule',JSON.parse(this.#read) as Definition),after=fromSaved('schedule',JSON.parse(now) as Definition),next=carry(this.view,before,after);
     // An address or a link that asks for another layout opens the tab that has it, and leaves the one open as it is.

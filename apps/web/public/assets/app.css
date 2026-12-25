@@ -3947,6 +3947,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-mark{display:inline-grid;place-items:center;width:15px;height:15px;flex:none;border-radius:var(--radius-xs);color:var(--violet-ink);background:var(--violet-bg);vertical-align:-2px}
 .rk-mark .icon{width:10px;height:10px;stroke-width:2.4}
 .wk-day>.rk-mark,.wk-rowhead>.rk-mark,.pg-name>.rk-mark{position:absolute;right:30px;top:7px}
+.person-group>.pg-name:has(>.rk-mark){padding-inline-end:calc(30px + var(--space-4))}  /* the mark never covers a name or its code */
 .wk-group-head>.rk-mark{margin:0 var(--space-1)}
 .pchip>.rk-mark,.pg-chip>.rk-mark{width:12px;height:12px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);margin-left:var(--space-px)}
 .pchip>.rk-mark .icon,.pg-chip>.rk-mark .icon{width:8px;height:8px}
@@ -6345,7 +6346,8 @@ button.tl-ag-item{cursor:pointer}
 .export-body .wk-cell{flex-direction:row;flex-wrap:wrap;align-items:flex-start;align-content:flex-start}
 .export-body .wk-cell>*{flex:1 1 100%}
 .export-body .wk-cell>.pchip{flex:0 1 auto;max-width:100%}
-.export-body .wk-grid.mo .wk-cell{gap:calc(var(--space-1) - var(--space-px))}  /* paper has no pointer targets: Month keeps its denser fit-page scale */
+.export-body .wk-grid.mo .wk-cell{flex-wrap:nowrap;gap:calc(var(--space-1) - var(--space-px))}  /* paper has no pointer targets: Month keeps its denser fit-page scale */
+.export-body .wk-grid.mo .wk-cell>*{flex:none}  /* a month's day stacks its services: wrapping would set them side by side, wider than the page */
 .export-body .wk-grid.mo .mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong{display:none}
 .export-body .wk-grid.mo .mo-wk>.wk-day:not(.mo-out,.sd-ctx) .wk-day-top>span:not(.wk-cov){font-weight:600;color:var(--ink)}
 .export-offscreen{position:fixed;left:-100000px;top:0}

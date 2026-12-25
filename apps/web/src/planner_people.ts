@@ -123,6 +123,8 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   const cacheKey=`${ctx.me.identity_id}|${start}|${end}|${o.input_revision}|${o.availability_revision}`;
   const cells:[HTMLElement,string,string,boolean][]=[];
   let items:Map<string,TimelineItem[]>|null=null;
+  // The new look names a rotation once and lets its line run on, again each week; every day still says it to a screen reader.
+  let run={pid:'',next:'',short:'',n:0};
   const shortOf=new Map((ctx.catalogues.rotation_types||[]).map(r=>[r.id,r.short_name as string|undefined]));
   const covers=(x:TimelineItem,d:string)=>x.starts_on<=d&&(!x.ends_on||d<x.ends_on);
   const ptKey=()=>el('span',{class:'pg-pt','aria-hidden':'true'},'PT');
@@ -132,7 +134,9 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
     let rot:HTMLElement|null=null;
     if(r&&!cell.querySelector(':scope>.pg-chip')&&!cell.classList.contains('leave')&&!cell.classList.contains('leave-soft')){
       const short=shortOf.get(String(r.details?.rotation_type_id))||r.label,words='Rotation · '+r.label;
-      cell.prepend(rot=key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot','aria-hidden':'true'},short),short===r.label?'Rotation':words,2));}
+      cell.prepend(rot=key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot','aria-hidden':'true'},short),short===r.label?'Rotation':words,2));
+      run={pid,next:addDays(d,1),short,n:run.pid===pid&&run.next===d&&run.short===short?run.n+1:0};
+      if(weekView.look&&!weekView.forPrint)rot.classList.add(run.n%7?'on':'named');}
     if(!mine.some(x=>x.kind==='protected_time'))return;
     const kept=mine.filter(x=>x.kind==='protected_time').map(x=>x.label).filter(x=>x&&x!=='Protected time');
     const words=['Protected time',...new Set(kept)].join(' · ');
@@ -251,6 +255,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         if(!keys.includes(k))keys.push(k);const at=k+'|'+pid;if(!scoped.has(at))scoped.set(at,new Set());scoped.get(at)!.add(shift.id);}
       return keys.length?keys:[NONE];};
     for(const p of people){const keys=state.group==='rank'?[rankOf(p.id)]:state.group==='team'?teamsOf(p.id):state.group==='tag'?(((p.tags||[]) as string[]).length?[(p.tags as string[])[0]]:['No tag']):['Everyone'];for(const k of keys){if(!groups.has(k)){groups.set(k,[]);groupRank.set(k,state.group==='rank'?roleRow(p.id)?.id||'':'');}groups.get(k)!.push(p);}}
+    // A team starts with its supervisor, then their trainees in the order chosen.
+    if(state.group==='team')for(const [k,list] of groups){const at=list.findIndex(p=>k==='team:'+p.id);if(at>0)list.unshift(...list.splice(at,1));}
     const nameOfGroup=(k:string)=>groupName.get(k)||k;
     // One team's sessions of a person (null: all of them, every grouping but Supervision team).
     const onlyIn=(k:string,pid:string)=>state.group==='team'?scoped.get(k+'|'+pid)||new Set<string>():null;
@@ -302,7 +308,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         const tags=((person.tags||[]) as string[]).slice(0,2).map(t=>{const c=tagChip(t);c.dataset.lgSelf='';return c;});
         // Colour by person: the dot is that hue's mark (Colour by person reads no session).
         const dot=weekView.colourBy==='person'?el('span',{class:'person-dot','aria-hidden':'true'}):null;dot?.classList.add('duty-'+colours.seenChip({} as Row,person.id,dot));
-        const row=el('div',{class:'pg-row person-group',role:'row','data-row-person':person.id},attachMenu(tag(el('div',{class:'pg-name',role:'rowheader'},describePerson(el('strong',{class:'truncate'},dot,named(person)),person.id,fullNameOf(person)),
+        const row=el('div',{class:'pg-row person-group'+(name.startsWith('team:')&&name!=='team:'+person.id?' pg-under':''),role:'row','data-row-person':person.id},attachMenu(tag(el('div',{class:'pg-name',role:'rowheader'},describePerson(el('strong',{class:'truncate'},dot,named(person)),person.id,fullNameOf(person)),
           el('small',{class:'truncate'},breaches.has(person.id)?breachMark(breaches.get(person.id)!):'',hooks.code(person),...tags)),{kind:'person',person:person.id,label:fullNameOf(person),sub:[rankOf(person.id),hooks.code(person)].join(' · '),days,shifts:mine.map(x=>x.shift.id)},{pin:true}),hooks.menu,{person_id:person.id,day:days[0]},'Actions for '+fullNameOf(person)));
         const onDay=new Map<string,typeof mine>();for(const x of mine){const d=dayOf(x.shift);onDay.set(d,[...(onDay.get(d)||[]),x]);}
         for(const d of days){

@@ -32,7 +32,7 @@ import {buildPrintData} from './schedule_print.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {scheduleEmpty,SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
@@ -96,7 +96,10 @@ import {sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
 import {timesOfDayPage,timesOfDay} from './times_of_day.js';
 import {dressSchedule} from './wb_schedule.js';
-import {workbenchOn} from './wb_switch.js';
+import {loadStyle,workbenchOn} from './wb_switch.js';
+import {scheduleDefaults,type ScheduleView} from './wb_view.js';
+import type {OtherLayout} from './schedule_layouts.js';
+import type {YearDays} from './schedule_year.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
 import {mayDecide} from './independence.js';
 import {routingPage,reviewPanel,approvalDialog,decidesStep,notDecider} from './governance.js';
@@ -1411,7 +1414,7 @@ const defaultLabel=():PersonLabel=>!ownNameMode()&&departmentLabel()||NAME_LABEL
 // the person's own Names choice still wins).
 // Month and a phone default to short names (FIXLIST-UX review); a name mode chosen in View settings wins.
 // Paper is not the phone's width: a page drawn for print or export from a phone keeps the names default (maintenance).
-const labelNow=():PersonLabel=>viewNames||(!ownNameMode()&&!departmentLabel()&&nameMode()==='full'&&(schedView==='month'||phoneQuery.matches&&!weekView.forPrint)?NAME_LABEL.short:defaultLabel());
+const labelNow=():PersonLabel=>viewNames||(!ownNameMode()&&!departmentLabel()&&nameMode()==='full'&&(schedView==='month'||schedView==='day'&&!weekView.forPrint&&workbenchOn('schedule')||phoneQuery.matches&&!weekView.forPrint)?NAME_LABEL.short:defaultLabel());
 useLabel(labelNow);
 /** A person by id for every name on every screen (one map per catalogue load, so naming a long list stays linear). */
 let personIndex:{rows:Row[];by:Map<string,Row>}|null=null;
@@ -4861,6 +4864,12 @@ async function captureDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
  *  seven views over the published layer, one editable draft (or two side by side) and leave & wishes. */
 /** Why the page chose the rota it opened on its own (SR-03), said in the rota switcher; '' once someone picks one. */
 let draftWhy='';
+/** What the new look's layouts are drawn with until its settings hold a view: the choices made on the page. */
+/** Two drafts side by side: both, or one over the other. */
+const twoState:import('./schedule_two.js').TwoState={mode:'side'};
+const newView=scheduleDefaults();
+/** The export being drawn is a table of data, not pages. */
+let exportTable=false;
 /** `mySerial`: the render drawing it (drawPage's serial). Read when drawPage began, not here: drawPage may wait for the
  *  lists first, and a newer render started meanwhile must find this one superseded at every check below (an overtaken
  *  draw that went on would take the rules panel and the planner's state over for a page that is never shown). */
@@ -5302,6 +5311,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(String(plannerRota?.id||'')===id&&document.getElementById('schedule-view')){void renderPage();return;}
     // The serial moves on at once: an older draw still reading never puts the draft left back. The newest choice is drawn.
     const held=showOpening(String(r?.name||'Schedule'));plannerRota=null;const mine=++renderSerial;if(r)readPicked(r,mine+1,windowFirst(id));afterPaint(()=>{if(mine===renderSerial)void renderPage();held();});};
+  /** Merge a draft of yours into the period's rota, session by session (drafts.ts). */
+  const mergeDraft=(from:Row,rota:Row)=>{
+    const blocked=stepSaveBlock(String(from.id))||stepSaveBlock(String(rota.id));
+    if(blocked){refuseStep(from,blocked.words,{action:stepBlockAction(String(from.id),blocked),gone:()=>!stepSaveBlock(String(from.id))&&!stepSaveBlock(String(rota.id))});return;}
+    void mergePanel(from,{rota,time:x=>formatTime(x,zone()),day:x=>formatDay(x,zone()),
+    ring:ids=>{for(const n of document.querySelectorAll('.cause-ring'))n.classList.remove('cause-ring');for(const id of ids)for(const n of document.querySelectorAll(`[data-session~="${CSS.escape(id)}"]`))n.classList.add('cause-ring');},
+    done:id=>chooseDraft(id),person:id=>name('people',id),before:(f=>f?{must:f.must,places_open:f.places_open}:null)(fixSummaryOf(rota.health?.summary))});};
   // The shared picker (picker.ts): search, keyboard and placement as every dropdown; the drafts' actions sit under the list.
   const NO_DRAFT='published-only';
   const openDrafts=()=>{
@@ -5380,12 +5396,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // maintenance: your own draft merges into the period's rota instead of being submitted (a sandbox is never submitted).
     if(w.archived_at){
       if(lifecycleOf(w)==='workspace.restore')workflow.append(button('Restore',()=>restoreRota(w,restoredRota).catch(reportError),'secondary'));
-    }else if(sandbox&&draft&&rota)workflow.append(compact(button('Merge into rota…',()=>{
-      const blocked=stepSaveBlock(String(w.id))||stepSaveBlock(String(rota.id));
-      if(blocked){refuseStep(w,blocked.words,{action:stepBlockAction(String(w.id),blocked),gone:()=>!stepSaveBlock(String(w.id))&&!stepSaveBlock(String(rota.id))});return;}
-      void mergePanel(w,{rota,time:x=>formatTime(x,zone()),day:x=>formatDay(x,zone()),
-      ring:ids=>{for(const n of document.querySelectorAll('.cause-ring'))n.classList.remove('cause-ring');for(const id of ids)for(const n of document.querySelectorAll(`[data-session~="${CSS.escape(id)}"]`))n.classList.add('cause-ring');},
-      done:id=>chooseDraft(id),person:id=>name('people',id),before:(f=>f?{must:f.must,places_open:f.places_open}:null)(fixSummaryOf(rota.health?.summary))});},'secondary',{'aria-label':'Merge into rota…','data-step':'','data-step-rota':String(w.id)}),'fork'));
+    }else if(sandbox&&draft&&rota)workflow.append(compact(button('Merge into rota…',()=>mergeDraft(w,rota),'secondary',{'aria-label':'Merge into rota…','data-step':'','data-step-rota':String(w.id)}),'fork'));
     // SW3-A-11 (D41): no rota for the period to merge into is said where Merge is, with who can fix it (never a missing
     // button). aria-disabled keeps its focus and tip; pressing it says why, with the setting for an admin.
     else if(sandbox&&draft&&permits(CAPABILITY.COORDINATOR)){const why=mergeBlocked();
@@ -5885,9 +5896,68 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       }
     }
   }
+  // The new look's own layouts (`?look=new`); Week, People and List stay with today's renderers, and so does a Month of
+  // rows, where sessions are added, moved and copied. A Month on
+  // paper keeps its own pages (schedule_print.ts), which name everybody, and a data file today's tables.
+  const newLayout=!phone&&workbenchOn('schedule')&&!(weekView.forPrint&&(exportTable||schedView==='month'))&&!(schedView==='month'&&newView.monthShow==='rows')?({day:'hours',month:'month',year:'year',coverage:'coverage'} as Partial<Record<SchedView,OtherLayout>>)[schedView]:undefined;
   if(sideBySide&&draftData){
     viewPanel.append(nav);
-    comparePanel(ctx(),draftData,viewPanel,compareId,id=>{compareId=id;writeRoute();});
+    const two=!phone&&workbenchOn('schedule')&&schedView!=='year'?el('div',{class:'wl-two'}):null,held=draftData;
+    /** The new look draws the two rotas themselves above the list of their differences. */
+    const showTwo=async(id:string)=>{
+      const lay=newLayout||'grid',serial=mySerial,current=()=>serial===renderSerial&&two!.dataset.other===id;two!.dataset.other=id;two!.replaceChildren(skeleton('calendar','Loading both rotas…'));
+      try{
+        const [mod,dims,mine,other]=await Promise.all([import('./schedule_two.js'),import('./wb_dims.js'),wholeRota(String(held.workspace.id),true),wholeRota(id,true),loadStyle('wb_layouts.css')]);if(!current())return;
+        const o=other.workspace,m=mine.workspace,rotaOf=(a:Row,b:Row)=>a.purpose==='sandbox'&&a.owner_identity_id===me!.identity_id&&a.status==='draft'&&!a.archived_at&&rotaFor(a,[b])?()=>mergeDraft(a,b):undefined;
+        newView.layout=lay as ScheduleView['layout'];newView.group=groupNow();newView.window=viewDays.time_window||null;newView.weekStart=viewDays.week_start??ws;
+        const side=(d:WorkspaceData)=>({name:String(d.workspace.name),data:d,shown:applyFilters(d.shifts.filter(s=>!s.context),scheduleCatalogues)});
+        mod.drawTwo(two!,{ctx:sctx(),mine:side(mine),other:side(other),state:twoState,period,said:'in the days shown',days:period.days,today,zone:zone(),weekStart:ws,view:newView,name:displayName,
+          change:edit=>edit(newView),go:(day,to)=>{planDay=day;switchView(to);plannerViewId='';void redraw();},
+          dimsOf:d=>dims.dimensions({catalogues:scheduleCatalogues,data:d,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},newView),
+          session:(s,d)=>dockPanel({key:'session-details',width:384,title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,sub:`${d.workspace.name} · ${shiftPlace(sctx(),s)}`,labelWithSub:true,mark:`[data-session="${CSS.escape(String(s.id))}"]`,
+            build:({body})=>body.append(sessionSummary(sctx(),s,{validation:d.workspace.validation as Row|undefined,checks:true,name:x=>fullNameOf(people[x]),code:x=>displayName(people[x]),refresh:()=>refresh(),fresh:d.workspace.validation_current===true||d.health?.fresh===true}))}),
+          person:x=>{const p=rows('people').find(r=>r.id===x);if(p)personDetails(p);},
+          close:()=>{layerMode='edit';void redraw();},openOther:()=>{layerMode='edit';chooseDraft(id);},merge:rotaOf(m,o)||rotaOf(o,m)});
+      }catch(e){if(sessionChanged(e))throw e;if(current())two!.replaceChildren(readFailed('the two rotas',e,()=>void showTwo(id)));}};
+    comparePanel(ctx(),draftData,viewPanel,compareId,id=>{compareId=id;writeRoute();},two?{host:two,show:id=>void showTwo(id)}:undefined);
+  }else if(newLayout&&!(failed&&!draftData&&schedView!=='year')){
+    const host=el('div',{class:'sd-host'},skeleton('calendar','Loading the schedule…'));
+    viewPanel.append(draftData&&schedView!=='year'?plannerPanels(sctx(),visibleData,period,weekHooks,nav,el('div',{class:'wk-layout'},el('div',{class:'wk-content'},host))).root:el('div',{class:'wk'},nav,host));
+    try{
+      // People away by day, for those who plan or approve; Year reads its leave only when it shows it.
+      const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;const leaveRead=(from:string,to:string)=>{const l=scheduleLeave(me!,from,to,visibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});};
+      const [layouts,dims,,yearMod]=await Promise.all([import('./schedule_layouts.js'),import('./wb_dims.js'),loadStyle('wb_layouts.css'),schedView==='year'?import('./schedule_year.js'):null]);if(mySerial!==renderSerial)return;
+      const of=Number(planDay.slice(0,4)),yearPath=`/api/schedule/days?start=${of}-01-01&end=${of+1}-01-01`+colleagueQuery;
+      const drawnNow=schedView==='year'?[]:applyFilters(visibleData.shifts,scheduleCatalogues),week=layouts.weekAround(planDay,viewDays.week_start??ws),weekPath=`/api/schedule/days?start=${week[0]}&end=${addDays(week[6],1)}`+colleagueQuery;
+      const summaries=(path:string)=>{let r=scheduleCache.windows.get(path);if(!r){r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});if(memo)scheduleCache.windows.set(path,r);}return r as Promise<unknown> as Promise<YearDays>;};
+      const yearDays=schedView==='year'?await summaries(yearPath):null;
+      // The week's other days are a help beside the day: a failed read leaves their numbers out, never the day itself.
+      const weekDays=schedView==='day'&&drawnNow.length===unfiltered.length?await summaries(weekPath).catch(e=>{if(sessionChanged(e))throw e;return null;}):null;
+      const leave=!seesAway||yearDays&&newView.yearShow!=='away'?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
+      const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
+      if(yearDays){const pubs=yearDays.sources.filter(s=>s.kind==='published');exportServerState=resolveServerExport(pubs as never);if(!w)viewPanel.dataset.published=publishedNow();}
+      const change=(edit:(v:ScheduleView)=>void)=>{edit(newView);void redraw();},session=(id:string)=>visibleData.shifts.find(s=>String(s.id)===id);
+      newView.layout=newLayout;newView.props=weekView.props;newView.group=groupNow();newView.window=viewDays.time_window||null;newView.weekStart=viewDays.week_start??ws;
+      const key=legend('Key');
+      const goTo=(day:string,to:SchedView)=>{
+        // A day of the year opens in the draft being edited, or in another draft that covers it.
+        const on=yearDays?yearMod!.draftOn(yearDays,day,w?.id):'';if(on&&on!==workspaceId&&drafts.some(d=>d.id===on)){workspaceId=on;draftNone=false;}
+        planDay=day;pickedDay=day;switchView(to);plannerViewId='';void redraw();};
+      const openDay=(day:string,siblings?:readonly string[])=>{pickedDay=day;
+        if(!yearDays){openDetails({kind:'day',id:day},{siblings});return;}
+        dockPanel({key:'day-summary',width:320,title:formatDay(day,'UTC',true),labelWithSub:true,mark:`[data-day="${day}"]`,
+          build:({body,close})=>body.append(...yearMod!.daySummary(yearDays,day,{drafts:[w?.id].filter(Boolean) as string[],zone:zone(),checks:!scope.hidePlanningBadges&&team,open:to=>{close();goTo(day,to);}}))});};
+      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:visibleData,sessions:drawnNow,days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:newView,legend:key,name:displayName,change,fill:weekHooks.fill,
+        dims:dims.dimensions({catalogues:scheduleCatalogues,data:visibleData,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},newView),
+        empty:()=>scheduleEmpty(period.unit||'week',{filtered:layouts.inDays(unfiltered,period.days,zone(),false).length>0,hooks:weekHooks,published:!draftData}),
+        open:(kind,id,siblings)=>{const s=kind==='session'&&session(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)weekHooks.details(s);else if(p)personDetails(p);else if(kind==='day')openDay(id,siblings);},
+        go:goTo,away:awayDays||seesAway&&yearDays?d=>awayDays?.get(d)||0:undefined,
+        week:weekDays?{days:weekDays,source:w?.id||''}:undefined,
+        year:yearDays?{of,days:yearDays,drafts:[w?.id].filter(Boolean) as string[],checks:!scope.hidePlanningBadges&&team,
+          create:planner&&permits(CAPABILITY.COORDINATOR)?first=>workspaceForm(ctx(),undefined,{name:'',starts_on:first,ends_on:addDays(first,31).slice(0,7)+'-01',fromView:true}):undefined}:undefined});
+      if(drawn.attention!==undefined)attention=drawn.attention;if(drawn.changes)dayChanges=drawn.changes;
+      host.after(drawn.tools?el('div',{class:'wl-foot'},key.root,drawn.tools):key.root);if(awayFailed)host.after(readFailed('leave',awayFailed,()=>void redraw()));
+    }catch(e){if(sessionChanged(e))throw e;if(mySerial!==renderSerial)return;drawFailure={what:'the schedule',cause:e};host.replaceChildren(readFailed('the schedule',e,()=>void redraw()));}
   }else if(schedView==='year'){
     viewPanel.append(nav);const host=el('div',{class:'sd-host'},skeleton('calendar','Loading the year…'));viewPanel.append(host);
     try{attention=(await calendarDays(sctx(),host,{view:schedView,anchor:planDay,today,selected:pickedDay&&periodFor(rangeNow(),planDay,ws).days.includes(pickedDay)?pickedDay:planDay,
@@ -6609,7 +6679,7 @@ function exportView(){
       people:id=>{const p=id?plannerMemo?.views?.find(v=>v.id===id)?.definition.planner:before.definition.planner;
         return p?.mode==='person'||p?.mode==='timeline'&&(p.rows||'person')==='person'&&(p.columns||'day')==='day';},
       leave:readsTeamLeave()}:undefined,
-    restore:()=>{open=false;weekView.forPrint=false;back();list();if(moved){moved=false;void redraw();}},
+    restore:()=>{open=false;weekView.forPrint=false;exportTable=false;back();list();if(moved){moved=false;void redraw();}},
     draw:o=>{const mine=++turn,run=drawing.then(async()=>{
       const stopped=()=>!open||mine!==turn||!!o.stop?.();
       if(stopped())return [];
@@ -6630,6 +6700,7 @@ function exportView(){
         if(peopleView.group==='team')peopleView.group='rank';peopleView.collapsed.clear();peopleView.find='';peopleView.leave=false;peopleView.rotations=false;weekView.onlyOpen=false;weekView.onlyIssues=false;}
       // CSV is data: a view without a table (Calendar, Day, Timeline, Year) is drawn as the List of the same days and filters;
       // People is its own grid (a line per person, the days, its totals: schedule_export.ts csvOf).
+      exportTable=!!o.table;
       if(o.table&&schedView!=='list'&&schedView!=='coverage'&&schedView!=='people')setLayoutRange('list',rangeNow());
       const shown=schedView,layout=shown==='year'?'calendar':rendererOf(shown),rota=exportRota;
       // Chosen dates: a custom range from the first day's week start, clipped to the dates (periodNow).

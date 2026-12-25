@@ -1,7 +1,7 @@
 /** Configuration's settings sections: each draws its rows (settings_rows.ts) from the one list of settings
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
-import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
+import {CAPABILITY,announce,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,onSessionReset,sessionChanged,undoInPlace} from './api.js';
 import {answered,sideBySide} from './two_editors.js';
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
@@ -49,11 +49,16 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
   const conflict=el('div',{}),rows=settingRows(p.kind,p.saved,p.entries,p.leads),foot=el('span',{class:'muted'}),laid=p.layout?.(rows);
   const changes=()=>[...rows.changes(),...(p.extra?.changes()||[])];
   const stale=watchChangedWhileEditing({slot:conflict,what:p.what,scopes:['settings'],keeps:p.extra?undefined:'Reload to see them; your changes here are not saved yet, and stay.',
-    reload:async()=>{kept={kind:p.kind,typed:rows.typed()};try{return await host.reload();}finally{kept=null;}},
+    reload:async()=>{kept={kind:p.kind,typed:rows.typed()};
+      try{const done=await host.reload();
+        // Not drawn again: the section is gone or could not be read, with everything typed on it.
+        if(done!==false&&kept)notify(`${kindLabel(p.kind)} could not be shown again; your entries were not saved: ${Object.values(kept.typed.said).map(([label,entry])=>`${label} “${entry}”`).join(', ')}.`,'warning');
+        return done;}
+      finally{kept=null;}},
     check:p.moved||(async()=>{const latest=await background<Me>('/api/me');return latest.department.revision!==p.base.dept.revision||!!p.base.org&&latest.organisation.revision!==p.base.org.revision;})});
   const savedKey=`department:${p.base.dept.id}`;
-  const both=kept?.kind===p.kind?rows.putBack(kept.typed):[];kept=null;
-  const asked=el('div',{class:'two-editors',role:'group','aria-label':'Changed by someone else',hidden:!both.length},...(both.length?[note('You both changed this. Choose one.','warning'),sideBySide(both)]:[]));
+  const {asks:both,lost}=kept?.kind===p.kind?rows.putBack(kept.typed):{asks:[],lost:[]};if(kept?.kind===p.kind)kept=null;
+  const asked=el('div',{class:'two-editors',role:'group','aria-label':'Changed by someone else',hidden:!both.length&&!lost.length},...lost.map(x=>note(x,'warning')),...(both.length?[note('You both changed this. Choose one.','warning'),sideBySide(both)]:[]));
   /** A setting that both changed still waits for its answer. */
   const open=()=>[...asked.querySelectorAll('tbody tr')].some(r=>!r.querySelector('input:checked'));
   const save=button(p.button||'Save settings',()=>{
@@ -74,6 +79,7 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
     if(!form.isConnected||save.disabled||done.some(d=>d.kind===p.command||!DEPARTMENT_COMMANDS.includes(d.kind)))return false;
     for(const {result} of done){if(result.department)p.base.dept=drawnBase(result.department);if(result.organisation&&p.base.org)p.base.org=drawnBase(result.organisation);host.patched(result);}
     return true;});
+  if(lost.length)announce(lost.join(' '));
   target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[])),conflict,asked,form,...(p.below||[]),saveBar(save,host.discard),footerStatus(p.count||null,foot));
 }
 

@@ -4,6 +4,8 @@ import json
 import re
 import subprocess
 
+import pytest
+
 from tests.test_client_form_answers import FORM_DOM
 
 ROW = {'id': 'r1', 'revision': 3, 'name': 'North clinic', 'description': 'Old words', 'mode': 'physical', 'colour': '',
@@ -45,11 +47,54 @@ def test_settings_that_belong_together_are_never_mixed_by_themselves(client_modu
         case(latest={'ends_on': '2026-07-01'}, opened={**FORM, 'ends_on': '2027-01-01'}, meant=['ends_on']),
         case(was={**ROW, 'active': False, 'configured_active': True}, latest={'active': True}),
     ])
-    assert dates['asks'] == {'ends_on': True}
-    assert staff['asks'] == {'definition.supervision': True} and staff['mine']['definition']['supervision'] == {'trainees_per_supervisor': 2}
+    # One question for both dates: 1 March of one and 30 June of the other would be a time nobody chose.
+    assert dates['asks'] == {'starts_on': True, 'ends_on': True}
+    assert (dates['mine']['starts_on'], dates['mine']['ends_on']) == ('2026-03-01', None)
+    assert (dates['theirs']['starts_on'], dates['theirs']['ends_on']) == ('2026-01-01', '2026-07-01')
+    assert staff['asks'] == {'definition.minimum': True, 'definition.supervision': True} and staff['theirs']['definition'] == {**duty['definition'], 'supervision': None}
+    assert staff['mine']['definition']['supervision'] == {'trainees_per_supervisor': 2}
     assert colour['asks'] == {'definition.minimum': False} and colour['theirs']['definition'] == {**duty['definition'], 'colour': 'blue', 'minimum': 3}
     assert preset['asks'] == {'ends_on': True}  # opened from "extend": those dates are this person's change
     assert today['asks'] == {}  # only today's state of a dated record moved, not its switch
+
+
+@pytest.mark.parametrize('kind, before, mine, theirs, apart', [
+    ('event_types', {'default_start_time': '09:00', 'default_length_minutes': 60}, {'default_start_time': '20:00'}, {'default_length_minutes': 300}, {'colour': 'teal'}),
+    ('event_types', {'calendar': 'everyone', 'rsvp': False, 'default_audience': {'everyone': True}, 'default_tag_ids': []}, {'calendar': 'going_only', 'rsvp': True},
+     {'default_audience': {'roles': ['staff']}, 'default_tag_ids': ['t1']}, {'default_length_minutes': 45}),
+    ('contact_types', {'kind': 'phone', 'dial': {'line': '', 'join': 'wait'}, 'format': {'pattern': None, 'max_length': 254}, 'visibility': {'mode': 'everyone', 'roles': []}},
+     {'kind': 'pager', 'dial': {'line': '+15550100', 'join': 'wait'}}, {'format': {'pattern': '^[0-9]{10}$', 'max_length': 10}, 'visibility': {'mode': 'self_and_admins', 'roles': []}}, {'sort_order': 3}),
+    ('resource_pools', {'capacity': 2, 'location_id': 'l1'}, {'capacity': 9}, {'location_id': 'l2'}, {'description': 'x'}),
+    ('locations', {'location_type_id': 'room', 'parent_id': 'l1'}, {'location_type_id': 'site'}, {'parent_id': 'l2'}, {'capacity': 3}),
+    ('department_content', {'description': 'Old text', 'url': ''}, {'description': 'New text'}, {'url': 'https://example.test/policy'}, {'audience': {'everyone': True}}),
+    ('rotation_templates', {'programme_id': 'g1', 'blocks': [{'rotation_type_id': 'a', 'length': 4, 'unit': 'weeks'}]}, {'programme_id': 'g2'}, {'blocks': []}, {'description': 'x'}),
+    ('cohorts', {'programme_id': 'g1'}, {'programme_id': 'g2'}, {'ends_on': '2027-01-01'}, {'name': 'x'}),
+    ('people', {'work_phone': '100', 'work_extension': '1'}, {'work_phone': '200'}, {'work_extension': '2'}, {'pager': '7'}),
+])
+def test_fields_of_one_group_are_one_question_with_one_answer(client_modules, kind, before, mine, theirs, apart):
+    was = {**dict.fromkeys(apart), **ROW, **before}
+    opened = {k: v for k, v in was.items() if k not in ('id', 'revision')}
+    got, other = run(client_modules, MERGE, [case(kind, was, theirs, opened, mine), case(kind, was, apart, opened, mine)])
+    assert got['asks'] == dict.fromkeys([*mine, *theirs], True)
+    assert got['mine'] == {**opened, **mine}  # all of one side, never half of each
+    assert got['theirs'] == {**opened, **theirs}
+    assert other['asks'] == dict.fromkeys(apart, False) and other['theirs'] == {**opened, **mine, **apart}  # what stands on its own is not asked
+
+
+def test_both_lists_are_written_out(client_modules):
+    """"2 items" beside "2 items" would leave the choice to chance."""
+    got = run(client_modules, """document.getElementById=()=>null;globalThis.window=globalThis;const {bulkWords:w}=await mod('bulk_change.js');
+console.log(JSON.stringify(p.map(([kind,key,v])=>w.value(kind,key,v))));process.exit(0);""", [
+        ['operating_calendars', 'week', [{'weekday': 0, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}, {'start_time': '13:00', 'end_time': '16:00'}]},
+                                         {'weekday': 1, 'windows': []}]],
+        ['date_sets', 'entries', [{'id': 'e1', 'name': 'Founding day', 'repeat': 'once', 'first_day': '2026-02-22', 'last_day': '2026-02-22'}, {'id': 'e2', 'name': 'Second day', 'repeat': 'once', 'first_day': '2026-02-23', 'last_day': '2026-02-24'}]],
+        ['assignment_types', 'requirements', [{'from_minute': 0, 'to_minute': None, 'minimum': 2, 'maximum': 3}, {'from_minute': 60, 'minimum': 1}]],
+        ['services', 'mode', 'virtual'], ['event_types', 'default_tag_ids', []]])
+    week, dates, staff, mode, none = got
+    assert week.split('\n') == ['Mondays · 08:00–12:00, 13:00–16:00', 'Tuesdays'] or week.split('\n')[0].endswith('08:00–12:00, 13:00–16:00'), week
+    assert len(dates.split('\n')) == 2 and 'Founding day' in dates and '24' in dates.split('\n')[1], dates
+    assert len(staff.split('\n')) == 2 and 'Minimum: 2' in staff and 'Maximum: 3' in staff, staff
+    assert mode == 'Virtual' and none == '—'
 
 
 def test_a_contact_the_form_leaves_out_stays_with_the_server(client_modules):
@@ -86,3 +131,28 @@ console.log(JSON.stringify(out));process.exit(0);""", {'row': ROW, 'form': FORM,
     assert got['mine']['name'] == 'Clinic N' and got['mine']['mode'] == 'virtual'
     assert got['again'][0] == 5 and 'North and west' in got['again'][1][1] and got['again'][2] == [False, False, False, True]
     assert got['theirs']['name'] == 'North and west' and got['typed']['name'] == 'Clinic N' and got['failures'] == []
+
+
+def test_a_group_is_one_row_and_typing_after_theirs_asks_again(client_modules):
+    got = run(client_modules, r"""
+document.getElementById=()=>null;globalThis.window=globalThis;
+const m=await mod('two_editors.js'),dom=await mod('dom.js'),api=await mod('api.js');
+globalThis.fetch=async u=>json(String(u).includes('/api/catalogues')?{people:[],services:[p.later]}:{});
+const form=dom.el('form',{}),typed={...p.form};document.body.append(form);
+const both=m.twoEditors(form,'services',p.row,()=>({...typed}),(await mod('bulk_change.js')).bulkWords);
+const slot=form.querySelector('.two-editors'),radios=()=>slot.querySelectorAll('input'),pick=r=>{for(const x of radios())x.checked=x===r;r.dispatchEvent(new Event('change',{bubbles:true}));};
+const open=()=>!radios().some(r=>r.checked),type=(k,v)=>{typed[k]=v;form.dispatchEvent(new Event('input',{bubbles:true}));};
+typed.starts_on='2026-03-01';form.dispatchEvent(new Event('submit'));
+await both.refused(new api.ApiError('STALE_REVISION','x',409));
+const out={rows:slot.querySelectorAll('tr').map(r=>r.querySelectorAll('.two-editors-line').map(x=>x.textContent)).filter(r=>r.length),names:radios().map(r=>r.attrs['aria-label']),open:open()};
+pick(radios()[1]);out.theirs=[open(),both.value().starts_on,both.value().ends_on];
+type('starts_on','2026-04-01');out.typed=open();
+pick(radios()[0]);type('starts_on','2026-05-01');out.mine=[open(),both.value().starts_on,both.value().ends_on];
+console.log(JSON.stringify(out));process.exit(0);""", {'row': ROW, 'form': FORM, 'later': {**ROW, 'revision': 4, 'ends_on': '2026-03-01'}})
+    (lines,) = got['rows']
+    assert len(lines) == 4 and [x.split(':')[0] for x in lines[:2]] == [x.split(':')[0] for x in lines[2:]]  # both dates on both sides
+    assert '28 Feb 2026' in lines[3] and '1 Mar 2026' in lines[0]  # the end as the last day included
+    assert len(got['names']) == 2 and got['names'][0].endswith('Use mine') and '28 Feb 2026' in got['names'][1]
+    assert got['open'] is True and got['theirs'] == [False, '2026-01-01', '2026-03-01']
+    assert got['typed'] is True  # what is typed after "Use theirs" is not dropped
+    assert got['mine'] == [False, '2026-05-01', None]

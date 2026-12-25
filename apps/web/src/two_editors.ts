@@ -1,13 +1,14 @@
 /** Two people edit one record. A save made on an older version is refused, so nothing is overwritten; this shows what
  *  the other person changed beside one's own entries and saves both together. The form itself is never redrawn: what
- *  was typed stays. A field only the other person changed is taken over; one that both changed waits for an answer. */
+ *  was typed stays. What only the other person changed is taken over; what both changed waits for an answer. Fields that
+ *  mean something only together are one question with one answer. */
 import {ApiError,get} from './api.js';
 import {announce,el,note,shownName} from './dom.js';
 import type {Row,Catalogues} from './types.js';
 
 type Values=Record<string,unknown>;
 export type Side='mine'|'theirs';
-export interface Difference{path:string;mine:unknown;theirs:unknown;/** Both changed it, or it belongs with something this person changed. */asks:boolean}
+export interface Difference{path:string;mine:unknown;theirs:unknown;/** The question it is part of: its group's, or its own. */key:string;/** Both people changed something in that question. */asks:boolean}
 
 const plain=(v:unknown):v is Values=>!!v&&typeof v==='object'&&!Array.isArray(v);
 /** A record's settings one by one: its own fields and, one level down, those of its definition. */
@@ -20,31 +21,44 @@ const same=(a:unknown,b:unknown)=>{const n=(v:unknown)=>v===''||v==null||Array.i
 const stored=(r:Row):Values=>flat({...r,active:r.configured_active??r.active});
 
 const DATES=['starts_on','ends_on','active','inactive_from'];
-/** Settings that only mean something together: half of each version could be a record nobody meant. */
+/** Fields that only mean something together, by kind: half of each version could be a record nobody meant. In every kind
+ *  the dates and the switch are one group, and so are the definition's fields that no group here names. */
 const TOGETHER:Record<string,string[][]>={
-  rotations:[['person_id','cohort_id','rotation_type_id','service_id','department_available',...DATES]],
+  people:[['work_phone','work_extension'],['rota_name','rota_aliases'],['directory_section','directory_order']],
+  rotations:[['person_id','cohort_id','rotation_type_id','service_id','mentor_id','department_available',...DATES]],
   mentorships:[['person_id','mentor_id','programme_id','assignment_type_ids','service_ids','strength',...DATES]],
   programme_memberships:[['person_id','programme_id','external','home_programme',...DATES]],
-  recurring_series:[['assignment_type_id','location_id',...DATES]],
-  event_types:[['blocks_duties','attendance','rsvp']],
-  contact_types:[['kind','visibility','edited_by','person_may_change']],
+  programme_calendar_entries:[['programme_id','kind',...DATES]],
+  cohorts:[['programme_id',...DATES]],
+  rotation_templates:[['programme_id','blocks']],
+  recurring_series:[['assignment_type_id','location_id','definition',...DATES]],
+  assignment_types:[['definition.workload_credit_per_hour','definition.training_credit_per_hour','definition.session_units','definition.session_unit_basis']],
+  event_types:[['default_start_time','default_length_minutes'],
+    ['attendance','rsvp','blocks_duties','calendar','notify_inbox','also_email','default_audience','default_tag_ids']],
+  contact_types:[['kind','icon','one_tap','action_off','dial','format','visibility','person_may_change','edited_by']],
+  department_content:[['name','description','kind','url'],['audience','importance','also_email','email_sender','email_sender_identity_id']],
+  locations:[['location_type_id','parent_id']],
+  resource_pools:[['capacity','location_id','calendar_id']],
 };
-const ALONE=new Set(['definition.colour']);
-const groupOf=(kind:string,path:string):number=>{
-  if(path.startsWith('definition.'))return ALONE.has(path)?-1:kind==='recurring_series'?0:100;
-  const i=(TOGETHER[kind]||[]).findIndex(g=>g.includes(path));return i>=0?i:DATES.includes(path)?101:-1;};
+/** Of a definition, what stands on its own. */
+const ALONE=new Set(['definition.colour','definition.fields','definition.allowed_location_type_ids']);
+/** The question a field belongs to: every field of it is answered by one choice. */
+const keyOf=(kind:string,path:string):string=>{
+  const part=path.startsWith('definition.')?'definition':path,i=(TOGETHER[kind]||[]).findIndex(g=>g.includes(path)||g.includes(part));
+  return i>=0?'group '+i:DATES.includes(path)?'dates':part==='definition'&&!ALONE.has(path)?part:path;};
 
 /** What the record holds now that it did not when the form opened. `was` and `latest` are the record then and now,
  *  `opened` and `now` what the form would send then and now. `meant`: fields it opened with already changed. */
 export function differences(kind:string,was:Row,latest:Row,opened:Values,now:Values,meant:readonly string[]=[]):Difference[]{
   const w=stored(was),l=stored(latest),o=flat(opened),n=flat(now),paths=[...new Set([...Object.keys(o),...Object.keys(n)])];
-  const typed=new Set(paths.filter(p=>meant.includes(p)||exact(o[p])!==exact(n[p])));
-  const groups=new Set([...typed].map(p=>groupOf(kind,p)).filter(g=>g>=0));
-  return paths.flatMap(path=>{
+  const typed=new Set(paths.filter(p=>meant.includes(p)||exact(o[p])!==exact(n[p]))),touched=new Set([...typed].map(p=>keyOf(kind,p)));
+  const all=paths.flatMap(path=>{
     if(!(path in w)&&!(path in l))return [];  // asked only when sending (send to the inbox again)
-    const before=path in w?w[path]:o[path],theirs=l[path],mine=n[path]===undefined?before:n[path];
-    if(same(before,theirs)||same(mine,theirs))return [];
-    return [{path,mine,theirs,asks:typed.has(path)||groups.has(groupOf(kind,path))}];});
+    const before=path in w?w[path]:o[path],theirs=l[path],mine=n[path]===undefined?before:n[path],key=keyOf(kind,path);
+    return same(mine,theirs)?[]:[{path,mine,theirs,key,asks:touched.has(key),changed:!same(before,theirs)}];});
+  // Where the other person changed one field of a group, one's own other fields of it are part of the same question.
+  const news=new Set(all.filter(d=>d.changed).map(d=>d.key));
+  return all.filter(d=>d.changed||typed.has(d.path)&&news.has(d.key)).map(({changed:_,...d})=>d);
 }
 
 /** What to send: this person's values with the chosen side of each difference. */
@@ -67,20 +81,25 @@ export interface TwoEditors{
   /** The version it is based on. */revision:()=>number|undefined;
   /** The record as it was last read. */record:()=>Row|undefined;
   /** Takes a refusal: true when it was a newer version, which is now shown. */refused:(e:unknown)=>Promise<boolean>;
-  /** Throws while a field that both changed has no answer, or while the changes were not in view yet. */settled:()=>void}
+  /** Throws while something that both changed has no answer, or while the changes were not in view yet. */settled:()=>void}
 /** A field's name and a value in words: bulkWords (bulk_change.ts), handed in so that this file stays free of the forms. */
 export interface Words{label:(kind:string,key:string)=>string;value:(kind:string,key:string,v:unknown)=>string}
-export interface Pair{label:string;mine:string;theirs:string;/** Chosen already. */side?:Side;pick:(side:Side)=>void}
+/** One question: a line for each field it decides, both sides written out. */
+export interface Pair{lines:{label:string;mine:string;theirs:string}[];/** Chosen already. */side?:Side;pick:(side:Side)=>void}
 let sets=0;
-/** The fields that differ, one's own value beside the other person's; each row holds one answer. */
+/** What differs, one's own values beside the other person's; each row holds one answer. */
 export function sideBySide(pairs:readonly Pair[]):HTMLElement{
   const set=++sets;
   return el('table',{class:'two-editors-table'},el('thead',{},el('tr',{},...['Field','Use mine','Use theirs'].map(t=>el('th',{scope:'col'},t)))),
-    el('tbody',{},...pairs.map((p,i)=>{const cell=(side:Side,title:string,value:string)=>{
-      const input=el('input',{type:'radio',name:`two-editors-${set}-${i}`,value:side,checked:p.side===side,'aria-label':shownName([value],`${p.label}, ${title}`)});
-      input.addEventListener('change',()=>p.pick(side));
-      return el('td',{'data-side':title},el('label',{},input,el('bdi',{},value)));};
-      return el('tr',{},el('th',{scope:'row'},p.label),cell('mine','Use mine',p.mine),cell('theirs','Use theirs',p.theirs));})));
+    el('tbody',{},...pairs.map(({lines,side:chosen,pick},i)=>{const label=lines.map(l=>l.label).join(', ');
+      const cell=(side:Side,title:string)=>{
+        // Alone, a field's name is the row's; of several, each value says which it is.
+        const said=lines.map(l=>lines.length>1?`${l.label}: ${l[side]}`:l[side]);
+        const input=el('input',{type:'radio',name:`two-editors-${set}-${i}`,value:side,checked:chosen===side,'aria-label':shownName(said,`${label}, ${title}`)});
+        input.addEventListener('change',()=>pick(side));
+        return el('td',{'data-side':title},el('label',{},input,el('span',{},...lines.map(l=>el('span',{class:'two-editors-line'},
+          lines.length>1?el('span',{class:'muted'},l.label+': '):null,el('bdi',{},l[side]))))));};
+      return el('tr',{},el('th',{scope:'row'},label),cell('mine','Use mine'),cell('theirs','Use theirs'));})));
 }
 /** The first choice of the first row without an answer. */
 const unanswered=(root:ParentNode)=>[...root.querySelectorAll('tbody tr')].find(r=>![...r.querySelectorAll('input')].some(i=>i.checked))?.querySelector('input');
@@ -100,28 +119,33 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
   form.addEventListener('submit',()=>{pressed=true;});form.addEventListener('input',()=>{pressed=false;});
   /** Into view, with the focus on the first open question. */
   const show=()=>{unseen=false;slot.scrollIntoView({block:'nearest'});unanswered(slot)?.focus();};
-  const answers=new Map<string,{side:Side;theirs:string}>();
+  const answers=new Map<string,{side:Side;to:string}>();
+  type Question={key:string;fields:Difference[]};
   const found=()=>row&&latest&&latest!==row?differences(kind,row,latest,opened,read(),o.meant):[];
-  // An answer holds only for the value it was given for: a further change by the other person asks again.
-  const answer=(d:Difference):Side|undefined=>{const a=answers.get(d.path);return a&&a.theirs===exact(d.theirs)?a.side:d.asks?undefined:'theirs';};
+  const questions=(list:Difference[]):Question[]=>[...new Set(list.map(d=>d.key))].map(key=>({key,fields:list.filter(d=>d.key===key)}));
+  /** What an answer was given to: the other person's values, and for “theirs” one's own too. A further change by either
+   *  asks again, so that nothing typed after “Use theirs” is dropped. */
+  const to=({key,fields}:Question,side:Side)=>exact([Object.entries(stored(latest!)).filter(([p])=>keyOf(kind,p)===key),side==='theirs'?fields.map(d=>[d.path,d.mine]):0]);
+  const answer=(q:Question):Side|undefined=>{const a=answers.get(q.key);return a&&a.to===to(q,a.side)?a.side:q.fields[0].asks?undefined:'theirs';};
   const words=(d:Difference,v:unknown)=>say.value(kind,d.path.replace('definition.',''),v);
+  const state=(list:Question[])=>exact(list.map(q=>[q,answer(q)]));
   const draw=()=>{
-    let list:Difference[];try{list=found();}catch{return;}  // a line still being filled in
-    const now=exact(list.map(d=>[d,answer(d)]));
+    let list:Question[];try{list=questions(found());}catch{return;}  // a line still being filled in
+    const now=state(list);
     if(now===drawn)return;
     drawn=now;slot.hidden=latest===row;
-    const open=list.some(d=>!answer(d));
+    const open=list.some(q=>!answer(q));
     slot.replaceChildren(note(!list.length?'Someone else saved this record meanwhile. Nothing differs from yours: save again.'
       :open?'Someone else saved this record meanwhile. Choose where you both changed something, then save again.'
       :'Someone else saved this record meanwhile. Their changes are taken over: save again.','warning'),
-      list.length?sideBySide(list.map(d=>({label:say.label(kind,d.path.replace('definition.','')),mine:words(d,d.mine),theirs:words(d,d.theirs),side:answer(d),
-        pick:side=>answers.set(d.path,{side,theirs:exact(d.theirs)})}))):'');
+      list.length?sideBySide(list.map(q=>({lines:q.fields.map(d=>({label:say.label(kind,d.path.replace('definition.','')),mine:words(d,d.mine),theirs:words(d,d.theirs)})),
+        side:answer(q),pick:side=>answers.set(q.key,{side,to:to(q,side)})}))):'');
   };
   // Typing on changes what is asked. A choice made here only changes the words above.
   for(const type of ['input','change'])form.addEventListener(type,e=>{if(latest===row)return;
-    if(slot.contains(e.target as Node)){drawn=exact(found().map(d=>[d,answer(d)]));return;}draw();});
+    if(slot.contains(e.target as Node)){drawn=state(questions(found()));return;}draw();});
   return {
-    value:()=>merged(kind,opened,read(),found(),d=>answer(d)||'mine'),revision:()=>latest?.revision,record:()=>latest,
+    value:()=>{const list=found(),sides=new Map(questions(list).map(q=>[q.key,answer(q)]));return merged(kind,opened,read(),list,d=>sides.get(d.key)||'mine');},revision:()=>latest?.revision,record:()=>latest,
     async refused(e){
       if(!row||!(e instanceof ApiError&&e.code==='STALE_REVISION'))return false;
       const next=(await get<Catalogues>(`/api/catalogues?include=${kind}${o.department?'&people_scope=department':''}`,{fresh:true}))[kind]?.find(r=>r.id===row.id);

@@ -52,3 +52,13 @@ export function recordText(key:string,v:unknown,name:(id:string)=>string|undefin
   if('requirements' in o||'purpose' in o)return [o.default_timing?`${o.default_timing.start_time}–${o.default_timing.end_time}`:'',staffNeeded({definition:o} as unknown as Row)].filter(Boolean).join(' · ')||EMPTY_DASH;
   return Object.entries(o).filter(([k,x])=>!blank(x)&&k!=='schema_version').map(([k,x])=>`${words(k)}: ${recordText(k,x,name)}`).join(' · ')||EMPTY_DASH;
 }
+/** A structured value with nothing left out, one item on a line: for a choice between two versions, where "2 items" beside
+ *  "2 items" would say nothing. */
+export function writtenOut(key:string,v:unknown,name:(id:string)=>string|undefined):string{
+  if(Array.isArray(v)&&v.some(isObject))return v.map(x=>writtenOut(key,x,name)).join('\n')||EMPTY_DASH;
+  if(!isObject(v)||'everyone' in v||'conditions' in v||key==='who'||key==='where')return recordText(key,v,name);
+  const {start_time:start,end_time:end,weekday,...rest}=v,day=typeof weekday==='number'?daysText({weekdays:[weekday]} as unknown as RuleLine):'';
+  const inner=(k:string,x:unknown)=>writtenOut(k,x,name).replaceAll('\n',', ');
+  return [day,start||end?`${start||''}–${end||''}`:'',...Object.entries(rest).filter(([k,x])=>!blank(x)&&!['id','schema_version'].includes(k))
+    .map(([k,x])=>k==='name'||k==='label'?String(x):k==='windows'?inner(k,x):`${/^\d{4}-/.test(k)?recordText('',k,name):words(k)}: ${inner(k,x)}`)].filter(Boolean).join(' · ')||EMPTY_DASH;
+}

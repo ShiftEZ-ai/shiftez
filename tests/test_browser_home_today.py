@@ -126,18 +126,40 @@ def test_the_strip_follows_the_clock(browser, live_server, h):
         expect(now).to_have_count(2)
         line = today.locator('.home-strip-line').first
         before = line.bounding_box()['x']
-        # A duty held down while another ends stays under the pointer; the strip is drawn again once it is let go (#4532).
-        today.locator('.home-strip button').first.hover()
-        page.mouse.down()
         page.clock.pause_at(page.evaluate('new Date(Date.now() + 4.5 * 36e5).toISOString()'))  # about 13:30
         page.clock.run_for(31_000)
+        expect(now).to_have_count(1)
+        expect(today.locator('.home-strip-now')).to_contain_text(['From 17:00'])
+        assert line.bounding_box()['x'] > before + 50
+
+
+def test_a_duty_that_ends_never_moves_the_strip_under_a_held_button(browser, live_server, h):
+    """The strip is drawn again by its own clock when a duty ends, and waits for a button held down on it (#4532)."""
+    populated(h)
+    with home(browser, live_server, 'coordinator') as page:
+        today = page.locator('#main .home-today')
+        now, strip = today.locator('.home-strip-now .rp.person'), today.locator('.home-strip')
+        expect(now).to_have_count(2)
+        noon = page.evaluate('new Date(new Date().setHours(12, 0, 0, 0)).getTime()')
+        page.clock.pause_at((noon - 120_000) / 1_000)
+        at = lambda: strip.evaluate("n => n.style.getPropertyValue('--now')")
+        first = at()
+        for _ in range(40):  # to the second the clock moves the line, so the next moves are known: every half minute
+            page.clock.run_for(1_000)
+            if at() != first:
+                break
+        assert at() != first
+        left = noon + 1_000 - page.evaluate('Date.now()')
+        page.clock.run_for(-(-left // 30_000) * 30_000 - 2_000)  # two seconds before the first move after noon
+        expect(now).to_have_count(2)
+        today.locator('.home-strip-row:not(.home-strip-head) button.home-block').first.hover()
+        page.mouse.down()
+        page.clock.run_for(4_000)
         expect(now).to_have_count(2)
         page.mouse.move(2, 2)
         page.mouse.up()
         page.clock.run_for(1_000)
         expect(now).to_have_count(1)
-        expect(today.locator('.home-strip-now')).to_contain_text(['From 17:00'])
-        assert line.bounding_box()['x'] > before + 50
 
 
 def test_an_empty_day_is_said_in_one_line(browser, live_server, h):

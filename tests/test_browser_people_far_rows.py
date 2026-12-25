@@ -115,6 +115,32 @@ def test_the_keys_reach_a_row_that_is_not_drawn(browser, live_server, all_roles,
 
 
 @pytest.mark.parametrize('view', VIEWS)
+def test_home_and_end_stay_in_the_row(browser, live_server, many, view):
+    w, person, day, _ = many
+    context, page = opened(browser, live_server, w, day, view)
+    try:
+        # A row whose name is its only control: the browser's own End would scroll the grid to its last row.
+        name = page.locator(f'{GRID}>.person-group').nth(9).locator('.pg-name')
+        name.focus()
+        top = "n => n.closest('.week-scroller').scrollTop"
+        still = '''async n => {for (let k = 0; k < 15; k++) await new Promise(requestAnimationFrame);
+          return document.activeElement === n && n.closest('.week-scroller').scrollTop}'''
+        for key in ('End', 'Home', 'End'):
+            at = name.evaluate(top)
+            page.keyboard.press(key)
+            assert name.evaluate(still) == at, key
+        # Scrolled under the heading, the row is still its own.
+        for key in ('Home', 'End'):
+            name.evaluate('''n => {const s = n.closest('.week-scroller'), head = s.querySelector('.pg-head .pg-name');
+              s.scrollTo({top: s.scrollTop + n.getBoundingClientRect().top - head.getBoundingClientRect().top - 10, behavior: 'instant'});}''')
+            page.keyboard.press(key)
+            assert name.evaluate('n => document.activeElement === n'), key
+            expect(name).to_be_in_viewport()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('view', VIEWS)
 def test_a_printed_page_has_every_row(browser, live_server, many, view):
     w, person, day, _ = many
     context, page = opened(browser, live_server, w, day, view)

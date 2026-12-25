@@ -1784,13 +1784,14 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   const centre=(r:DOMRect)=>[r.left+r.width/2,r.top+r.height/2];
   // The controls by the row they are in, with that row's box (none: the row has no box of its own). A row outside the view
   // may not be laid out (People): its controls are measured only when its box can hold the answer.
-  const rowsOf=()=>{const rows=new Map<Element|null,{box:DOMRect|null;list:{n:HTMLElement;i:number}[]}>();
+  const rowsOf=()=>{const rows=new Map<Element|null,{row:Element|null;box:DOMRect|null;list:{n:HTMLElement;i:number}[]}>();
     [...grid.querySelectorAll<HTMLElement>(focusable)].filter(member).forEach((n,i)=>{const row=n.closest('[role=row]');let at=rows.get(row);
-      if(!at){const box=row?.getClientRects()[0]||null;rows.set(row,at={box,list:[]});}at.list.push({n,i});});
+      if(!at){const box=row?.getClientRects()[0]||null;rows.set(row,at={row,box,list:[]});}at.list.push({n,i});});
     return [...rows.values()];};
   const drawnBox=(n:HTMLElement)=>n.getClientRects().length?n.getBoundingClientRect():null;
-  const rowOf=(n:HTMLElement)=>{const r=n.getBoundingClientRect(),level=(q:DOMRect)=>q.top<r.bottom-2&&q.bottom>r.top+2;
-    return rowsOf().filter(x=>!x.box||level(x.box)).flatMap(x=>x.list).flatMap(({n:m,i})=>{const q=drawnBox(m);return q&&level(q)?[{m,i,left:q.left}]:[];})
+  // Its own row's: the heading, which stays put, can lie over a row scrolled under it.
+  const rowOf=(n:HTMLElement)=>{const own=n.closest('[role=row]'),r=n.getBoundingClientRect(),level=(q:DOMRect)=>q.top<r.bottom-2&&q.bottom>r.top+2;
+    return rowsOf().filter(x=>x.row===own).flatMap(x=>x.list).flatMap(({n:m,i})=>{const q=drawnBox(m);return q&&level(q)?[{m,i,left:q.left}]:[];})
       .sort((x,y)=>x.left-y.left||x.i-y.i).map(x=>x.m);};
   grid.addEventListener('keydown',e=>{
     const from=(e.target as HTMLElement).closest<HTMLElement>('button,[tabindex]');if(!from||grip(from)||from.closest('.wk-more')||!grid.contains(from))return;
@@ -1814,7 +1815,8 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
         for(const {n:b,i} of list){const q=b===from?null:drawnBox(b);if(!q)continue;const [bx,by]=centre(q),dx=bx-ax,dy=by-ay;
           const along=dx*dir[0]+dy*dir[1],across=Math.abs(dx*dir[1])+Math.abs(dy*dir[0]);if(along<=1)continue;const d=along+across*3;if(d<score||d===score&&i<at){score=d;at=i;to=b;}}}
     }
-    if(to&&to!==from){const next=to;e.preventDefault();next.focus();reveal(next);
+    // Home and End at the row's end already stay there: the browser's own would scroll the grid away from the row.
+    if(to&&(to!==from||!e.ctrlKey&&(e.key==='Home'||e.key==='End'))){const next=to;e.preventDefault();next.focus();reveal(next);
       // Rows drawn on the way there can be taller than the room they had: seen to again once they are laid out.
       requestAnimationFrame(()=>requestAnimationFrame(()=>{if(document.activeElement===next)reveal(next);}));}
   });

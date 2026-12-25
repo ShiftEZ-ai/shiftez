@@ -286,10 +286,23 @@ def test_preferred_people_read_by_place_the_highest_first(browser, live_server, 
         context.close()
 
 
-def test_today_s_page_stays_the_default_and_on_a_phone(browser, live_server, h):
+def test_the_new_page_opens_by_default_and_today_s_when_asked_and_on_a_phone(browser, live_server, h):
     flag(h, legacy=False)
     workload(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        new = page.locator('#main .wr')
+        navigate(page, 'rules')
+        expect(new).to_be_visible()
+        # Today's look stays chosen in this browser until the new one is asked for again.
+        for look, is_new in (('?look=today', False), ('', False), ('?look=new', True), ('', True)):
+            navigate(page, 'home')
+            navigate(page, 'rules' + look)
+            expect(new).to_have_count(1 if is_new else 0)
+            expect(new if is_new else page.locator('#main .rt')).to_be_visible()
+    finally:
+        context.close()
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
     try:
         navigate(page, 'rules')
         expect(page.locator('#main .rt')).to_be_visible()

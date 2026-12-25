@@ -13,7 +13,7 @@ from .test_browser_rules_database import UNCLIPPED
 from .test_browser_toolbar_layout import GEOMETRY
 from .test_rule_catalogue_conflicts import tag_people
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 PERSON = 'Dr. Jules Xu'
 RANK = 'Senior Department A Training Registrar'

@@ -78,7 +78,7 @@ def test_a_waiting_rule_is_approved_and_one_in_force_retired_from_the_sentence(h
         expect(main.get_by_text('a coordinator proposes changes')).to_be_visible()
         shot(page, '4640-page')
         rule_action(page, 'Retire rule')
-        confirm = page.get_by_role('dialog', name='Retire rule')
+        confirm = page.get_by_role('dialog', name=f'Retire {NAME}')
         confirm.get_by_label(re.compile('^Reason')).fill('No longer needed')
         # picture 5-retire
         confirm.get_by_role('button', name='Retire rule').click()

@@ -14425,6 +14425,22 @@ window.setInterval(()=>{
   if(!recovering&&live&&Date.now()-lastPoll<60_000&&!(view==='system'&&routeParts[0]==='operations'&&opsBusy))return;
   lastPoll=Date.now();void onPulse();
 },10_000);
+/** Home left open past the department's midnight: every card of it says something about a day that is over, so all of it is
+ *  drawn again once, as after a live change. While the reader is busy it waits, and is drawn as soon as they are done. */
+let homeDayRead='',homeDayWait=0;
+function newDayOnHome(){
+  window.clearTimeout(homeDayWait);
+  const home=me&&!booting&&!resuming()&&!document.hidden&&view==='home'?document.querySelector<HTMLElement>('#main[data-loaded-view=home] [data-home]'):null,day=departmentToday();
+  if(!home||home.dataset.home===day||homeDayRead===day)return;  // a draw that failed is tried again as any other (readAgain)
+  if(readerBusy()||pressing(home)||again.paused()){homeDayWait=window.setTimeout(newDayOnHome,250);return;}
+  homeDayRead=day;
+  if(home.querySelector('.home-today-view'))home.querySelector('.home-today')!.dispatchEvent(new Event('new-day'));  // it says who is on now: that goes at once (home_today.ts)
+  // A menu or form opened while it read: it gave way, and is owed as soon as that is closed.
+  void redraw(true).then(()=>{if(redrawOwed&&!refreshFailed){homeDayRead='';newDayOnHome();}});
+}
+window.setInterval(newDayOnHome,10_000);
+document.addEventListener('visibilitychange',newDayOnHome);
+for(const back of ['focus','pageshow'])window.addEventListener(back,newDayOnHome);
 // Back from the background: a phone may have ended the stream without a word, so one that said nothing for longer than
 // its own beat is opened again, and the state is asked for at once (never waiting for the next check above).
 document.addEventListener('visibilitychange',()=>{

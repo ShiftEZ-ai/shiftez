@@ -129,7 +129,7 @@ function patch(old:Element,fresh:Element){
 }
 /** Put the page just built (`fresh`) into the one on screen (`shown`), part by part, without moving the reader. */
 export function patchHome(shown:HTMLElement,fresh:HTMLElement){
-  homeStays(shown);const focused=document.activeElement;
+  homeStays(shown);shown.dataset.home=fresh.dataset.home;const focused=document.activeElement;
   holdPlace(()=>keepFocus(shown,()=>{keepWaiting(shown,fresh);patch(shown,fresh);}));
   if(focused instanceof HTMLElement&&shown.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});  // moved with its card
 }
@@ -170,7 +170,7 @@ const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(la
  *  (role-scoped COUNT/LIMIT reads); every other section reads one bounded window and loads, fails and retries alone. */
 export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   const me=ctx.me,zone=me.organisation.timezone,can=(...keys:string[])=>ctx.permits(...keys);
-  greet(ctx);offline.clear();notes.clear();offlineError=null;homeRoot=target;target.setAttribute('data-home','');answers=[];const failed=failures=new Map();
+  greet(ctx);offline.clear();notes.clear();offlineError=null;homeRoot=target;target.dataset.home=departmentToday();answers=[];const failed=failures=new Map();
   // The counts (/api/home) and every card's own read start together (H-09): only Needs you and the setup card wait for
   // the counts. Leaving Home aborts them all (api.ts leavePage).
   const reading=get<HomeData>('/api/home',{fresh:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)})

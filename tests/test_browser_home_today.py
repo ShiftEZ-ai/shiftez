@@ -561,3 +561,87 @@ def test_who_you_are_with_says_when_it_may_not_be_read(browser, live_server, h):
         line = page.locator('#main .home-hero-with')
         expect(line).to_have_text('Who you’re with: not available for your role.')
         expect(line.get_by_role('button')).to_have_count(0)
+
+
+def left_open_overnight(h):
+    """Staff 01 works tomorrow at 08:00; Staff 03 is away today and tomorrow, Staff 02 tomorrow only. Returns today and tomorrow."""
+    populated(h)
+    day = local_today()
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': f'{day + timedelta(days=1)}T00:00:00+02:00', 'end': f'{day + timedelta(days=2)}T00:00:00+02:00', 'private_reason': 'Synthetic'})
+    return day, day + timedelta(days=1)
+
+
+def until(page, check):
+    """Move the paused clock on until the page says it, never more than the time a waiting read may take."""
+    for _ in range(40):
+        page.clock.run_for(250)
+        reads_settled(page)
+        if check():
+            return
+    raise AssertionError(page.locator('#main').inner_text())
+
+
+@pytest.mark.parametrize('role, size, wake', [('staff', DESKTOP, 'visibilitychange'), ('staff', PHONE, 'timer'),
+                                              ('coordinator', DESKTOP, 'timer'), ('coordinator', PHONE, 'focus')],
+                         ids=['staff-desktop', 'staff-phone', 'coordinator-desktop', 'coordinator-phone'])
+def test_home_left_open_over_midnight_is_all_of_the_new_day(browser, live_server, h, role, size, wake):
+    """Opened at 23:50, looked at again at 06:30: no card still speaks of yesterday as today, whoever reads it."""
+    today, tomorrow = left_open_overnight(h)
+    context, page = sign_in(browser, live_server, role, size, route='inbox', phone_notice=True)
+    try:
+        pause_clock(page)
+        page.clock.set_system_time(datetime.fromisoformat(f'{today}T23:50:00+02:00'))
+        page.evaluate("location.hash = 'home'")
+        main = page.locator('#main')
+        marked = main.locator('.hw td.today .hw-date span')
+        if role == 'staff':
+            until(page, lambda: 'Next duty · tomorrow' in main.inner_text() and (size is PHONE or marked.count() == 1))
+            assert size is PHONE or marked.inner_text().split()[0] == str(today.day)
+        else:
+            until(page, lambda: main.locator('.home-away-list li').count() == 1 and main.locator('.home-today-view').count() == 1)
+        page.clock.set_system_time(datetime.fromisoformat(f'{tomorrow}T06:30:00+02:00'))  # no timer has run: the device slept
+        if wake == 'timer':
+            page.clock.run_for(10_000)
+        else:
+            page.evaluate("name => (name === 'focus' ? window : document).dispatchEvent(new Event(name))", wake)
+        if role == 'staff':
+            until(page, lambda: 'Next duty · today' in main.inner_text())
+            expect(main).not_to_contain_text('Next duty · tomorrow')
+            if size is DESKTOP:
+                expect(marked).to_have_text(re.compile(rf'^{tomorrow.day}\b'))
+        else:
+            until(page, lambda: main.locator('.home-away-list li').count() == 2)
+            expect(main.locator('.home-away-list')).to_contain_text('Staff 02(test)')
+            until(page, lambda: 'Continuity clinic' in main.locator('.home-today').inner_text())  # tomorrow's one duty
+            expect(main.locator('.home-today')).not_to_contain_text('Review clinic')
+        assert main.locator('[data-home]').count() <= 1 and page.locator('.stale-banner').count() == 0
+        # Once: with the day drawn, the clocks ask for nothing more of it.
+        asked = []
+        page.on('request', lambda r: asked.append(r.url) if re.search(r'/api/(home|calendar|schedule/sessions)\b', r.url) else None)
+        page.clock.run_for(31_000)
+        reads_settled(page)
+        assert asked == []
+    finally:
+        context.close()
+
+
+def test_the_new_day_waits_for_an_open_menu_and_comes_right_after(browser, live_server, h):
+    today, tomorrow = left_open_overnight(h)
+    with home(browser, live_server, 'staff') as page:
+        marked = page.locator('#main .hw td.today .hw-date span')
+        expect(marked).to_have_text(re.compile(rf'^{today.day}\b'))
+        reads_settled(page)
+        pause_clock(page)
+        page.locator('#main .hw-item.duty').last.click()
+        menu = page.get_by_role('menu', name=re.compile('^Actions for '))
+        page.clock.run_for(500)
+        expect(menu).to_be_visible()
+        page.clock.set_system_time(datetime.fromisoformat(f'{tomorrow}T06:30:00+02:00'))
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        page.clock.run_for(3_000)
+        expect(menu).to_be_visible()
+        expect(marked).to_have_text(re.compile(rf'^{today.day}\b'))
+        page.keyboard.press('Escape')
+        until(page, lambda: re.match(rf'{tomorrow.day}\b', marked.inner_text()) is not None)
+        expect(page.locator('#main .home-hero')).to_contain_text('Next duty · today')

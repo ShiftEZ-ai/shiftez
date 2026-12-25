@@ -83,7 +83,8 @@ def rota_names(db, roles, person_id, labels):
         base, row = neutral_rota_name(name), swaps.get(workspace_id)
         if row is None:
             return base
-        direction = "→" if row.kind == "give" else "↔"
+        # Words, not an arrow: they keep who gives before who takes in whatever letters the names are written.
+        direction = "to" if row.kind == "give" else "with"
         return f"{base}{SWAP_SUFFIX}{people.get(row.proposer_person_id, 'colleague')} {direction} {people.get(row.recipient_person_id, 'colleague')}"[:160]
     return {workspace_id: label(workspace_id, name) for workspace_id, name in labels.items()}
 

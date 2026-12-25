@@ -1,8 +1,10 @@
 """SW3-C-07: who swapped with whom is read only by the two swappers and the swap reviewers, never by colleagues."""
+import pytest
 from sqlalchemy import select, update
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.common import neutral_notification_title
 from apps.worker.main import process_one
 from .governance_support import transition
 from .test_staff_swaps import fixed_clock, offered, source_pair  # noqa: F401 (autouse clock)
@@ -82,8 +84,20 @@ def test_wishes_and_fairness_use_each_readers_rota_name(h):
         settled = h.get(role, '/api/wishes?start={}&end={}'.format(*window))['settled']
         drill = h.get(role, '/api/fairness/sessions?person_id={}&starts_on={}&ends_on={}'.format(
             h.seed['people'][person], *window))['publications']
-        listed = f'Rota{SUFFIX}{first} ↔ {second}' if full else 'Rota'
+        listed = f'Rota{SUFFIX}{first} with {second}' if full else 'Rota'
         assert listed in [row['name'] for row in settled], role
         assert [row['name'] for row in drill if row['publication_id'] == publication_id] == [listed], role
         if not full:
             assert not [row['name'] for row in (*settled, *drill) if SUFFIX in row['name']], role
+
+
+@pytest.mark.parametrize('first, second', [('Staff 01(test)', 'Staff 02(test)'), ('أمينة الاختبار', 'سالم التجربة')])
+@pytest.mark.parametrize('between', ['→', '↔', 'to', 'with'])
+def test_a_stored_title_loses_both_names_however_they_were_joined(first, second, between):
+    """Titles stored earlier hold an arrow, newer ones a word; a long one was cut anywhere at 160 characters."""
+    for rota in ('October', 'مناوبات المثال', 'R' * 120, 'R' * 145):
+        label = f'{rota}{SUFFIX}{first} {between} {second}'[:160]
+        for before, after in (('', ' published'), ('', ' was replaced'), ('Your duties in ', ' changed')):
+            shown = neutral_notification_title(before + label + after)
+            assert shown == before + rota + after
+            assert first not in shown and second not in shown and SUFFIX not in shown

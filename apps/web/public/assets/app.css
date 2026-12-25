@@ -2606,6 +2606,12 @@ td small.mono{font-size:var(--text-xs)}
 .audit-row .audit-kind{justify-self:start;display:inline-block}
 .audit-text{display:flex;flex-direction:column;min-width:0}
 .audit-text small{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.audit-acts{display:flex;gap:var(--space-1)}
+.audit-value{font-size:var(--text-sm);overflow-wrap:anywhere}
+.audit-value .sh-now{font-weight:600}
+.audit-said{margin:0 0 var(--space-3);font-weight:600;overflow-wrap:anywhere}
+.audit-changes+.sh-list,.audit-said+.sh-list:not(.audit-changes){margin-bottom:var(--space-3)}
+.audit-changes{margin-bottom:var(--space-3);padding-bottom:var(--space-3);border-bottom:1px solid var(--line)}
 .audit-feed.audit-wrap .audit-text small{white-space:normal;overflow:visible;text-overflow:clip}
 .rule-tabs{max-width:100%;overflow-x:auto;scrollbar-width:none}.rule-tabs [role=tab]{white-space:nowrap}
 @media (max-width:700px){.audit-row,.audit-feed.audit-dated .audit-row{grid-template-columns:auto 1fr auto;row-gap:var(--space-1)}.audit-feed.audit-no-time .audit-row,.audit-feed.audit-no-kind .audit-row,.audit-feed.audit-dated.audit-no-kind .audit-row,.audit-feed.audit-no-time.audit-no-kind .audit-row{grid-template-columns:1fr auto;row-gap:var(--space-1)}.audit-row .audit-text{grid-column:1/-1;grid-row:2}.audit-feed.audit-no-time.audit-no-kind .audit-row .audit-text{grid-column:1;grid-row:1}}

@@ -8,6 +8,17 @@ from packages.contracts import schemas as s
 from .common import expected
 
 
+def sender_allowed(config, settings):
+    """Departments share the deployment's mail account and private relays, so it decides the addresses they send as."""
+    def items(text):
+        return {item.strip().rstrip('.').casefold() for item in text.split(',') if item.strip()}
+    allowed = items(settings.smtp_sender_allowlist)
+    shared = config.smtp_username or config.smtp_host.rstrip('.').casefold() in items(settings.smtp_private_host_allowlist)
+    address = (config.sender_address or '').casefold()
+    domain = address.rpartition('@')[2]
+    return not shared or not allowed or bool({address, domain, '@' + domain} & allowed)
+
+
 def status(db, actor, settings):
     require_role(actor, 'admin')
     department = db.get(m.Department, actor.department_id)
@@ -31,10 +42,12 @@ def options(db, actor):
             'default_sender': config.default_sender, 'announcement_default': config.announcement_default}
 
 
-def save(db, actor, command):
+def save(db, actor, command, settings):
     require_role(actor, 'admin')
     require(command.target_id == actor.department_id, 'NOT_FOUND', 'Department not found', 404)
     value = s.EmailSettingsInput.model_validate(command.payload)
+    require(not value.value.smtp_enabled or sender_allowed(value.value, settings), 'EMAIL_SENDER_NOT_ALLOWED',
+            'This installation cannot send from that address. Use an address the operator has approved.', 422)
     department = db.get(m.Department, actor.department_id)
     expected(department, command.expected_revision)
     previous = s.EmailSettings.model_validate(department.email_settings).model_dump(mode='json')

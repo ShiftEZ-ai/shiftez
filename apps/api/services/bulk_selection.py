@@ -70,7 +70,9 @@ def _private_columns(actor, collection):
     # Requests hide draft rota identifiers from everyone outside the planning team.
     from .contacts import LEGACY_FIELDS
     # Contact values and their role-dependent predicates belong to the shared person/contact reader.
-    private = set(PRIVATE) | ({'details'} if collection == 'requests' else set()) | (LEGACY_FIELDS if collection == 'people' else set()) | (
+    private = set(PRIVATE) | ({'details'} if collection == 'requests' else set()) | (
+        # The log's own reads decide per reader what an event's detail may show (audit_log.py); rows never carry it.
+        {'detail'} if collection == 'history' else set()) | (LEGACY_FIELDS if collection == 'people' else set()) | (
         {"workspace_id"} if collection == "requests" and not actor.permits("coordinator", "approver") else set())
     if collection == "identities" and not actor.permits("admin"):
         from .access import ROLE_TARGET_IDENTITY_FIELDS

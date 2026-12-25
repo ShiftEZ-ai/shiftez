@@ -26,9 +26,10 @@ from .test_client_app_fragments import cut, node
 HOME = {'publication', 'rules', 'catalogue', 'requests', 'swaps', 'availability', 'access', 'inbox', 'settings'}
 DRAFT_READERS = {*s.PERMISSIONS['planning.read'], *s.PERMISSIONS['audit.read']}
 DAYS = 'start=2026-10-03&end=2026-10-17'
-# What each page of a member of staff reads (home.ts homePage, agenda.ts upcoming; the Schedule, Requests and Inbox lists).
+# What each page of a member of staff reads (home.ts homePage, with the list of its Calendar file window; agenda.ts upcoming; the
+# Schedule, Requests and Inbox lists).
 PAGES = {
-    'home': ('/api/home', f'/api/calendar?{DAYS}&person_id={{person}}', '/api/content?page_size=4'),
+    'home': ('/api/home', f'/api/calendar?{DAYS}&person_id={{person}}', '/api/content?page_size=4', '/api/publications'),
     'schedule': (f'/api/schedule/sessions?{DAYS}',),
     'requests': ('/api/requests/all?limit=50',),
     'inbox': ('/api/notifications',),

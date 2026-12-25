@@ -1291,13 +1291,20 @@ def continue_swaps(db, actor, previous, publication):
                 {'swap_id': row.id, 'person_ids': [row.proposer_person_id], 'notice': 'rota_changed'})
 
 
+def _changed_by(later, publication_id):
+    """`later` is a change of that very version. A rota that takes an archived one's place supersedes it too, but nothing
+    of the archived one goes on in it."""
+    return and_(later.supersedes_id == publication_id, select(m.Workspace.id).where(
+        m.Workspace.id == later.workspace_id, m.Workspace.base_publication_id == publication_id).correlate_except(m.Workspace).exists())
+
+
 def _ended_earlier():
     """Swaps both people had taken part in that an earlier release left open on a version replaced before their deadline.
     This release closes them when it publishes (continue_swaps), so nothing else is stored like this."""
     S, P, D, later = m.SwapRequest, m.Publication, m.Department, aliased(m.Publication)
     return (select(S).join(P, P.id == S.publication_id).join(D, D.id == S.department_id)
             .where(S.status.in_(('counteroffered', *swaps.AGREED_STATES)), P.current.is_(False), swaps.first_start_clause() > m.now(),
-                   select(later.id).where(later.supersedes_id == P.id, later.created_at < S.expires_at).correlate(P, S).exists()))
+                   select(later.id).where(_changed_by(later, P.id), later.created_at < S.expires_at).correlate(P, S).exists()))
 
 
 def organisations_with_ended_earlier(db):
@@ -1315,7 +1322,7 @@ def _current_version(db, publication_id):
     """The version of the rota that is published now, following the amendments of this one."""
     P = m.Publication
     while (row := db.execute(select(P.id, P.current).where(P.id == publication_id)).first()) is not None and not row.current:
-        publication_id = db.scalar(select(P.id).where(P.supersedes_id == row.id))
+        publication_id = db.scalar(select(P.id).where(_changed_by(P, row.id)))
     publication = db.get(P, row.id) if row is not None else None
     return publication if publication is not None and schedule.is_current(db, publication) else None
 

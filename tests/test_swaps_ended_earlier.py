@@ -16,6 +16,7 @@ from .test_open_swaps import (_base_source_pair, _open_swaps_pg_pool, _open_swap
                               pg)
 from .test_staff_swaps import fixed_clock  # noqa: F401
 from .governance_support import transition
+from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 PEOPLE = ('staff', 'staff_two')
 
@@ -154,3 +155,30 @@ def test_no_notice_for_a_swap_whose_deadline_had_passed_before_the_change(h, end
         return unrelated_change(h, publication)
     ended(h, publish=publish)
     assert look(h) == 0
+
+
+def test_a_rota_in_the_place_of_an_archived_one_takes_over_no_swap_of_it(both, monkeypatch):  # noqa: F811
+    """Such a rota names the archived one as its predecessor, as a change does, and can hold the very same duties (#5036)."""
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    audience_ready(h)
+    with transaction(h.app.state.engine, write=True) as db:  # what publishing the new rota does to the archived one
+        archived = db.get(m.Publication, publication)
+        archived.current = False
+        held = db.get(m.Workspace, archived.workspace_id)
+        held.status, held.archived_at = 'superseded', m.now()
+    people = h.seed['people']
+    w = fast_workspace(h)
+    for day, person in ((4, 0), (5, 1), (6, 2)):
+        w = fast_shift(h, w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[people[person]])['workspace']
+    with monkeypatch.context() as archive:
+        archive.setattr(m.Publication, '__init__', lambda self, _init=m.Publication.__init__, **values: _init(
+            self, **{**values, 'supersedes_id': publication}))
+        latest = fast_publish(h, w)['publication_id']
+    audience_ready(h)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Publication, latest).supersedes_id == publication
+        assert db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.reopened_from_id == row['id'])) is None
+        assert published_changes._current_version(db, publication) is None
+    assert look(h) == 0 and [told(h, role) for role in PEOPLE] == [[], []]

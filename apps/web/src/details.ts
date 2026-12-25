@@ -86,7 +86,7 @@ export function openDetails(ref:DetailsRef,o:DetailsOptions={}):boolean{
   if('later' in provider){
     if(!provider.can(ref.id))return gone();
     const wanted=opening();
-    provider.later().then(()=>{if(wanted())openDetails(ref,o);},()=>notify('This could not be opened. Check your connection and try again.','error'));
+    provider.later().then(()=>{if(wanted())openDetails(ref,o);},()=>{if(wanted())notify('This could not be opened. Check your connection and try again.','error');});
     return true;
   }
   const view=provider.view(ref.id);if(!view)return gone();

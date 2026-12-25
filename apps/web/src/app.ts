@@ -105,7 +105,7 @@ import {openDetails,parseDetails,provideDetails,refreshDetails,setDetailsSource,
 import {otherDays,sameOnOtherDays} from './session_tabs.js';
 import type {DetailsHost} from './details_records.js';
 import {peopleGroupWords,setPeopleGroup} from './people_group.js';
-import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
+import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,slotMoved,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,findsPerson,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {canCreateRequest,RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
@@ -5433,7 +5433,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const workflow=el('div',{class:'actions rota-decisions'});
   let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLElement|null=null;
   const currentAuto=()=>document.querySelector<HTMLButtonElement>('.auto-button');
-  const closeAuto=()=>{schedulingSettings.open=schedulingSettings.editing=false;const panel=document.getElementById('auto-panel');if(panel)panel.hidden=true;currentAuto()?.setAttribute('aria-expanded','false');};
+  const closeAuto=()=>{schedulingSettings.open=schedulingSettings.editing=false;const panel=document.getElementById('auto-panel');if(panel&&!panel.hidden){slotMoved();panel.hidden=true;}currentAuto()?.setAttribute('aria-expanded','false');};
   const returnFromAuto=()=>{closeAuto();currentAuto()?.focus();};
   const side=sidePanel(el('aside',{class:'auto-panel',id:'auto-panel','aria-label':'Auto-schedule'}),{key:'auto-schedule',width:420,
     close:returnFromAuto,dismiss:closeAuto});
@@ -8069,10 +8069,11 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   // ME-15: the page and the Auto-schedule panel side by side, as on the schedule.
   const column=el('div',{class:'planner-main'}),side=el('aside',{class:'auto-panel',id:'auto-panel','aria-label':'Auto-schedule'});side.hidden=true;
   let opener:HTMLButtonElement|null=null;
-  const closeAuto=()=>{side.hidden=true;schedulingSettings.open=schedulingSettings.editing=false;opener?.setAttribute('aria-expanded','false');opener?.focus();};
-  sidePanel(side,{key:'auto-schedule',width:420,close:closeAuto,dismiss:()=>{side.hidden=true;schedulingSettings.open=schedulingSettings.editing=false;opener?.setAttribute('aria-expanded','false');}});
+  const hideAuto=()=>{if(!side.hidden)slotMoved();side.hidden=true;schedulingSettings.open=schedulingSettings.editing=false;opener?.setAttribute('aria-expanded','false');};
+  const closeAuto=()=>{hideAuto();opener?.focus();};
+  sidePanel(side,{key:'auto-schedule',width:420,close:closeAuto,dismiss:hideAuto});
   const openAuto=(b:HTMLButtonElement)=>{opener=b;if(!side.hidden){closeAuto();return;}
-    if(!data)return;side.hidden=false;b.setAttribute('aria-expanded','true');side.replaceChildren();void schedulingPanel(side,data,true,false,closeAuto).catch(reportError);};
+    if(!data)return;slotMoved();side.hidden=false;b.setAttribute('aria-expanded','true');side.replaceChildren();void schedulingPanel(side,data,true,false,closeAuto).catch(reportError);};
   const replaced=data?.workspace.status==='superseded';
   showsDraft=true;publishedOnScreen=!replaced&&data?.workspace.publication_id?[String(data.workspace.publication_id)]:[];
   if(replaced){const said=note(NEWER_VERSION,'warning');said.append(' ',currentVersion(day));target.append(said);}
@@ -12395,7 +12396,7 @@ const autoOpensItself=()=>{autoOpenedUnder=underHand(document.querySelector('.au
  *  opened by itself was meant for the closed one: it stays open. */
 function pressAuto(auto:HTMLElement,side:HTMLElement):boolean{
   const open=side.hidden||performance.now()-autoOpenedUnder<1000;
-  autoOpenedUnder=-Infinity;schedulingSettings.open=open;side.hidden=!open;auto.setAttribute('aria-expanded',String(open));
+  autoOpenedUnder=-Infinity;schedulingSettings.open=open;if(side.hidden===open)slotMoved();side.hidden=!open;auto.setAttribute('aria-expanded',String(open));
   return open;
 }
 /** A press that waited for the whole rota does what it meant when it was made, whatever the panel did by itself since. */

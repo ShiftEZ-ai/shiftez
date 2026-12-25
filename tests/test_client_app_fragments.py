@@ -3274,7 +3274,7 @@ console.log(JSON.stringify({none,rests,redrawn,left,focused}));""")
 # press while the whole rota is still loading.
 AUTO_PANEL = """
 let now=10_000;Object.defineProperty(globalThis,'performance',{value:{now:()=>now},configurable:true});
-const schedulingSettings={open:false,seen:null},st=()=>schedulingSettings,target={hidden:true},side=target,closePanel=()=>{};
+const schedulingSettings={open:false,seen:null},st=()=>schedulingSettings,target={hidden:true},side=target,closePanel=()=>{},slotMoved=()=>{};
 let there=false,touch=false;const underHand=button=>button===auto&&there;globalThis.matchMedia=query=>({matches:query==='(hover:none)'&&touch});
 const focused=[],auto={expanded:'false',setAttribute:(_,value)=>{auto.expanded=value;},click:()=>press()};
 globalThis.document={querySelector:selector=>selector==='.auto-button'?auto

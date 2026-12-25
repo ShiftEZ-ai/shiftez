@@ -166,6 +166,9 @@ export const claimSlot=()=>{sequence++;turns++;suppressRestingHover();};
 /** Moves on each time a panel opens or closes, never at a redraw of the open one (dockRevision counts those too). */
 let turns=0;
 export const slotTurn=()=>turns;
+/** A page's own panel was shown or hidden (the Schedule's session panel, Auto-schedule): what was asked for before it no
+ *  longer opens (lazy_part.ts opening). */
+export const slotMoved=()=>{turns++;};
 const live=()=>open&&open.aside.isConnected?open:null;
 /** What a panel focuses when it opens: the chosen tab or first field, else its heading. */
 const FIRST_CONTROL='[role=tab][aria-selected=true],input:not([type=hidden]):not(:disabled),select:not(:disabled),textarea:not(:disabled)';

@@ -5,7 +5,7 @@ import {onlyRotaCoordinator} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
-import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
+import {sidePanel,claimSlot,slotMoved,panelHead,panelResizeButton,type Leave} from './side_panel.js';
 import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
@@ -450,13 +450,13 @@ export function highlightFocus(root:HTMLElement,workspace:string){
   const key=on?[panel!.shift,panel!.tab,panel!.why?.mode,person].join('|'):'';
   if(key!==scrolledFor){scrolledFor=key;if(nodes[0])requestAnimationFrame(()=>scrollPlannerTo(nodes[0],{block:'nearest',inline:'nearest'}));}
 }
-export function toggleHelp(workspace:string,onOpen?:()=>void){panel=panel?.kind==='help'?null:{workspace,kind:'help'};if(panel)onOpen?.();redrawCurrent?.(undefined,true);}
+export function toggleHelp(workspace:string,onOpen?:()=>void){slotMoved();panel=panel?.kind==='help'?null:{workspace,kind:'help'};if(panel)onOpen?.();redrawCurrent?.(undefined,true);}
 export const helpOpen=()=>panel?.kind==='help';
 /** Open a session's fill panel; with `replace`, to pick someone in place of that assignment; with `issue`, for that issue;
  *  with `q`, its search already set (one named person). A linked replacement focuses its person chip instead. */
 export function queueFill(workspace:string,shift:string,replace?:string,issue?:FillIssue,q?:string,focusSearch=true){
   panel={workspace,kind:'fill',shift,...(replace?{replace}:{}),...(issue?{issue}:{}),...(q?{q}:{}),searched:!focusSearch};}
-export function closeWeekPanel(){stopAsking('panel');if(panel){panel=null;redrawCurrent?.(undefined,true);}}
+export function closeWeekPanel(){stopAsking('panel');if(panel){slotMoved();panel=null;redrawCurrent?.(undefined,true);}}
 /** Resolve mode: step through every open place and blocking rule problem, in date order, one panel at a time. */
 export const resolve={active:false,workspace:'',current:'',skipped:new Set<string>(),
   /** Resolve these (the selection bar, SI-16): only these sessions' open places and problems; null for the whole rota. */
@@ -899,7 +899,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     const show=()=>{panel={workspace:w.id,...next};redrawCurrent?.(from,true);};leave(()=>{claimSlot();if(hooks.onPanel)hooks.onPanel(show);else show();});}
   /** `byPerson` with the focus on nothing: it goes back to what opened the panel, else to the session it showed, else to the grid. */
   function closePanel(byPerson=false){const lost=byPerson&&document.activeElement===document.body,shown=panel?.shift||'';
-    stopAsking('panel');hooks.onPanelClose?.();panel=null;resolve.active=false;redraw(undefined,true,lost?{shown}:undefined);}
+    slotMoved();stopAsking('panel');hooks.onPanelClose?.();panel=null;resolve.active=false;redraw(undefined,true,lost?{shown}:undefined);}
   /** The person closes it (Esc, ×). */
   function leavePanel(){leave(()=>closePanel(true));}
   function drawPanels(){

@@ -9,6 +9,7 @@ import pytest
 
 from scripts.check_web_import_cycles import graph
 from tests.route_screens import MAX_REQUESTS
+from tests.test_client_app_fragments import cut
 from tests.test_client_read_recovery import run
 
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
@@ -263,7 +264,92 @@ assert.deepEqual(built,['B']);assert.equal(typed.parentElement,box);assert.equal
 // Neither does a late failure.
 let broke;const d=lazy.lazyPart(()=>new Promise((_,no)=>{broke=()=>no(new Error('broken'));})),lost=lazy.partNode(d,'it',()=>dom.el('p',{}));
 host.replaceChildren(lost);await turn();lost.replaceChildren('newer');broke();await turn();assert.equal(host.textContent,'newer');
-// Two in one place are two parts, and one drawn before its page is on screen is not lost.
-const e=slow(),f=slow(),ahead=dom.el('div',{});ahead.append(node(e,'E'),node(f,'F'));await turn();await f.arrive();await e.arrive();
-assert.equal(ahead.textContent,'EF');
+""")
+
+
+def test_a_box_off_the_page_is_never_drawn(client_modules):
+    run(client_modules, SLOW + r"""
+const watched=new Set();  // the browser reports a box once it has a size: on the page, never off it
+globalThis.ResizeObserver=class{constructor(run){this.run=run;}observe(){watched.add(this);}unobserve(){}disconnect(){watched.delete(this);}};
+const laidOut=async()=>{for(const w of [...watched])w.run([]);await turn();};
+const host=dom.el('div',{}),built=[],node=(p,name)=>lazy.partNode(p.part,'it',()=>{built.push(name);return dom.el('p',{},name);});main.append(host);
+// Put on the page and dropped again in the same turn, before anything could look; and dropped later.
+const a=slow(),b=slow();host.replaceChildren(node(a,'A'));host.replaceChildren();await a.arrive();
+host.replaceChildren(node(b,'B'));await turn();host.replaceChildren();await b.arrive();await laidOut();assert.deepEqual(built,[]);
+// Two in one form that is still being built: nothing until it is on the page, then both.
+const e=slow(),f=slow(),ahead=dom.el('div',{});ahead.append(node(e,'E'),node(f,'F'));await turn();await f.arrive();await e.arrive();await laidOut();
+assert.deepEqual(built,[]);host.append(ahead);await laidOut();assert.equal(ahead.textContent,'EF');assert.deepEqual(built.sort(),['E','F']);
+// The page the shell builds off-screen: drawn as it is shown, without waiting for a size.
+const g=slow(),page=dom.el('div',{});dom.buildingPage(page);page.append(node(g,'G'));await g.arrive();assert.ok(!built.includes('G'));
+host.replaceChildren(page);dom.buildingPage(null);assert.equal(page.textContent,'G');
+// Given up before it was shown: never.
+const h=slow(),left=dom.el('div',{});dom.buildingPage(left);left.append(node(h,'H'));await h.arrive();dom.buildingPage(null);await laidOut();
+assert.ok(!built.includes('H'));
+// A failure waits in the same way.
+let broke;const lost=lazy.lazyPart(()=>new Promise((_,no)=>{broke=()=>no(new Error('broken'));})),late=dom.el('div',{});
+late.append(lazy.partNode(lost,'it',()=>dom.el('p',{})));broke();await turn();assert.doesNotMatch(late.textContent,/Couldn’t/);
+host.append(late);await laidOut();assert.match(late.textContent,/Couldn’t load it/);
+""")
+
+
+def test_away_and_back_before_the_browser_says_so_is_another_visit(client_modules):
+    """Both events come after both moves, so each finds the first address again."""
+    run(client_modules, SLOW + r"""
+location.hash='#people?open=A';const p=slow();open(p,'A');location.hash='#people?open=B';location.hash='#people?open=A';
+window.dispatchEvent(new Event('hashchange'));window.dispatchEvent(new Event('hashchange'));await p.arrive();assert.deepEqual(opened,[]);
+open(p,'A');assert.deepEqual(opened,['A']);
+""")
+
+
+def test_a_window_closed_and_opened_again_is_another_one(client_modules):
+    run(client_modules, SLOW + r"""
+const box=dom.el('dialog',{});main.append(box);box.showModal();
+const p=slow();open(p,'late');box.close();box.showModal();await p.arrive();assert.deepEqual(opened,[]);
+const q=slow();open(q,'now');await q.arrive();assert.deepEqual(opened,['now']);  // the window it was pressed in is still open
+// A press that closes its window and opens something: the browser tells of the close only afterwards.
+const first=slow(),next=slow();open(first,'first');delete box.attrs.open;open(next,'next');box.dispatchEvent(new Event('close'));
+await first.arrive();await next.arrive();assert.deepEqual(opened,['now','next']);
+""")
+
+
+def test_a_failure_nobody_waits_for_is_not_said(client_modules):
+    run(client_modules, SLOW + r"""
+const {provideDetails,openDetails}=await mod('details.js');
+let broke;provideDetails('clinic',{can:()=>true,later:()=>new Promise((_,no)=>{broke=async()=>{no(new Error('gone'));await turn();};})});
+location.hash='#people';openDetails({kind:'clinic',id:'a'});step('#home');await broke();assert.deepEqual(toasts(),[]);
+openDetails({kind:'clinic',id:'a'});await broke();assert.equal(toasts().length,1);assert.match(toasts()[0],/could not be opened/);
+""")
+
+
+def test_closing_the_schedules_own_panel_ends_what_was_asked_for_before(client_modules):
+    run(client_modules, SLOW + r"""
+const pw=await mod('planner_week.js'),content=dom.el('div',{class:'wk-content'});
+const me={...ctx.me,organisation:{timezone:'UTC',week_start:6}},grid={...ctx,me};
+const data={workspace:{id:'w1',revision:2,status:'draft',starts_on:'2026-10-04',ends_on:'2026-10-11',validation:{findings:[],coverage:[]}},shifts:[],wishes:[]};
+const {root}=pw.plannerPanels(grid,data,{days:['2026-10-05'],page:0,unit:'week'},{live:()=>data,name:()=>'',code:()=>''},dom.el('div',{}),dom.el('div',{class:'wk-layout'},content));
+main.append(root);
+const during=async change=>{const p=slow();open(p,'late');change();await p.arrive();assert.deepEqual(opened,[]);};
+const shown=()=>root.querySelectorAll('aside').length,close=()=>root.querySelectorAll('button').find(b=>/^Close/.test(b.getAttribute('aria-label')||'')).click();
+await during(()=>pw.toggleHelp('w1'));assert.equal(shown(),1);
+await during(close);assert.equal(shown(),0);  // its own Close
+pw.toggleHelp('w1');await during(()=>pw.closeWeekPanel());assert.equal(shown(),0);
+const q=slow();open(q,'q');pw.closeWeekPanel();await q.arrive();assert.deepEqual(opened,['q']);  // there was none to close
+""")
+
+
+def test_showing_or_hiding_auto_schedule_ends_what_was_asked_for_before(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    schedule = cut(source, r"\n    (const closeAuto = \(\) => \{ schedulingSettings\.open.*?'false'\); \};)\n")
+    fix_list = cut(source, r'\n    (const hideAuto = .*?\n    const closeAuto = [^\n]*)\n') + cut(source, r'\n    (const openAuto = \(b\) => \{.*?\n    \};)\n')
+    press = cut(source, r'\n(function pressAuto\(.*?\n\})\n')
+    run(client_modules, SLOW + r"""
+const {slotMoved}=await mod('side_panel.js'),side=dom.el('aside',{id:'auto-panel'}),auto=dom.el('button',{class:'auto-button'});main.append(auto,side);side.hidden=true;
+const schedulingSettings={},currentAuto=()=>auto,data={},schedulingPanel=async()=>{},reportError=e=>{throw e;};let autoOpenedUnder=-Infinity,opener=null;
+""" + press + '\nconst schedule=(()=>{' + schedule + 'return closeAuto;})();\nconst [hide,close,toggle]=(()=>{' + fix_list + r"""return [hideAuto,closeAuto,openAuto];})();
+const moves=async(change,hidden)=>{opened.length=0;const p=slow();open(p,'late');change();await p.arrive();assert.equal(side.hidden,hidden);assert.deepEqual(opened,[]);};
+const press=()=>pressAuto(auto,side);
+await moves(press,false);await moves(press,true);press();await moves(schedule,true);
+await moves(()=>toggle(auto),false);await moves(()=>toggle(auto),true);toggle(auto);await moves(hide,true);toggle(auto);await moves(close,true);
+// Hidden already: nothing moved.
+for(const still of [schedule,hide]){opened.length=0;const p=slow();open(p,'kept');still();await p.arrive();assert.deepEqual(opened,['kept']);}
 """)

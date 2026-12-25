@@ -1,6 +1,7 @@
-import {bidi,el,button,formButton,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability} from './dom.js';
+import {bidi,el,button,formButton,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability,disabledWhy} from './dom.js';
 import {get,command,download,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
+import {lostLetters,lostQuestion,textFile} from './text_file.js';
 import {pillList} from './table_menu.js';
 import {dockPanel} from './side_panel.js';
 import type {Context} from './forms.js';
@@ -28,12 +29,12 @@ const STATUS:Record<string,[string,Tone|'']>=Object.fromEntries(Object.entries({
 export async function staffImportSection(target:HTMLElement,ctx:Context):Promise<Row[]>{
   const data=await get<{batches:Row[]}>('/api/staff-imports');
   const upload=()=>formDialog('Upload staff spreadsheet','A CSV with one person per row. You see every match and change before anything is saved.',form=>{
-    const file=field('CSV file','file','',{required:true,accept:'.csv,text/csv'}),source=field('Name for this import','text','',{required:true,maxlength:160});
-    file.input.addEventListener('change',()=>{const f=(file.input as HTMLInputElement).files?.[0];if(f&&!source.input.value)source.input.value=f.name.replace(/\.csv$/i,'');});
-    form.append(file.wrap,source.wrap,note('Save an Excel sheet as "CSV UTF-8". Separate several clinics, skills or tags with a semicolon (;). Dates look like 2026-10-01. Blank cells leave what is already recorded.'));
-    return async()=>{const f=(file.input as HTMLInputElement).files?.[0];if(!f)throw new Error('Choose a CSV file.');if(f.size>1_000_000)throw new Error('The file is over the 1 MB limit.');
-      const result=await command('staff_import.preview',{source_name:source.input.value,csv_text:await f.text()});
-      await ctx.refresh();staffImportReview(ctx,result.batch.id);};
+    const file=textFile('CSV file',{accept:'.csv,text/csv',limit:1_000_000,tooLarge:'The file is over the 1 MB limit.',later:true}),source=field('Name for this import','text','',{required:true,maxlength:160});
+    file.input.addEventListener('change',()=>{const f=file.input.files?.[0];if(f&&!source.input.value)source.input.value=f.name.replace(/\.csv$/i,'');});
+    form.append(file.wrap,source.wrap,note('Separate several clinics, skills or tags with a semicolon (;). Dates look like 2026-10-01. Blank cells leave what is already recorded.'));
+    return async()=>{const csv_text=await file.text(),said=file.said();
+      const result=await command('staff_import.preview',{source_name:source.input.value,csv_text});
+      await ctx.refresh();staffImportReview(ctx,result.batch.id,said);};
   },'Preview');
   // Credentialers apply only the clinics and skills part (services/staff_import.apply); a coordinator applies the rest.
   target.append(sectionHead('Staff spreadsheet',canPeople(ctx)?'':'Add clinics and skills from one sheet. People, ranks and programmes are applied by a coordinator.',
@@ -53,8 +54,9 @@ const PERSON_COLS=['display_name','short_code','staff_number','pager','title','t
 const GROUPS:Record<string,string[]>={person:PERSON_COLS,rank:['rank','rank_from'],clinics:['clinics','clinics_from'],skills:['skills','skill_evidence','skills_from'],programme:['programme','programme_from','programme_last_day']};
 const problems=(r:Row,group:string)=>GROUPS[group].filter(c=>r.errors[c]).map(c=>el('div',{class:'cell-error'},`${c.replaceAll('_',' ')}: ${r.errors[c]}`));
 
-/** The reviewed preview of one staff import: what applying would change now, split by who may apply it. */
-export async function staffImportReview(ctx:Context,batchId:string){
+/** The reviewed preview of one staff import: what applying would change now, split by who may apply it. `said`: how the
+ *  file just uploaded was read, when not as UTF-8. */
+export async function staffImportReview(ctx:Context,batchId:string,said=''){
   // 820px leaves the import list its room beside the panel (the grip widens it); each row says how it was matched.
   dockPanel({key:'staff-import',className:'staff-import',title:'Staff import',width:820,build:({body,close})=>{
     // Apply sends the fingerprint of the review on screen (Command.expected_fingerprint): the server applies only that
@@ -71,7 +73,7 @@ export async function staffImportReview(ctx:Context,batchId:string){
       const finished=new Set<string>(batch.finished_parts||[]);
       const part=(title:string,key:string,pending:number,mine:boolean,who:string)=>finished.has(key)?el('div',{class:'import-part'},el('strong',{},title),el('span',{class:'muted'},'Applied')):
         el('div',{class:'import-part'+(pending&&!mine?' waiting':'')},el('strong',{},title),
-        el('span',{class:'muted'},!pending?'Nothing pending':mine?`${plural(pending,'change')} you can apply`:`${plural(pending,'change')} · needs a ${who}`));
+        el('span',{class:'muted'},!pending?'Nothing pending':mine&&errors?`${plural(pending,'change')} · fix the rows with problems first`:mine?`${plural(pending,'change')} you can apply`:`${plural(pending,'change')} · needs a ${who}`));
       const mayPeople=canPeople(ctx),mayCreds=canCredentials(ctx);
       const people=mayPeople&&!finished.has('people'),creds=mayCreds&&!finished.has('credentials'),mine=(people?s.people_pending:0)+(creds?s.credentials_pending:0);
       const open=(batch.applied?.applications||[]).filter((a:Row)=>!a.undone&&(a.part==='people'?mayPeople:mayCreds));
@@ -86,6 +88,10 @@ export async function staffImportReview(ctx:Context,batchId:string){
         if(!result)return;
         notify(String(result.message));await ctx.refresh();await draw();},'primary',{disabled:Boolean(errors)||!mine,why:errors?'Fix the rows with errors first.':'Nothing here you can apply.'});
       applying=apply;
+      // Letters that could not be read, in a sheet uploaded by anyone at any time: applied only after an answer.
+      const lost=apply&&!errors&&mine?lostQuestion(rows.flatMap(r=>Object.values(r.data as Row).map(String)).filter(lostLetters)):null;
+      if(lost){const hold=()=>disabledWhy(apply!,lost.input.checked?'':'Check the names below first.');
+        lost.input.addEventListener('change',hold);hold();}
       // A tab opened before someone else applied it reads again and shows the import as applied: never applied twice.
       const changed=!stale?'':done?note('This import was applied since this review opened, so nothing was applied again.','info')
         :note('People, clinics or dates changed since this review, so nothing was applied. This is the new review: check it, then apply again.','warning');stale=false;
@@ -97,7 +103,7 @@ export async function staffImportReview(ctx:Context,batchId:string){
         done?'':el('div',{class:'import-summary',role:'status'},...stats.filter(([n])=>n).map(([n,label])=>el('span',{class:'import-stat'},el('b',{},String(n)),' '+label)),
           ...(stats.every(([n])=>!n)?[el('span',{class:'muted'},'Nothing to change: everything in this sheet is already recorded.')]:[]),
           errors?el('span',{class:'import-stat error'},el('b',{},String(errors)),' '+(errors===1?'row has':'rows have')+' problems'):''),
-        changed,
+        changed,said&&!done?note(said):'',lost?.wrap||'',
         done?'':el('div',{class:'import-parts'},part('People, ranks & programmes','people',s.people_pending,mayPeople,roleForCapability(CAPABILITY.COORDINATOR)),part('Clinics & skills','credentials',s.credentials_pending,mayCreds,roleForCapability(CAPABILITY.CREDENTIALER))),
         errors&&!done?note(`Fix the ${plural(errors,'row')} marked below in the spreadsheet and upload it again. Nothing is applied while a row has a problem.`,'error'):'',
         dataTable<Row>({id:'staff-import-rows',noun:['row','rows'],rows,rowId:r=>String(r.row_number),searchLabel:'Search rows',searchPlaceholder:'Name, rank or clinic',pageSize:50,

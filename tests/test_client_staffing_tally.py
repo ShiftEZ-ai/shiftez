@@ -112,8 +112,8 @@ def test_live_autoschedule_counts_match_staffing_tally_for_overfill_and_mixed_da
         "return {dataset:{count:'',sessions},textContent:'',classes,attrs,"
         "classList:{toggle:(c,v)=>{v?classes.add(c):classes.delete(c);return v;},contains:c=>classes.has(c)},"
         "setAttribute(k,v){attrs[k]=String(v);},getAttribute(k){return attrs[k]??null;},animate(){return {};}};};"
-        "const single=makeCell('sA','Day 1: 1 of 2 places filled');"
-        "const mixed=makeCell('sA sB','Day 1: 1 of 4 places filled');"
+        "const single=makeCell('sA','Day 1: 1/2, 1 of 2 places filled');"
+        "const mixed=makeCell('sA sB','Day 1: 1/4, 1 of 4 places filled');"
         "const grid={classList:{contains:c=>c==='ct-grid'},"
         "querySelectorAll:s=>s==='[data-count]'?[single,mixed]:[]};"
         "const cov=new Map([['sA',{required:2,available:1}],['sB',{required:2,available:0}]]);"
@@ -130,8 +130,8 @@ def test_live_autoschedule_counts_match_staffing_tally_for_overfill_and_mixed_da
         "run([{t:'fill',s:'sB',p:'q1'},{t:'fill',s:'sB',p:'q2'}]);const filledB={single:snap(single),mixed:snap(mixed)};"
         "console.log(JSON.stringify({at2,at7,filledB}));"
     ))
-    assert out['at2']['single'] == {'text': '2/2', 'short': False, 'over': False, 'label': 'Day 1: 2 of 2 places filled'}
-    assert out['at2']['mixed'] == {'text': '2/4', 'short': True, 'over': False, 'label': 'Day 1: 2 of 4 places filled'}
-    assert out['at7']['single'] == {'text': '7/2', 'short': False, 'over': True, 'label': 'Day 1: 7 of 2 places filled, overfilled'}
-    assert out['at7']['mixed'] == {'text': '7/4', 'short': True, 'over': False, 'label': 'Day 1: 7 of 4 places filled, 2 open places'}
-    assert out['filledB']['mixed'] == {'text': '9/4', 'short': False, 'over': True, 'label': 'Day 1: 9 of 4 places filled, overfilled'}
+    assert out['at2']['single'] == {'text': '2/2', 'short': False, 'over': False, 'label': 'Day 1: 2/2, 2 of 2 places filled'}
+    assert out['at2']['mixed'] == {'text': '2/4', 'short': True, 'over': False, 'label': 'Day 1: 2/4, 2 of 4 places filled'}
+    assert out['at7']['single'] == {'text': '7/2', 'short': False, 'over': True, 'label': 'Day 1: 7/2, 7 of 2 places filled, overfilled'}
+    assert out['at7']['mixed'] == {'text': '7/4', 'short': True, 'over': False, 'label': 'Day 1: 7/4, 7 of 4 places filled, 2 open places'}
+    assert out['filledB']['mixed'] == {'text': '9/4', 'short': False, 'over': True, 'label': 'Day 1: 9/4, 9 of 4 places filled, overfilled'}

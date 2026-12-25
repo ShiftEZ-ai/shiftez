@@ -385,6 +385,7 @@ def test_icon_only_disclosure_toggles_only_shrink():
 def test_literals_skip_comments_and_regexes():
     src = "// 'no'\nconst a='yes',b=`t ${f('x')} u`;/* \"no\" */const r=/['\"]/g;x=y/2;z='ok'"
     assert [v for _, v in literals(src)] == ['yes', 'x', 't   u', 'ok']
+    assert literals("const a=`x${f(\n'in')}y`;\nconst b='after';") == [(2, 'in'), (1, 'x y'), (3, 'after')]
 
 def test_module_level_document_listeners_survive_a_node_import():
     """Node unit tests import client modules under a stub `document` with no addEventListener; a module-level listener

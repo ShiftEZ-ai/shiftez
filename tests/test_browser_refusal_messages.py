@@ -33,12 +33,11 @@ def test_a_stale_preview_in_the_impact_dialog_is_said_by_the_dialog_only(browser
         session_action(page, 'Close session')
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Closure reason', exact=True).fill('Reviewed test clinic closure')
-        dialog.get_by_role('button', name='Calculate impact', exact=True).click()
         expect(dialog.get_by_text('Not saved yet.', exact=False)).to_be_visible(timeout=20000)
         page.route(COMMANDS, refuse('shift.action', 'STALE_PREVIEW', PREVIEW_WORDS))
         sent = []
         page.on('request', lambda r: sent.append(1) if r.url.endswith('/api/commands') and r.post_data_json['kind'] == 'shift.action' else None)
-        dialog.get_by_role('button', name='Apply previewed draft change', exact=True).click()
+        dialog.get_by_role('button', name='Close 1 session', exact=True).click()
         # Refused, checked again with the same impact, refused once more: then the form says so, once, and stays open.
         said = dialog.get_by_role('alert')
         expect(said).to_have_text(TWICE_REFUSED)

@@ -476,12 +476,12 @@ const sent=()=>writes.map(w=>w.expected_revision);
 
 def test_closing_sessions_keeps_the_reason_and_saves_the_impact_that_was_shown(client_modules):
     run(client_modules, CLOSE + r"""
-submit(form);await settle();assert.deepEqual(writes,[]);assert.match(form.textContent,/Calculate the current impact before applying/);
-preview.impact={counts:{added:0,removed:0,changed:1},changes:[{kind:'changed',fields:['cancelled'],before:shifts[0],
+submit(form);await settle();assert.deepEqual(writes,[]);assert.match(form.textContent,/Look at what this changes, then press again/);
+preview.impact={counts:{added:0,removed:0,changed:1},changes:[{kind:'changed',fields:['cancelled'],before_id:'from',after_id:'from',before:shifts[0],
   after:{...shifts[0],cancelled:true,cancellation_reason:'Room is flooded'}}]};
 look();await settle();
-// Each session before and after, with its name, its closure and its lock.
-assert.match(form.textContent,/Duty · .*· Open · Unlocked.*Duty · .*· Closed · Room is flooded · Unlocked/);
+// Each session once, with only what differs; the reason stands in its own field.
+await until(()=>form.querySelectorAll('.fx-what').length);assert.deepEqual(form.querySelectorAll('.fx-what').map(n=>n.textContent),['Closed']);
 elsewhereSaved();submit(form);await until(()=>after===1);
 assert.deepEqual(sent(),[4,5]);assert.equal(writes[1].payload.reason,'Room is flooded');assert.equal(after,1);
 """)

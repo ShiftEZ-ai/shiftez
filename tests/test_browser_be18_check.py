@@ -589,3 +589,36 @@ def test_somebody_who_only_reads_a_draft_sees_what_must_be_fixed_after_its_check
         expect(page.locator('.app-footer')).not_to_contain_text(CHECK_WORDS)
     finally:
         context.close()
+
+
+def test_needs_cover_on_a_rota_never_checked_keeps_every_session_and_offers_the_check(h, browser, live_server):
+    """Nothing is known of a rota no check has read (one just returned): it must not look as if nothing were missing."""
+    from .test_browser_new_schedule_export import open_tab
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, settled
+    _, w = october(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w['id']).validation = None
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={w['id']}&look=new")
+        open_tab(page, 'Needs cover')
+        line = page.locator('#schedule-view .wk-status')
+        expect(line).to_contain_text('Not checked yet')
+        for shift in h.detail(w)['shifts']:
+            expect(page.locator(f'#schedule-view .wk-cell[data-session*="{shift["id"]}"]')).to_be_visible()
+        shot(page, 'never-checked-week', full_page=False)
+        # A layout without a line of its own gets the same one.
+        page.locator('.wb-bar').get_by_role('button', name=re.compile('^View settings')).click()
+        page.get_by_role('dialog', name='View settings').get_by_role('radio', name='Board', exact=True).click()
+        page.keyboard.press('Escape')
+        settled(page)
+        expect(line).to_have_count(1)
+        expect(line).to_contain_text('Not checked yet')
+        shot(page, 'never-checked-board', full_page=False)
+        line.get_by_role('button', name='Check rota', exact=True).click()
+        expect(line).to_have_count(0)
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.Workspace, w['id']).validation
+    finally:
+        context.close()

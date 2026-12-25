@@ -126,10 +126,11 @@ globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,inner
 const wide={...cx,refresh:async()=>{},issuesAt:()=>({findings:[],must:0})};
 pt.bulkImpactDialog(wide,{workspace:{id:'w1',revision:3,status:'draft'},shifts:[]},['s1'],'remove',()=>{});
 const dialog=body.querySelector('dialog'),form=dialog.querySelector('form'),reason=form.querySelector('textarea');
-const submit=()=>form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})),wait=ms=>new Promise(r=>setTimeout(r,ms));
-// Waits for what it needs, not for a time: a busy machine answers late.
+const submit=()=>form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})),wait=async ms=>{for(let t=0;t<ms;t+=5)await new Promise(r=>setTimeout(r,5));};
+// Waits for what it needs, not for a time: a busy machine answers late. `wait` is for what must not happen, in small steps, so one stall never uses it up.
 const until=async(what,f)=>{for(let i=0;i<1000&&!f();i++)await wait(10);if(!f())throw new Error('Never came: '+what);};
 const checked=()=>until('the check',()=>form.textContent.includes('No new issues')),left=n=>until('save '+n,()=>saved.length===n);
+const says=words=>until(words,()=>form.textContent.includes(words)),asked=n=>until('question '+n,()=>asks.length===n),closed=()=>until('the close',()=>!body.querySelector('dialog'));
 const ask=()=>form.querySelectorAll('button').find(b=>b.textContent==='Calculate impact');
 const type=v=>{reason.value=v;reason.dispatchEvent(new Event('input',{bubbles:true}));reason.dispatchEvent(new Event('change',{bubbles:true}));};
 """
@@ -137,9 +138,9 @@ const type=v=>{reason.value=v;reason.dispatchEvent(new Event('input',{bubbles:tr
 
 def test_removing_sessions_checks_itself_and_the_reason_keeps_that_check(client_modules):
     got = show(client_modules, BULK + r"""
-await wait(150);const shown=form.textContent,hidden=ask().hidden;
+await checked();const shown=form.textContent,hidden=ask().hidden;
 type('Double entry');await wait(20);const kept=form.textContent.includes('No new issues');
-submit();await wait(100);
+submit();await left(1);await closed();
 const got={title:dialog.textContent.trim().startsWith('Remove 1 session'),buttons:form.querySelectorAll('button').map(b=>b.textContent),shown,hidden,kept,asks:asks.length,saved:saved.map(q=>[q.payload.reason,q.expected_fingerprint])};
 """)
     assert got['title'] and 'Remove 1 session' in got['buttons']
@@ -150,8 +151,8 @@ const got={title:dialog.textContent.trim().startsWith('Remove 1 session'),button
 
 def test_a_press_before_the_check_shows_it_first_and_saves_on_the_next(client_modules):
     got = show(client_modules, BULK + r"""
-let go;hold=new Promise(r=>go=r);type('Double entry');await wait(80);submit();await wait(20);const early=saved.length;
-go();await wait(100);const first={saved:saved.length,text:form.textContent};submit();await wait(100);
+let go;hold=new Promise(r=>go=r);type('Double entry');await asked(1);submit();await wait(20);const early=saved.length;
+go();await says('then press again.');const first={saved:saved.length,text:form.textContent};submit();await left(1);
 const got={early,first,saved:saved.length,asks:asks.length};
 """)
     assert got['early'] == 0 and got['first']['saved'] == 0 and got['saved'] == 1 and got['asks'] == 1
@@ -178,7 +179,7 @@ def test_a_partial_check_never_calls_an_issue_new_or_solved(client_modules):
     got = show(client_modules, MOVING + r"""
 const whole=globalThis.fetch;globalThis.fetch=async(path,options)=>{const r=await whole(path,options);if(!String(path).includes('/planner/preview'))return r;
   const b=await r.json();return reply({...b,validation:{...b.validation,scope:'command_changes'}});};
-await wait(150);const got=form.textContent;
+await says('can be told apart.');const got=form.textContent;
 """)
     assert 'The rota needs a check before new and solved issues can be told apart.' in got and 'No new issues' not in got
 
@@ -193,7 +194,7 @@ await checked();type('First');await wait(20);const before=now();
 submit();await left(1);const sent=now();
 answer(reply({error:{code:'DOMAIN_ERROR',message:'Not now'}},422));await until('the refusal',()=>form.textContent.includes('Not now')&&!reason.readOnly);const refused={...now(),open:!!body.querySelector('dialog'),said:form.textContent.includes('Not now')};
 type('Second');await wait(20);submit();await left(2);const again=now();
-answer(reply({workspace:{id:'w1',revision:4},shifts:[]}));await until('the close',()=>!body.querySelector('dialog'));
+answer(reply({workspace:{id:'w1',revision:4},shifts:[]}));await closed();
 const got={before,sent,refused,again,closed:!body.querySelector('dialog'),saved:saved.map(q=>q.payload.reason)};
 """)
     free, held = {'typed': False, 'button': False, 'cancel': False}, {'typed': True, 'button': True, 'cancel': False}
@@ -227,10 +228,10 @@ def test_a_bulk_change_that_could_not_be_checked_never_offers_to_save_without_th
     got = show(client_modules, MOVING + r"""
 const whole=globalThis.fetch;let down=true;
 globalThis.fetch=async(path,options)=>down&&String(path).includes('/planner/preview')?(asks.push(1),reply({error:{code:'BUSY',message:'Busy'}},503)):whole(path,options);
-await wait(150);type('Double entry');await wait(20);const failed=form.textContent,asked=asks.length;
-submit();await wait(150);const pressed={asked:asks.length,saved:saved.length,text:form.textContent};
-down=false;submit();await wait(150);const first={saved:saved.length,text:form.textContent};submit();await wait(150);
-const got={failed,asked,pressed,first,saved:saved.length};
+await says('Could not be checked.');type('Double entry');await wait(20);const failed=form.textContent,before=asks.length;
+submit();await until('the second try',()=>asks.length>before&&form.textContent.includes('Nothing was saved.'));const pressed={asked:asks.length,saved:saved.length,text:form.textContent};
+down=false;submit();await says('then press again.');const first={saved:saved.length,text:form.textContent};submit();await left(1);
+const got={failed,asked:before,pressed,first,saved:saved.length};
 """)
     assert 'Could not be checked. Press again to try.' in got['failed'] and 'save directly' not in got['failed']
     assert got['pressed']['asked'] > got['asked'] and got['pressed']['saved'] == 0 and 'Nothing was saved.' in got['pressed']['text']
@@ -240,11 +241,11 @@ const got={failed,asked,pressed,first,saved:saved.length};
 def test_a_reason_typed_while_the_save_is_on_its_way_is_never_replaced_by_the_one_before(client_modules):
     """The rota moved on, so the save checks again and would go on by itself. A reason typed meanwhile stops it, as any edit does."""
     got = show(client_modules, MOVING + r"""
-await wait(150);type('First reason');revision=4;holdCheck();submit();await wait(80);
+await checked();type('First reason');revision=4;holdCheck();submit();await asked(2);
 const waiting={saved:saved.length,asks:asks.length};
 type('Second reason');go();await wait(150);
 const stopped={saved:saved.map(q=>q.payload.reason),open:form.isConnected,reason:reason.value};
-for(let i=0;i<3&&form.isConnected;i++){press();submit();await wait(150);}
+for(let i=0;i<40&&saved.at(-1).expected_revision<4;i++){press();submit();await wait(150);}
 const got={waiting,stopped,last:saved.at(-1).payload.reason,revision:saved.at(-1).expected_revision};
 """)
     assert got['waiting'] == {'saved': 1, 'asks': 2}, got  # refused as out of date, and checking again
@@ -257,8 +258,8 @@ def test_after_a_changed_impact_was_shown_the_next_press_saves_it(client_modules
     got = show(client_modules, MOVING + r"""
 const before=globalThis.fetch;let found=[];globalThis.fetch=async(path,options)=>{const r=await before(path,options);if(!String(path).includes('/planner/preview'))return r;
   const b=await r.json();return reply({...b,validation:{valid:!found.length,error_count:found.length,warning_count:0,findings:found}});};
-await wait(150);type('Double entry');revision=4;found=[f('GAP','s1')];press();submit();await wait(150);
-const stopped={saved:saved.length,open:form.isConnected,text:form.textContent};press();submit();await wait(150);
+await checked();type('Double entry');revision=4;found=[f('GAP','s1')];press();submit();await says('GAP words');await wait(20);
+const stopped={saved:saved.length,open:form.isConnected,text:form.textContent};press();submit();await left(2);
 const got={stopped,revisions:saved.map(q=>q.expected_revision),print:saved.at(-1).expected_fingerprint};
 """)
     assert got['stopped']['saved'] == 1 and got['stopped']['open'] and 'GAP words' in got['stopped']['text'], got
@@ -268,8 +269,8 @@ const got={stopped,revisions:saved.map(q=>q.expected_revision),print:saved.at(-1
 def test_a_check_that_lands_under_a_held_save_button_waits_for_the_next_press(client_modules):
     """Drawn only as the button is let go, it was not there to be read when that press began."""
     got = show(client_modules, MOVING + r"""
-holdCheck();type('Double entry');await wait(80);press();go();await wait(80);submit();await wait(80);
-const first={saved:saved.length,text:form.textContent};press();submit();await wait(80);
+holdCheck();type('Double entry');await asked(1);press();go();await wait(80);submit();await says('then press again.');
+const first={saved:saved.length,text:form.textContent};press();submit();await left(1);
 const got={first,saved:saved.length,asks:asks.length};
 """)
     assert got['first']['saved'] == 0 and 'Look at what this changes, then press again.' in got['first']['text'], got

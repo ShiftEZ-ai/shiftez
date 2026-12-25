@@ -2846,6 +2846,11 @@ def _same_admission_sessions(old, current, focus, saved_shift_id):
     return True
 
 
+# What a check keeps by session id: true for one version of a session only.
+SESSION_ANSWER_CACHES = ('_policy_applies_cache', '_allocation_match_cache', '_workload_matches_cache', '_bucket_keys_cache',
+                         '_cover_trigger_cache', '_restriction_index_cache')
+
+
 def _admission_check(db, workspace, before, data, checked=None, *, override_reason=None, staffing_gaps_only=False,
                      saved_shift_id=None, draft_assignment_save=False):
     """The comparison that admits an edit, read from its snapshot alone: a save and its preparation share it.
@@ -2903,7 +2908,7 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
     def compare(defer_limits=False):
         nonlocal shared_trial_caches
         before_data, after_data = baseline, data
-        if checked is None and _same_admission_sessions(old, current, focus, saved_shift_id):
+        if checked is None:
             if shared_trial_caches is None:
                 if all(key in data for key in ('policies', 'memberships', 'eligibilities', 'grants')):
                     from packages.domain.validation import coverage_boundary_inputs, prepare_assignment_trials
@@ -2937,6 +2942,10 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
                         '_scope_interval_cache': {}, '_allocation_match_cache': {},
                         '_person_dates_cache': {}, '_workload_matches_cache': {},
                     }
+                if not _same_admission_sessions(old, current, focus, saved_shift_id):
+                    # A session that moved or changed setup keeps its id: each side answers for its own sessions.
+                    for key in SESSION_ANSWER_CACHES:
+                        shared_trial_caches.pop(key, None)
             before_data, after_data = {**baseline, **shared_trial_caches}, {**data, **shared_trial_caches}
         before_check = evaluate_assignments(before_data, scope, explain_findings=False, draft_assignment_save=defer_limits)
         after_check = checked if checked is not None else evaluate_assignments(

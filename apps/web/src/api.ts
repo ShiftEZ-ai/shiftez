@@ -548,8 +548,9 @@ export const UNCONFIRMED_CHANGE_MESSAGE='Couldn’t confirm whether your last ch
 export const staleSessionInputs=(error:unknown,fingerprint?:string)=>error instanceof ApiError
   &&error.status===409&&(error.code==='STALE_INPUTS'||fingerprint&&error.code==='STALE_PREVIEW')?'Scheduling inputs changed.':undefined;
 /** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (just as
- *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). */
-export const unconfirmedWords=(kind:string)=>/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
+ *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). A check saves
+ *  nothing on the rota: its words follow "The check stopped after m:ss.". */
+export const unconfirmedWords=(kind:string)=>kind==='workspace.validate'?'No clear answer came back. A check does not change the rota.':/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
   :'Couldn’t confirm whether it saved. Check it before trying again.';
 let confirming=0;
 /** The person's own saves whose outcome is being confirmed (the footer's "Checking whether it saved…"; D-4). */

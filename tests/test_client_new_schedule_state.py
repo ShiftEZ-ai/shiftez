@@ -83,10 +83,10 @@ def test_the_list_starts_ungrouped_and_keeps_its_own_group_and_sorts(client_modu
 def test_the_page_knows_which_of_two_equal_views_is_open(client_modules):
     """Its address, a copied link and the print settings are the open view's; a tab that came with the product has no id."""
     out = run(client_modules, """
-      const x=open({week:{},ownA:{},ownB:{},ownMonth:{layout:'month',range:'month'}});x.page.settle(true);const ids=[x.id()];
-      for(const tab of ['ownA','ownB','ownMonth','ownA','week']){x.store.open(tab);x.page.settle();ids.push(x.id());}
+      const x=open({week:{},ownA:{},ownB:{},ownMonth:{layout:'month',range:'month'}});x.page.settle(true);const known=[x.id()];
+      for(const tab of ['ownA','ownB','ownMonth','ownA','week']){x.store.open(tab);x.page.settle();known.push(x.id());}
       // The page lets go of the id for a day or a layout it goes to: on the same view it is that view again.
-      x.store.open('ownB');x.page.settle();x.forget();x.page.settle();ids.push(x.id());
-      x.drop('ownB');x.page.settle();ids.push(x.id());  // deleted by somebody else
-      console.log(JSON.stringify(ids));""")
+      x.store.open('ownB');x.page.settle();x.forget();x.page.settle();known.push(x.id());
+      x.drop('ownB');x.page.settle();known.push(x.id());  // deleted by somebody else
+      console.log(JSON.stringify(known));""")
     assert out == ['', 'ownA', 'ownB', 'ownMonth', 'ownA', '', 'ownB', '']

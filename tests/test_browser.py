@@ -228,13 +228,6 @@ def _browser_boundary(stage, completed=None):
 
 
 @pytest.fixture
-def schedule_look():
-    """Which look of the Schedule a test opens: 'earlier', or 'default' (what a person gets who chose none: the new one on
-    a computer, the earlier one on a phone). Marked both_looks, a test runs once in each (conftest)."""
-    return 'earlier'
-
-
-@pytest.fixture
 def browser(chromium,request,schedule_look):
     """One Chromium per worker session; every test still gets fresh contexts, and any it leaves open are closed.
     PW_TRACE_DIR and PW_SCREENSHOT_DIR hold trace archives and failure screenshots."""

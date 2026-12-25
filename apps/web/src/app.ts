@@ -2808,15 +2808,17 @@ function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement,w?:Row|null){
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));holdBehind();
 }
 /** A click on a draft answers at once, before anything is read: its name in the heading, the skeleton in the grid's place.
- *  The draft left goes with its buttons and footer, so nothing of it is changed under the new name. */
+ *  The draft left goes with its buttons and footer, so nothing of it is changed under the new name. An open View settings
+ *  (its Layers choose drafts too) stays open for the new toolbar; call the returned function once the page is asked for. */
 function showOpening(name:string){
+  const held=awaitAdoptionPrefix('schedule:');
   const bar=document.querySelector<HTMLElement>('.topbar .planner-bar'),switcher=bar?.querySelector<HTMLElement>('.rota-switcher');
-  if(bar&&switcher){switcher.querySelector('h1')!.textContent=name;switcher.setAttribute('aria-label','Switch draft · '+name);
+  if(bar&&switcher){switcher.querySelector('h1')!.textContent=name;switcher.setAttribute('aria-label',(workspaceId?'Switch draft · ':'Choose a draft · ')+name);
     for(const n of [...bar.children])if(n!==switcher)n.remove();}
-  const body=document.querySelector<HTMLElement>('#main .planner-body');if(!body)return;
+  const body=document.querySelector<HTMLElement>('#main .planner-body');if(!body)return held;
   document.querySelector('#main')!.removeAttribute('data-loaded-view');document.querySelector('.app-footer .page-status')?.replaceChildren();
   const wait=skeleton(scheduleSkeleton(schedView),`Loading ${name}…`,{fill:true});wait.classList.remove('sk-wait');
-  awaitAdoptionOnShow('schedule:');body.replaceChildren(el('planner-scroll-box',{class:'planner-main',inert:''},wait));
+  body.replaceChildren(el('planner-scroll-box',{class:'planner-main',inert:''},wait));return held;
 }
 /** Runs `run` once the browser has shown what was just changed; a hidden tab shows nothing and does not wait for it. */
 function afterPaint(run:()=>void){let ran=false;const once=()=>{if(!ran){ran=true;run();}};requestAnimationFrame(()=>setTimeout(once));setTimeout(once,100);}
@@ -5244,7 +5246,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const chooseDraft=(id:string,name=String(drafts.find(r=>r.id===id)?.name||'Schedule'))=>{draftWhy='';workspaceId=id;sourcePublication='';draftNone=!id;draftsShown=!!id;selected.clear();jumpToDraft=true;if(compareId===id)compareId='';if(!id)layerMode='edit';
     if(String(plannerRota?.id||'')===id&&document.getElementById('schedule-view')){void renderPage();return;}
     // The serial moves on at once: an older draw still reading never puts the draft left back. The newest choice is drawn.
-    showOpening(name);plannerRota=null;const mine=++renderSerial;afterPaint(()=>{if(mine===renderSerial)void renderPage();});};
+    const held=showOpening(name);plannerRota=null;const mine=++renderSerial;afterPaint(()=>{if(mine===renderSerial)void renderPage();held();});};
   // The shared picker (picker.ts): search, keyboard and placement as every dropdown; the drafts' actions sit under the list.
   const NO_DRAFT='published-only';
   const openDrafts=()=>{

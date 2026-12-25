@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server, navigate, sign_in, wait_until  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, sign_in, view_settings, wait_until  # noqa: F401
 from .test_browser_score_review import DRAWN
 
 pytestmark = pytest.mark.browser
@@ -107,6 +107,43 @@ def test_a_click_answers_before_the_server_and_the_second_choice_wins(browser, l
         expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
         expect(bar.get_by_role('button', name='Submit for review…')).to_be_visible()
         assert gamma['id'] in page.evaluate('location.hash')
+    finally:
+        context.close()
+
+
+def test_view_settings_stays_open_while_its_layers_choose_drafts(browser, live_server, h):
+    alpha, beta, gamma = drafts(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner/' + alpha['id'])
+        heading, view = page.locator('.rota-switcher h1'), page.locator('#schedule-view')
+        layers = view_settings(page, 'Layers')
+        with holding(page) as held:
+            held.hold(reads_of(beta))
+            held.hold(reads_of(gamma))
+            # Several choices in a row, the second before the first has been read.
+            for name in ('Beta draft', 'Gamma draft'):
+                layers.get_by_role('radio', name=re.compile('^' + name)).check()
+                expect(heading).to_have_text(name)
+                expect(page.locator('#main .planner-main .loading')).to_be_visible()
+                page.evaluate(DRAWN)
+                expect(layers).to_be_visible()
+            wait_until(page, lambda: held[reads_of(gamma)], 'Gamma was never asked for')
+            expect(layers).to_be_visible()
+        expect(view).to_be_visible(timeout=45000)
+        expect(heading).to_have_text('Gamma draft')
+        layers.get_by_role('radio', name=re.compile('^No draft')).check()
+        expect(heading).to_have_text('Schedule')
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=45000)
+        expect(view).to_be_visible()
+        assert page.evaluate('location.hash').endswith('edit=none')
+        # It belongs to the new page's button, which gets the focus back.
+        button = page.get_by_role('button', name=re.compile('^View settings'))
+        expect(button).to_have_attribute('aria-expanded', 'true')
+        expect(layers).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(layers).to_have_count(0)
+        expect(button).to_be_focused()
     finally:
         context.close()
 

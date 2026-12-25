@@ -47,7 +47,8 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
-                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session)
+                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
+                   session_actor)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -286,11 +287,12 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
                 "Too many reports or exports in a short time; wait a minute and try again")
 
-    def actor_for(request, db, write=False):
+    def actor_for(request, db, write=False, *, paused_too=False):
         actor = agent_transport.read_actor(request, write)
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
-                                 settings=settings, expected_session_id=request.headers.get(session_header))
+                                 settings=settings, expected_session_id=request.headers.get(session_header),
+                                 paused_too=paused_too)
         else:
             from .services import workspace_access  # register shared graph visibility as in session authentication
             from .db import bind_organisation
@@ -693,7 +695,7 @@ def create_app(settings: Settings | None = None, engine=None):
             enforce(engine, 'commands', [session_identity(engine, request.cookies.get(cookie_name))],
                     settings.rate_commands_per_minute, 60, 'Too many changes; wait a minute and try again')
             with transaction(engine) as db:
-                branding.require_editor(actor_for(request, db, write=True))
+                branding.require_editor(db, actor_for(request, db, write=True))
 
         await run_in_threadpool(authorize)
         content = await request.body()
@@ -779,7 +781,8 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
         def revoke(db):
             try:
-                actor = actor_for(request, db, write=True)
+                # A pause keeps sessions for later, so this one must end now or it would return with the organisation.
+                actor = actor_for(request, db, write=True, paused_too=True)
             except Problem as refused:
                 # A session an administrator ended still signs out here: its browser must ask the provider for fresh sign-in.
                 session = refused.status == 401 and ended_session(db, request.cookies.get(cookie_name),
@@ -5110,6 +5113,52 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: feature_flags.change(
             db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
+
+    @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
+    def platform_organisation_list(request: Request):
+        from .services import platform_organisations
+        with transaction(engine) as db:
+            return platform_organisations.listing(db, actor_for(request, db))
+
+    @app.get("/api/platform/organisations/{organisation_id}", response_model=s.PlatformOrganisationDetail)
+    def platform_organisation(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        with transaction(engine) as db:
+            return platform_organisations.detail(db, actor_for(request, db), organisation_id, settings)
+
+    def platform_writer(request):
+        """Refuse anyone but the operator here, and return the check that each change repeats under the writer lock."""
+        from .services import platform_organisations
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        with transaction(engine) as db:
+            require_permission(actor_for(request, db, write=True), platform_organisations.PERMISSION)
+        token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
+        return lambda db: session_actor(db, token, csrf, settings)
+
+    @app.post("/api/platform/organisations", response_model=s.PlatformOrganisationChanged)
+    def create_platform_organisation(data: s.PlatformOrganisationCreate, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.create(engine, platform_writer(request), data, settings, request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/pause", response_model=s.PlatformOrganisationChanged)
+    def pause_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, True, data.reason,
+                                                 request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/reactivate", response_model=s.PlatformOrganisationChanged)
+    def reactivate_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
+                                                 request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/invitation", response_model=s.PlatformOrganisationChanged)
+    def reissue_platform_invitation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.reissue_invitation(engine, platform_writer(request), organisation_id, data.reason,
+                                                         settings, request.state.correlation_id)
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),

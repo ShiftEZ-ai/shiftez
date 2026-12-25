@@ -22,6 +22,7 @@ from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
+from apps.api.services.organisation_pause import not_paused
 from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
@@ -446,7 +447,7 @@ def _sender_available(db, delivery):
 
 
 def _pending_children(department_id):
-    query = select(m.Outbox).where(m.Outbox.kind == "email", m.Outbox.state.in_(["queued", "retry"]),
+    query = select(m.Outbox).where(not_paused(m.Outbox.department_id), m.Outbox.kind == "email", m.Outbox.state.in_(["queued", "retry"]),
         m.Outbox.next_attempt_at <= m.now())
     if department_id is not None:
         query = query.where(m.Outbox.department_id == department_id)

@@ -209,10 +209,7 @@ class WorkLimits:
             return known[1]
         field, values = line['field'], list(absolute_values(line) or [])
         sources = selector_sources(self.policies, {'match': 'all', 'conditions': [line]}, self.data['_line_index_cache'])
-        by_duty = any(_looks_at_duty(source['definition']['scope']) for source in sources)
-        if field == INHERITED_LEVEL:
-            answer = ((False, line), (True, line)) if by_duty else ((None, line), (None, line))
-        elif field in {OUTRANKED, OVERRIDDEN}:
+        if field in {OUTRANKED, OVERRIDDEN}:
             def found(value):
                 if field == OVERRIDDEN:
                     return [source for source in sources if source['id'] == value]

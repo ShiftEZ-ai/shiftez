@@ -209,6 +209,8 @@ CASES = {
                               {**NONE, JUN: 'covered', JOINS: 'covered', CHANGES: 'partly'}),
     'strength taken from a line for one clinic': (lambda: [hours_lines(
         ('high', {}), ('mandatory', {'where': who('service_ids', NORTH)}), (None, {'who': who('category_ids', SENIOR, JUNIOR)}))], SOME),
+    'strength taken from a line for every other clinic': (lambda: [hours_lines(
+        ('high', {}), ('mandatory', {'where': who('service_ids', NORTH, op='none')}), (None, {'who': who('category_ids', SENIOR, JUNIOR)}))], SOME),
     'one duty type and then the other': (lambda: [policy({'rule': REST, 'scope': {'assignment_type_id': t}}) for t in (WARD, NIGHT)], ALL),
     'one duty type': (lambda: [policy({'rule': REST, 'scope': {'assignment_type_id': WARD}})], SOME),
     'advice': (lambda: [policy({'rule': HOURS, 'severity': 'advisory'})], NONE),

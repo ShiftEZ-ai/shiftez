@@ -37,7 +37,6 @@ pytestmark = pytest.mark.invariant(guards=(
 
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
-    "No command creates an organisation: the fixture inserts the second one as an operator tool would.",
     "Isolation rests on query filters alone: published-rota row policies (0170) stay inert until activation, and "
     "other tables have none (test_organisation_row_security.py).",
     "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",

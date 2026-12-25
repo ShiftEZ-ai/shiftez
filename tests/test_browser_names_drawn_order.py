@@ -23,6 +23,12 @@ NAMES = {
     'Latin, then Arabic': ('Anna Sample', 'سالم التجربة', 'ليلى المثال'),
     'Latin': ('Anna Sample', 'Benno Sample', 'Carla Sample'),
 }
+# Measured on the phone, where lines are short.
+MORE = {
+    'title and brackets': ('Dr أمينة الاختبار (test)', 'Dr سالم التجربة (test)', 'د. ليلى المثال (test)'),
+    'digits': ('أمينة 1', 'سالم 22', 'ليلى 333'),
+    'very long': ('أمينة بنت عبد الرحمن بن سليمان الاختبار الطويل جدا', 'سالم بن عبد العزيز بن إبراهيم التجربة الطويلة جدا', 'ليلى بنت محمد بن عبد الله المثال الطويل جدا'),
+}
 # The first line on the screen in `box` that holds these words in this order, and whether each is drawn before the next
 # (left to right, line by line).
 DRAWN = """(box, words) => {
@@ -31,7 +37,9 @@ DRAWN = """(box, words) => {
   if (!line) return 'not there: ' + box.textContent;
   const at = word => {
     const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT), range = document.createRange();
-    for (let n; (n = walk.nextNode());) {const i = n.data.indexOf(word); if (i >= 0) {range.setStart(n, i); range.setEnd(n, i + word.length); return range.getClientRects()[0];}}
+    for (let n; (n = walk.nextNode());) {const i = n.data.indexOf(word); if (i >= 0) {range.setStart(n, i); range.setEnd(n, i + word.length);
+      const parts = [...range.getClientRects()], top = Math.min(...parts.map(r => r.top)), first = parts.filter(r => r.top - top <= 4);
+      return {top, left: Math.min(...first.map(r => r.left)), right: Math.max(...first.map(r => r.right))};}}
   };
   const boxes = words.map(at);
   return boxes.every((b, i) => !i || b.top > boxes[i - 1].top + 4 || Math.abs(b.top - boxes[i - 1].top) <= 4 && b.left >= boxes[i - 1].right - 1);
@@ -67,7 +75,7 @@ def call(h, names):
 @pytest.mark.parametrize('size', SIZES)
 def test_who_leaves_is_drawn_before_who_joins(browser, live_server, h, size):
     pub, monday, revision = changed_rota(h)
-    got = {}
+    got, sets = {}, NAMES if size == 'desktop' else {**NAMES, **MORE}
 
     def measure(page, where, box, lines):
         expect(box).to_be_visible()
@@ -81,7 +89,7 @@ def test_who_leaves_is_drawn_before_who_joins(browser, live_server, h, size):
 
     context, page = sign_in(browser, live_server, 'coordinator', SIZES[size])
     try:
-        for kind, names in NAMES.items():
+        for kind, names in sets.items():
             first, second, third = names
             call(h, names)
             restart_app(page)
@@ -102,7 +110,7 @@ def test_who_leaves_is_drawn_before_who_joins(browser, live_server, h, size):
     sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Arrange the week'}, target=pub, revision=revision)
     context, page = sign_in(browser, live_server, 'approver', SIZES[size])
     try:
-        for kind, names in NAMES.items():
+        for kind, names in sets.items():
             first, second, third = names
             call(h, names)
             restart_app(page)

@@ -85,7 +85,9 @@ def rota_names(db, roles, person_id, labels):
             return base
         # Words, not an arrow: they keep who gives before who takes in whatever letters the names are written.
         direction = "to" if row.kind == "give" else "with"
-        return f"{base}{SWAP_SUFFIX}{people.get(row.proposer_person_id, 'colleague')} {direction} {people.get(row.recipient_person_id, 'colleague')}"[:160]
+        swap = f"{SWAP_SUFFIX}{people.get(row.proposer_person_id, 'colleague')} {direction} {people.get(row.recipient_person_id, 'colleague')}"
+        room = max(160 - len(swap), 20)  # a long rota name gives way, not the people
+        return ((base if len(base) <= room else base[:room - 1].rstrip() + "…") + swap)[:160]
     return {workspace_id: label(workspace_id, name) for workspace_id, name in labels.items()}
 
 

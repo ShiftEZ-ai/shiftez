@@ -1,10 +1,12 @@
 """SW3-C-07: who swapped with whom is read only by the two swappers and the swap reviewers, never by colleagues."""
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import select, update
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services.common import neutral_notification_title
+from apps.api.services.common import neutral_notification_title, rota_names
 from apps.worker.main import process_one
 from .governance_support import transition
 from .test_staff_swaps import fixed_clock, offered, source_pair  # noqa: F401 (autouse clock)
@@ -101,3 +103,19 @@ def test_a_stored_title_loses_both_names_however_they_were_joined(first, second,
             shown = neutral_notification_title(before + label + after)
             assert shown == before + rota + after
             assert first not in shown and second not in shown and SUFFIX not in shown
+
+
+@pytest.mark.parametrize('kind, between', [('give', 'to'), ('exchange', 'with')])
+@pytest.mark.parametrize('first, second', [
+    ('Benedikta Beispiel-Musterfrau (test)', 'Dr سالم عبد الرحمن التجربة الطويلة (test)'), ('Ann', 'Ben'), ('A' * 160, 'B' * 160)])
+@pytest.mark.parametrize('rota', ['October', 'R' * 150, 'مناوبات ' * 18])
+def test_a_long_rota_name_gives_way_to_who_gives_and_who_takes(kind, between, first, second, rota):
+    row = SimpleNamespace(workspace_id='w', proposer_person_id='a', recipient_person_id='b', kind=kind)
+    db = SimpleNamespace(scalars=lambda _: [row], execute=lambda _: SimpleNamespace(all=lambda: [('a', first), ('b', second)]))
+    label = rota_names(db, ['approver'], None, {'w': rota})['w']
+    own, suffix, people = label.partition(SUFFIX)
+    assert len(label) <= 160 and suffix and own and rota.startswith(own.removesuffix('…'))
+    if len(first) < 160:  # names of any likely length stay whole
+        assert people == f'{first} {between} {second}'
+    for title, neutral in ((f'{label} published', f'{own} published'), (f'Your duties in {label} changed', f'Your duties in {own} changed')):
+        assert len(title) <= 200 and neutral_notification_title(title) == neutral

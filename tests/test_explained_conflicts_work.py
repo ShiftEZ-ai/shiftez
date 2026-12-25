@@ -1,17 +1,19 @@
-"""Why conflicts: the session count asks only people and sessions both lines could match, and says what a full scan says."""
+"""Why conflicts: a line that names people is asked of nobody else, and the session counts are those of a full scan."""
 from copy import deepcopy
 from datetime import date, timedelta
 import json
 import random
+from types import SimpleNamespace
 import uuid
 
 import pytest
 
 from apps.api.services import rule_catalogue
-from packages.domain import conditions, validation
+from packages.domain import conditions
 from packages.domain.rule_lines import catalogue_display_policies, scope_of
 from packages.domain.time import local_midnight
 from packages.domain.validation import within_dates
+from tests import test_rule_catalogue_conflicts as check_cases
 
 
 def U(name):
@@ -343,6 +345,26 @@ def test_mixed_strengths_read_as_the_full_scan_does(seed):
     same(data, starts_on=date(2026, 10, 14), ends_on=date(2026, 10, 15))
 
 
+@pytest.mark.parametrize('case', check_cases.CASES)
+def test_the_checks_cases_read_as_the_full_scan_does_with_a_copy_and_without_sessions(monkeypatch, case):
+    """The lines the check is tested with, as a rule in force. A line that is there twice hides no conflict of the others, and
+    a rota without sessions still names every conflict, each with none."""
+    data = rota(3, 24)
+    people = sorted(data['people'])
+    data['tags'] = {GROUP: {'name': 'Group', 'members': {'people': people[:1]}}}
+    monkeypatch.setattr(check_cases, 'tag_people', lambda *_: GROUP)
+    kind, lines = check_cases.lines_for(SimpleNamespace(seed={'people': people, 'category': JUNIOR, 'services': SERVICES}), case)
+    year = {'starts_on': '2026-01-01', 'ends_on': '2026-12-31'}  # a monthly minimum needs an end
+    data['policies'] = [rule(lines, kind=kind, **year)]
+    alone = counts(same(data))
+    assert counts(same({**data, 'shifts': []})) == dict.fromkeys(alone, 0)
+    if case.startswith('safety') or case == 'tag and rank':
+        assert alone and all(alone.values())
+    for original in lines:
+        data['policies'] = [rule([*lines, {**deepcopy(original), 'id': str(uuid.uuid4())}], kind=kind, **year)]
+        assert alone.items() <= counts(same(data)).items()
+
+
 def test_a_skill_held_at_one_clinic_is_lacking_at_the_other():
     data = rota(1, 4)
     data['grants'] = [{'person_id': P(0), 'department_id': 'd', 'capability_id': TRIAGE, 'revoked': False,
@@ -390,17 +412,18 @@ def test_lines_at_different_places_or_times_never_read_a_session(session_checks,
 
 
 @pytest.mark.parametrize('place', ['anywhere', 'type', 'duty date', 'late', 'closed'])
-def test_the_session_count_asks_only_people_and_sessions_both_lines_share(session_checks, place):
+def test_a_line_asks_only_the_people_it_names_once_per_kind_of_session(session_checks, place):
     closed, elsewhere = U('closed'), U('clinic-c')
     where, takes = {**WHERES, 'closed': ({'where': tree(when('location_ids', closed))}, lambda s: False)}[place]
     data = rota(40, 24)
     data['locations'][closed] = {**data['locations'][ANNEX]}
     data['services'][elsewhere] = {**data['services'][SERVICES[0]]}
     held = {shift['id'] for shift in data['shifts'] if not shift['cancelled']}
-    taken = {shift['id'] for shift in data['shifts'] if shift['id'] in held and takes(shift)}
+    taken = [shift for shift in data['shifts'] if shift['id'] in held and takes(shift)]
+    setups = {(shift['assignment_type_id'], *shift['service_ids'], shift['location_id']) for shift in taken}
     shared = P(39)
     # Five lines each name a separate group plus one shared person, whose skill holds only at a clinic no session uses:
-    # the lines meet, yet no answer ends a scan early.
+    # the lines meet, yet no session counts.
     data['grants'] = [{'person_id': shared, 'department_id': 'd', 'active': True, 'capability_id': TRIAGE, 'revoked': False,
                        'service_id': elsewhere, 'starts_on': '2020-01-01', 'ends_on': None}]
     groups = [[P(n) for n in range(k * 3, k * 3 + 3)] + [shared] for k in range(5)]
@@ -409,13 +432,17 @@ def test_the_session_count_asks_only_people_and_sessions_both_lines_share(sessio
     pairs = 10
     assert list(counts(same(data)).values()) == [0] * pairs
     assert session_checks(full_scan, data) == (pairs * len(held) * 40, set(data['people']), held)
-    assert session_checks(rule_catalogue.explained_conflicts, data) == (pairs * len(taken), {shared} if taken else set(), taken)
+    asked, people, sessions = session_checks(rule_catalogue.explained_conflicts, data)
+    # A skill depends on the clinic, so each clinic, place and type is asked about once: by line, not by pair or session.
+    assert asked == len(groups) * 4 * len(setups)
+    assert people == ({person for group in groups for person in group} if taken else set())
+    assert len(sessions) == len(setups) and sessions <= {shift['id'] for shift in taken}
 
 
 @pytest.mark.parametrize('size', [100, 200, 400])
-def test_work_follows_the_lines_that_meet_as_people_and_lines_grow(session_checks, monkeypatch, size):
-    """People grow with the lines, and each dated personal line meets two others: twice the lines are twice the work, where the
-    full scan's grows fourfold. Counted, not timed. Where all lines meet each other, the conflicts to list are quadratic themselves."""
+def test_work_follows_the_lines_as_people_and_lines_grow(session_checks, size):
+    """People grow with the lines, and each dated personal line meets two others: twice the lines are twice the work. Asking
+    everyone about each line would make it fourfold. Counted, not timed."""
     data = rota(size // 5, 12)
     ids, ward = sorted(data['people']), PLACES['clinic']
     held = {shift['id'] for shift in data['shifts'] if not shift['cancelled']}
@@ -431,29 +458,10 @@ def test_work_follows_the_lines_that_meet_as_people_and_lines_grow(session_check
     # One line for everyone and one for a rank give the blank ones their strength. Neither shares its tier, so neither conflicts.
     data['policies'] = [rule([{**most('everyone', 9), **ward}, {'id': 'rank', 'numbers': {'max': {'value': 8, 'level': ADVICE}},
                                                              'who': AUDIENCES['dated rank'], **ward}, *map(personal, range(size))])]
-    reads, people_asked, matches, applies = [], [], validation.session_matches, conditions.scope_applies
-
-    def matched(data, scope, shift):
-        reads.append(shift['id'])
-        return matches(data, scope, shift)
-
-    def applied(data, scope, person_id, shift, a, b):
-        if shift is None:
-            people_asked.append(person_id)
-        return applies(data, scope, person_id, shift, a, b)
-
-    monkeypatch.setattr(validation, 'session_matches', matched)
-    for module in (conditions, rule_catalogue):
-        monkeypatch.setattr(module, 'scope_applies', applied)
     reference, found = [], []
     before, _, _ = session_checks(lambda given: reference.extend(full_scan(given)), data)
-    reads.clear()
-    people_asked.clear()
     after, _, sessions = session_checks(lambda given: found.extend(rule_catalogue.explained_conflicts(given)), data)
     assert json.dumps(found) == json.dumps(reference)
     assert [c['reach']['sessions_count'] for c in found] == [len(taken)] * size  # a ring of pairs in each period
-    # The shared person answers at once, for both lines; the full scan asks everyone about each session elsewhere.
-    assert (after, sessions) == (2 * len(taken) * size, taken)
+    assert after == 2 * size and sessions <= taken  # the two people of each line, once
     assert before >= size * len(held - taken) * len(ids)
-    assert len(reads) == len(held) + after  # one where, read once for all lines
-    assert len(people_asked) <= 8 * size

@@ -352,7 +352,7 @@ Name the revision of the release that production runs. The API's saves and `/hea
 - **Row-level security:** the policies and grants on existing tables stay as they are, both releases still see and write only the rows of the bound organisation, and the named release needs no new grant. `publications` has column grants, so a new column there that the runtime must update needs its own grant.
 - **`COMPATIBLE_SCHEMA` only:** the new release does not read or write anything the migration adds until it is there. Mapping a new column in `apps/api/models.py` already breaks this, so most migrations leave it out.
 
-**Order of releases:** a release from before this rule accepts only its own revision. No pull request with a migration merges into `main` until the release that contains this rule (#4654) is released and runs in every environment.
+A release from before this rule accepts only its own revision. Updating from such a release therefore refuses saves on the old containers from the moment the migration is committed until the new ones serve, and has no automatic rollback; roll forward if it fails.
 
 ## Data Safety & Backups
 

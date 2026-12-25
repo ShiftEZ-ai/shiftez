@@ -372,7 +372,7 @@ and a desktop window narrowed below it gets the same rule at once.
       whole of it in its tip; a name is shown whole, wrapping, never cut. The first who fits is the one primary
       Assign; who would add a warning folds behind **Would add a warning · N** (open when nobody fits). The people who
       cannot work the session stay in the session panel.
-    - No reason is dropped without a word: up to three warnings stand in words, more open from a "+N" (`warningLines`).
+    - No reason is dropped without a word: up to three warnings stand in words, more open from "+2 more" (`warningLines`).
       Where a rule can be broken, every reason stands in words before **Break rule and assign**, never in a tip. The
       list is not a live region: only its counts are said, once typing pauses.
     - `could_score_gain` is not drawn: score numbers stay out of rows.

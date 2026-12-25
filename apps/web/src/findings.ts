@@ -41,9 +41,10 @@ export function warningLines(c:Row,who:string,line:(r:ReasonLine)=>HTMLElement):
   const all=reasonLines(c),few=all.length>3?all.slice(0,2):all;
   return [...few.map(line),...(all.length>few.length?[moreReasons(all,all.length-few.length,who,['warning','warnings'])]:[])];
 }
-/** The "+N" beside someone's shown reasons: it opens every one of them in words. */
-export const moreReasons=(all:ReasonLine[],hidden:number,who:string,noun:[string,string]=['reason','reasons'])=>
-  overflowMore(hidden,noun,{all:all.length,of:`for ${who}`,title:noun[1][0].toUpperCase()+noun[1].slice(1),list:()=>all.map(r=>r.text)});
+/** The "+2 more" beside someone's shown reasons: it opens every one of them in words. */
+export const moreReasons=(all:ReasonLine[],hidden:number,who:string,noun:[string,string]=['reason','reasons'])=>{
+  const more=overflowMore(hidden,noun,{all:all.length,of:`for ${who}`,title:noun[1][0].toUpperCase()+noun[1].slice(1),list:()=>all.map(r=>r.text)});
+  more.append(' more');return more;};
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
 export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'Assign or restore one first.',ATTACHMENT_PAIRING:'Pair them first.',LEAD_GAP:'Set who leads that session first, or make both changes together.',SUPERVISION_GAP:'Add a supervisor first, or add both together.'};
 /** Why an auto-schedule run stopped or did not start, by its error code (DL-049): the one place these words live. */

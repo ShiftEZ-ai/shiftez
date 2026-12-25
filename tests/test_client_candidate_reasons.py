@@ -61,6 +61,7 @@ for(const i of [0,1,2])assert.ok(three.textContent.includes('Advice '+i),three.t
 assert.equal(three.querySelector('.pill-more'),null);
 const five=show([person('B','warn',advice(5))]).list.querySelector('.wk-why');
 assert.equal(five.querySelector('.pill-more').getAttribute('aria-label'),'3 more warnings for Person B: show all 5');
+assert.equal(five.querySelector('.pill-more').textContent,'+3 more');
 // The Fix list says one short reason, and that there are more.
 const brief=show([person('C','warn',advice(2),{reason_short:'Short words'})],{brief:true}).list;
 assert.equal(brief.querySelector('.wk-reason').textContent,'Short words');

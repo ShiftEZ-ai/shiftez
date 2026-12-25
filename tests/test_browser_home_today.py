@@ -365,6 +365,7 @@ def test_staff_see_the_weeks_ahead_and_what_is_not_published(browser, live_serve
         expect(weeks.locator('tbody td')).to_have_count(35)  # this week and the four after it
         expect(weeks.locator('td.today')).to_have_count(1)
         expect(weeks.locator('td.today .hw-date')).to_contain_text(re.compile(rf'^Today\s*{day.day}\b'))
+        expect(weeks).not_to_contain_text(re.compile('null|undefined|Next after this'))  # no later duty: nothing stands under the weeks
         # Three duties still to come or today; the leave that does not count as time away is not drawn.
         expect(weeks.locator('.hw-item.duty:not(.cont)')).to_have_count(3)
         expect(weeks.locator('.hw-item.away')).to_have_count(0)

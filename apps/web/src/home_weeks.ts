@@ -55,7 +55,7 @@ export function weeksView(m:WeeksModel,zone:string,press:(e:Row,button:HTMLEleme
   const key=legend('Key');
   const laterButton=(e:Row)=>{const when=formatDay(e.start,zone),b=el('button',{type:'button',class:'link-button','aria-label':`${when}. ${acts(e)?'Actions':'Open in Schedule'}`},when);
     b.addEventListener('click',()=>press(e,b));return acts(e)?opens(b,'menu'):b;};
-  const short=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...o}).format(new Date(day+'T12:00:00Z'));
+  const short=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...o}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months (dom.ts formatDay)
   const item=(d:WeekDay,x:WeekItem)=>{const e=x.event,what=[x.time,x.label].filter(Boolean).join(' ');
     if(x.kind==='away')return el('span',{class:'hw-item away'},x.time?el('span',{class:'hw-time'},x.time):null,el('span',{class:'hw-label'},x.label));
     // What its own card would say, on the day it starts: the tags, a report already sent, and rest only when it is short.
@@ -76,5 +76,5 @@ export function weeksView(m:WeeksModel,zone:string,press:(e:Row,button:HTMLEleme
   return [
     el('table',{class:'hw'},el('caption',{class:'sr-only'},`${plural(m.duties,'duty','duties')} coming up, and time away, week by week`),
       el('thead',{},el('tr',{},...rows[0].map(d=>el('th',{scope:'col'},el('span',{'aria-hidden':'true'},short(d.day,{weekday:'short'})),el('span',{class:'sr-only'},short(d.day,{weekday:'long'})))))),
-      el('tbody',{},...rows.map((week,w)=>el('tr',{},...week.map((d,i)=>cell(d,i,w)))))),later,key.root];
+      el('tbody',{},...rows.map((week,w)=>el('tr',{},...week.map((d,i)=>cell(d,i,w)))))),...(later?[later]:[]),key.root];
 }

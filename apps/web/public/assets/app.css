@@ -4309,7 +4309,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
    the status says its icon and signed gap (its words stay in the row's name) */
 @media (max-width:720px){
-  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}
+  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}.fx-verdict-words>.badge{order:1}.fx-own{min-height:44px}
   .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:var(--space-1) var(--space-1-5)}
   .fx-dhead span:nth-child(2){display:none}
   .fx-drow{min-height:44px;padding-block:var(--space-1-5);grid-template-areas:"name name name name" "track val exp status"}

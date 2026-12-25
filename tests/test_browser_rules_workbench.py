@@ -509,6 +509,9 @@ def test_undo_of_ones_own_saved_view_leaves_it_ones_own(browser, live_server, h)
         page.keyboard.press('Escape')
         expect(tab).not_to_have_accessible_name(re.compile('changed by someone else'))
         size('Large')
+        assert errors == []
+    finally:
+        context.close()
 
 
 def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_those_days_of_the_week(browser, live_server, h):

@@ -11,7 +11,8 @@ import type {WbIcon} from './wb_icons.js';
 export const HUES=['teal','sky','violet','amber','slate','indigo','pink','green','brown','magenta'] as const;
 /** A tint a view may give a value: the class duty-<hue>. Coral is left out, because it means a problem. */
 export type Hue=typeof HUES[number];
-export type WbDim=Dim|'team'|'part'|'status'|'date';
+/** `duty`: a duty type at one place and time, which is what today's Week draws as a row; only rows are that. */
+export type WbDim=Dim|'team'|'part'|'status'|'date'|'duty';
 export type WbColumn=TimeAxis|WbDim;
 export type WbStatus='breaks'|'open'|'improve'|'away'|'overtime'|'locked'|'staffed';
 export type Dir='asc'|'desc';
@@ -20,6 +21,7 @@ export type ColourRule={hue:Hue;when:Conditions};
 export type Palette=Partial<Record<WbDim,Record<string,{hue?:Hue;icon?:WbIcon}>>>;
 export type Density='compact'|'cosy'|'roomy';
 
+export type Axes=Pick<ScheduleView,'rows'|'columns'|'group'|'then'|'cells'|'range'>;
 export interface ScheduleView{
   layout:'grid'|'people'|'hours'|'month'|'year'|'coverage'|'board'|'list';
   range:SchedRange;/** Length of a custom range. */days:number;
@@ -28,7 +30,7 @@ export interface ScheduleView{
   /** The quick filters: a session with any of these (`all`: every one of them). None is no filter. */status:WbStatus[];statusMatch:'any'|'all';
   personDisplay:'person'|'team'|'duty';
   sort:{key:SortField;dir:Dir}[];
-  groupOrder:'own'|'az'|'trouble'|'most';groupDir:Dir;ownOrder:string[];hiddenGroups:string[];hideEmpty:boolean;
+  groupOrder:'own'|'az'|'trouble'|'most';groupDir:Dir;/** Then by's own order. */thenDir:Dir;ownOrder:string[];hiddenGroups:string[];hideEmpty:boolean;
   /** Which groups are open, and `flipped`: those opened or closed by hand against it. */open:'all'|'trouble'|'none';flipped:string[];
   closed:'quiet'|'marks'|'counts'|'off';
   /** Null: the layout's own defaults (schedule_item.ts propertiesOf). */props:ViewProperty[]|null;
@@ -39,15 +41,16 @@ export interface ScheduleView{
   bench:{on:'always'|'auto'|'off';pos:'bottom'|'right';/** Per cent of the page. */height:number;width:number;sort:'few'|'name'|'rank';group:'rank'|'fit'|'none';show:'all'|'can';follow:boolean};
   /** Monday 0 … Sunday 6; null: every day, the department's week start. */weekdays:number[]|null;weekStart:number|null;
   window:{start:string;end:string}|null;shadeWeekends:boolean;
-  layers:{draft:boolean;leave:boolean;wishes:boolean;rotations:boolean;mine:boolean;mode:'edit'|'side'|'overlay'};
-  monthShow:'names'|'diff'|'marks';yearShow:'fix'|'fill'|'away';
+  layers:{draft:boolean;leave:boolean;wishes:boolean;rotations:boolean;mine:boolean;mode:'edit'|'side'|'overlay';/** Two drafts: only the days and duties that differ. */onlyDiff:boolean};
+  /** The axes each other layout was left with: going back to one finds them again. */axes:Partial<Record<ScheduleView['layout'],Axes>>;
+  monthShow:'names'|'diff'|'marks'|'rows';yearShow:'fix'|'fill'|'away';
   staffing:boolean;teamRows:number;totals:PlannerTotal[]|null;columnsShown:TableColumns;
 }
 export interface RulesView{
   layout:'ladder'|'table'|'week';mode:'rules'|'attention'|'acknowledged';
   search:string;searchOptions:SearchOptions|null;filter:Conditions|null;quick:('safety'|'advisory'|'recent'|'waiting')[];
   sort:{key:string;dir:Dir}[];
-  group:'topic'|'strength'|'state'|'none';ownOrder:string[];hiddenGroups:string[];shut:string[];open:string[];
+  group:'topic'|'family'|'strength'|'state'|'none';ownOrder:string[];hiddenGroups:string[];shut:string[];open:string[];
   show:{reach:boolean;when:boolean;strength:boolean;replaces:boolean;note:boolean;question:boolean;where:boolean};
   nav:{width:number;icon:boolean;count:boolean;warn:boolean};side:{on:boolean;width:number};
   size:{density:Density;text:number|null};columnsShown:TableColumns;
@@ -55,19 +58,19 @@ export interface RulesView{
 export type WbView=ScheduleView|RulesView;
 /** What a view is called and who may change it, beside its options. */
 export interface ViewMeta{id:string;name:string;icon:WbIcon;scope:'personal'|'department';locked:boolean;/** Can be saved over by this person. */canEdit:boolean;
-  /** Came with the product: saving a change to it makes a view of your own. */builtin:boolean;revision?:number}
+  /** Came with the product: saving a change to it makes a view of your own. */builtin:boolean;revision?:number;/** Somebody else changed it since it was put on screen. */changed?:boolean;/** Somebody else deleted it: what is on screen can be saved as a new one. */gone?:boolean}
 /** What the server's fields cannot say about a view: options, and the tab's icon and lock. */
 export type WbExtra={basis?:string;view?:Record<string,unknown>;icon?:WbIcon;locked?:boolean;/** The built-in view it stands in for. */replaces?:string};
 
 const noColumns=():TableColumns=>({hidden:[],order:[],wrap:[]});
-export const scheduleDefaults=():ScheduleView=>({layout:'grid',range:'week',days:7,rows:'type',columns:'day',group:'service',then:'none',cells:'names',
+export const scheduleDefaults=():ScheduleView=>({layout:'grid',range:'week',days:7,rows:'duty',columns:'day',group:'service',then:'none',cells:'names',
   search:'',searchOptions:null,filter:null,status:[],statusMatch:'any',personDisplay:PLANNER_PERSON_DISPLAY_DEFAULT,sort:[],
-  groupOrder:'own',groupDir:'asc',ownOrder:[],hiddenGroups:[],hideEmpty:true,open:'all',flipped:[],closed:'quiet',props:null,label:null,rankMark:'none',
+  groupOrder:'own',groupDir:'asc',thenDir:'asc',ownOrder:[],hiddenGroups:[],hideEmpty:true,open:'all',flipped:[],closed:'quiet',props:null,label:null,rankMark:'none',
   head:{count:true,trouble:true,away:true,wish:true},rowHead:{icon:true,time:true,place:false,load:true},
   colour:'type',colourTags:[],colourRules:[],palette:{},size:{density:'cosy',text:null,column:null,head:null,row:'fit'},
   bench:{on:'always',pos:'bottom',height:40,width:360,sort:'few',group:'rank',show:'all',follow:true},
-  weekdays:null,weekStart:null,window:null,shadeWeekends:true,layers:{draft:true,leave:true,wishes:true,rotations:true,mine:false,mode:'edit'},
-  monthShow:'names',yearShow:'fix',staffing:true,teamRows:PLANNER_TEAM_ROWS_DEFAULT,totals:null,columnsShown:noColumns()});
+  weekdays:null,weekStart:null,window:null,shadeWeekends:true,layers:{draft:true,leave:true,wishes:true,rotations:true,mine:false,mode:'edit',onlyDiff:true},
+  axes:{},monthShow:'names',yearShow:'fix',staffing:true,teamRows:PLANNER_TEAM_ROWS_DEFAULT,totals:null,columnsShown:noColumns()});
 export const rulesDefaults=():RulesView=>({layout:'ladder',mode:'rules',search:'',searchOptions:null,filter:null,quick:[],sort:[],
   group:'topic',ownOrder:[],hiddenGroups:[],shut:[],open:[],show:{reach:true,when:true,strength:true,replaces:true,note:false,question:false,where:true},
   nav:{width:224,icon:true,count:true,warn:true},side:{on:true,width:312},size:{density:'cosy',text:null},columnsShown:noColumns()});
@@ -77,7 +80,7 @@ export function withDefaults<V extends WbView>(base:V,part:Record<string,unknown
   const out=structuredClone(base) as unknown as Record<string,unknown>,plain=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
   for(const [k,v] of Object.entries(part||{})){if(!Object.hasOwn(out,k)||v===undefined)continue;
     // The palette, a filter and a label are whole values, never merged into the default's.
-    out[k]=plain(v)&&plain(out[k])&&k!=='palette'?{...out[k],...structuredClone(v)}:structuredClone(v);}
+    out[k]=plain(v)&&plain(out[k])&&k!=='palette'&&k!=='axes'?{...out[k],...structuredClone(v)}:structuredClone(v);}
   return out as unknown as V;
 }
 /** The same text for the same value, whatever order the server returns its keys in. */
@@ -110,7 +113,9 @@ function readSchedule(d:Partial<TableViewDefinition>):ScheduleView{
   if(p.only_open)v.status.push('open');if(p.only_issues)v.status.push('breaks');if(v.status.length>1)v.statusMatch='all';
   if(p.person_display)v.personDisplay=p.person_display;
   v.sort=mode==='person'?[PEOPLE_SORT[p.people_sort||'hours_desc']]:SORT_IN[p.sort_by||'']?[{key:SORT_IN[p.sort_by!],dir:p.sort_by==='hours'?'desc':'asc'}]:[];
-  if(p.group_sort?.some(([k,dir])=>k===v.group&&dir==='desc'))v.groupDir='desc';
+  for(const [k,dir] of p.group_sort||[])if(dir==='desc'){if(k===v.group)v.groupDir='desc';else if(k===v.then)v.thenDir='desc';}
+  // Coverage keeps axes of its own beside the grid's.
+  if(mode!=='coverage'&&p.coverage&&(p.coverage.rows||p.coverage.columns))v.axes.coverage={rows:p.coverage.rows||'type',columns:p.coverage.columns||'day',group:'none',then:'none',cells:'counts',range:'week'} as Axes;
   if(p.collapsed?.length)v.flipped=[...p.collapsed];
   if(p.properties?.length)v.props=structuredClone(p.properties);if(p.label)v.label=structuredClone(p.label);
   v.colour=p.colour_by==='role'?'rank':p.colour_by==='time_of_day'?'part':p.colour_by||'type';v.colourTags=[...(p.colour_tags||[])];
@@ -132,15 +137,16 @@ function writeSchedule(v:ScheduleView):Partial<TableViewDefinition>{
   const allowed=mode==='person'?['rank','tag','team']:[...DIMENSIONS.map(d=>d.key as string),'team'];
   const group=(free(v.group)&&allowed.includes(v.group)?v.group:'none') as NonNullable<Planner['group_by']>;taken.add(group);
   const then=dim(v.then)&&free(v.then)?v.then as Dim:null;
+  const sorted=([...(v.groupDir==='desc'&&isDim(group)?[[group,'desc']]:[]),...(v.thenDir==='desc'&&then?[[then,'desc']]:[])]) as NonNullable<Planner['group_sort']>;
   const sort=people?'time':first?.key==='type'?'type':first?.key==='location'?'place':first?.key==='code'?'code':'time';
   const peopleSort=mode==='person'&&first?(Object.keys(PEOPLE_SORT) as NonNullable<Planner['people_sort']>[]).find(k=>PEOPLE_SORT[k].key===first.key&&PEOPLE_SORT[k].dir===first.dir):undefined;
-  const cover=mode==='coverage'?{rows:dim(v.rows)||'type' as const,columns:isTime(v.columns)||isDim(v.columns)?v.columns:'day' as const}:null;
+  const own=mode==='coverage'?v:v.axes.coverage,cover=own?{rows:dim(own.rows)||'type' as const,columns:isTime(own.columns)||isDim(own.columns)?own.columns:'day' as const}:null;
   const widths={...(v.size.column?{date:v.size.column}:{}),...(v.size.head?{row_heading:v.size.head}:{})};
   const planner:Planner={mode,range:mode==='year'||v.range==='year'?null:v.layout==='hours'?'day':v.layout==='month'?'month':v.range,search:v.search,search_options:v.searchOptions,filters,
     group_by:group,rows:rows==='person'&&mode==='person'?null:rows,columns:columns==='day'?null:columns,subgroup:then,cells:v.cells==='counts'&&mode!=='coverage'?'counts':null,
     ...(cover&&cover.rows!==cover.columns&&(cover.rows!=='type'||cover.columns!=='day')?{coverage:cover}:{}),
     collapsed:v.open==='all'&&v.flipped.length?v.flipped.slice(0,200):null,sort_by:sort,people_sort:peopleSort??null,
-    group_sort:v.groupDir==='desc'&&isDim(group)?[[group,'desc']]:null,widths:Object.keys(widths).length?widths:null,
+    group_sort:sorted.length?sorted:null,widths:Object.keys(widths).length?widths:null,
     colour_by:v.colour==='rank'?'role':v.colour==='part'?'time_of_day':v.colour==='none'?'type':v.colour,colour_tags:v.colourTags.length?v.colourTags:null,
     density:v.size.density==='compact'?'compact':'comfortable',row_height:v.size.row==='same'?'same':null,team_rows:v.teamRows===PLANNER_TEAM_ROWS_DEFAULT?null:v.teamRows,staffing:v.staffing?null:false,
     only_open:v.status.length===1?v.status[0]==='open':v.statusMatch==='all'&&v.status.includes('open'),only_issues:v.status.length===1?v.status[0]==='breaks':v.statusMatch==='all'&&v.status.includes('breaks'),
@@ -150,7 +156,7 @@ function writeSchedule(v:ScheduleView):Partial<TableViewDefinition>{
   return {...(conditions?{conditions:conditions as TableViewDefinition['conditions']}:{}),...v.columnsShown,planner};
 }
 // ---- Rules: today's fields ⇄ the view
-const RULE_GROUP:Record<string,RulesView['group']>={question:'topic',family:'topic',level:'strength',state:'state','':'none'};
+const RULE_GROUP:Record<string,RulesView['group']>={question:'topic',family:'family',level:'strength',state:'state','':'none'};
 function readRules(d:Partial<TableViewDefinition>):RulesView{
   const v=rulesDefaults();v.mode=d.rules?.mode||'rules';v.open=[...(d.rules?.open||[])];
   v.search=d.q||'';v.searchOptions=normalSearch(d.search_options)||null;v.filter=joinFilter(d.filters||{},d.conditions);
@@ -162,11 +168,11 @@ function readRules(d:Partial<TableViewDefinition>):RulesView{
 function writeRules(v:RulesView):Partial<TableViewDefinition>{
   const {filters,conditions}=splitFilter(v.filter),sort=v.sort.map(s=>[s.key,s.dir] as [string,Dir]);
   return {q:v.search,...(v.searchOptions?{search_options:v.searchOptions}:{}),filters,...(conditions?{conditions:conditions as TableViewDefinition['conditions']}:{}),
-    group:({topic:'question',strength:'level',state:'state',none:''} as const)[v.group],sort:sort[0]||null,...(sort.length>1?{then_sort:sort.slice(1)}:{}),...v.columnsShown,rules:{mode:v.mode,open:v.open}};
+    group:({topic:'question',family:'family',strength:'level',state:'state',none:''} as const)[v.group],sort:sort[0]||null,...(sort.length>1?{then_sort:sort.slice(1)}:{}),...v.columnsShown,rules:{mode:v.mode,open:v.open}};
 }
 const read=(page:'schedule'|'rules',d:Partial<TableViewDefinition>):WbView=>page==='schedule'?readSchedule(d):readRules(d);
 /** The options today's page can change: when it did, what `extra` said of them no longer holds. */
-const SHARED:Record<'schedule'|'rules',string[]>={schedule:['layout','range','days','rows','columns','group','then','cells','status','statusMatch','sort','flipped','open','colour','size','filter','groupDir'],rules:['group','sort','mode','filter']};
+const SHARED:Record<'schedule'|'rules',string[]>={schedule:['layout','range','days','rows','columns','group','then','cells','status','statusMatch','sort','flipped','open','colour','size','filter','groupDir','thenDir','axes'],rules:['group','sort','mode','filter']};
 const basisOf=(page:'schedule'|'rules',v:WbView)=>canonical(SHARED[page].map(k=>(v as unknown as Record<string,unknown>)[k]));
 /** A saved view as an open one. */
 export function fromSaved(page:'schedule',d:Partial<TableViewDefinition>,extra?:WbExtra):ScheduleView;
@@ -191,14 +197,14 @@ const sched=(id:string,name:string,icon:WbIcon,part:Record<string,unknown>={},pl
 const rule=(id:string,name:string,icon:WbIcon,part:Record<string,unknown>={}):BuiltIn<RulesView>=>({id,name,icon,view:withDefaults(rulesDefaults(),part)});
 const off={on:'off'};
 export const scheduleBuiltIns=(planner:boolean):BuiltIn<ScheduleView>[]=>[
-  sched('week','Week','calendar-days',{open:'trouble'}),
+  sched('week','Week','calendar-days'),
   sched('cover','Needs cover','circle-alert',{status:['open','breaks']},true),
   sched('rank','People by rank','users',{layout:'people',rows:'person',group:'rank',range:'2weeks',cells:'codes',bench:off,sort:[{key:'hours',dir:'desc'}]},true),
   sched('wall','Weekly wall','monitor',{bench:off,size:{density:'compact'},rowHead:{time:false}}),
   sched('day','Day','chart-gantt',{layout:'hours',range:'day',bench:off}),
   sched('teams','Supervision','network',{layout:'people',rows:'person',group:'team',range:'2weeks',bench:off,sort:[{key:'hours',dir:'desc'}]},true),
   sched('month','Month','calendar',{layout:'month',range:'month',bench:off}),
-  sched('coverage','Coverage','chart-no-axes-column',{layout:'coverage',cells:'counts',range:'2weeks',bench:off},true),
+  sched('coverage','Coverage','chart-no-axes-column',{layout:'coverage',rows:'type',cells:'counts',range:'2weeks',bench:off},true),
   sched('year','Year','calendar-range',{layout:'year',range:'year',bench:off}),
   sched('list','List','list',{layout:'list',range:'month',group:'none',bench:off}),
 ].filter(b=>planner||!b.planner);
@@ -210,3 +216,58 @@ export const rulesBuiltIns=():BuiltIn<RulesView>[]=>[
   rule('acknowledged','Acknowledged','check',{mode:'acknowledged'})];
 /** The icon a view shows until someone chooses one. */
 export const layoutIcon=(v:WbView):WbIcon=>({grid:'layout-grid',people:'users',hours:'chart-gantt',month:'calendar',year:'calendar-range',coverage:'chart-no-axes-column',board:'columns-3',list:'list',ladder:'list',table:'table-2',week:'calendar-days'} as const)[v.layout];
+
+// ---- changing the shape of a view: what depends on it follows
+type Layout=ScheduleView['layout'];
+const personal=(d:string)=>['person','rank','programme','tag','team'].includes(d);
+/** What a layout starts with when the view was never in it. */
+function firstAxes(v:ScheduleView,layout:Layout):Partial<Axes>{
+  const group=v.group,duties=group!=='none'&&!personal(group);
+  switch(layout){
+    case 'grid':return {rows:'duty',columns:'day',cells:'names',group:duties?group:'service'};
+    case 'people':return {rows:'person',columns:'day',cells:'codes',group:personal(group)&&group!=='person'?group:'rank'};
+    case 'coverage':return {rows:'type',columns:'day',cells:'counts',group:duties&&group!=='type'?group:'service'};
+    case 'board':return {rows:'none',columns:'status',cells:'names',group:'none',then:'none'};
+    case 'hours':return {group:group==='none'?'service':group,range:'day'};
+    case 'month':return {range:'month'};
+    case 'year':return {range:'year'};
+    default:return {};}
+}
+/** Turns the view to another layout. Each layout keeps the axes it was left with. */
+export function setLayout(v:ScheduleView,layout:Layout){
+  if(layout===v.layout)return;
+  const {rows,columns,group,then,cells,range}=v,kept=v.axes[layout];v.axes={...v.axes,[v.layout]:{rows,columns,group,then,cells,range}};delete v.axes[layout];
+  const wide=layout==='month'||layout==='year',only=v.layout==='month'||v.layout==='year'||v.layout==='hours';
+  Object.assign(v,kept||firstAxes(v,layout));v.layout=layout;
+  if(!kept&&only&&!wide&&layout!=='hours')v.range=layout==='list'?'month':'week';
+  if(v.group!==group){v.ownOrder=[];v.hiddenGroups=[];v.flipped=[];}
+  tidy(v);
+}
+/** No two of rows, columns, group and Then by are the same thing, and a grid always has something to draw. */
+function tidy(v:ScheduleView,last?:'rows'|'columns'|'group'|'then'){
+  const same=(a:string,b:string)=>a!=='none'&&(a===b||a==='date'&&isTime(b)||b==='date'&&isTime(a)||a==='duty'&&b==='type'||a==='type'&&b==='duty');
+  const grid=v.layout==='grid'||v.layout==='people'||v.layout==='coverage';
+  if(grid&&same(v.rows,v.columns)){const other=(['type','service','location'] as const).find(d=>!same(d,v.group)&&!same(d,last==='columns'?v.columns:v.rows))!;
+    if(last==='columns')v.rows=other;else v.columns=isTime(v.columns)?other:'day';if(same(v.rows,v.columns))v.columns='day';}
+  if(v.group!=='none'&&(grid&&(same(v.group,v.rows)||same(v.group,v.columns))))v.group='none';
+  if(v.then!=='none'&&(same(v.then,v.group)||grid&&(same(v.then,v.rows)||same(v.then,v.columns))))v.then='none';
+  if(v.group==='none'&&v.then!=='none'){v.group=v.then;v.then='none';}
+  if(grid&&v.rows==='none'&&v.group==='none'&&isTime(v.columns))v.rows='type';
+}
+/** Chooses what the rows, columns, group or Then by are. */
+export function setAxis(v:ScheduleView,slot:'rows'|'columns'|'group'|'then',key:string){
+  if(v[slot]===key)return;(v as unknown as Record<string,string>)[slot]=key;
+  if(slot==='group'){v.ownOrder=[];v.hiddenGroups=[];v.flipped=[];if(key==='none')v.then='none';}
+  // A duty card needs a day to stand in: over anything longer, cells count.
+  if(slot==='columns'&&isTime(key)&&key!=='day'&&v.cells==='names')v.cells='counts';
+  tidy(v,slot);
+  if(v.layout==='grid'&&v.rows==='person')v.layout='people';else if(v.layout==='people'&&v.rows!=='person')v.layout='grid';
+}
+/** What runs down now runs across, and the other way round. */
+export function swapAxes(v:ScheduleView){const {rows,columns}=v;
+  v.rows=isTime(columns)?'date':columns;v.columns=rows==='date'?'day':rows==='none'||rows==='duty'?(rows==='duty'?'type':'day'):rows;
+  if(v.layout==='people'||v.layout==='grid')v.layout=v.rows==='person'?'people':'grid';tidy(v,'rows');}
+/** Chooses the period; a month or year view turns to the grid for a shorter one. */
+export function setRange(v:ScheduleView,range:SchedRange){
+  if(v.layout==='year'&&range!=='year'||v.layout==='month'&&range!=='month')setLayout(v,range==='month'?'month':'grid');
+  if(range==='year')setLayout(v,'year');v.range=range;}

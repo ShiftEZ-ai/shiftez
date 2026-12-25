@@ -126,6 +126,7 @@ export function withSupervisor(c:Row,supervisor:string){const plan=c.supervision
 function chooseSupervisor(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void){
   const pick=select(`Who supervises ${String(c.display_name)}`,plan.choices.map(x=>({value:x.supervisor_person_id,label:x.display_name})),'',false,'Choose…');
   pick.wrap.classList.add('wk-pick');
+  pick.wrap.dataset.lookup='';  // nothing is unsaved by choosing: only Assign makes the change
   pick.input.addEventListener('change',()=>{if(pick.input.value){withSupervisor(c,pick.input.value);redraw();}});
   return pick.wrap;}
 /** One change in words (the change list row and the session panel say it the same way). */
@@ -318,7 +319,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const told=el('p',{class:'pc-told muted'},leaving?`${joining} and ${old} are told once it is approved.`:`${joining} is told once it is approved.`);
     const discard=button('Discard',async()=>{if(reply){after(await undoChange(pub,reply.change.id,set()));}session();},'ghost small');
     show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?old:gone?`${gone} · absent`:'Open place',leaving&&cmd.absence_reason?el('span',{class:'muted'},' · '+cmd.absence_reason.toLowerCase()):'')),
-      el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},joining),roleWords(reply?.change,hooks.name)?el('span',{class:'muted'},roleWords(reply?.change,hooks.name)):'')),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
+      el('p',{},el('span',{class:'change-label'},'Now'),el('span',{},el('strong',{},joining),el('span',{class:'muted'},roleWords(reply?.change,hooks.name))))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
     paint();readReach();
     const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){try{reply=await makeChange(pub,cmd,set());after(reply);readReach();}catch(e){if(!offline(e))reportError(e);}}paint();};
     addEventListener('online',online);addEventListener('offline',paint);stop=()=>{removeEventListener('online',online);removeEventListener('offline',paint);};

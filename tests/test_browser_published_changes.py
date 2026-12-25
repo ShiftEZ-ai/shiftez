@@ -256,8 +256,11 @@ def test_whoever_replaces_somebody_shows_their_own_role_and_a_trainee_their_chos
         card.get_by_role('button', name=re.compile('^Assign Fictional Trainee')).click()
         expect(panel.get_by_text('Passes every check')).to_be_visible()
         expect(summary).to_contain_text('Fictional Trainee · Trainee · supervised by Staff 02(test)')
+        name, role = (summary.locator(part).last.bounding_box() for part in ('strong', '.muted'))
+        assert role['x'] + role['width'] > name['x'] + name['width'], 'the role reads on beside the name, not under the label'
 
         page.locator('.pc-chip').click()
+        expect(page.get_by_text('Not saved.')).to_have_count(0)  # the change is made: the chosen supervisor is no open edit
         rows = page.locator('.dock-panel.pc-panel .pc-changes li')
         expect(rows).to_have_count(2)
         expect(rows.filter(has_text='Fictional Trainee → Fictional Colleague')).not_to_contain_text('supervised by')

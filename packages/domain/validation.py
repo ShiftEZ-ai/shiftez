@@ -4218,7 +4218,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             if kind == 'max_hours':
                                 overridden = workload_actual(rule, unoverridden, a, b, zone)[0][1] <= rule['hours'] + 1e-9
                             elif kind == 'max_duties':
-                                if rule.get('group_by') == 'weekday' and detail and 'weekday' in detail:
+                                if code == 'SUPERVISOR_REQUIRED':
+                                    # The limit's own count says nothing about a missing supervisor: only a reason on
+                                    # each unsupervised duty in this window answers for it.
+                                    overridden = not any(a <= c < b and not p.get('supervisor_person_id')
+                                                         for _, p, c, _ in unoverridden)
+                                elif rule.get('group_by') == 'weekday' and detail and 'weekday' in detail:
                                     overridden = dict(workload_actual(rule, unoverridden, a, b, zone)).get(detail['weekday'], 0) <= rule['maximum'] + 1e-9
                                 elif rule.get('group_by') == 'supervisor' and detail and 'supervisor_person_id' in detail:
                                     overridden = dict(workload_actual(rule, unoverridden, a, b, zone)).get(detail['supervisor_person_id'], 0) <= rule['maximum'] + 1e-9

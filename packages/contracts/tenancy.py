@@ -374,6 +374,7 @@ CACHES = {
     **_names("api/services/rule_catalogue", "_catalogue_cache _catalogue_building _baseline_catalogue_cache",
              scoped("departments")),
     "api/services/rule_masks:_MASKS": scoped("workspaces"),
+    "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),

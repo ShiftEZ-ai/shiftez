@@ -65,6 +65,8 @@ def test_every_group_is_drawn_at_once_with_all_tags(client_modules):
     assert 'Clinic duty' in said['Today'] and 'Annual leave' in said['Leave']
     assert 'Clinic 1' in said['Can do'] and 'Supervision' in said['Can do'] and 'Revoked skill' not in said['Can do']
     assert said['Rules'] == '93 apply'
+    some, none = (dict(drawn(client_modules, card(rules=[{}] * n, rules_incomplete=3), LISTS))['Rules'] for n in (5, 0))
+    assert some == '5 apply · 3 could not be worked out' and none == '0 apply · 3 could not be worked out'  # never read as complete
 
 
 def test_next_says_what_the_duties_share_once(client_modules):

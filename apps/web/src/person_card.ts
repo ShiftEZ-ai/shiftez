@@ -11,6 +11,7 @@ import {teamView,rankOn} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
+import {appliesWords} from './rule_view.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {lastIncludedDate} from './date_picker.js';
 import {tagChips,whoChips} from './person_chips.js';
@@ -84,13 +85,14 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const addLeave=card.actions.includes('availability.record')&&hooks.leave?link('Add leave',hooks.leave):null;
   return [who,group('Today',...duties),group('Next',said.shared?el('div',{class:'pc-shared'},said.shared):null,...coming),group('Leave',firstOf(leave,3,['absence','absences'],'pc-body')),
     group('Contact',contacts.list,contacts.add),group('Hours',...hoursFacts(card,zone)),group('Can do',...canDo(ctx,card,today)),
-    card.rules?group('Rules',rulesCount(card.rules.length,hooks.tab)):null,schedule||addLeave?el('div',{class:'pc-links'},schedule,addLeave):null].filter((x):x is HTMLElement=>!!x);
+    card.rules?group('Rules',rulesCount(card.rules.length,card.rules_incomplete||0,hooks.tab)):null,schedule||addLeave?el('div',{class:'pc-links'},schedule,addLeave):null].filter((x):x is HTMLElement=>!!x);
 }
-/** How many rules apply; it opens the hub's Rules tab where there is one. */
-function rulesCount(n:number,tab?:(key:string)=>void):HTMLElement{
-  const words=[el('b',{},String(n)),' ',el('span',{},n===1?'applies':'apply')];
-  if(!n||!tab)return el('div',{class:'pc-num'},...words);
-  const b=el('button',{type:'button',class:'pc-num pc-open','aria-label':`${n} ${n===1?'applies':'apply'}: open the rules`},...words);b.addEventListener('click',()=>tab('rules'));return b;
+/** How many rules apply, and how many could not be worked out (an incomplete count never reads as complete); it opens the
+ *  hub's Rules tab where there is one. */
+function rulesCount(n:number,left:number,tab?:(key:string)=>void):HTMLElement{
+  const said=appliesWords(n,left),words=[el('b',{},String(n)),' ',el('span',{},said.slice(String(n).length+1))];
+  if(!(n||left)||!tab)return el('div',{class:'pc-num'},...words);
+  const b=el('button',{type:'button',class:'pc-num pc-open','aria-label':`${said}: open the rules`},...words);b.addEventListener('click',()=>tab('rules'));return b;
 }
 /** What several duties have in common (their type, clinic or place), said once, and what each has of its own. */
 export function sharedWords(words:string[]):{shared:string;own:string[]}{

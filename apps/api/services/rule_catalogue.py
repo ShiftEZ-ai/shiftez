@@ -72,7 +72,9 @@ def migration_inputs(db, actor, *, rota_only=True, proposal=None, activating=(),
         m.PolicyException.department_id == actor.department_id,
         m.PolicyException.status.in_(['proposed', 'approved']),
         m.PolicyException.ends_on > independence.today(db, actor.department_id))))
-    rotas = list(db.scalars(select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None))))
+    # A rota's stored check can be megabytes; only its own rule changes are read here.
+    rotas = db.execute(select(m.Workspace.rule_adjustments, m.Workspace.target_overrides).where(
+        shared_clause(), m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None))).all()
     adjusted = {r["policy_id"] for w in rotas for r in w.rule_adjustments or []}
     targets = {r["policy_id"] for w in rotas for r in w.target_overrides or []}
     return rows, migration.held_reasons(rows, exceptions, adjusted, targets, rota_only=rota_only), week_start

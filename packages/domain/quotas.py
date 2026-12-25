@@ -1376,6 +1376,10 @@ def rounding_words(proration, metric):
     return ROUNDING_WORDS[proration.get('rounding', 'up')]
 
 
+def _kept_words(proration):
+    return f"{proration['kept_days']} of {proration['counted_days']} days this rule counts"
+
+
 def explicit_display(actual, proration, metric):
     """The row text under an explicit policy: the effective amount and, when prorated, the arithmetic behind it."""
     amount = proration['amount']
@@ -1383,6 +1387,8 @@ def explicit_display(actual, proration, metric):
     days = f"{proration['working_days']} of {proration['full_working_days']} days"
     if proration.get('planned_days') is not None:
         days += f", {proration['planned_days']} of {proration['window_days']} planned days"
+    if proration.get('counted_days') is not None:
+        days += f", {_kept_words(proration)}"
     if proration['status'] == 'prorated':
         raw = Fraction(proration['numerator'], proration['denominator'])
         value = str(proration['unrounded_amount'])
@@ -1392,6 +1398,8 @@ def explicit_display(actual, proration, metric):
         formula = f"{proration['configured_amount']:g} × {proration['working_days']} / {proration['full_working_days']}"
         if proration.get('planned_days') is not None:
             formula += f" × {proration['planned_days']} / {proration['window_days']}"
+        if proration.get('counted_days') is not None:
+            formula += f" × {proration['kept_days']} / {proration['counted_days']}"
         text += f" (prorated: {days}, {formula} = {value}, {rounding} {amount:g})"
     elif proration['status'] == 'zero':
         text += f" (no counted days: {days})"
@@ -1774,6 +1782,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     days += f", {proration['planned_days']} of {proration['window_days']} planned days"
                 if 'weekdays' in proration:
                     days += ' on selected weekdays'
+                if proration.get('counted_days') is not None:
+                    days += f", {_kept_words(proration)}"
                 if not proration['full_working_days'] and amount == proration['configured_amount']:
                     row['display'] += f" ({days}, configured amount retained)"
                 elif ('weekdays' in proration or proration.get('basis') == 'eligible_duty_days') and amount == proration['configured_amount']:
@@ -1908,7 +1918,7 @@ def quota_csv(report, publication_id, sequence):
 
 
 EXPLICIT_PRORATION_COLUMNS = ('status', 'workload_mode', 'bounds', 'basis', 'weekdays', 'calendar_id',
-                              'configured_amount', 'working_days', 'full_working_days',
+                              'configured_amount', 'working_days', 'full_working_days', 'kept_days', 'counted_days',
                               'numerator', 'denominator', 'unrounded_amount', 'rounding', 'amount', 'effective_minimum',
                               'effective_maximum', 'commitments', 'remaining', 'eligible_dates', 'excluded_dates',
                               'starts_on', 'ends_on')

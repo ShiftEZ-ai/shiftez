@@ -1672,18 +1672,33 @@ def quota_day_scope(scope):
 
 def without_replacements(scope):
     """The scope as its own line states it: the days on which another line replaces it are kept. The same object when none does."""
-    def strip(node):
-        if 'conditions' not in node:
-            return None if node['field'] in {OVERRIDDEN, OUTRANKED} and node.get('op') == 'none' else node
-        if node.get('match', 'all') != 'all' or node.get('count') == 'each':
-            return node
-        kept = [child for item in node['conditions'] if (child := strip(item)) is not None]
-        if len(kept) == len(node['conditions']) and all(a is b for a, b in zip(kept, node['conditions'])):
-            return node
-        return {**node, 'conditions': kept} if kept else None
     tree = scope.get('conditions')
-    own = strip(tree) if tree else tree
+    own = _own_tree(tree) if tree else tree
     return scope if own is tree else {**scope, 'conditions': own}
+
+
+def _own_tree(node):
+    if 'conditions' not in node:
+        if node['field'] == COUNT_BUCKET:
+            values = list(absolute_values(node) or [])
+            own = [_own_bucket(value) for value in values]
+            return node if own == values else {**{k: v for k, v in node.items() if k != 'value'}, 'values': own}
+        return None if node['field'] in {OVERRIDDEN, OUTRANKED} and node.get('op') == 'none' else node
+    if node.get('match', 'all') != 'all' or node.get('count') == 'each':
+        return node
+    kept = [child for item in node['conditions'] if (child := _own_tree(item)) is not None]
+    if len(kept) == len(node['conditions']) and all(a is b for a, b in zip(kept, node['conditions'])):
+        return node
+    return {**node, 'conditions': kept} if kept else None
+
+
+@lru_cache(maxsize=2048)
+def _own_bucket(text):
+    """"Count: Each" holds the whole tree in one selector, with its choices named by their place in the tree.
+    Replacements stand after the line's own conditions (`and_scope_conditions`), so every choice keeps its place."""
+    tree, key = json.loads(text)
+    own = _own_tree(tree)
+    return text if own is tree else json.dumps([own, key], sort_keys=True)
 
 
 def quota_target_scope(scope):

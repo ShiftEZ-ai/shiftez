@@ -3,19 +3,23 @@
 It shrinks by the share of the days its own lines count, never by a day they do not count (#4754). Leave stays measured
 by the department's working days, here Sunday to Thursday, and a day that is both away and freed is taken off once."""
 import copy
+import csv
+import io
+import json
 import math
 import random
 from fractions import Fraction
 
 import pytest
 
-from packages.contracts.schemas import QuotaProration
-from packages.domain.conditions import OUTRANKED, without_replacements
+from packages.contracts.schemas import PolicyDefinition, QuotaProration
+from packages.domain.conditions import COUNT_BUCKET, OUTRANKED, active_rules, counting_views, without_replacements
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
+from packages.domain.quotas import quota_csv
 from packages.domain.rota_summary import fix_list_context, rota_summary
 from packages.domain.validation import evaluate
-from tests.rota_strategies import uid
+from tests.rota_strategies import CLINIC, policy as stored, uid
 from tests.test_blank_dated import ADVICE, BLANK, KINDS, MUST, WEEKEND, on, on_dates, rule, world
 
 pytestmark = pytest.mark.unit
@@ -38,6 +42,40 @@ def as_minimum(policy, only=None, **settings):
         line['numbers'] = {'min': line['numbers']['max']}
         line['settings']['block_quota'].update(settings, **({'starts_on': on(only[0]), 'ends_on': on(only[1])} if only else {}))
     return policy
+
+
+def clinics(*ids, **count):
+    return {'field': 'service_ids', 'op': 'any', 'values': list(ids), **count}
+
+
+SECOND = uid('second-clinic')
+BOTH = [CLINIC, SECOND]
+# "Count: Each" packs all conditions of a line into one, wherever it stands: the ways to write it.
+EACH = {
+    'a condition': [clinics(*BOTH, count='each')],
+    'a group': [{'match': 'any', 'count': 'each', 'conditions': [clinics(CLINIC), clinics(SECOND)]}],
+    'inside a group': [{'match': 'any', 'conditions': [clinics(CLINIC, count='each'), clinics(SECOND, count='each')]}],
+}
+
+
+def where(policy, conditions, lines=(0, 1, 2)):
+    for n in lines:
+        policy['definition']['rule']['lines'][n]['where'] = {'match': 'all', 'conditions': copy.deepcopy(conditions)}
+    return policy
+
+
+def two_clinics(days, placed=True):
+    """Duties are at the first clinic; the person may work at both."""
+    data = world(days, placed=placed)
+    data['services'][SECOND] = {**data['services'][CLINIC], 'id': SECOND, 'name': 'Second synthetic clinic'}
+    data['eligibilities'].append({**data['eligibilities'][0], 'id': uid('eligible-second'), 'service_id': SECOND})
+    return data
+
+
+def choices(data, policy, first=7):
+    """What everyone's line asks for in one window, for each choice it counts apart."""
+    report = evaluate({**copy.deepcopy(data), 'policies': [policy]})['quota_report']
+    return {row['count_bucket'][-1][1]: row['amount'] for row in report['rows'] if row['line'] == 0 and row['starts_on'] == on(first)}
 
 
 def away(data, days):
@@ -86,6 +124,57 @@ def test_a_longer_window_counts_the_days_of_both_weeks():
     assert amount(world([]), minimum(6, (FRIDAY, None), kind=kind), 0) == 3   # the first of two weekends is freed
     assert amount(world([]), minimum(6, (SUNDAY, None), kind=kind), 0) == 1   # one of six days is left
     assert amount(world([]), minimum(6, (4, None), kind=kind), 0) == 6        # only days before the first Friday
+
+
+@pytest.mark.parametrize('form', EACH)
+def test_count_each_loses_the_same_days(form):
+    first, second = ('0', '1') if form == 'a group' else BOTH
+    for advice, expected in (((FRIDAY, None), 3), ((SATURDAY, None), 2), ((SUNDAY, None), 1), ((None, SUNDAY), 2)):
+        policy = where(minimum(3, advice), EACH[form])
+        assert choices(two_clinics([]), policy) == {first: expected, second: expected}, advice
+
+
+def test_a_line_for_one_clinic_takes_no_day_from_each_of_two():
+    policy = where(where(minimum(3, (SATURDAY, None)), EACH['a condition']), [clinics(CLINIC)], lines=[2])
+    assert choices(two_clinics([]), policy) == {CLINIC: 3, SECOND: 3}
+
+
+@pytest.mark.parametrize('each', [False, True])
+def test_a_rule_that_another_rule_replaces_for_some_dates_loses_the_same_days(each):
+    def asks(name, value, replaces=(), starts_on=None, ends_on=None):
+        base = minimum(value, (None, None))['definition']['rule']['lines'][0]['settings']['block_quota']
+        scope = {'weekdays': WEEKEND, **({'conditions': {'match': 'all', 'conditions': EACH['a condition']}} if each else {})}
+        definition = PolicyDefinition.model_validate({'scope': scope, 'overrides': list(replaces), 'rule': {
+            'kind': 'block_quota', 'comparison': 'minimum', 'amount': value, 'starts_on': base['starts_on'], 'ends_on': base['ends_on'],
+            'metric': 'duties', 'window_alignment': 'calendar_week'}}).model_dump(mode='json')
+        return {**stored(name, {'kind': 'max_duties', 'maximum': 1}), 'kind': 'block_quota', 'definition': definition,
+                'starts_on': starts_on or '2020-01-01', 'ends_on': ends_on}
+    first = asks('first', 3)
+    for since, until, expected in ((None, FRIDAY, 3), (None, SATURDAY, 2), (SUNDAY, None, 2)):
+        second = asks('second', 1, [first['id']], on(since), on(until))
+        report = evaluate({**two_clinics([]), 'policies': [copy.deepcopy(first), second]})['quota_report']
+        assert [row['amount'] for row in report['rows'] if row['policy_id'] == first['id'] and row['starts_on'] == on(7)] == [expected] * (1 + each)
+
+
+def test_each_day_set_loses_only_its_own_days():
+    early, late = uid('early'), uid('late')
+    data = world([])
+    data['date_sets'] = {key: {'id': key, 'name': name, 'department_id': None, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None, 'revision': 1,
+                               'entries': [{'id': uid(f'{name}-{d}'), 'name': f'{name} {d}', 'first_day': on(d), 'last_day': on(d)} for d in days]}
+                         for key, name, days in ((early, 'Early', [8, 9, 10]), (late, 'Late', [11, 12, 13]))}
+    each = [{'field': 'date_set_ids', 'op': 'any', 'values': [early, late], 'count': 'each'}]
+    for advice, expected in (((9, None), {early: 4, late: 6}), ((10, None), {early: 2, late: 6}), ((SATURDAY, None), {late: 4}),
+                             ((None, SUNDAY), {early: 6, late: 4})):
+        assert choices(data, where(minimum(6, advice, weekdays=EVERY), each)) == expected, advice
+
+
+@pytest.mark.parametrize('schedule', [cp_sat, greedy])
+def test_both_schedulers_use_the_number_of_the_check_for_each_clinic(schedule):
+    for advice, places, feasible in (((FRIDAY, None), [FRIDAY, SATURDAY, SUNDAY], True), ((FRIDAY, None), [FRIDAY, SUNDAY], False),
+                                     ((None, SUNDAY), [FRIDAY, SATURDAY], True), ((None, SUNDAY), [SATURDAY, SUNDAY], False)):
+        policy = where(minimum(3, advice, only=(7, 14)), [clinics(CLINIC, count='each')])
+        result = schedule({**world(places, placed=False), 'policies': [policy]}, 5, deterministic=True)
+        assert (result['status'] == 'candidate_feasible') is feasible, (advice, places, result['status'])
 
 
 @pytest.mark.parametrize('schedule', [cp_sat, greedy])
@@ -161,6 +250,22 @@ def test_the_finding_tells_the_number_it_was_judged_by(advice, days_away, words)
     assert any(words in e for e in explanations), explanations
 
 
+@pytest.mark.parametrize(('settings', 'words'), [
+    ({}, '1 of 7 (prorated: 5 of 5 days, 2 of 3 days this rule counts)'),
+    ({'proration_bounds': 'minimum', 'rounding': 'nearest'},
+     '1 of 7 (prorated: 5 of 5 days, 2 of 3 days this rule counts, 10 × 5 / 5 × 2 / 3 = 20/3, rounded to 7)'),
+])
+def test_the_text_and_the_table_of_a_row_hold_the_same_days(settings, words):
+    checked = evaluate({**world([SATURDAY]), 'policies': [minimum(10, (SATURDAY, None), only=(7, 14), **settings)]})
+    [row] = [row for row in checked['quota_report']['rows'] if row['line'] == 0]
+    [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM']
+    assert row['display'] == finding['detail']['display'] == words
+    if settings:
+        table = csv.DictReader(io.StringIO(quota_csv(checked['quota_report'], 'synthetic', 1)))
+        [line] = [line for line in table if line['starts_on'] == on(7) and line['proration_status'] == 'prorated']
+        assert (line['proration_kept_days'], line['proration_counted_days'], line['amount']) == ('2', '3', '7')
+
+
 def test_a_stored_row_without_the_two_counts_is_read_and_kept_as_it_is():
     stored = {'configured_amount': 3.0, 'amount': 1.0, 'working_days': 1, 'full_working_days': 5, 'starts_on': on(7), 'ends_on': on(14),
               'calendar_id': None, 'rounding': 'up'}
@@ -172,7 +277,9 @@ def test_an_upper_limit_moves_only_where_it_is_prorated():
         policy = rule(WEEK, [(1, 6, MUST, None, None), (2, 9, ADVICE, *advice), (3, None, BLANK, None, None)], weekdays=WEEKEND)
         for line in policy['definition']['rule']['lines']:
             line['settings']['block_quota'].update(settings)
-        return amount(world([]), policy)
+        together = amount(world([]), policy)
+        assert choices(world([]), where(policy, [clinics(CLINIC, count='each')])) == {CLINIC: together}
+        return together
     both = {'proration_bounds': 'both', 'rounding': 'nearest'}
     for advice, expected in (((FRIDAY, None), 6), ((SATURDAY, None), 4), ((SUNDAY, None), 2), ((None, SUNDAY), 4)):
         assert (limit(advice), limit(advice, **both)) == (6, expected), advice
@@ -189,7 +296,10 @@ def test_drawn_minimums_agree_with_the_meaning():
         if first is not None and last is not None and first >= last:
             first = None
         value, absent = draw.randint(1, 9), set(draw.sample(range(28), draw.choice([0, 0, 1, 3, 8])))
-        found = rows(away(world([]), absent), minimum(value, (first, last), weekdays=weekdays, kind=kind))
+        policy = minimum(value, (first, last), weekdays=weekdays, kind=kind)
+        if n % 2:
+            where(policy, [clinics(CLINIC, count='each')])
+        found = rows(away(world([]), absent), policy)
         for a, b in KINDS[kind][2]:
             working = [d for d in range(a, b) if d % 7 in WORKING]
             there = [d for d in range(a, b) if d not in absent]
@@ -216,3 +326,16 @@ def test_a_scope_without_another_line_is_left_alone():
     assert without_replacements(both) == scope and both == before
     asked = {**scope, 'conditions': {'match': 'all', 'conditions': [{**replaced, 'op': 'any'}]}}
     assert without_replacements(asked) is asked
+
+
+def test_count_each_is_opened_and_keeps_its_choices():
+    policy = where(minimum(3, (SATURDAY, None)), EACH['inside a group'])
+    data = two_clinics([])
+    views = [v for v in counting_views(data, active_rules([policy], context=data)) if v['template_line']['line'] == 0]
+    assert len(views) == 2 and all(OUTRANKED in str(v['definition']['scope']) for v in views)
+    for view in views:
+        scope = view['definition']['scope']
+        before, own = copy.deepcopy(scope), without_replacements(scope)
+        (_, choice), (tree, kept) = (json.loads(s['conditions']['conditions'][0]['values'][0]) for s in (scope, own))
+        assert kept == choice and OUTRANKED not in str(tree) and scope == before
+        assert own['conditions']['conditions'][0]['field'] == COUNT_BUCKET and without_replacements(own) is own

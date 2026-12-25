@@ -20,6 +20,14 @@ def inherited_adjustments(publication, field):
             for row in publication.snapshot['workspace'].get(field, [])]
 
 
+def lost_adjustments(workspace, publication):
+    """What was approved for the published rota and is not in this change of it, by content: a copy has its own ids."""
+    def content(row):
+        return {key: value for key, value in row.items() if key not in ('id', 'inherited_from_publication_id')}
+    return [row for field in ('rule_adjustments', 'target_overrides') for row in publication.snapshot['workspace'].get(field, [])
+            if content(row) not in map(content, getattr(workspace, field) or [])]
+
+
 def remove_rejected_adjustments(workspace, item_ids):
     """Lifecycle owns authority, current-candidate checks, return-to-draft and ChangeSet Undo."""
     selected = set(item_ids)

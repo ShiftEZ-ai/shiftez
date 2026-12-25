@@ -331,7 +331,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // The List's cells a phone's card draws too: the duty, who is on it and how it stands.
     const dutyCell=(s:Row)=>hue(el('span',{class:'lane-name'},el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),el('span',{class:'truncate'},s.type_snapshot.name)),s);
     const hoursOf=(s:Row)=>`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
-    const peopleCell=(s:Row)=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'');
+    const peopleCell=(s:Row)=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted','data-tip':usualAbsenceWords(s)},el('span',{class:'sr-only'},usualAbsenceWords(s)),el('span',{'aria-hidden':'true'},usualAbsenceWords(s,true))):'');
     const statusCell=(s:Row)=>{const said=state(s),n=said==='Covered'?el('span',{class:'dt-ok',role:'img','aria-label':said,'data-tip':said},icon('check')):badge(said,toneOf(said));return s.locked?el('span',{class:'tag-row'},n,badge('Locked')):n;};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
@@ -411,13 +411,14 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       const roleOnly=checked&&gaps>0&&t.need>0&&!t.short;
       const isShort=gaps>0||t.short,isOver=checked&&!isShort&&t.over;
       const labels:string[]=checked&&hooks.checks!==false?[...new Set(items.flatMap(s=>coverageProjection((data.workspace.validation?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],hooks.fresh!==false).labels))]:['Unknown'];
-      const awayWords=[...new Set(items.map(usualAbsenceWords).filter(Boolean))];if(awayWords.length)labels.push(...awayWords);
+      const awayWords=[...new Set(items.map(s=>usualAbsenceWords(s)).filter(Boolean))];if(awayWords.length)labels.push(...awayWords);
+      const awayShort=[...new Set(items.map(s=>usualAbsenceWords(s,true)).filter(Boolean))];
       const stateWords=labels.join(' | ');
       // The cell leads with its gap in words; a covered one is a quiet tick and count (planner_logic coverageCell).
       const says=coverageCell(t,labels,gaps,checked),filled=checked&&t.need?`${t.have}/${t.need}`:`${items.length-gaps}/${items.length}`;
       const shown=[says.lead,[filled,says.note,...awayWords].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
       // On the page: words only for what is missing. Filled and checked is a tick, filled and not checked an open ring.
-      const extra=[!checked?filled:'',says.note,...awayWords].filter(Boolean).join(' · '),mark=says.lead?null:says.kind==='covered'?icon('check'):checked?el('span',{class:'cov-ring','aria-hidden':'true'}):null;
+      const extra=[!checked?filled:'',says.note,...awayShort].filter(Boolean).join(' · '),mark=says.lead?null:says.kind==='covered'?icon('check'):checked?el('span',{class:'cov-ring','aria-hidden':'true'}):null;
       const what=(checked&&t.need?staffingWords(t):`${items.length-gaps} of ${items.length} sessions staffed`)+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
       const td=(n=>isWeekend(day)?markWeekend(key,n):n)(el('td',{class:isWeekend(day)?'weekend':''})),issue=items.some(s=>broken.has(s.id));
       // The cell is the drawn mark of its state and its issue (dom.ts legend `mark`).

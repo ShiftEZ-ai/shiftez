@@ -115,10 +115,12 @@ export const awayReason=(r:AwayPerson,inLine=false)=>{
   const words=codes.length>1?'Away':codes[0]==='EXTERNAL_ROTATION'?'On rotation':r.leave?.type||'Away';
   return inLine?words.charAt(0).toLowerCase()+words.slice(1):words;};
 /** A neutral, permission-scoped fact about the usual team. The server filters these rows for each reader, so the
- * planner never reconstructs a template or infers absence from who happens to be assigned. */
-export function usualAbsenceWords(s:Row):string{
+ * planner never reconstructs a template or infers absence from who happens to be assigned. `short`: "1 usual away", for
+ * a view that repeats it in every cell; the whole sentence is then its tip and what is read out. */
+export function usualAbsenceWords(s:Row,short=false):string{
   const rows=(s.usual_assignee_unavailability||[]) as AwayPerson[];
   if(!rows.length)return '';
+  if(short)return `${rows.length} usual away`;
   const partial=rows.filter(r=>r.fully_unavailable===false).length,full=rows.length-partial;
   const words:string[]=[];
   if(full)words.push(`${full} usual team member${full===1?'':'s'} away`);
@@ -213,6 +215,8 @@ export function coverageProjection(rows:readonly Row[],findings:readonly Row[],c
   if(!labels.length)labels.push('Covered');
   return {labels,headcount,qualification,advisory,known:true};
 }
+/** The short words for a gap, the same in a Week cell and a Coverage cell. */
+export const GAP_WORDS:Partial<Record<CoverageLabel,string>>={'Mandatory headcount gap':'Short of people','Mandatory qualification gap':'Role gap','Advisory gap':'Advisory gap'};
 export const coverageText=(projection:CoverageProjection)=>projection.labels.join(' | ');
 /** What someone who may not read the team's checks sees of a duty of theirs: only the cover the server sends them (its
  *  rows, never its rule findings, which it withholds). It speaks of places only. A gap with every place filled comes from a

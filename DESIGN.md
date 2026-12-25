@@ -1167,7 +1167,8 @@ and a desktop window narrowed below it gets the same rule at once.
   hours, place and service, then the people.
 - **Week says a session's coverage only where nothing else does**: Covered, an out-of-date check (the footer's **Needs a
   check** says it once for the rota) and a headcount gap beside its own "1 open" are for screen readers; a role or
-  advisory gap and a usual team member away stay in words.
+  advisory gap is named as in Coverage (`GAP_WORDS`, the full state in its tip and read out) and a usual team member
+  away stays in words. A session nobody is on has one issue marker, beside its open place.
 - **People × Days**: a person is one line, name then code; a name that fills the column keeps its code and tags under
   it. A group's people and hours sit beside its name. Paper keeps two lines. A phone keeps them too (44 px targets).
 - **List**: a long duty, place or service gives way (at most 26 characters or 15 % of the window, the whole in its tip) before the people on it leave

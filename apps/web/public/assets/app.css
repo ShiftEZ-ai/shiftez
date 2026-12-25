@@ -1678,11 +1678,14 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .wk-rule.broken{background:var(--err-soft)}.wk-rule.broken .wk-rule-icon{background:var(--surface);color:var(--err-text)}.wk-rule.broken .wk-rule-status,.wk-rule.broken .wk-rule-name{color:var(--err-text)}
 .wk-rule.warning .wk-rule-icon{background:var(--warn-soft);color:var(--warn-text)}.wk-rule.warning .wk-rule-status{color:var(--warn-text)}
 .wk-rule.unchecked .wk-rule-icon{background:var(--sub);color:var(--muted)}.wk-rule.unchecked .wk-rule-status,.wk-rule.unchecked .wk-rule-name{color:var(--muted)}
-.wk-help{list-style:none;margin:0;padding:var(--space-3-5) var(--space-4);display:flex;flex-direction:column;gap:var(--space-3-5);overflow:auto}
-.wk-help li{display:flex;gap:var(--space-2-5)}
-.wk-help li>span:last-child{display:flex;flex-direction:column;gap:var(--space-0-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2);line-height:1.5}
-.wk-help strong{font-size:var(--text-sm);color:var(--ink)}
-.wk-num{width:22px;height:22px;border-radius:var(--r-full);background:var(--accent-soft);color:var(--accent-text);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:700;display:grid;place-items:center;flex:none}
+.wk-help-parts{padding:var(--space-3-5) var(--space-4);display:flex;flex-direction:column;gap:var(--space-5);overflow:auto}
+.wk-help{list-style:none;margin:var(--space-2) 0 0;padding:0;display:flex;flex-direction:column;gap:var(--space-3)}
+.wk-help li{display:grid;grid-template-columns:96px minmax(0,1fr);gap:var(--space-3);align-items:start}
+.wk-help li>span:last-child{display:flex;flex-direction:column;font-size:var(--text-sm);color:var(--ink-2)}
+.wk-help strong{color:var(--ink);font-weight:600}
+.wk-help-sample{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);min-height:20px;color:var(--muted)}.wk-help-sample>svg{width:18px;height:18px}
+.wk-help-day{width:44px;height:20px;border-radius:var(--r-sm);background:var(--sub);border:1px solid var(--line)}
+.wk-help-dot{width:10px;height:10px;border-radius:var(--r-full);border:1.5px solid var(--accent)}.wk-help-dot.full{background:var(--accent)}.wk-help-dot.half{background:linear-gradient(90deg,var(--accent) 50%,transparent 50%)}
 /* hover cards shared by grid cells */
 .hc-badge{min-width:30px;height:26px;padding:0 var(--space-1-5);box-sizing:border-box;border-radius:calc((var(--radius-sm) + var(--radius-md)) / 2);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink-2));font-family:var(--mono);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;display:grid;place-items:center;flex:none}
 .hc-badge.gap{background:var(--warn-soft);color:var(--warn-text)}

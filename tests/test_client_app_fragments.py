@@ -1524,7 +1524,7 @@ def connection_footer(client_modules, body):
     show = cut(source, r'\n(function showConnection\(ok, error\) \{.*?\n\})\n')
     paint = cut(source, r'\n(function paintConnection\(\) \{.*?\n\})\n')
     save = cut(source, r'\n(function paintSave\(\) \{.*?\n\})\n')
-    health = cut(source, r"\n(window.addEventListener\('server-health', .*?\n\}\);)\n")
+    health = cut(source, r"\n(window.addEventListener\('server-health', e => \{\n    const now = .*?\n\}\);)\n")
     offline = cut(source, r"\n(window.addEventListener\('offline', .*?\}\);)\n")
     flush = cut(source, r'\n(function flushPulse\(\) \{.*?void onPulse\(pulse\); \})')
     return reconnect_pulse(client_modules, DOM_GLOBALS + f"""

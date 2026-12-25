@@ -1892,7 +1892,7 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     return out, ended
 
 
-def check(db, actor, catalogue_id, body, *, display_strengths=False):
+def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_preview=True):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
     changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
@@ -1909,7 +1909,7 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
         found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True,
                        strength_context=strength_context)
         return {**found, **preview}
-    result = _check(db, actor, entry, body, reach_preview=True, strength_context=strength_context)
+    result = _check(db, actor, entry, body, reach_preview=reach_preview, strength_context=strength_context)
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')
@@ -2421,7 +2421,8 @@ def propose(db, actor, command):
                 "volunteer_required", default if default is not None else prior.get(
                     line["id"], True))
     balance = value.balance_between_people
-    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance})
+    # The writer is held here, and nobody reads the reach details (the editor's preview) from this reply or its receipt.
+    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance}, reach_preview=False)
     for line, checked_line in zip(body['lines'], found.get('lines', [])):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']

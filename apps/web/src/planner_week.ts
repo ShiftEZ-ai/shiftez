@@ -841,8 +841,8 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     return ruleCache.get(key)!;
   }
   function openPanel(next:Omit<Panel,'workspace'>,here=false){
-    // The new Schedule fills an open place in its people panel; the session panel keeps the rest (a lead, an issue, a search).
-    if(!here&&next.kind==='fill'&&next.shift&&!next.issue&&!next.more&&!next.q&&(next.replace||openPlaces(coverOf(held()).get(next.shift)))&&weekView.look?.fill(w.id,next.shift,next.replace))return;
+    // The new Schedule fills an open place in its people panel; the session panel keeps the rest (a tab, a lead, an issue, a search).
+    if(!here&&next.kind==='fill'&&next.shift&&!next.tab&&!next.issue&&!next.more&&!next.q&&(next.replace||openPlaces(coverOf(held()).get(next.shift)))&&weekView.look?.fill(w.id,next.shift,next.replace))return;
     const active=document.activeElement,from=active instanceof HTMLElement&&active!==document.body&&!active.closest('.wk-panel')?focusKey(active):'';
     const show=()=>{panel={workspace:w.id,...next};redrawCurrent?.(from,true);};leave(()=>{claimSlot();if(hooks.onPanel)hooks.onPanel(show);else show();});}
   /** `byPerson` with the focus on nothing: it goes back to what opened the panel, else to the session it showed, else to the grid. */

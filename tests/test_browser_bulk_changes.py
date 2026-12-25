@@ -453,6 +453,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
         page.route('**/api/bulk/rows', lambda route: held.append(route) if json.loads(route.request.post_data or '{}').get('offset') == 200 else route.continue_())
         with page.expect_request(lambda r: r.url.endswith('/api/bulk/rows') and json.loads(r.post_data or '{}').get('offset') == 200):
             more.get_by_role('button', name='Show 10 more').click()
+        wait_held(page, held)
         # A save meanwhile (one row retyped, the light path) reloads the list.
         page.locator('#main tbody tr').first.locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Change…').click()

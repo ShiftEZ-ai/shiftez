@@ -324,7 +324,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',o.exceptions,'secondary'),'shield')]:[]),
       simplify||''],(!captured&&o.exceptions?pendingExceptions:0)+(context?otherPending:0)),
     ...(canEdit&&v2?[addRule()]:[]),...(canEdit?[discardBtn,proposeBtn]:[])),
-    ...(captured?[]:[...movedNotes(all,names,()=>void refresh()),unlistedNote(unlisted,o)]),holder,footerStatus(count,status));
+    ...(captured?[]:[...movedNotes(all,names,()=>void refresh()),unlistedNote(ctx,unlisted,o)]),holder,footerStatus(count,status));
   /** + Add rule: a type not in use opens on its own page, starting from its first line. Names only (a description cut to
    *  "How many people …" in the narrow picker said nothing); the description still finds it in the search. */
   function addRule(){const b:HTMLButtonElement=formButton('Add rule',()=>openPicker(b,b.parentElement!,{label:'Add rule',multiple:false,selected:new Set(),

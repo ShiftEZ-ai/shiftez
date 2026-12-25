@@ -23,17 +23,26 @@ function card(c) {
   if (!key) throw new Error('no such number in ' + base.id);
   const lines = c.lines.map((l, n) => ({id: 'l' + n, who: {match: l.match || 'all', conditions: l.who}, numbers: {[key]: l.number}}));
   const entry = {...base, rule: {id: 'rule', revision: 1, definition: {rule: {on: true, lines, settings: {}}}}, proposed: null}, draft = {on: true, lines, settings: {}, balance: true};
+  let unsettled = c.unsettled || '';
   const issues = [{id: 'both', kind: 'both', rule_id: 'rule', catalogue_id: base.id, lines: [], line_ids: ['l0', 'l1'], people: 1, facts: {}, fixes: [], fingerprint: '', acknowledged: null}];
   const names = {label: (_, v) => String(v), tag: () => undefined}, marks = {stamp: x => x, mark: x => x, numbers: x => x};
   const list = {data: {attention: []}, issues: () => issues, conflicts: () => [], changes: () => 0, canEdit: true, kindOf: () => ({label: 'Both apply'}), what: () => '', choices: () => [], acknowledge() {}, names};
   const show = {reach: false, when: false, strength: false, replaces: false, note: false, question: false, where: false};
   const desk = {view: () => ({show}), list: () => list, matched: () => null, order: () => null, asked: () => null, open() {}, current: () => base.id, findings: () => M.sameIssues(issues, id => lines.find(l => l.id === id))};
   const r = {ctx: {catalogues: {}, me: {roles: [], department: {}, identity_id: 'x'}}, entry, draft, rows: lines.map((line, n) => ({entry, line, n})), day: '2026-10-14', editable: true, names, marks,
-    proposed: () => false, changedLine: () => false, reach: () => 1, inherited: () => undefined, applied: () => undefined, replaces: () => undefined, checked: () => false, unsettled: () => c.unsettled || '',
-    issues: () => [], pointed: () => null, check: () => '', open() {}, decide() {}, openTag() {}, edit() {}, add() {}, start() {}, affected: () => false};
+    proposed: () => false, changedLine: () => false, reach: () => 1, inherited: () => undefined, applied: () => undefined, replaces: () => undefined, checked: () => false, unsettled: () => unsettled,
+    issues: () => [], pointed: () => null, check: () => '', open() {}, decide() {}, openTag() {}, edit(change) { change(draft); }, add() {}, start() {}, affected: () => false};
   const view = L.ruleLines(desk, r, () => null);
   view.refresh();
   const shown = view.root.querySelectorAll('.wr-settle')[0];
+  if (c.meanwhile) {  // drawn, then the lines or their check move on before the press
+    const button = shown.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'This number wins: line 2');
+    if (!button) throw new Error('the card does not offer the button');
+    if (c.meanwhile === 'an edit is being checked') unsettled = 'Being checked';
+    if (c.meanwhile === 'the winner is now a wish') lines[1].numbers[key].level = 'low';
+    button.click();
+    return {out: draft.lines.map(l => l.who.conditions.filter(x => x.op === 'none').length)};
+  }
   return {wins: shown.querySelectorAll('button').map(b => b.getAttribute('aria-label') || '').filter(x => x.startsWith('This number wins')).map(x => Number(/\d+/.exec(x)[0])),
     says: shown.textContent.includes('The mandatory number always counts.'), waits: ['Being checked', 'Not checked'].find(x => shown.textContent.includes(x)) || ''};
 }
@@ -75,3 +84,10 @@ def test_the_card_speaks_of_a_mandatory_number_only_where_a_line_is_mandatory(cl
     """A strength left to a broader line may turn out to be a wish: the card then says nothing of a must."""
     lines = [of(4, first), of(5, second, who=[TAG])]
     assert [card['says'] for card in cards(client_modules, [{'entry': 'order', 'lines': lines}, {'entry': 'order', 'lines': lines[::-1]}])] == [says, says], SAYS
+
+
+@pytest.mark.parametrize('meanwhile,out', [('nothing', [1, 0]), ('an edit is being checked', [0, 0]), ('the winner is now a wish', [0, 0])])
+def test_a_press_looks_again_at_the_lines_as_they_now_stand(client_modules, meanwhile, out):
+    """The button was drawn a moment ago. Pressed now, it leaves nobody out while an edit is being checked, nor for a line
+    that no longer says everything the other one says."""
+    assert cards(client_modules, [{'entry': 'plain', 'lines': [of(4), of(5, who=[TAG])], 'meanwhile': meanwhile}]) == [{'out': out}]

@@ -43,11 +43,10 @@ def test_mandatory_finding_helpers_singular_and_plural(client_modules):
 const {mandatoryFindingsRemain}=await import(FINDINGS_URL);
 const {draftImpactSummary}=await import(DRAFT_IMPACT_URL);
 const {candidateFindingsHeading}=await import(STAFFING_URL);
-const counts={added:0,removed:0,changed:1};
+const effect=n=>({compared:true,added:Array.from({length:n},()=>({severity:'error'})),solved:[],near:[],rest:[]});
 console.log(JSON.stringify({
   remain:[0,1,2].map(n=>mandatoryFindingsRemain(n)),
-  draft:[0,1,2].map(n=>draftImpactSummary(counts,n,true)),
-  bulk:[0,1,2].map(n=>draftImpactSummary(counts,n,false)),
+  draft:[0,1,2].map(n=>draftImpactSummary(effect(n))),
   candidate:[
     candidateFindingsHeading(0,0),
     candidateFindingsHeading(1,1),
@@ -67,14 +66,9 @@ process.exit(0);
         '2 mandatory findings remain',
     ]
     assert got['draft'] == [
-        'Not saved yet: review what this changes, then Save. 0 added, 0 removed, 1 changed; 0 mandatory findings remain.',
-        'Not saved yet: review what this changes, then Save. 0 added, 0 removed, 1 changed; 1 mandatory finding remains.',
-        'Not saved yet: review what this changes, then Save. 0 added, 0 removed, 1 changed; 2 mandatory findings remain.',
-    ]
-    assert got['bulk'] == [
-        'Not saved yet. 0 added, 0 removed, 1 changed. 0 mandatory findings remain.',
-        'Not saved yet. 0 added, 0 removed, 1 changed. 1 mandatory finding remains.',
-        'Not saved yet. 0 added, 0 removed, 1 changed. 2 mandatory findings remain.',
+        'Not saved yet. No new issues.',
+        'Not saved yet. 1 new must fix.',
+        'Not saved yet. 2 new must fix.',
     ]
     assert got['candidate'] == [
         '0 person-specific blockers · 0 mandatory findings remain with this person',
@@ -98,7 +92,8 @@ globalThis.fetch=path=>{
     return Promise.resolve(json({
       source_fingerprint:'fp-1',
       impact:{counts:{added:0,removed:0,changed:1},changes:[]},
-      validation:{valid:nextErrorCount===0,error_count:nextErrorCount,warning_count:0,findings:[]},
+      validation:{valid:nextErrorCount===0,error_count:nextErrorCount,warning_count:0,
+        findings:Array.from({length:nextErrorCount},(_,i)=>({severity:'error',code:'COVERAGE_GAP',shift_id:'other-'+i,message:'One more person is needed'}))},
     }));
   }
   return Promise.resolve(json({}));
@@ -108,6 +103,7 @@ const testCtx={
   me:{organisation:{timezone:'UTC',week_start:6}},
   catalogues:{people:[],locations:[],services:[],assignment_types:[],memberships:[],categories:[]},
   refresh:async()=>{},
+  issuesAt:()=>({findings:[],must:0}),
 };
 const data={
   workspace:{id:'w-1',revision:3,status:'draft',starts_on:'2026-10-04',ends_on:'2026-10-11'},
@@ -129,42 +125,32 @@ for(const count of [0,1,2]){
 }
 
 const bulkNotes=[];
-const bulkDescriptions=[];
+const bulkTitles=[];
 for(const [ids,count] of [[['s-1'],0],[['s-1'],1],[['s-1','s-2'],2]]){
   nextErrorCount=count;
   bulkImpactDialog(testCtx,data,ids,'lock',()=>{});
   const dialog=body.querySelector('dialog');
-  bulkDescriptions.push(dialog.querySelector('p')?.textContent?.trim()||'');
+  bulkTitles.push(dialog.querySelector('h2').textContent.trim());
   const reason=dialog.querySelector('textarea');
   reason.value='Synthetic bulk change reason';
-  const calcBtn=dialog.querySelectorAll('button').find(b=>b.textContent.trim()==='Calculate impact');
-  calcBtn.click();
-  await settle();
+  for(let i=0;i<100&&!dialog.textContent.includes('Not saved yet.');i++){await new Promise(r=>setTimeout(r,10));await settle();}
   const notices=dialog.querySelectorAll('.notice').map(n=>n.textContent.trim());
   bulkNotes.push(notices.find(t=>t.startsWith('Not saved yet.'))||'');
   dialog.remove();
 }
 
-console.log(JSON.stringify({draftNotes,bulkDescriptions,bulkNotes,failures}));
+console.log(JSON.stringify({draftNotes,bulkTitles,bulkNotes,failures}));
 process.exit(0);
 """,
     )
     assert got['failures'] == [], got
     assert got['draftNotes'] == [
-        'Not saved yet: review what this changes, then Save. 0 added, 0 removed, 1 changed; 0 mandatory findings remain.',
-        'Not saved yet: review what this changes, then Save. 0 added, 0 removed, 1 changed; 1 mandatory finding remains.',
-        'Not saved yet: review what this changes, then Save. 0 added, 0 removed, 1 changed; 2 mandatory findings remain.',
+        'Not saved yet. No new issues.',
+        'Not saved yet. 1 new must fix.',
+        'Not saved yet. 2 new must fix.',
     ]
-    assert got['bulkDescriptions'] == [
-        'Review the complete impact on 1 selected session before saving. This is a draft change, never publication.',
-        'Review the complete impact on 1 selected session before saving. This is a draft change, never publication.',
-        'Review the complete impact on 2 selected sessions before saving. This is a draft change, never publication.',
-    ]
-    assert got['bulkNotes'] == [
-        'Not saved yet. 0 added, 0 removed, 1 changed. 0 mandatory findings remain.',
-        'Not saved yet. 0 added, 0 removed, 1 changed. 1 mandatory finding remains.',
-        'Not saved yet. 0 added, 0 removed, 1 changed. 2 mandatory findings remain.',
-    ]
+    assert got['bulkTitles'] == ['Lock 1 session', 'Lock 1 session', 'Lock 2 sessions']
+    assert got['bulkNotes'] == got['draftNotes']
 
 
 def test_staffing_options_render_singular_and_plural_finding_counts(client_modules):

@@ -11,7 +11,7 @@ import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
-import {brand,brandKnown,brandImage,paintWordmark} from './brand.js';
+import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
   // Something deviates from the general rule here (an exception, an override, a rota-only change).
   fork:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9',
@@ -1049,17 +1049,14 @@ export function iconButton(label: string, name: IconName, action: (event: MouseE
   return b;
 }
 /** Decorative beside the app's name (the link or heading it sits in names it). */
-export const brandEmblem=()=>brandImage('brand-mark brand-emblem',brand().emblem_url,brand().emblem_alt);
+export const brandEmblem=()=>emblemImage('brand-mark');
 /** The product's short name in a heading drawn before the branding may have answered: it follows the branding. */
 export const brandShort=()=>el('span',{'data-brand-short':''},brandKnown()?brand().short_name:'The rota');
-/** The start-up screen's mark (index.html draws the same before the app runs; failures keep it): the emblem, centred. */
-export const bootEmblem=()=>brandImage('boot-emblem brand-emblem',brand().emblem_url,brand().emblem_alt);
-/** The app's name with an optional wordmark on sign-in, account linking and department selection. */
-export const brandRow=()=>{
-  const row=el('div',{class:'brand login-brand'},el('strong',{'data-brand-name':''},brand().app_name));
-  paintWordmark(row);
-  return row;
-};
+/** The mark at the head of the page of a person's kept duties (offline). */
+export const bootEmblem=()=>emblemImage('boot-emblem');
+/** The logo and the app's name on sign-in, account links and department selection: the logo stands exactly where the
+ *  start-up screen (index.html, bootScreen) drew it. */
+export const brandRow=()=>el('div',{class:'brand login-brand'},brandLogo(),el('strong',{'data-brand-name':''},brand().app_name));
 /** Production or test, as an icon (the footer, signed-out cards): keyed on the deployment, not ROTA_ENV (DEV runs
  *  ROTA_ENV=production for strict security but is a test deployment). `text` is its name and tooltip; test uses warning
  *  emphasis, production plain. Not a Tab stop: it does nothing (maintenance, WCAG 2.4.3); its name is read with its container. */
@@ -3760,6 +3757,34 @@ export const formValues=(form:HTMLElement,without?:Element)=>JSON.stringify([...
 export class NotLoaded extends Error{constructor(message:string,readonly again:()=>Promise<unknown>){super(message);}}
 /** Tells a form that such a list is there now, whoever asked for it again. */
 export const nowLoaded=(form:Element|null|undefined)=>form?.dispatchEvent(new Event('needed-read'));
+const NOT_TYPED=['checkbox','radio','range','color','file'];
+const typedInto=(n:HTMLElement)=>n.tagName==='TEXTAREA'||n.tagName==='INPUT'&&!NOT_TYPED.includes((n as HTMLInputElement).type)&&n.getAttribute('role')!=='combobox';
+/** While a command this form sent has no answer yet, its fields only show: the window closes over the answer, so what was
+ *  typed since would be lost without a word. From the moment the command leaves (api.ts) until it is refused or the save
+ *  has ended (`end`); before that an edit stops the save. What a late answer draws into the form meanwhile is held from the
+ *  moment it is there, and is let go with the rest. Cancel stays. The field in focus keeps it: keys pressed
+ *  meanwhile never reach the page's shortcuts. */
+function holdWhileSent(form:HTMLFormElement):()=>void{
+  let seen=ownSavesSent(),back=()=>{};const sent=new Set<unknown>();
+  const release=()=>{sent.clear();back();back=()=>{};};
+  const leaves=(e:Event)=>{
+    if(ownSavesSent()===seen)return;  // a check of the app's own
+    seen=ownSavesSent();sent.add((e as CustomEvent).detail?.payload);
+    if(sent.size>1)return;
+    const at=document.activeElement as HTMLElement|null,held:(()=>void)[]=[];
+    const hold=()=>{for(const n of form.querySelectorAll<HTMLElement>('input,select,textarea,button,[tabindex]')){
+      if(n.closest('.form-footer'))continue;
+      if(typedInto(n)){const t=n as HTMLInputElement;if(t.readOnly)continue;
+        t.readOnly=true;t.dataset.sent='';held.push(()=>{delete t.dataset.sent;if(t.getAttribute('aria-disabled')!=='true')t.readOnly=false;});}
+      else if(!n.inert){n.inert=true;held.push(()=>{n.inert=false;});}
+    }};
+    hold();const drawn=new MutationObserver(hold);drawn.observe(form,{childList:true,subtree:true});
+    back=()=>{drawn.disconnect();for(const undo of held)undo();if(at?.isConnected&&form.contains(at)&&document.activeElement===document.body)at.focus({preventScroll:true});};
+  };
+  const answered=(e:Event)=>{if(sent.delete((e as CustomEvent).detail?.payload)&&!sent.size)release();};
+  window.addEventListener('rota-saving',leaves);window.addEventListener('rota-save-settled',answered);
+  return ()=>{window.removeEventListener('rota-saving',leaves);window.removeEventListener('rota-save-settled',answered);release();};
+}
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
     const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
@@ -3812,7 +3837,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
       // The form says any refusal itself (its error line below): the app's generic conflict message stays quiet (ownErrors).
-      const sentBefore=ownSavesSent();let sentValues='';
+      const sentBefore=ownSavesSent(),end=holdWhileSent(form);let sentValues='';
       try {if(unsure&&await settled())return;
         if(!settlesItself.has(form)){sentValues=values();touched=false;}
         await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
@@ -3834,7 +3859,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           const field=document.activeElement as HTMLInputElement|null;
           typing=field?.matches?.('input,textarea')?{field,value:field.value}:undefined;
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
-          if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
+          if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();end();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
         restoreFocus();}
     });body.append(form);

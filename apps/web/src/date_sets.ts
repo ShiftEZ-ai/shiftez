@@ -1,6 +1,6 @@
 import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
 import {textFile} from './text_file.js';
-import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
+import {couldntLoad,readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {command,get} from './api.js';
 import {dateRange,dateValue,showDay} from './date_picker.js';
 import {dockPanel,rowMark} from './side_panel.js';
@@ -54,7 +54,7 @@ export const entrySummary=(r:Row)=>{const names=((r.entries||[]) as DateSetEntry
 export function dateSetEntries(row?:Row){
   const body=el('div',{class:'ds-entries'}),rows:{read:()=>DateSetEntry;paint:()=>void}[]=[];
   const saved=new Map(((row?.entries||[]) as DateSetEntry[]).map(e=>[e.id!,e]));
-  const next=new Map<string,ResolvedDateSetEntry>();let loaded=!row;
+  const next=new Map<string,ResolvedDateSetEntry>();let loaded=!row,unread='';
   const same=(a:DateSetEntry,b:DateSetEntry)=>a.name===b.name&&a.repeat===b.repeat&&a.first_day===b.first_day&&a.last_day===b.last_day&&!!a.last_day_of_month===!!b.last_day_of_month
     &&(a.start_year??null)===(b.start_year??null)&&!!a.fixed_duration===!!b.fixed_duration;
   function add(v?:DateSetEntry){
@@ -98,7 +98,7 @@ export function dateSetEntries(row?:Row){
       // Dates are the server's: a saved, unchanged entry shows its next dates; an edited one says when they are worked out.
       const before=v?.id?saved.get(v.id):undefined,o=v?.id?next.get(v.id):undefined;
       remove.setAttribute('aria-label',`Remove entry ${name.input.value.trim()||'without a name'}`);
-      when.textContent=before&&same(before,read())?(!loaded?'Working out the next dates…':o?`Next: ${occurrenceText(o)}${o.adjusted?' · adjusted':''}`:'No date in the next two years'):h?'The Gregorian dates are worked out when you save.':'';
+      when.textContent=before&&same(before,read())?(!loaded?'Working out the next dates…':unread||(o?`Next: ${occurrenceText(o)}${o.adjusted?' · adjusted':''}`:'No date in the next two years')):h?'The Gregorian dates are worked out when you save.':'';
     };
     for(const n of [name.input,repeat.input,gFirst.input,gLast.input,hFirst.input,hLast.input,monthEnd.input,fromFirst.input,sameLength.input]){n.addEventListener('input',paint);n.addEventListener('change',paint);}
     name.wrap.classList.add('span-2');
@@ -110,7 +110,7 @@ export function dateSetEntries(row?:Row){
   ((row?.entries||[]) as DateSetEntry[]).forEach(add);
   if(!row)add();
   if(row?.entries?.length){const today=departmentToday();
-    void resolved(today,addDays(today,730),[row.id]).then(list=>{for(const o of list){const seen=next.get(o.entry_id);if(!seen||o.first_day<seen.first_day)next.set(o.entry_id,o);}},()=>undefined).finally(()=>{loaded=true;rows.forEach(r=>r.paint());});}
+    void resolved(today,addDays(today,730),[row.id]).then(list=>{for(const o of list){const seen=next.get(o.entry_id);if(!seen||o.first_day<seen.first_day)next.set(o.entry_id,o);}},e=>{unread=couldntLoad('the next dates',e);}).finally(()=>{loaded=true;rows.forEach(r=>r.paint());});}
   const wrap=el('section',{class:'span-2 form-section'},helpHeading(el('h3',{},'Entries'),'Each entry is a named day or run of days. A yearly Hijri entry, and the length of a Hijri month, follow the Umm al-Qura calendar; adjust a year in Dates when the announced dates differ. “Until the end of the month” ends the entry on the final day of the last day’s month.'),
     body,button('Add entry',()=>add(),'secondary'));
   return {wrap,read:()=>rows.map(r=>r.read())};

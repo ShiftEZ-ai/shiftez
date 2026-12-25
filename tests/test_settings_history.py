@@ -25,7 +25,7 @@ INSTALLATION = {s.INSTALLATION_ADMIN_ROLE, *s.SYSTEM_ROLES}
 # Written out, not computed: a section that opens to another role has to change this table too.
 READERS = {
     **dict.fromkeys(('auto_schedule', 'scheduling_groups', 'swaps', 'changes', 'names', 'times_of_day', 'notifications',
-                     'reminders', 'department', 'display', 'sign_in_sessions', 'ai'), {'admin'}),
+                     'reminders', 'organisation', 'department', 'display', 'sign_in_sessions', 'ai'), {'admin'}),
     'branding': INSTALLATION, 'sign_in': INSTALLATION, 'ai_provider': {'operator'}, 'integrations': {'operator'},
 }
 
@@ -216,7 +216,7 @@ def test_organisation_settings_are_read_by_who_may_change_them(h):
     grant_branding_editor(h)
     save(h, week_start=1)
     save(h, week_start=3)
-    assert said(entries(h, section='department')[0]) == {'week_start': (1, 3)}
+    assert said(entries(h, section='organisation')[0]) == {'week_start': (1, 3)}
     with transaction(h.app.state.engine, write=True) as db:
         db.query(m.RoleBinding).filter_by(identity_id=h.seed['identities']['admin'], role=s.INSTALLATION_ADMIN_ROLE).update({'revoked': True})
     assert not any(change['field'] in {'week_start', 'organisation'} for entry in entries(h) for change in entry['changes'])
@@ -229,7 +229,7 @@ def test_an_organisation_change_after_one_that_was_not_kept_says_changed_only(h)
         organisation = db.get(m.Organisation, h.seed['organisation_id'])
         organisation.week_start, organisation.revision = 5, organisation.revision + 1
     save(h, week_start=3)
-    assert said(entries(h, section='department')[0]) == {'organisation': 'changed'}
+    assert said(entries(h, section='organisation')[0]) == {'organisation': 'changed'}
 
 
 @pytest.mark.usefixtures('branding_editor')
@@ -324,7 +324,9 @@ def test_unlisted_department_values_never_leave(h):
 
 
 def test_shared_settings_show_the_whole_organisation_and_nothing_else_leaves_its_department(tenants):
-    """Two departments of one organisation and one of another, each saving its own and the shared settings."""
+    """Two departments of one organisation and one of another, each saving its own and the shared settings.
+
+    With two organisations the shared ones take the operator role, so each of them holds it here."""
     h, owner, other, sibling = tenants
     with transaction(owner, write=True) as db:
         first = db.scalar(select(m.Identity).where(m.Identity.id == h.seed['identities']['admin']))
@@ -333,10 +335,11 @@ def test_shared_settings_show_the_whole_organisation_and_nothing_else_leaves_its
             db.add(row)
             db.flush()
             h.seed['identities'][name] = row.id
-            for role in ('admin', s.INSTALLATION_ADMIN_ROLE):
+            for role in ('admin', s.INSTALLATION_ADMIN_ROLE, 'operator'):
                 db.add(m.RoleBinding(identity_id=row.id, department_id=department, role=role, starts_on=date(2020, 1, 1)))
         for name, department in (('admin', h.seed['department_id']), (OTHER + 'admin', other['department_id'])):
-            db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department, role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+            for role in (s.INSTALLATION_ADMIN_ROLE, 'operator'):
+                db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department, role=role, starts_on=date(2020, 1, 1)))
     marks = {'admin': 'Synthetic home reason', 'near-admin': 'Synthetic sibling reason', OTHER + 'admin': 'Synthetic far reason'}
     for index, (role, reason) in enumerate(marks.items()):
         save(h, role, swap_open_offer_cap=20 + index, reason=reason)
@@ -356,9 +359,9 @@ def test_shared_settings_show_the_whole_organisation_and_nothing_else_leaves_its
     shared = {'organisation_name', 'timezone', 'week_start', 'share_people_between_departments', 'organisation'}
     for role, reason in marks.items():
         found = h.get(role, PATH + '?limit=100')['entries']
-        assert {change['section'] for entry in found for change in entry['changes']} >= {'swaps', 'names', 'department', 'branding', 'sign_in'}
+        assert {change['section'] for entry in found for change in entry['changes']} >= {'swaps', 'names', 'organisation', 'branding', 'sign_in'}
         both = {marks[near]: near for near in organisation[role]}
-        for section, picked in (('branding', None), ('sign_in', None), ('department', shared)):
+        for section, picked in (('branding', None), ('sign_in', None), ('organisation', shared)):
             listed = [entry for entry in found if any(change['section'] == section and (picked is None or change['field'] in picked)
                                                       for change in entry['changes'])]
             # Every save of the organisation, the one from another department named; never the other organisation's.
@@ -391,7 +394,7 @@ def test_a_shared_name_saved_in_a_sibling_department_can_be_undone_from_here(ten
         db.flush()
         h.seed['identities']['near-admin'] = row.id
         for identity_id, department in ((row.id, sibling['id']), (first.id, h.seed['department_id'])):
-            for role in ('admin', s.INSTALLATION_ADMIN_ROLE):
+            for role in ('admin', s.INSTALLATION_ADMIN_ROLE, 'operator'):
                 if (identity_id, role) != (first.id, 'admin'):
                     db.add(m.RoleBinding(identity_id=identity_id, department_id=department, role=role, starts_on=date(2020, 1, 1)))
     branding = h.get('near-admin', '/api/admin/branding')['branding']
@@ -401,6 +404,20 @@ def test_a_shared_name_saved_in_a_sibling_department_can_be_undone_from_here(ten
     assert said(latest)['app_name'][1] == 'Synthetic sibling name' and latest['department']
     redo(h, 'admin', latest['undo'])
     assert h.get('admin', '/api/admin/branding')['branding']['app_name'] == s.BRANDING_DEFAULTS['app_name']
+
+
+def test_shared_history_goes_with_the_right_to_change_it(tenants):
+    """An installation administrator of one of two organisations cannot change the shared settings, nor read their history."""
+    h, owner, other, _ = tenants
+    revision = h.get('operator', '/api/admin/branding')['branding']['revision']
+    h.command('operator', 'branding.update', {'app_name': 'Synthetic shared name', 'institution_name': 'Synthetic institution',
+                                              'reason': REASON}, revision=revision)
+    with transaction(owner, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
+                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+    sections = {change['section'] for entry in h.get('admin', PATH + '?limit=100')['entries'] for change in entry['changes']}
+    assert not sections & {'branding', 'sign_in'}
+    assert 'branding' in {change['section'] for entry in h.get('operator', PATH + '?limit=100')['entries'] for change in entry['changes']}
 
 
 def test_pages_follow_one_another_without_a_gap_or_a_repeat(h, monkeypatch):
@@ -447,8 +464,8 @@ def test_a_connected_agent_reads_no_settings_history(h):
     with transaction(h.app.state.engine) as db:
         fields = {'identity_id': h.seed['identities']['admin'], 'department_id': h.seed['department_id']}
         actor = Actor(**{**{key: None for key in Actor.__dataclass_fields__}, **fields, 'roles': frozenset({'admin'})})
-        assert settings_history.readable(actor)
-        assert settings_history.readable(replace(actor, agent_grant_id='synthetic-grant')) == []
+        assert settings_history.readable(db, actor)
+        assert settings_history.readable(db, replace(actor, agent_grant_id='synthetic-grant')) == []
 
 
 def colleague(h):

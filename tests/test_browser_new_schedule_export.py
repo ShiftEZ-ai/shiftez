@@ -1,0 +1,289 @@
+"""Print or export from the new Schedule (`?look=new`): the pages are of the days, filters and view chosen in the dialog,
+from any tab, and the open tab keeps its view, its unsaved changes, its lock and its days."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .test_browser import browser, close_popover, live_server, sign_in  # noqa: F401
+
+pytestmark = pytest.mark.browser
+
+STORE = "(await import(new URL('wb_schedule.js', document.querySelector('script[src*=\"app.js\"]').src).href)).openPage().store"
+TAB = f"""async () => {{const s = {STORE}; return {{id: s.meta.id, view: s.view, dirty: s.dirty, changed: !!s.meta.changed, locked: s.meta.locked,
+  days: document.querySelector('#schedule-view').dataset.days, at: location.hash}};}}"""
+CHANGE = f"async part => {{const s = {STORE}; return s.change(v => Object.assign(v, part));}}"
+
+
+def open_tab(page, name):
+    from .test_browser_schedule import settled
+    page.evaluate(f"async name => {{const s = {STORE}; s.open([...s.tabs, ...s.hiddenTabs].find(t => t.name === name).id);}}", name)
+    expect(page.locator('.wb-bar [role=tab][aria-selected=true]')).to_have_text(re.compile('^' + name))
+    settled(page)
+
+
+def pick_range(dialog, name):
+    dialog.get_by_label('Range', exact=True).select_option(label=name)
+
+
+def as_data(dialog, rows):
+    """The file's lines as data, once they are drawn."""
+    dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
+    dialog.get_by_role('radiogroup', name='Rows').get_by_role('radio', name=rows, exact=True).click()
+    text = dialog.locator('.export-csv')
+    expect(text).to_be_visible()
+    return text
+
+
+def close(page, dialog, before):
+    from .test_browser_schedule import settled
+    dialog.get_by_role('button', name='Cancel', exact=True).click()
+    expect(dialog).to_have_count(0)
+    settled(page)
+    assert page.evaluate(TAB) == before
+
+
+def test_an_export_from_any_tab_has_the_days_and_filters_shown_and_leaves_the_tab(browser, live_server, h):
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import at, october, watch
+    from .test_browser_schedule_export import dates, open_export
+    _, d = october(h, ends='2026-10-28')
+    d = h.shift(d, *at(22), people=[])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        # Needs cover keeps only sessions with a gap or a broken rule: 15 October has nobody, 14 October is staffed.
+        open_tab(page, 'Needs cover')
+        page.evaluate(CHANGE, {'rankMark': 'letter'})  # an unsaved change
+        before = page.evaluate(TAB)
+        assert before['dirty']
+        dialog, preview = open_export(page)
+        expect(preview.locator('.export-title').first).to_have_text('Needs cover')
+        dialog.get_by_label('Active filters', exact=True).check()
+        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Quick filter: Open places or Breaks a rule')
+        text = as_data(dialog, 'As in the list')
+        expect(text).to_contain_text('15 Oct')
+        week = text.inner_text()
+        assert '14 Oct' not in week and '22 Oct' not in week
+        pick_range(dialog, 'This month')
+        expect(text).to_contain_text('22 Oct')
+        assert '14 Oct' not in text.inner_text()
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
+        expect(preview.locator('.sp-month').first).to_be_visible()
+        expect(preview.locator('.export-filters').first).to_contain_text('Open places')
+        close(page, dialog, before)
+
+        # A Day tab prints every chosen day, and two weeks, not a week of its own.
+        open_tab(page, 'Day')
+        before = page.evaluate(TAB)
+        dialog, preview = open_export(page)
+        pick_range(dialog, '2 weeks')
+        expect(preview.locator('.wk-day')).to_have_count(14)
+        pick_range(dialog, 'Choose dates')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-25')
+        dialog.get_by_label('Page break', exact=True).select_option('none')
+        expect(preview.locator('.export-page').first).to_contain_text('25')
+        expect(preview.locator('.wk-day')).to_have_count(21)
+        pick_range(dialog, 'As on screen')
+        close(page, dialog, before)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_a_locked_tab_and_a_saved_view_of_another_layout_print_as_asked(browser, live_server, h):
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, watch
+    from .test_browser_schedule_export import open_export
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        # A view of one's own: only sessions with a place open or that could be better.
+        page.evaluate(f"async () => {{const s = {STORE}; await s.add('Gaps by place', 'users', {{group: 'location', status: ['open', 'improve']}}); await s.lock(true);}}")
+        open_tab(page, 'People by rank')
+        page.evaluate(f"async () => {{await {STORE}.lock(true);}}")
+        before = page.evaluate(TAB)
+        assert before['locked'] and not before['dirty']
+        dialog, preview = open_export(page)
+        # One line for each person, though the tab shows codes.
+        text = as_data(dialog, 'As in the list')
+        expect(text).to_contain_text(re.compile('^.?Person,'))
+        pick_range(dialog, 'This week')
+        expect(text).to_contain_text(re.compile('^.?Person,'))
+        assert len(text.inner_text().split('\n')[0].split(',')) <= 11
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('^What:')).click()
+        choices = page.locator('.picker')
+        choices.get_by_role('option', name='Gaps by place', exact=True).check()
+        choices.get_by_role('option', name='Current view', exact=True).uncheck()
+        page.keyboard.press('Escape')
+        expect(preview.locator('.export-title').first).to_have_text('Gaps by place')
+        expect(preview.locator('.wk-grid').first).to_be_visible()
+        dialog.get_by_label('Active filters', exact=True).check()
+        expect(preview.locator('.export-filters').first).to_contain_text('Open places or Could improve')
+        close(page, dialog, before)
+
+        # Rows chosen for this export alone, from a locked Week tab.
+        open_tab(page, 'Week')
+        page.evaluate(f"async () => {{await {STORE}.lock(true);}}")
+        before = page.evaluate(TAB)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('button', name=re.compile('^What:')).click()
+        choices.get_by_role('option', name='Current view', exact=True).check()
+        choices.get_by_role('option', name='Gaps by place', exact=True).uncheck()
+        page.keyboard.press('Escape')
+        dialog.get_by_role('button', name='Adjust what shows…', exact=True).click()
+        rows = page.get_by_role('dialog', name='Adjust what shows', exact=True).get_by_label('Rows', exact=True)
+        rows.select_option('person')
+        expect(preview.locator('.wk-grid')).to_have_count(0)
+        expect(preview.locator('.person-group, [data-row-person]').first).to_be_visible()
+        rows.select_option('duty')
+        expect(preview.locator('.wk-grid').first).to_be_visible()
+        close_popover(page)
+        close(page, dialog, before)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_print_settings_kept_with_the_open_view_are_not_somebody_elses_change(browser, live_server, h):
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, settled
+    from .test_browser_schedule_export import open_export, press_print
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.evaluate(f"async () => {{await {STORE}.add('Mine', 'users', {{group: 'location'}});}}")
+        settled(page)
+        page.evaluate('() => {window.print = () => {};}')
+        dialog, _ = open_export(page)
+        dialog.get_by_label('Paper', exact=True).select_option('a3')
+        with page.expect_response(lambda r: '/api/commands' in r.url and 'table_view.update' in (r.request.post_data or '')) as kept:
+            press_print(page, dialog.get_by_role('button', name=re.compile('^Print')).last)
+        assert kept.value.ok
+        if dialog.count():
+            page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        page.evaluate(CHANGE, {'group': 'type'})
+        assert page.evaluate(TAB)['changed'] is False
+        page.locator('.wb-bar').get_by_role('button', name='Save', exact=True).click()
+        expect(page.locator('.wb-bar').get_by_role('button', name='Save', exact=True)).to_have_count(0)
+        dialog, _ = open_export(page)
+        expect(dialog.get_by_label('Paper', exact=True)).to_have_value('a3')
+    finally:
+        context.close()
+
+
+def test_a_group_image_has_every_duty_of_its_people_whatever_the_tab_hides(browser, live_server, h):
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export
+    october(h)
+    group = {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [h.seed['people'][0]]}]},
+             'planner': {'mode': 'person', 'range': 'week'}}
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'First person', 'definition': group})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, 'schedule/week/2026-10-12?look=new')
+        open_tab(page, 'People by rank')
+        page.evaluate(CHANGE, {'status': ['locked']})  # no session is locked: the tab shows nobody
+        before = page.evaluate(TAB)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('Add group')).click()
+        page.locator('.picker').get_by_role('option', name=re.compile('^First person')).check()
+        page.keyboard.press('Escape')
+        expect(preview.locator('.export-title').first).to_have_text('First person')
+        expect(preview.locator('.person-group .pg-chip').first).to_be_visible()
+        close(page, dialog, before)
+    finally:
+        context.close()
+
+
+def test_staff_can_print_this_rota_from_a_year_of_published_days(browser, live_server, h):
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export
+    october(h)
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, 'schedule/year/2026-10-12?look=new')
+        before = page.evaluate(TAB)
+        dialog, preview = open_export(page)
+        pick_range(dialog, 'This rota')
+        expect(preview.locator('.wk-day')).to_have_count(10)
+        close(page, dialog, before)
+    finally:
+        context.close()
+
+
+def test_a_data_file_has_one_line_for_each_session_whatever_the_groups(browser, live_server, h):
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/list/2026-10-14?edit={d['id']}&look=new")
+        page.evaluate(CHANGE, {'group': 'status', 'then': 'type'})
+        table = page.locator('#schedule-view [data-table=planner-list]')
+        expect(table.locator('.dt-subgroup').first).to_be_visible()
+        text = as_data(open_export(page)[0], 'As in the list')
+        lines = [line for line in text.inner_text().splitlines() if line.strip()]
+        assert len(lines) > 1
+        assert all(line.count(',') >= lines[0].count(',') for line in lines[1:]), lines
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('shared', ['the first', 'the second'])
+def test_of_two_equal_views_only_the_open_one_is_written(browser, live_server, h, shared):
+    """One is shared with everyone. From the first to the second nothing is drawn differently: print settings, a new name,
+    the default and deleting still concern the second alone, and the address names it."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export, press_print
+    _, d = october(h)
+    first, second = (h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': f'{n.capitalize()} print',
+        'definition': {'planner': {'mode': 'week', 'range': 'week'}}, **({'scope': 'department'} if shared.endswith(n) else {})})['view']['id']
+        for n in ('first', 'second'))
+
+    def stored():
+        read = h.get('coordinator', '/api/table-views?table=planner')
+        return ({v['id']: (v['name'], v['scope'], (v['definition'].get('print') or {}).get('paper')) for v in read['views']},
+                read['defaults'].get('personal_view_id'))
+    scopes = ['department', 'personal'] if shared == 'the first' else ['personal', 'department']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    run = lambda call: page.evaluate(f"async () => {{await {STORE}.{call};}}")
+    try:
+        show_new(page, f"schedule/v.{first}/2026-10-14?edit={d['id']}&look=new")
+        expect(page).to_have_url(re.compile('#schedule/v[.]' + first + '/'))
+        open_tab(page, 'Second print')
+        page.evaluate('() => {window.print = () => {};}')
+        dialog, _ = open_export(page)
+        dialog.get_by_label('Paper', exact=True).select_option('a3')
+        with page.expect_response(lambda r: '/api/commands' in r.url and 'table_view.update' in (r.request.post_data or '')) as kept:
+            press_print(page, dialog.get_by_role('button', name=re.compile('^Print')).last)
+        assert kept.value.ok
+        assert stored()[0] == {first: ('First print', scopes[0], None), second: ('Second print', scopes[1], 'a3')}
+        if dialog.count():
+            page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(page).to_have_url(re.compile('#schedule/v[.]' + second + '/'))
+
+        run("rename('Wide print')")
+        run("setDefault('personal')")
+        views, default = stored()
+        assert views == {first: ('First print', scopes[0], None), second: ('Wide print', scopes[1], 'a3')} and default == second
+        expect(page).to_have_url(re.compile('#schedule/v[.]' + second + '/'))
+        run('remove()')
+        assert stored()[0] == {first: ('First print', scopes[0], None)}
+        open_tab(page, 'First print')
+        expect(page).to_have_url(re.compile('#schedule/v[.]' + first + '/'))
+    finally:
+        context.close()

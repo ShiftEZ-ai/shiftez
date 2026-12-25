@@ -31,8 +31,9 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
         func.max(m.Publication.revision), func.max(m.Publication.created_at)
     ).where(m.Publication.department_id == actor.department_id, m.Publication.current.is_(True))).one()
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
-    # Raised when what the card says changes without a change to its records: v3, the rules of the day only.
-    representation = "person-card-v3" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
+    # Raised when what the card says changes without a change to its records: v4, the rules of the day only, with
+    # their exceptions.
+    representation = "person-card-v4" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
     return revision_etag(
         representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
         person.revision, tuple(contact_stamp), tuple(publication_stamp),
@@ -65,7 +66,7 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
     if planner:
         W, S, A = m.Workspace, m.Shift, m.Assignment
         drafts = list(db.execute(select(W.id, W.status).where(W.department_id == actor.department_id,
-            W.status.in_(schedule.LIVE), W.archived_at.is_(None), W.starts_on < end, W.ends_on > day)))
+            W.status.in_(schedule.LIVE), W.archived_at.is_(None), schedule.own_rota(), W.starts_on < end, W.ends_on > day)))
         states.update(dict(drafts))
         duties += shift_records(db, db.scalars(select(S).where(S.workspace_id.in_(dict(drafts)),
             S.cancelled.is_(False), S.start < local_midnight(end, zone), S.end > lo,

@@ -177,6 +177,7 @@ TABLES = {
     "oidc_flows": Table(platform("Pending sign-in state")),
     "operating_calendars": Table(DEPARTMENT, "definition"),
     "organisation_feature_flags": Table(DIRECT),
+    "organisation_settings": Table(DIRECT, "values"),
     "organisations": Table(Owner("organisation", scope="id")),
     "outbox": Table(DEPARTMENT, "payload"),
     "people": Table(DIRECT, "rota_aliases tags"),
@@ -365,6 +366,7 @@ CACHES = {
     "api/main:list_cache": scoped("departments"),
     **_names("api/live", "_events _waiters _versions _changes", scoped("departments")),
     "api/services/bulk_selection:_ROWS_CACHE": scoped("departments"),
+    "api/services/common:_PUBLICATION_LABELS": scoped("publications"),
     "api/services/duty_reminders:_positions": scoped("departments"),
     **_names("api/services/fairness", "_department_data_cache _eligibility_cache _goals_building "
              "_department_data_building _eligibility_building", scoped("departments")),
@@ -377,7 +379,7 @@ CACHES = {
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
-    **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
+    **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
     **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END", platform("Worker retry times by job id")),

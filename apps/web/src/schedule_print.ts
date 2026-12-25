@@ -43,6 +43,8 @@ export interface PrintParticipant{
   end:string;
   participation?:string;
   supervisor_person_id?:string|null;
+  /** Their supervisor is away from this session, so nothing says they work with them. */
+  supervisor_absent?:boolean;
   team_lead?:boolean;
   overtime?:boolean;
   external?:boolean;
@@ -728,6 +730,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           end:String(p.end||s.end),
           participation:p.participation?String(p.participation):undefined,
           supervisor_person_id:p.supervisor_person_id?String(p.supervisor_person_id):null,
+          supervisor_absent:!!p.supervisor_person_id&&absent.has(String(p.supervisor_person_id)),
           team_lead:!!p.team_lead,
           overtime:!!p.overtime,
           external:!!p.external,

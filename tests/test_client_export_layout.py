@@ -630,6 +630,50 @@ def test_supervision_away_and_published_duties_keep_their_words(client_modules):
     assert 'with Person 018 Sample' in draw(client_modules, data, 'people')['text']
 
 
+def test_someone_reported_absent_is_never_said_to_be_there_nor_the_session_covered(client_modules):
+    """A published rota keeps the check it was approved with. Someone who reported absent since is away on every sheet, fills
+    no place, and nobody works "with" them; the places are the screen's own count (coverOf). A reader the server tells
+    nothing of the absence reads nothing of it."""
+    def duty(i, day, who, **extra):
+        at = {'start': f'2026-10-{day}T08:00:00Z', 'end': f'2026-10-{day}T16:00:00Z'}
+        return {'id': i, **at, 'assignment_type_id': 't', 'service_ids': ['v'], 'location_id': 'l', 'type_snapshot': {'name': 'Clinic', 'definition': {}},
+                'participants': [{'id': i + p['person_id'], **at, **p} for p in who], **extra}
+    team = [{'person_id': 'a', 'participation': 'supervisor'}, {'person_id': 'b', 'participation': 'trainee', 'supervisor_person_id': 'a'}]
+    def reported(i, p): return [{'person_id': p, 'assignment_id': i + p, 'request_id': 'r', 'status': 'submitted'}]
+    rota = [duty('s1', '05', team, absence_reports=reported('s1', 'a')), duty('s2', '06', team), duty('s3', '07', [{'person_id': 'c'}], absence_reports=reported('s3', 'c'))]
+    check = {'findings': [], 'coverage': [{'shift_id': i, 'status': 'covered', 'required': n, 'scheduled': n, 'available_eligible': n, 'places_needed': n, 'places_filled': n, 'places_open': 0}
+                                          for i, n in (('s1', 2), ('s2', 2), ('s3', 1))]}
+    got = run(client_modules, """
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: [['a', 'Alpha'], ['b', 'Beta'], ['c', 'Gamma']].map(([id, n]) => ({id, display_name: n + ' Sample'})),
+            services: [{id: 'v', name: 'Ward'}], locations: [{id: 'l', name: 'Room'}], assignment_types: [{id: 't', name: 'Clinic'}], categories: [], memberships: [], tags: [], tag_members: []}};
+        const of = shifts => {
+            const held = {workspace: {id: 'w', status: 'published', validation: input.check}, shifts}, screen = coverOf(held);
+            const data = buildPrintData(ctx, {...held}, {mode: 'week', days: ['2026-10-05', '2026-10-06', '2026-10-07'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true});
+            return {screen: shifts.map(s => screen.get(s.id)).map(c => [c.available, c.required, c.open]), paper: data.sessions.map(s => [s.cover.available, s.cover.required, s.open_known]),
+                sheets: input.keys.map(k => { const l = layout(k, k === 'bars' ? {properties: [{key: 'supervisor', on: true}]} : {}), m = x.buildLayout(data, l), d = r.renderLayout(m), all = d.root.querySelectorAll('[aria-label]').map(n => n.getAttribute('aria-label'));
+                    return {k, filled: m.filled, text: [d.root.textContent, ...all, ...x.layoutRows(x.buildLayout(data, x.csvForm(l)), r.markWords).map(z => z.join(' | '))],
+                        bands: m.cover && m.cover.map(c => [c.have, c.need, c.open])}; })};
+        };
+        return [of(input.rota), of(input.rota.map(({absence_reports, ...s}) => s))];""", {'rota': rota, 'check': check, 'keys': LAYOUTS}, coverOf='planner_week', buildPrintData='schedule_print')
+    told, untold = got
+    assert told['screen'] == told['paper'] == [[1, 2, 1], [2, 2, 0], [0, 1, 1]]
+    assert untold['screen'] == untold['paper'] == [[2, 2, 0], [2, 2, 0], [1, 1, 0]]
+    for sheet in told['sheets']:
+        assert sheet['bands'] in (None, [[1, 2, 1], [2, 2, 0], [0, 1, 1]]), sheet['k']
+        assert (sheet['filled']['have'], sheet['filled']['need'], sheet['filled']['open']) == (3, 5, 2), sheet['k']
+        said = '\n'.join(sheet['text'])
+        if sheet['k'] == 'totals':  # duties as the Schedule's own Counts adds them: it says nobody is there
+            continue
+        assert 'away' in said, sheet['k']
+        # Gamma's one duty is reported: every mention of the name on it says away (in People and bars, the row's name stands alone).
+        if sheet['k'] not in ('people', 'bars'):
+            assert not re.search(r'Gamma Sample(?!\s*\(?\s*away)', said), sheet['k']
+        else:
+            pairs = re.findall(r'with Alpha Sample( \(away\))?', said)
+            assert pairs and '' in pairs and ' (away)' in pairs, sheet['k']
+    assert not any('away' in t for sheet in untold['sheets'] for t in sheet['text'])
+
+
 def test_hours_are_the_segments_worked_not_the_span_around_a_gap(client_modules):
     on = [{'person_id': 'p018', 'segments': [{'start': '2026-12-07T08:00:00Z', 'end': '2026-12-07T10:00:00Z'}, {'start': '2026-12-07T13:00:00Z', 'end': '2026-12-07T16:00:00Z'}]}]
     data = schedule([session(1, '2026-12-07', on)], people(20), ['2026-12-07'])

@@ -32,6 +32,7 @@ def details(scope):
     return scope.locator('.notice.rule-problem-details')
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('op,effect', [(NEVER, 'never'), (EVERY, 'every_date')])
 def test_the_rules_page_names_it_and_opens_the_line_with_its_present_values(browser, live_server, h, store, op, effect):
     flag(h, legacy=False)
@@ -184,6 +185,7 @@ def test_a_published_rota_never_says_all_clear_beside_it(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_rule_page_explains_its_own_rules_only(browser, live_server, h, store):
     flag(h, legacy=False)
     store('rule.propose', {'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'reason': 'Synthetic rule', 'lines': [
@@ -236,6 +238,7 @@ def test_a_personal_limit_is_explained_where_open_rule_leads(browser, live_serve
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_waiting_rule_is_not_described_as_in_force(browser, live_server, h, store):
     flag(h, legacy=False)
     store('rule.propose', catalogue_cover(NEVER), False)

@@ -75,6 +75,7 @@ def test_a_rules_page_rebuilt_during_its_load_asks_once_per_explainer_url(browse
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_reuses_explained_data_across_filter_clears_and_source_switches(browser, live_server, h):
     """Filter clears, rule-detail returns and warm source switches reuse kept explained-rule and captured catalogue
     reads without redundant refetches, and a real rule write invalidates them for one fresh read."""

@@ -1300,6 +1300,7 @@ def test_change_cells_waits_for_the_staged_changes_of_its_rows(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_sheet_rule_line_proposal_waits_for_unsaved_edits_of_its_rule(browser, live_server, h):
     """Pre-review #1: Maximum 5 → 6 left unsaved on the Rules page; a Note edit of the same rule's line staged in the
     Bulk editor does not propose (it would drop the Maximum 6): it says so, and the draft is still there."""
@@ -1331,6 +1332,7 @@ def test_a_sheet_rule_line_proposal_waits_for_unsaved_edits_of_its_rule(browser,
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rule_edits_of_one_account_never_hold_up_the_next(browser, live_server, h):
     """Pre-review 2 #3: A leaves an unsaved Maximum 6 on the Rules page and signs out; B, signing in in the same tab and
     going straight to the Bulk editor, previews a rule line Note edit (A's abandoned edits are gone with A's session)."""

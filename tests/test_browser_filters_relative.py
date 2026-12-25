@@ -949,6 +949,7 @@ def test_my_clinics_follow_a_permission_change_without_a_reload(browser, live_se
 
 
 
+@pytest.mark.todays_rules
 def test_a_rule_line_for_one_person_named_by_a_typed_value_reads_with_their_name(browser, live_server, h):
     """Reader handoff: a catalogue line whose who names one person by a typed operand ({kind: absolute}) reads with that
     person's name and lists them under Who (the shared literal reader), as a plain value does."""

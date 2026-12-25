@@ -38,6 +38,7 @@ def tree_has_or_group(tree):
     return any('conditions' in n and n['match'] == 'any' for n in tree['conditions'])
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_rules_filter_is_the_shared_builder_with_groups_saved_as_a_view(browser, live_server, h, width, scheme):
     flag(h)

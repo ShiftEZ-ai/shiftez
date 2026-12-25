@@ -142,7 +142,10 @@ def show(page, route):
     settled(page)
     # A redraw already under way (e.g. live coverage arriving) can finish first: wait for the view this address names.
     parts = route.split('?')[0].split('/')
-    if parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
+    if 'look=new' in route:  # its tabs stand where today's toolbar does
+        expect(page.locator('.wb-bar').get_by_role('tab').first).to_be_visible(timeout=45000)
+        settled(page)
+    elif parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
         expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
         settled(page)
 

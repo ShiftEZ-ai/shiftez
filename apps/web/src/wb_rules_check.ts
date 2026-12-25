@@ -66,8 +66,8 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
   const besides=(l:RuleLine)=>({match:'all' as const,conditions:(l.where?.conditions||[]).filter(c=>!('field' in c&&c.field==='service_ids'))});
   function row(e:Entry,l:RuleLine,n:number,why:string,lost=false):HTMLElement{
     const names=desk.list().names,big=storedNumber(desk.list(),e,l),where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
-    const b=el('button',{type:'button',class:'wr-num',...(why?{'data-tip':why}:{}),'aria-label':`${big.number.textContent} ${big.unit}: open this line`},lost?el('s',{},big.number):big.number,big.unit?el('small',{},big.unit):'');b.addEventListener('click',()=>desk.open(e.id,l.id));
-    return el('li',{},b,el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · ')),pills(ctx,l.who,names,'Everyone',undefined,'Who',1));
+    const b=el('button',{type:'button',class:'wr-num','aria-label':`${big.number.textContent} ${big.unit}: open this line`},lost?el('s',{},big.number):big.number,big.unit?el('small',{},big.unit):'');b.addEventListener('click',()=>desk.open(e.id,l.id));
+    return el('li',{},b,el('span',{class:'wr-applies-level'},...big.levels),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),why?el('small',{class:'wr-applies-why'},why):'');
   }
   who.input.addEventListener('change',()=>void run());day.input.addEventListener('change',()=>void run());
   return {root:el('div',{class:'wr-check'},el('div',{class:'wr-check-ask'},who.wrap,day.wrap),out),/** Once the rules are there: asks again for whoever was asked about last. */start:()=>void run(),/** Another rule is open: it comes first. */turned:()=>{if(answer&&answer.first!==desk.current())show();}};

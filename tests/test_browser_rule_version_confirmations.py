@@ -18,7 +18,7 @@ from .test_bulk_inverse_gates import generations
 from .test_rule_templates import activate
 from .test_rule_version_retire_undo import grouped, in_force, statuses, versions
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 @pytest.fixture(autouse=True)

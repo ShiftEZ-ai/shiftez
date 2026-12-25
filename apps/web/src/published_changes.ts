@@ -3,7 +3,7 @@
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList,allRows} from './issue_marker.js';
-import {el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
+import {keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
 import {ApiError,onSessionReset,readOutcome,outcomeData,sessionChanged,type ReadOutcome} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
@@ -159,12 +159,16 @@ function describeChip(node:HTMLElement,id:string,drop:readonly string[]=[]){
   node.setAttribute('aria-describedby',ids.join(' '));
 }
 
+/** The lines of a Month and the cells of Coverage that stand for a session: they name no one alone, so the whole is marked. */
+const linesOf=(root:HTMLElement,shift:string)=>root.querySelectorAll<HTMLElement>(`:is(.wl-line,.wl-cell)[data-session~="${CSS.escape(shift)}"]`);
 /** The grid shows a change at once: who leaves struck through, who joins in a dashed ring (until it is published). */
 export function markChanges(root:HTMLElement,hooks:PublishedHooks){
   const byId=new Map(hooks.sessions().map(s=>[String(s.id),s]));
   for(const [pub] of sets)for(const c of live(pub)){
     const s=byId.get(c.shift_id);if(!s)continue;
     const leaving=c.kind==='cancel'?s.participants.map((p:Row)=>p.person_id):[s.participants.find((p:Row)=>p.id===c.assignment_id)?.person_id].filter(Boolean);
+    for(const n of linesOf(root,String(s.id))){const only=c.kind==='cancel'||!!n.dataset.person&&leaving.includes(n.dataset.person),draft=c.status==='draft';n.classList.add(only?'pc-leaving':'pc-changed');
+      describeChip(n,only?pcDescription(root,draft?'leaving-draft':'leaving-waiting',draft?'leaving · change not sent':'leaving · waiting for approval'):pcDescription(root,'changed',draft?'changed · not sent':'changed · waiting for approval'));}
     const chips=[...root.querySelectorAll<HTMLElement>(`.pchip[data-shift="${CSS.escape(String(s.id))}"]`)];
     const leavingChips=chips.filter(n=>leaving.includes(n.dataset.person));
     if(leavingChips.length){
@@ -192,7 +196,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
   const {body,setHead}=dock,zone=hooks.zone,when=sessionWhen(s,zone),title=dock.panel.querySelector('h2')?.textContent||'',sub=dock.panel.querySelector('.side-head-text>small:not(.side-pos)')?.textContent||'';
   const place=hooks.place(s),type=s.type_snapshot.name as string,stepSub=`${type} · ${place} · ${when}`;
   let stop=()=>{};
-  const show=(...nodes:(Node|string)[])=>{stop();stop=()=>{};body.replaceChildren(...nodes);};
+  const show=(...nodes:(Node|string)[])=>{stop();stop=()=>{};const sections=keepSections(body);body.replaceChildren(...nodes);sections(body);};
   const back={label:'session',go:()=>session()};
   const set=()=>setOf(pub);
   const mine=()=>live(pub).filter(c=>c.shift_id===s.id||c.target_shift_id===s.id);
@@ -377,6 +381,7 @@ export function markDiff(root:HTMLElement,diff:ChangeDiff|null|undefined){
   let descId='';
   for(const {before,after} of diff?.sessions||[]){if(!after)continue;
     const was=new Set(((before?.participants||[]) as Row[]).map(p=>String(p.person_id)));
+    for(const n of linesOf(root,String(after.id))){n.classList.add('pc-changed');describeChip(n,descId||=pcDescription(root,'changed','changed in this amendment'));}
     for(const n of root.querySelectorAll<HTMLElement>(`.pchip[data-shift="${CSS.escape(String(after.id))}"]`))
       if(!n.dataset.person||!was.has(n.dataset.person)){n.classList.add('pc-changed');describeChip(n,descId||=pcDescription(root,'changed','changed in this amendment'));}}
 }

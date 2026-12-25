@@ -7,25 +7,25 @@ import {dataTable} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {personName,nameText} from './person_label.js';
 import {csvText} from './schedule_export.js';
-import {ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply} from './generated.js';
+import {PASSWORD_LIMITS,ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply} from './generated.js';
 import {accountSetUp} from './account_memory.js';
 import type {Row} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 
-const SHORT_PASSWORD='Too short: use at least 12 characters';
-const PASSWORD_HINT='At least 12 characters. A few unrelated words make a strong password.';
+const SHORT_PASSWORD=`Too short: use at least ${PASSWORD_LIMITS.min} characters`;
+const PASSWORD_HINT=`At least ${PASSWORD_LIMITS.min} characters. A few unrelated words make a strong password.`;
 
 /** A rough, local guide to how guessable a password is (the server enforces the actual rules). */
 export function strength(password:string):{label:string;tone:string}{
   const classes=[/[a-z]/,/[A-Z]/,/[0-9]/,/[^A-Za-z0-9]/].filter(r=>r.test(password)).length;
-  const score=(password.length>=12?1:0)+(password.length>=16?1:0)+(password.length>=20?1:0)+(classes>=3?1:0)+(new Set(password).size>=8?1:0);
-  return password.length<12?{label:SHORT_PASSWORD,tone:'error'}:score<=2?{label:'Fair: a longer phrase is harder to guess',tone:'warning'}:{label:'Strong',tone:'success'};
+  const score=(password.length>=PASSWORD_LIMITS.min?1:0)+(password.length>=16?1:0)+(password.length>=20?1:0)+(classes>=3?1:0)+(new Set(password).size>=8?1:0);
+  return password.length<PASSWORD_LIMITS.min?{label:SHORT_PASSWORD,tone:'error'}:score<=2?{label:'Fair: a longer phrase is harder to guess',tone:'warning'}:{label:'Strong',tone:'success'};
 }
 
 /** New password + confirmation: a short or disallowed password uses the shared field-error under the field (and its
  *  aria-describedby / validation summary) while the standing hint gives way; `problems()` is what still blocks saving. */
 function newPassword(username:string,email=''){
-  const first=field('New password','password','',{required:true,minLength:12,maxLength:256,autocomplete:'new-password'});
+  const first=field('New password','password','',{required:true,minLength:PASSWORD_LIMITS.min,maxLength:PASSWORD_LIMITS.max,autocomplete:'new-password'});
   const second=field('Repeat new password','password','',{required:true,autocomplete:'new-password'});
   const err=el('small',{class:'field-error',id:`${first.input.id}-error`,'data-auto':'','aria-live':'polite'});
   err.hidden=true;
@@ -37,11 +37,11 @@ function newPassword(username:string,email=''){
   describeFirst(hint.id);
   const firstProblem=()=>{const p=first.input.value,low=p.toLowerCase();
     if(!p)return '';
-    if(p.length<12)return SHORT_PASSWORD;
+    if(p.length<PASSWORD_LIMITS.min)return SHORT_PASSWORD;
     if([username,email,email.split('@')[0]].filter(Boolean).some(x=>x.toLowerCase()===low))return 'Do not use your sign-in name or email address as the password.';
     return '';};
   const problems=()=>{const p=first.input.value;
-    if(p.length<12)return SHORT_PASSWORD;
+    if(p.length<PASSWORD_LIMITS.min)return SHORT_PASSWORD;
     const own=firstProblem();if(own)return own;
     if(p!==second.input.value)return 'The two passwords differ.';
     return '';};

@@ -68,6 +68,7 @@ def relation(broad, overrides):
 NOW = now().isoformat()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS, ids=IDS)
 def test_line_relation_effect_reach_and_inactive_clinics(browser, live_server, h, width, theme):
     rule, broad, mine, person, name, _, _ = world(h)
@@ -290,6 +291,7 @@ def test_relax_is_never_offered_for_a_safety_rule():
     assert "NEVER_OVERRIDDEN.includes(slot.kind)" in source
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS, ids=IDS)
 @pytest.mark.parametrize('job_status', ['queued', 'running'])
 def test_approver_sees_the_effect_and_approves_and_activates_in_one_step(browser, live_server, h, width, theme, job_status):

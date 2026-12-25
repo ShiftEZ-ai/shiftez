@@ -1631,8 +1631,11 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                             + (f"SELECT set_config('statement_timeout', '{int(read_statement_timeout_ms)}ms', false); "
                                if read_statement_timeout_ms else "")
                             + f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'; "
+                            # Compiling a query costs far more here than it saves: a page of the audit log spent four
+                            # fifths of its time in the compiler. Every read is short, so none is compiled.
+                            + "SET jit = off; "
                             # The statement limit now in force, in milliseconds: the server's own when zero leaves it.
-                            "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'").encode()
+                            + "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'").encode()
 
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, record):
@@ -1809,6 +1812,11 @@ def bind_organisation(db, organisation_id):
     db.info["rota_organisation_id"] = organisation_id
 
 
+def organisation_engine(engine, organisation_id):
+    """The engine for work that belongs to one organisation: every transaction on it is bound from its first statement."""
+    return engine.execution_options(rota_organisation_id=organisation_id)
+
+
 _DRIVER_CONNECTION = "_rota_driver_connection"
 
 
@@ -1941,6 +1949,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
              "lock_deadline": started + settings.command_write_budget_ms / 1000}
     phase = "pool"
     session = Session(engine, expire_on_commit=False)
+    if organisation_id := engine.get_execution_options().get("rota_organisation_id"):
+        session.info["rota_organisation_id"] = organisation_id  # set on the connection as the transaction begins
     request_db = request_database.get()
     if request_db is not None:
         session.info['_request_workspace_criteria'] = {}

@@ -48,6 +48,7 @@ def no_footer_key(page):
     expect(footer).not_to_contain_text('on leave or away')
 
 
+@pytest.mark.todays_rules
 def test_the_rules_list_keys_every_mark_its_lines_draw(browser, live_server, h):
     flag(h)
     lines_of_every_kind(h)
@@ -89,6 +90,7 @@ def test_the_rules_list_keys_every_mark_its_lines_draw(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_rule_page_and_its_waiting_proposal_key_their_marks(browser, live_server, h):
     flag(h)
     rule, lines = lines_of_every_kind(h)

@@ -19,10 +19,17 @@ from .common import scoped
 from .independence import today
 
 
-def address_for(db, identity):
+def linked_person(organisation_id):
+    """A sign-in's staff record, only where the message's own organisation owns it: one sign-in can hold roles in two."""
+    return (m.Person.id == m.Identity.person_id) & (m.Person.organisation_id == organisation_id)
+
+
+def address_for(db, identity, department_id):
     if identity is None or identity.disabled:
         return ''
     person = db.get(m.Person, identity.person_id) if identity.person_id else None
+    if person is not None and person.organisation_id != db.get(m.Department, department_id).organisation_id:
+        person = None
     account = db.scalar(select(m.Account).where(m.Account.identity_id == identity.id)) if identity.id else None
     return _address(identity, person, account)
 
@@ -169,12 +176,12 @@ def preview(db, actor, kind, rid, settings, page=1, page_size=50):
 
 def _preview(db, actor, kind, rid, settings, row, occurrences, config, prepared, page=1, page_size=50):
     recipients, missing = [], []
-    contacts = select(m.Identity, m.Person, m.Account).outerjoin(m.Person, m.Person.id == m.Identity.person_id) \
+    contacts = select(m.Identity, m.Person, m.Account).outerjoin(m.Person, linked_person(actor.organisation_id)) \
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id) \
         .where(m.Identity.id.in_(_targets(prepared))).order_by(m.Identity.id)
     for identity, person, account in db.execute(contacts):
         address = _address(identity, person, account)
-        item = {'identity_id': identity.id, 'person_id': identity.person_id,
+        item = {'identity_id': identity.id, 'person_id': person.id if person else None,
                 'display_name': person.display_name if person else identity.display_name}
         (recipients if address else missing).append({**item, **({'address': address} if address else {})})
     for person in _extra_targets(prepared):
@@ -192,7 +199,7 @@ def _preview(db, actor, kind, rid, settings, row, occurrences, config, prepared,
             message = 'Connect your Microsoft mailbox to send automatically, or download the email draft. No other sender is used.'
     elif not config.smtp_enabled:
         message = 'Department email is off. Download the email draft to send it yourself.'
-    if mode == 'microsoft' and occurrences and not address_for(db, db.get(m.Identity, sender_id) if sender_id else None):
+    if mode == 'microsoft' and occurrences and not address_for(db, db.get(m.Identity, sender_id) if sender_id else None, actor.department_id):
         message = 'Select your own mailbox and add your work or linked account email before automatic invitations. Download the draft to complete it yourself.'
     source_key = m.Outbox.payload['content_id' if kind == 'content' else 'event_id'].as_string()
     delivery_query = select(m.EmailDelivery).join(m.Outbox, m.Outbox.id == m.EmailDelivery.source_outbox_id).where(
@@ -212,7 +219,7 @@ def _preview(db, actor, kind, rid, settings, row, occurrences, config, prepared,
 
 def _message(db, row, occurrences, addresses, sender_id, config, settings, *, draft, include_invite=True, sender_mode=None, redacted=False):
     sender = db.get(m.Identity, sender_id) if sender_id else None
-    organiser_address = address_for(db, sender)
+    organiser_address = address_for(db, sender, row.department_id)
     source_data = occurrences[0].data if len(occurrences) == 1 else record(row)
     mode = sender_mode or source_data.get('email_sender') or config.default_sender
     require(draft or not (occurrences and include_invite and mode == 'microsoft' and not organiser_address),
@@ -303,7 +310,7 @@ def delivery_message(db, event, identity_id, settings, draft=False, occurrence_i
         invite = db.scalar(select(m.CalendarFeed.id).where(m.CalendarFeed.department_id == event.department_id,
             m.CalendarFeed.identity_id == identity_id, m.CalendarFeed.revoked.is_(False),
             m.CalendarFeed.person_id == recipient.person_id).limit(1)) is None
-    return _message(db, row, occurrences, [address_for(db, recipient)], sender_id, config, settings,
+    return _message(db, row, occurrences, [address_for(db, recipient, row.department_id)], sender_id, config, settings,
                     draft=draft, include_invite=invite, sender_mode=sender_mode, redacted=redacted)
 
 

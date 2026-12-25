@@ -977,10 +977,13 @@ def on_reviewed(db, actor, workspace, reason):
         history(db, actor, 'publication_change_lists', row, reason)
         if workspace.status == 'approved':
             # SW3-B-08: one notice per person per amendment naming each absence (one per changed duty read as duplicates).
+            # A change approved again after it was reopened or restored names the same absences: that notice stands.
             for person, spans in absences_by_person(row, workspace).items():
-                outbox(db, actor, f"absence-approved:{workspace.id}:{person}", 'absence_approved',
-                       {'person_id': person, 'workspace_id': workspace.id,
-                        'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
+                key = f"absence-approved:{workspace.id}:{person}"
+                if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == key)) is None:
+                    outbox(db, actor, key, 'absence_approved',
+                           {'person_id': person, 'workspace_id': workspace.id,
+                            'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
 
 
 def absences_by_person(row, workspace, status=None):

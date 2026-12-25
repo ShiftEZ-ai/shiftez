@@ -45,7 +45,8 @@ from .rule_serialization import stored_definition
 # 74: settle each duty's places and links before ranked fair turns choose who fills them, closed sessions counting as work included.
 # 75: the same model and schedules; a worker of an earlier build must not take up a run whose evidence rows were stored ahead (#4257).
 # 90: read rule hours and quota periods at a clock change (#4561); main counts from 90, the release branch from 77.
-COMPILER_VERSION = 'cp-sat-90'
+# 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
+COMPILER_VERSION = 'cp-sat-91'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

@@ -132,7 +132,7 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         tables.clear()
 
         applied = h.command('admin', 'bulk.apply', payload)
-        assert len(flushes) == 2
+        assert len(flushes) == 1  # Written and checked once, without a separate trial.
         assert all(tables[table] <= 7 for table in ('contact_types', 'person_contacts', 'tags', 'tag_members')), tables
         assert applied['counts']['changed'] == len(items)
         assert applied['items'][1]['before']['work_phone'] == '5550102'

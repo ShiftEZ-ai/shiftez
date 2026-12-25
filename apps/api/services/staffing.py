@@ -1127,15 +1127,15 @@ def people_index(source):
             'fast': fast, 'balance_goals': balance_goals}
 
 
-def move_seat(index, shift, seat, person_id, supervisor_person_id=None):
-    """Put `person_id` in `seat` of `shift` (a fresh place: no lead or fixing; only an explicitly checked supervisor) and keep `index` current."""
+def move_seat(index, shift, seat, person_id, supervisor_person_id=None, team_lead=False):
+    """Put `person_id` in `seat` of `shift` (a fresh place: no fixing; only an explicitly checked supervisor or lead) and keep `index` current."""
     from packages.domain.time import aware
     old = seat['person_id']
     entry = next((d for d in index['duties'].get(old, ()) if d[1] is seat), None)
     assert entry is not None and entry[0] is shift and entry[2:] == (aware(seat['start']), aware(seat['end'])), \
         'Replace preview requires an indexed seat whose interval has not changed'
     index['duties'][old].remove(entry)
-    seat.update(person_id=person_id, supervisor_person_id=supervisor_person_id, team_lead=False, fixed=False)
+    seat.update(person_id=person_id, supervisor_person_id=supervisor_person_id, team_lead=team_lead, fixed=False)
     mine = index['duties'].setdefault(person_id, [])
     mine.append(entry)
     mine.sort(key=lambda d: (d[0]['start'], index['order'][d[0]['id']]))
@@ -1309,7 +1309,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
 
 def check_people(source, shift, replaced, candidates, best=False, index=None, *, retain_assignment=False, finding=None,
                  supervisor_person_id=None, include_reason_short=False, session_safety=True, prohibits_override=None,
-                 progress=None, cancelled=None):
+                 progress=None, cancelled=None, holds=None):
     """Each of `candidates` (not already on the session) checked for one place on it: eligibility, then only the
     findings adding them creates (see fill_options). Returns (rows in name order, the slot they would take).
 
@@ -1322,6 +1322,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
 
     `index`: `people_index(source)` when the caller checks many places on the same rota (kept current by `move_seat`).
     `retain_assignment`: Why compares the same seat, including its named supervisor and lead flag.
+    `holds` (issues.seat_duties): each candidate is tried leading and supervising as the person replaced did.
     `finding`: a server-validated current session issue; resolves is unknown unless the existing covered trial
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
     from datetime import timedelta
@@ -1601,6 +1602,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             pairing = trainee.get('supervisor_person_id')
             if pairing and (not replaced or pairing != replaced['person_id']):
                 continue
+            if holds and trainee['id'] in holds['trainee_ids']:
+                continue  # Supervised by the candidate, whom issues.takes_over found able.
             for lo, hi in trainee_intervals(data, target, trainee):
                 lo, hi = max(lo, aware(candidate['start'])), min(hi, aware(candidate['end']))
                 if lo >= hi:
@@ -1652,10 +1655,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         nxt = [d[2] for d in mine if d[2] >= end]
         candidate = {**slot, 'person_id': pid, 'fixed': False,
                      'supervisor_person_id': replaced.get('supervisor_person_id') if retain_assignment and replaced else None,
-                     'team_lead': bool(replaced.get('team_lead')) if retain_assignment and replaced else False,
-                     'id': 'candidate-' + pid, 'shift_id': shift['id']}
+                     'team_lead': bool(holds and holds['team_lead'] or retain_assignment and replaced and replaced.get('team_lead')),
+                     'id': 'candidate-' + pid + ('-in-place' if holds else ''), 'shift_id': shift['id']}
         lead_failures = leadership.nomination_failures(lead_data, lead_duty, candidate, boundaries=lead_boundaries)
-        candidate_participants = kept + [candidate]
+        candidate_participants = [{**p, 'supervisor_person_id': pid} if holds and p['id'] in holds['trainee_ids'] else p for p in kept] + [candidate]
         info = {'person_id': pid, 'display_name': person['display_name'], 'rota_hours': round(hours, 1), 'week_hours': round(week, 1),
                 'rest_before_hours': round((start - max(prev)).total_seconds() / 3600, 1) if prev else None,
                 'rest_after_hours': round((min(nxt) - end).total_seconds() / 3600, 1) if nxt else None,

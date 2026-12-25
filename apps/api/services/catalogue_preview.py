@@ -21,7 +21,7 @@ from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
 from packages.domain.finding_identity import finding_key, finding_index, recited_findings
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_name, scoped
-from .catalogue import CatalogueWrite, programme_write_access, write_catalogue
+from .catalogue import CatalogueWrite, enrolment_access, programme_write_access, write_catalogue
 from .credential_impact import coverage, eligibility_losses
 from .test_classification import is_test_identity
 from .schedule import LIVE, current_publications
@@ -206,8 +206,10 @@ def _preview_source(db, actor, command):
         if source is not None:
             programme_write_access(db, actor, payload.catalogue, source)
         if payload.catalogue != "programmes":
-            programme_write_access(db, actor, payload.catalogue,
-                                   CATALOGUE_SCHEMAS[payload.catalogue].model_validate(payload.value))
+            proposed = CATALOGUE_SCHEMAS[payload.catalogue].model_validate(payload.value)
+            programme_write_access(db, actor, payload.catalogue, proposed)
+            if payload.catalogue == "programme_memberships":
+                enrolment_access(db, actor, proposed, source)
     before = record(source) if source is not None else None
     if before is not None and payload.catalogue == "people":
         # Match the record write_catalogue returns, so a contact-only change still compares equal.

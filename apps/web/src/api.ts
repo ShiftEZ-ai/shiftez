@@ -575,9 +575,20 @@ const pending=new Map<string,string>((()=>{try{const rows=JSON.parse(stored(sess
 function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON.stringify([...pending].slice(-50)):null);}catch{/* storage blocked: memory only */}}
 /** The server's receipt for an operation key, when it committed (this account's, apps/api main.py command_status);
  *  null when the server says none was committed (RECEIPT_NOT_FOUND); undefined when it cannot be read now (the outcome
- *  stays unknown). A change of account meanwhile is said as itself. */
-const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
-  .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;});
+ *  stays unknown). A change of account meanwhile is said as itself. The page and an open form may ask at the same time:
+ *  that is one question, with one answer for both. */
+type Receipt<T>={status:string;result:T}|null|undefined;
+const receiptReads=new Map<string,Promise<Receipt<unknown>>>();
+const committedReceipt=<T>(key:string)=>{
+  let read=receiptReads.get(key);
+  if(!read){
+    read=request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
+      .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;})
+      .finally(()=>receiptReads.delete(key));
+    receiptReads.set(key,read);
+  }
+  return read as Promise<Receipt<T>>;
+};
 /** The operation key of a command whose outcome stayed unknown (no answer, or a server fault): the key is kept, so the
  *  same command sent again is the same operation, and its receipt says whether this exact command committed. */
 const unconfirmedErrors=new WeakMap<object,{key:string;kind:string;confirm:(result:unknown)=>void}>();
@@ -594,14 +605,18 @@ export const maybeSavedKind=(e:unknown)=>{const save=mayBeSaved(e)?unconfirmedEr
   return save&&!refusedKeys.has(save.key)?save.kind:undefined;};
 /** How long a press waits for the receipt of an earlier save before it says that the save is still not confirmed. */
 export const RECEIPT_WAIT_MS=10_000;
+/** Keys of saves that the page itself found stored (settleUnconfirmed) and has announced, maybe while their form was open. */
+const foundKeys=new Set<string>();
+/** Whether the page has already found this save (`e` as it was thrown): sent again, it would be a second record. */
+export const foundMeanwhile=(e:unknown)=>{const key=e&&typeof e==='object'?unconfirmedErrors.get(e)?.key:undefined;return !!key&&foundKeys.has(key);};
 /** Whether that very save went through after all, from its own receipt; the page then learns of it as of any save. False
  *  is no proof that it did not: there may be no receipt yet, or it cannot be read now. */
-export const savedAfterAll=(e:unknown):Promise<boolean>=>openQuestion(async()=>{
+export const savedAfterAll=(e:unknown):Promise<boolean>=>foundMeanwhile(e)?Promise.resolve(true):openQuestion(async()=>{
   let timer=0;
   const late=new Promise<undefined>(done=>{timer=window.setTimeout(()=>done(undefined),RECEIPT_WAIT_MS);});
   const receipt=await Promise.race([committedCommand<unknown>(e).catch(()=>undefined),late]).finally(()=>clearTimeout(timer));
   if(!receipt)return false;
-  unconfirmedErrors.get(e as object)!.confirm(receipt.result);
+  if(!foundMeanwhile(e))unconfirmedErrors.get(e as object)!.confirm(receipt.result);  // else the page has announced it
   return true;
 });
 /** A save dropped with the session it was asked for in, before it was sent: nothing of it reached the server. */
@@ -645,6 +660,10 @@ const NON_SAVE_COMMANDS=new Set([
 export const isStepBlockingSave=(kind:string,payload?:Record<string,unknown>)=>!automatic(kind,payload)&&!NON_SAVE_COMMANDS.has(kind);
 const STEP_DECISIONS=new Set(['workspace.submit','workspace.approve','workspace.publish','workspace.merge.apply','publication.changes.submit']);
 const UNCONFIRMED_ALL='*';
+/** The bulk item kinds whose `target_id` is a rota. Every other row is named by its own record: a person, a rule, a role, and
+ *  for the other session changes the session (the server finds its rota: bulk.py _prepare_workspace_items). */
+const BULK_ROTA_TARGETS=new Set<unknown>(['shift.create','shift.undo_batch']);
+/** The rotas a command names. None: a save of unknown outcome may concern any of them (UNCONFIRMED_ALL). */
 const commandRotas=(kind:string,payload:Record<string,unknown>,target_id?:string):string[]=>{
   const ids=new Set<string>();
   const add=(v:unknown)=>{if(typeof v==='string'&&v)ids.add(v);};
@@ -661,8 +680,7 @@ const commandRotas=(kind:string,payload:Record<string,unknown>,target_id?:string
       for(const item of payload.items as Array<{kind?:string;item_kind?:string;target_id?:unknown;payload?:Record<string,unknown>}>){
         add(item?.payload?.workspace_id);
         add(item?.payload?.rota_id);
-        const ik=typeof item?.kind==='string'?item.kind:typeof item?.item_kind==='string'?item.item_kind:'';
-        add(item.target_id);
+        if(BULK_ROTA_TARGETS.has(item?.item_kind||item?.kind||payload.item_kind))add(item.target_id);
       }
     }
   }
@@ -679,8 +697,40 @@ let unconfirmedMarks=0;
 export const unconfirmedMark=()=>unconfirmedMarks;
 /** Rotas freshly read since the current global '*' mark was recorded. */
 const unconfirmedWildcardRead=new Set<string>();
-/** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it. */
-const unconfirmedKeys=new Map<string,{rotas:string[];mark:number}>();
+/** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it.
+ *  `sentAt`: when it was last sent; `confirm`: tells the page of it, as of any save, with its receipt's result. */
+type UnconfirmedKey={rotas:string[];mark:number;sentAt:number;confirm:(result:unknown)=>void};
+const unconfirmedKeys=new Map<string,UnconfirmedKey>();
+/** The exact save under this key is in doubt no more. A newer mark on its rotas stands. Was the newest its own, the rota
+ *  goes back to that of the newest save still in doubt: left at this one's, no later answer could ever end it. */
+function endDoubt(key:string){
+  const save=unconfirmedKeys.get(key);if(!save)return;
+  unconfirmedKeys.delete(key);
+  for(const r of save.rotas)if(ownUnconfirmedRotas.get(r)===save.mark){
+    const left=Math.max(0,...[...unconfirmedKeys.values()].filter(k=>k.rotas.includes(r)).map(k=>k.mark));
+    if(left)ownUnconfirmedRotas.set(r,left);else ownUnconfirmedRotas.delete(r);
+  }
+}
+/** Whether a save in doubt can be asked about by its own receipt (settleUnconfirmed). */
+export const unconfirmedReceipts=()=>unconfirmedKeys.size>0;
+let settling:Promise<{saved:number;unsaved:number}>|null=null;
+/** Asks the server for the receipt of every save still in doubt, by its key, and sends nothing. One that names no rota (a
+ *  rule proposal) holds every rota, and no reading of a rota can answer for it. A receipt settles it as saved. No receipt
+ *  settles it as not saved once the server can no longer be at work on its last sending; until then, and while the
+ *  receipt cannot be read, it stays in doubt. */
+export const settleUnconfirmed=()=>settling??=openQuestion(async()=>{
+  const generation=sessionGeneration,found={saved:0,unsaved:0};
+  for(const [key,{mark}] of [...unconfirmedKeys]){
+    const receipt=await committedReceipt<unknown>(key).catch(()=>undefined);
+    if(generation!==sessionGeneration)break;
+    const save=unconfirmedKeys.get(key);
+    if(!save||save.mark!==mark||receipt===undefined)continue;  // settled, or sent again, meanwhile
+    if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
+    // The key itself is kept: the same command pressed again is still the same operation.
+    else if(Date.now()-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
+  }
+  return found;
+}).finally(()=>{settling=null;});
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
 /** The person's own saves on their way (queued, in flight, or retrying). */
 export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
@@ -727,9 +777,9 @@ export const clearUnconfirmedSave=(rotaId?:string,since=unconfirmedMarks)=>{
     else if(r===UNCONFIRMED_ALL)unconfirmedWildcardRead.add(rotaId);
   }
   // A global '*' receipt may cover several rotas. Reading one named rota cannot prove it is reconciled.
-  for(const [k,{rotas,mark}] of unconfirmedKeys)if(mark<=since){
-    const left=rotaId?rotas.filter(r=>r!==rotaId):[];
-    if(left.length)unconfirmedKeys.set(k,{rotas:left,mark});else unconfirmedKeys.delete(k);
+  for(const [k,save] of unconfirmedKeys)if(save.mark<=since){
+    const left=rotaId?save.rotas.filter(r=>r!==rotaId):[];
+    if(left.length)save.rotas=left;else unconfirmedKeys.delete(k);
   }
   if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-unconfirmed-read'));
 };
@@ -737,8 +787,9 @@ export const clearUnconfirmedSave=(rotaId?:string,since=unconfirmedMarks)=>{
  *  outlasts the hold above: that ends once the page has read the rota again, while a form opened before still shows the
  *  rota from before. */
 const maybeSavedAt=new Map<string,number>();
-const noteMaybeSaved=(kind:string,rotas:string[],revision=Infinity)=>{
+const noteMaybeSaved=(kind:string,payload:Record<string,unknown>,rotas:string[],revision=Infinity)=>{
   if(!DRAFT_EDITS.has(kind)&&kind!=='workspace.undo'&&kind!=='workspace.redo')return;
+  if(kind==='bulk.apply'&&!rotas.length&&!bulkSession(payload))return;  // people, rules or settings: no rota can lack it
   for(const r of rotas.length?rotas:[UNCONFIRMED_ALL])maybeSavedAt.set(r,Math.max(maybeSavedAt.get(r)??0,rotas.length===1?revision:Infinity));
 };
 /** Whether the rota as it was at `revision` may lack an own edit that is stored all the same. A later revision either shows
@@ -773,12 +824,12 @@ export function beginSaveHold(kind:string,rotas:string[],way?:WayOut):SaveHold{
   release.unconfirm=()=>{if(!pendingSaves.has(token))return;endedUnsaved();markUnconfirmed(rotas);window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));release();};
   return release;
 }
-function markUnconfirmed(rotas:string[],key?:string){
+function markUnconfirmed(rotas:string[],save?:Pick<UnconfirmedKey,'sentAt'|'confirm'>&{key:string}){
   const targets=rotas.length?rotas:[UNCONFIRMED_ALL];
   if(targets.includes(UNCONFIRMED_ALL))unconfirmedWildcardRead.clear();
   const mark=++unconfirmedMarks;
   for(const r of targets)ownUnconfirmedRotas.set(r,mark);
-  if(key)unconfirmedKeys.set(key,{rotas:targets,mark});
+  if(save)unconfirmedKeys.set(save.key,{rotas:targets,mark,sentAt:save.sentAt,confirm:save.confirm});
 }
 /** Count the one rota-writing workspace endpoint that is intentionally outside /api/commands. */
 function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string):Promise<T>{
@@ -946,6 +997,15 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     rememberUndo(kind,payload,receipt.result);
     return announceSave(kind,payload,receipt.result,true,target_id,key);
   }));
+  /** Found stored by its receipt after it ended in doubt: the page learns of it as of any save. */
+  const confirm=(reply:unknown,spent=true)=>{
+    const saved=kind==='bulk.apply'?bulkSessionOutcomes(reply as T,payload,false):reply;
+    if(spent)release();rememberUndo(kind,payload,saved);announceSave(kind,payload,saved,true,target_id,key);
+  };
+  // Bound to a revision that has moved on, the same command can only be this save again: it keeps its key, and the server
+  // answers it with the receipt. Any other may be meant once more, so its key is spent (foundMeanwhile tells its open form).
+  const found=(reply:unknown)=>confirm(reply,expected_revision===undefined);
+  let sentAt=0;
   inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
   const wire=token??Symbol(kind);if(own){keptEpoch++;ownInFlight++;ownSent++;sentSaves.add(wire);}
@@ -957,6 +1017,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       // The top bar is for the person's own saves (loading.ts track); the app's automatic commands stay silent.
       const limit=attempt?Math.min(REPLAY_TIMEOUT_MS,Math.max(0,deadline-Date.now())):COMMAND_TIMEOUT_MS;
       const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),limit);
+      sentAt=Date.now();const doubt=unconfirmedKeys.get(key);if(doubt)doubt.sentAt=sentAt;refusedKeys.delete(key);
       const sent=request<T>('/api/commands',{method:'POST',body,headers:{'Idempotency-Key':key},signal:stop.signal});
       try{result=await (own?track(sent):sent);break;}
       // Abandoned at the timeout (sent() says PAGE_LEFT for an aborted request): as unknown as no answer at all.
@@ -986,8 +1047,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
     const sameSession=generation===sessionGeneration;
     // Mark unconfirmed BEFORE removing token / decrementing ownInFlight / firing rota-save-settled so Submit never unlocks.
-    if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,key);
-    if(mayBeSaved(caught))noteMaybeSaved(kind,rotas,expected_revision);
+    if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,{key,sentAt,confirm:found});
+    if(mayBeSaved(caught))noteMaybeSaved(kind,payload,rotas,expected_revision);
     if(sameSession){
       if(checking&&own)confirming--;
       inFlight=Math.max(0,inFlight-1);
@@ -1000,7 +1061,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       // reconciled by reading the rota under the new session. Sign-out has already removed the token, so it must not
       // resurrect an old account's hold.
       const retained=!!token&&pendingSaves.has(token);
-      if(retained&&blocks)markUnconfirmed(rotas,key);
+      if(retained&&blocks)markUnconfirmed(rotas,{key,sentAt,confirm:found});
       inFlight=Math.max(0,inFlight-1);
       if(own)ownInFlight=Math.max(0,ownInFlight-1);
       if(token)pendingSaves.delete(token);
@@ -1012,10 +1073,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     // key still kept, in the tab's storage too, always means doubt: a definite "not saved" keeps none, whatever its status,
     // unless an earlier sending of the command is in doubt.
     if(e instanceof ApiError&&e.status>0&&(e.status<500||!checking&&!unsettled&&definiteRefusal(e.code)))release();
-    else if(e&&typeof e==='object')unconfirmedErrors.set(e,{key,kind,confirm:reply=>{
-      const saved=kind==='bulk.apply'?bulkSessionOutcomes(reply as T,payload,false):reply;
-      release();rememberUndo(kind,payload,saved);announceSave(kind,payload,saved,true,target_id,key);
-    }});
+    else if(e&&typeof e==='object')unconfirmedErrors.set(e,{key,kind,confirm});
     // SW3-B-03b/21: a rota decision refused because the rota moved on (returned, reopened, approved elsewhere) reads the
     // rota again, so the refusal can say what it is now and the page can show it (details.current; dom.ts settledWords).
     if(e instanceof ApiError&&e.code==='STALE_REVISION'&&target_id&&ROTA_DECISIONS.has(kind)){const stale=e;
@@ -1044,13 +1102,7 @@ function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,rep
   const rotas=commandRotas(kind,payload,target_id);
   // Only confirming the exact unconfirmed save (same Idempotency-Key / receipt) clears its unconfirmed hold;
   // another unrelated save confirming never silently dismisses an earlier unconfirmed change.
-  standingEnds.delete(key);
-  if(unconfirmedKeys.has(key)){
-    const cleared=unconfirmedKeys.get(key)!.rotas;
-    unconfirmedKeys.delete(key);
-    const still=new Set([...unconfirmedKeys.values()].flatMap(k=>k.rotas));
-    for(const r of cleared)if(!still.has(r))ownUnconfirmedRotas.delete(r);
-  }
+  standingEnds.delete(key);endDoubt(key);
   // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
   if(changesPages(kind))keptEpoch++;
   if(!automatic(kind,payload))clearKeptEntries();
@@ -1074,7 +1126,8 @@ type Row={id:string;revision:number;[k:string]:any};
 // `done`: what the message says once undone (else the general "Undone.").
 /** An undo step. A bound draft edit keeps the content revision it left, even if a later check changes the rota revision. */
 type Step=Command&{edit?:number};
-type Undo={said:string;undo:Step[];now?:boolean;done?:string};
+/** `together`: what one Undo of several such changes says. */
+type Undo={said:string;undo:Step[];now?:boolean;done?:string;together?:string};
 export const WITHDRAWN='Withdrawn with Undo by the person who proposed it';
 const back=(kind:string,payload:Record<string,unknown>,row?:Row):Command[]=>row?.id?[{kind,payload,target_id:row.id,expected_revision:row.revision}]:[];
 /** The server's own reverse of a command, as it returned it (its receipt binding, e.g. `undo_of`, included): never rebuilt here. */
@@ -1168,6 +1221,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'trainee_note.delete':(_,x)=>({said:'Note deleted',undo:back('trainee_note.restore',{},x?.record)}),
   'role.grant':(_,x)=>({said:'Role granted',undo:back('role.revoke',{reason:'Undo'},x?.record)}),
   'identity.disable':(_,x)=>({said:'Sign-in disabled',undo:back('identity.enable',{reason:'Undo'},x?.record)}),
+  'organisation.settings':(_,x)=>({said:'Organisation settings saved',undo:x?.previous?back('organisation.settings',{...x.previous,reason:'Undo'},x.organisation):[]}),
   'department.sessions':(_,x)=>({said:'Session settings saved',undo:x?.previous?back('department.sessions',{...x.previous,reason:'Undo'},x.department):[]}),
   // Application branding: the server keeps the version before the latest change and puts it back (revision-bound).
   ...Object.fromEntries(['branding.update','branding.undo'].map(k=>[k,(_:unknown,x:any)=>({said:k==='branding.update'?'Name and logo saved':'Name and logo restored',
@@ -1224,7 +1278,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
   'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
-    :({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
+    :({said:'Rule proposed',done:'Proposal withdrawn.',together:'Proposals withdrawn. The changes are unsent again.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Only a catalogue rule's: the legacy Rules page sends declines inside its own flows (a corrected proposal, its own
   // Undo), where a decline ends the undo batch rather than offering a second Undo.
   'policy.decline':(p,x)=>({said:p?.reason===WITHDRAWN?'Proposal withdrawn':'Proposal declined',done:'The proposal is waiting for approval again.',undo:x?.record?.kind==='catalogue'?back('policy.restore_proposal',{reason:'Undo'},x.record):[]}),
@@ -1272,6 +1326,8 @@ let undoBatch:Undo[]=[],undoTimer=0,undoing=false,holding=0;
 // A change nobody reports within 1.2 s gets its own "Saved" message with Undo, unless a run of changes holds the batch.
 const unclaimed=()=>{window.clearTimeout(undoTimer);if(holding||!undoBatch.length)return;
   undoTimer=window.setTimeout(()=>{if(undoBatch.length&&!holding)window.dispatchEvent(new CustomEvent('undo-unclaimed',{detail:undoBatch.at(-1)!.said}));},undoBatch.at(-1)!.now?0:1200);};
+/** Names the change just saved, for the message that offers its Undo: call it as the save's reply is read. */
+export function nameSaved(said:string){const u=undoBatch.at(-1);if(u&&!undoing)undoBatch[undoBatch.length-1]={...u,said};}
 function rememberUndo(kind:string,payload:Record<string,unknown>,result:unknown){
   // Arranging one's own tabs follows a save by itself: it never takes that save's Undo away.
   if(undoing||automatic(kind,payload)||kind==='table_view.set_tabs')return;
@@ -1406,7 +1462,8 @@ export async function withdrawApprovals(replies:any[]){
  *  each undo command with its reply (a governed one may come back waiting for approval: see awaitingApproval). */
 export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|null{
   if(!undoBatch.length)return null;
-  const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,done=undoBatch.length===1?undoBatch[0].done:undefined,generation=sessionGeneration;
+  const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,together=undoBatch[0].together,
+    done=undoBatch.length===1?undoBatch[0].done:undoBatch.every(u=>u.together===together)?together:undefined,generation=sessionGeneration;
   undoBatch=[];window.clearTimeout(undoTimer);
   // How many steps were handed over to be sent: each of those is told by its own answer. The app started again before the
   // others were, so they are never sent.
@@ -1898,4 +1955,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){nextSession();ownUnconfirmedRotas.clear();unconfirmedKeys.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}
+export function clearSessionState(){nextSession();ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}

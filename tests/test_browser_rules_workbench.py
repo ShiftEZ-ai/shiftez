@@ -485,7 +485,7 @@ def test_a_rule_on_the_week_opens_its_details_beside_it(browser, live_server, h)
 def test_a_line_that_an_exception_lifts_holds_neither_beside_the_rule_nor_in_the_week(browser, live_server, h):
     flag(h, legacy=False)
     who, clinic = h.seed['people'][0], h.seed['services'][0]
-    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 3, 'level': 'mandatory'}}, measure='duties', period={'kind': 'calendar_day'}, who=person(who))])
+    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 3, 'level': 'mandatory'}}, measure='duties', period={'kind': 'day'}, who=person(who))])
     v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
     both = {'match': 'all', 'conditions': [*at('service_ids', clinic)['conditions'], *at('assignment_type_ids', h.seed['type'])['conditions']]}
     v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}}), line({'min': {'value': 2, 'level': 'mandatory'}}, where=both)])

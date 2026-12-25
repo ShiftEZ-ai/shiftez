@@ -2321,9 +2321,9 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                                                     f"safety lines all apply, so line {k + 1} still binds"})
         # A line that a must of the same rule always comes before, such as an exception that never helps.
         said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _ in both for pair in ((k, n), (n, k))}
-        for at, first in without_effect(once, lambda: _on_every_day(db, actor, once, today),
+        for at, found in without_effect(once, lambda: _on_every_day(db, actor, once, today),
                                         {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()}).items():
-            n, first = compared[at], {key: [compared[k] for k in ks] for key, ks in first.items()}
+            n, first = compared[at], {key: [compared[k] for k in ks] for key, ks in found.items()}
             behind = sorted({k for ks in first.values() for k in ks})
             if not any((n, k) in said for k in behind):
                 warnings.append({'kind': 'no_effect', 'line': n, 'line_id': lines[n]['id'], 'other': behind[0], 'other_id': lines[behind[0]]['id'],

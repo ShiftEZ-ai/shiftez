@@ -37,22 +37,22 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     list.replaceChildren(...store.tabs.map(tabOf));
     const error=store.error;failed.replaceChildren(...(error?[wbIcon('triangle-alert',14),'Saved views unavailable',wbButton('Retry',null,()=>attempt(()=>store.refresh()),{kind:'link'})]:[]));failed.hidden=!error;
     if(had)list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(had)}"]`)?.focus();fit();};
-  /** Tabs with no room are in All views: from the end, never the open one. The page draws this bar again with each
+  /** Tabs with no room are in All views: from the end, never the open one, which is cut only when it
+   *  has no room on its own. All views is always there: a colleague may have shared one since. The page draws this bar again with each
    *  change, so what its parts measure is kept for as long as the same tabs are shown. */
   function fit(room=lastRoom){const tabs=[...list.children] as HTMLElement[];
     const key=[...tabs.map(t=>`${t.dataset.tab}|${t.getAttribute('aria-selected')}|${t.textContent}|${t.className}`),failed.hidden,failed.textContent].join('\n');
     if(parts?.key!==key){
       if(!bar.isConnected)return;
-      for(const t of tabs)t.hidden=false;more.hidden=false;
+      for(const t of tabs)t.hidden=false;list.classList.remove('tight');
       const wide=(n:Element)=>n.getBoundingClientRect().width,step=(a?:Element,b?:Element)=>a&&b?Math.max(0,b.getBoundingClientRect().left-a.getBoundingClientRect().right):0;
       const outer=step(list,more),beside=([...bar.children] as HTMLElement[]).filter(n=>n!==list&&n!==more&&!n.hidden);
       parts={key,tabs:tabs.map(wide),gap:step(tabs[0],tabs[1]),more:wide(more)+outer,beside:beside.reduce((n,x)=>n+wide(x)+outer,0),sure:document.fonts?.status!=='loading'};room=wide(bar);}
     if(!room)return;lastRoom=room;
     const {gap}=parts!,free=room-parts!.beside;let used=parts!.tabs.reduce((n,w)=>n+w+gap,-gap);
-    more.hidden=used<=free&&!store.hiddenTabs.length;const left=more.hidden?free:free-parts!.more;
+    const left=free-parts!.more;
     for(let i=tabs.length-1;i>=0;i--){const shut=used>left&&tabs[i].getAttribute('aria-selected')!=='true';tabs[i].hidden=shut;if(shut)used-=parts!.tabs[i]+gap;}
-    if(!parts!.sure)parts=null;}
-  const openTab=()=>list.querySelector<HTMLElement>('[aria-selected=true]')!;
+    list.classList.toggle('tight',used>left);if(!parts!.sure)parts=null;}
 
   function allViews(){attempt(()=>store.look());
     const item=(m:ViewMeta,run:()=>void):MenuEntry=>{const b=el('button',{type:'button',role:'menuitemradio',class:'menu-item','aria-checked':String(m.id===store.meta.id)},wbIcon(m.icon),el('span',{},m.name),el('span',{class:'hint'},m.changed?'Changed by someone else':m.locked?'Locked':''));b.addEventListener('click',()=>{close();run();});return b;};
@@ -61,17 +61,18 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     const close=menu(more,'All views',[...part('Ready-made',shown.filter(m=>m.builtin),open),...part('Department',shown.filter(m=>!m.builtin&&m.scope==='department'),open),...part('Only you',shown.filter(m=>!m.builtin&&m.scope==='personal'),open),
       ...part('Without a tab',store.hiddenTabs,m=>{store.hide(m.id,false);store.open(m.id);})]);}
   function newView(){popover(add,(panel,close)=>{panel.classList.add('wb-pop');
-    panel.append(el('h2',{class:'wb-pop-title'},'New view'),tiles('Layout',layoutsFor(store.page,!!o.planner).map(l=>({key:l.key as string,label:l.label,icon:l.icon,tip:l.tip})),null,k=>{
+    const name=el('input',{type:'text',maxlength:160,'aria-label':'View name',placeholder:'Name','data-autofocus':''}) as HTMLInputElement;
+    panel.append(el('h2',{class:'wb-pop-title'},'New view'),el('div',{class:'wb-name'},name),tiles('Layout',layoutsFor(store.page,!!o.planner).map(l=>({key:l.key as string,label:l.label,icon:l.icon,tip:l.tip})),null,k=>{
       const l=layoutsFor(store.page,!!o.planner).find(x=>x.key===k)!;let part:Record<string,unknown>={layout:k};
       if(store.page==='schedule'){const v=scheduleDefaults();setLayout(v,k as ScheduleView['layout']);v.axes={};part=v as unknown as Record<string,unknown>;}
-      close();attempt(async()=>{await store.add(l.label,l.icon,part);viewMenu(openTab(),true);});},{action:true}));},{label:'New view'});}
+      const said=name.value.trim()||l.label;close();attempt(()=>store.add(said,l.icon,part));},{action:true}));},{label:'New view'});}
 
-  function viewMenu(anchor:HTMLElement,naming=false){popover(anchor,(panel,close)=>{panel.classList.add('wb-pop','wb-view-menu');
+  function viewMenu(anchor:HTMLElement){popover(anchor,(panel,close)=>{panel.classList.add('wb-pop','wb-view-menu');
     let picking=false;
     const act=(label:string,glyph:WbIcon,run:()=>unknown,x:{danger?:boolean;why?:string}={})=>{const b=el('button',{type:'button',class:'menu-item'+(x.danger?' danger':''),...(x.why?{'aria-disabled':'true','data-tip':x.why}:{})},wbIcon(glyph),el('span',{},label));
       b.addEventListener('click',()=>{if(x.why)return;close();attempt(run);});return b;};
     const draw=()=>{const m=store.meta,mine=m.builtin||m.canEdit,readOnly='Only a coordinator can change this view.',id=m.id;
-      const name=el('input',{type:'text',value:m.name,maxlength:160,'aria-label':'View name',disabled:!mine||!!m.gone,...(naming?{'data-autofocus':''}:{})}) as HTMLInputElement;
+      const name=el('input',{type:'text',value:m.name,maxlength:160,'aria-label':'View name',disabled:!mine||!!m.gone}) as HTMLInputElement;
       let asked='';const rename=()=>{const to=name.value.trim();if(to&&to!==store.meta.name&&to!==asked){asked=to;attempt(()=>store.rename(to).catch(e=>{asked='';throw e;}));}};
       name.addEventListener('change',rename);name.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();rename();close();}});
       const ids=store.tabs.map(t=>t.id),at=ids.indexOf(id),save=mine&&!m.changed&&!m.locked;
@@ -90,7 +91,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
         el('div',{class:'wb-inline'},el('span',{},'Tabs show'),segmentRow<TabStyle>('Tabs show',[['both','Both'],['icon','Icon'],['text','Name']],store.tabStyle,s=>{store.setTabStyle(s);draw();})),
         ...(ids.length>1?[el('hr',{class:'menu-sep'}),act('Hide tab','eye-off',()=>{const next=ids[at-1]||ids[at+1];store.open(next);store.hide(id,true);}),
           ...(m.builtin||m.gone?[]:[act('Delete view','trash-2',()=>store.remove(),{danger:true,why:m.canEdit?'':readOnly})])]:[]));
-      if(naming){naming=false;queueMicrotask(()=>name.select());}};
+    };
     draw();},{label:'View'});}
   const off=store.on(what=>{if(!bar.isConnected&&seen){off();stop();return;}if(what==='tabs')draw();else if(store.dirty!==was)draw();was=store.dirty;});
   let was=store.dirty,seen=false;const stop=observeSize(bar,(_bar,size)=>{seen=true;fit(size.width);});
@@ -117,8 +118,10 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     const said=filterWords(store,host.fields(),host.groupWords);filter.say(said,!!said);
     const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':({topic:'Topic',family:'Family',strength:'Strength',state:'State'} as Record<string,string>)[v.group];
     group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);
+    const at=save.contains(document.activeElement);
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
-      m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));};
+      m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
+    if(at&&!save.contains(document.activeElement))(save.querySelector('button')||main.b).focus();};
   const off=store.on(()=>{if(!bar.isConnected&&seen){off();offPanel();return;}seen||=bar.isConnected;sync();}),offPanel=onSettings(store,sync);let seen=false;
   sync();return bar;
 }
@@ -136,6 +139,9 @@ export function filteredStrip(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     if(v.hiddenGroups.length)chip(v.hiddenGroups.length===1?'1 group hidden':`${v.hiddenGroups.length} groups hidden`,show(x=>{x.hiddenGroups=[];}));
     if(v.layers?.mine)chip('Only my duties',show(x=>{x.layers.mine=false;}));
     if(v.weekdays)chip(`Without ${daysHidden(v)}`,show(x=>{x.weekdays=null;}));if(v.window)chip(`${v.window.start}–${v.window.end}`,show(x=>{x.window=null;}));
-    strip.hidden=!chips.length;strip.replaceChildren(...(chips.length?[el('span',{class:'wb-strip-count'},`${shown} of ${of} ${of===1?noun[0]:noun[1]}`),...chips,wbButton('Show all',null,()=>showAll(store),{kind:'link'})]:[]));};
+    const at=[...strip.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);
+    strip.hidden=!chips.length;strip.replaceChildren(...(chips.length?[el('span',{class:'wb-strip-count'},`${shown} of ${of} ${of===1?noun[0]:noun[1]}`),...chips,wbButton('Show all',null,()=>showAll(store),{kind:'link'})]:[]));
+    // What was pressed is gone: the next one has the keyboard, or Filter when nothing is hidden any more.
+    if(at>=0)(strip.querySelectorAll('button')[Math.min(at,Math.max(chips.length-1,0))]||document.querySelector<HTMLElement>('.wb-tools [data-page=filter]'))?.focus();};
   draw();return Object.assign(strip,{refresh:draw});
 }

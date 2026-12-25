@@ -2519,7 +2519,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
             raise ValueError('Ranked fair turns are a strict order and cannot be turned off by strength')
         level = 'mandatory'
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
-    entry = _entry(d['rule'])
+    entry, kept = _entry(d['rule']), None
     if kind in LIMIT_FIELDS and _limit(entry, slot := _slot(entry, 'max', d['rule'], line, list(line['numbers'])), d['rule'], line):
         # Its counting dates say when it is in force, as a line's own dates do: a limit still looks back over its first day.
         block = settings.get('block_quota', {})
@@ -2527,11 +2527,14 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         stored = {**(entry['default_settings'].get('block_quota', {}) if d['rule'].get('catalogue_version', 1) == 2 else {}), **block, **slot['fixed'], 'kind': 'block_quota',
                   slot['field']: numbers[0][1], 'starts_on': block.get('starts_on') or line.get('starts_on') or policy.get('starts_on'),
                   'ends_on': block.get('ends_on') or line.get('ends_on') or policy.get('ends_on')}
-        _valid(json.dumps({'scope': scope_of(line), 'severity': 'mandatory' if level == 'mandatory' else 'advisory', 'rule': stored,
+        quota = _valid(json.dumps({'scope': scope_of(line), 'severity': 'mandatory' if level == 'mandatory' else 'advisory', 'rule': stored,
                            'exception_allowed': bool(d.get('exception_allowed'))}, sort_keys=True, default=str), stored_goal)
+        kept = {'kind': 'block_quota', 'starts_on': starts_on, 'ends_on': ends_on, '_quota_full_window': (quota['rule']['starts_on'], quota['rule']['ends_on'])}
         starts_on, ends_on = _later(starts_on, block.get('starts_on')), _earlier(ends_on, block.get('ends_on'))
         if starts_on is not None and ends_on is not None and str(starts_on) >= str(ends_on):
             return None
+        kept['rule'] = {**{k: v for k, v in quota['rule'].items() if k not in ('target_amount', 'target_strength')},
+                        'starts_on': _later(quota['rule']['starts_on'], starts_on), 'ends_on': _earlier(quota['rule']['ends_on'], ends_on)}
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
         body['starts_on'] = body.get('starts_on') or line.get('starts_on') or policy.get('starts_on')
@@ -2564,26 +2567,28 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     scope = valid['scope']
     authored = line.get('_authored_selectors')
     display_scope = scope_of({**line, **authored}) if authored else None
-    if winners:
-        direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
-                  and _counted_slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
-        people = sorted({p for w in direct for p in named_people(lines[w])})
-        dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
-        extra = ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
-            [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else [])
-        scope = and_scope_conditions(scope, extra)
-        if display_scope is not None:
-            display_scope = and_scope_conditions(display_scope, extra)
-    if selector:
-        extra = [{'field': INHERITED_LEVEL, 'op': 'any', 'values': [selector]}]
-        scope = and_scope_conditions(scope, extra)
-        if display_scope is not None:
-            display_scope = and_scope_conditions(display_scope, extra)
+    def reached(scope, slot_of=_counted_slot):
+        """Whom the line still holds for beside the lines that take its number: a quota names their people for its whole block.
+        `slot_of`: whether the numbers are read as they count, or (`_slot`) as they are stored."""
+        if winners:
+            quota = kind == 'block_quota' or slot_of is _slot
+            direct = {w for w, guard in winners if quota and guard is None and unconditional_people(lines[w])
+                      and slot_of(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == 'block_quota'}
+            people = sorted({p for w in direct for p in named_people(lines[w])})
+            dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
+            scope = and_scope_conditions(scope, ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
+                [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else []))
+        return and_scope_conditions(scope, [{'field': INHERITED_LEVEL, 'op': 'any', 'values': [selector]}]) if selector else scope
+    if kept:
+        kept['scope'] = reached(scope, _slot)
+    scope = reached(scope)
+    if display_scope is not None:
+        display_scope = reached(display_scope)
     return {**policy, 'kind': kind, 'starts_on': starts_on, 'ends_on': ends_on,
             **({'_authored_scope': display_scope} if display_scope is not None else {}),
             **({'_overtime_holders': settings[kind]['required_policy_ids']}
                if kind == 'allocation_overtime' and line.get('overtime_pins') and settings.get(kind, {}).get('required_policy_ids') else {}),
-            **({'_quota_full_window': quota_window} if quota_window else {}),
+            **({'_quota_full_window': quota_window} if quota_window else {}), **({'_stored_quota': kept} if kept else {}),
             **({'_apply_quality': _apply_quality_line(policy, line)}
                if policy.get('id') and _has_apply_limit(valid['rule'], level, line) else {}),
             '_catalogue_sources': sources,

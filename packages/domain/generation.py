@@ -484,7 +484,7 @@ def overtime_cap_ids(data):
     """Required overtime limits in force, resolved without mutating caller-owned input."""
     policies = data.get('policies') or []
 
-    from .rule_groups import is_cap
+    from .rule_groups import is_cap, overtime_cap
     from .rule_lines import expand
     from packages.contracts.rule_catalogue import CATALOGUE_MAPPING
 
@@ -535,12 +535,12 @@ def overtime_cap_ids(data):
                 add_catalogue_lineage(key, destination.get('id'))
 
     roots = []
-    for policy in resolved:
+    for policy in map(overtime_cap, resolved):
         if policy.get('status') != 'active' or not policy.get('active', True):
             continue
         rule = policy['definition']['rule']
         if rule.get('kind') == 'catalogue':
-            roots.extend((copy, policy) for copy in expand(policy) if is_cap(copy))
+            roots.extend((copy, policy) for copy in map(overtime_cap, expand(policy)) if is_cap(copy))
         elif is_cap(policy):
             roots.append((policy, by_id.get(policy['id'], policy)))
 
@@ -585,7 +585,7 @@ def _overtime_lineage(by_id, roots, accepts=None):
 
 def _grouped_overtime_sources(originals, roots):
     """Index the approved inputs of a group by the actual scope of each duty line."""
-    from .rule_groups import _canonical_scope, is_cap
+    from .rule_groups import _canonical_scope, is_cap, overtime_cap
     from .rule_catalogue_migration import legacy_line_id
 
     sources = defaultdict(list)
@@ -602,7 +602,7 @@ def _grouped_overtime_sources(originals, roots):
                 continue
             if old['definition']['rule']['kind'] == 'catalogue':
                 continue  # Catalogue versions require their own stable line identity.
-            for n, copy in enumerate(active_rules([{**old, 'status': 'active', 'active': True}], overrides=False)):
+            for n, copy in enumerate(map(overtime_cap, active_rules([{**old, 'status': 'active', 'active': True}], overrides=False))):
                 rule = copy['definition']['rule']
                 if not is_cap(copy) and rule['kind'] != 'allocation_overtime':
                     continue
@@ -640,7 +640,7 @@ def _grouped_overtime_lines(policy, sources):
 
 def overtime_authority(current, inputs, department_id, adjustments):
     """Keep each current limit tied to its own approved history, never its catalogue neighbours."""
-    from .rule_groups import is_cap
+    from .rule_groups import is_cap, overtime_cap
     from .rule_lines import measure
 
     originals = {p['id']: p for p in inputs['policies'] if p['department_id'] == department_id}
@@ -710,7 +710,7 @@ def overtime_authority(current, inputs, department_id, adjustments):
                 yield from grouped_lines(projected, prior, seen)
 
     authority, offers = [], []
-    for policy in active_rules(current):
+    for policy in map(overtime_cap, active_rules(current)):
         if policy['department_id'] != department_id:
             continue
         template = policy.get('template_line') or {}
@@ -746,13 +746,13 @@ def overtime_authority(current, inputs, department_id, adjustments):
 
 def _overtime_limits(data):
     """Pair captured bounds with current permission. No live overlay is different from an empty one."""
-    from .rule_groups import is_cap
+    from .rule_groups import is_cap, overtime_cap
 
     authority = data.get('_overtime_authority')
     if authority is None:
         return None
     captured = defaultdict(list)
-    for cap in data['policies']:
+    for cap in map(overtime_cap, data['policies']):
         if is_cap(cap):
             source = cap.get('_source_policy_id') or cap['id']
             captured[source, (cap.get('template_line') or {}).get('id')].append(cap)
@@ -778,7 +778,7 @@ def _overtime_limits(data):
 
 def _standalone_overtime_limits(data, rules):
     """Without a draft overlay, use the approved rows saved before line expansion."""
-    from .rule_groups import _canonical_scope, is_cap
+    from .rule_groups import _canonical_scope, is_cap, overtime_cap
 
     originals = data['_overtime_originals']
     inputs = {**data, 'policies': list(originals.values())}
@@ -803,7 +803,7 @@ def _standalone_overtime_limits(data, rules):
     if unversioned:
         for old in originals.values():
             if old['status'] == 'retired' and old.get('approved_by') and old['definition']['rule']['kind'] == 'catalogue':
-                for prior in active_rules([{**old, 'status': 'active', 'active': True}]):
+                for prior in map(overtime_cap, active_rules([{**old, 'status': 'active', 'active': True}])):
                     if is_cap(prior) and (cap := unversioned.get(legacy_key(old, prior))):
                         limits[old['id']].append((prior, cap))
     return limits

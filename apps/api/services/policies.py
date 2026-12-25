@@ -317,12 +317,13 @@ def policy_references(db, actor, definition, *, reference_rows=None):
             scoped(db, m.Service, service_id, actor)
     if isinstance(definition.rule, s.AllocationOvertime):
         from packages.domain.conditions import active_rules
+        from packages.domain.rule_groups import overtime_cap
         for policy_id in definition.rule.required_policy_ids:
             source = record(scoped(db, m.Policy, policy_id, actor))
             # Admission checks the referenced limit's kind; its actual on/off state still gates overtime at evaluation.
             if source['definition']['rule']['kind'] == 'catalogue':
                 source = {**source, 'definition': {**source['definition'], 'rule': {**source['definition']['rule'], 'on': True}}}
-            limits = active_rules([{**source, 'status': 'active', 'active': True}], overrides=False)
+            limits = list(map(overtime_cap, active_rules([{**source, 'status': 'active', 'active': True}], overrides=False)))
             require(any(cap['id'] == policy_id and cap['definition']['severity'] == 'mandatory' and (
                         cap['definition']['rule']['kind'] == 'block_quota' and cap['definition']['rule']['comparison'] in ('maximum', 'range')
                         or cap['definition']['rule']['kind'] in {'forbidden_transition', 'max_consecutive_weekends'}) for cap in limits),

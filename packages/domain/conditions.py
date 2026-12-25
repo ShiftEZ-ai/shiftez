@@ -2228,6 +2228,11 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
     return resolved
 
 
+def stored_quota(copy):
+    """What a quota's maximum that counts as a limit keeps of the quota: overtime may depend on a quota alone (rule_groups.overtime_cap)."""
+    return {key: copy[key] for key in ('kind', 'starts_on', 'ends_on', '_quota_full_window') if key in copy} | {'rule': copy['definition']['rule']}
+
+
 def _quota_maximum(copy):
     """An older quota's maximum as the limit it is alone (packages/contracts/rule_catalogue.py maximum_as_limit)."""
     from packages.contracts.rule_catalogue import LIMIT_FIELDS, maximum_as_limit
@@ -2239,9 +2244,8 @@ def _quota_maximum(copy):
         return copy
     from .rule_lines import _earlier, _later
     kind, settings = limit
-    copy = {k: v for k, v in copy.items() if k != '_quota_full_window'}
     amount = rule['amount']
-    return {**copy, 'kind': kind, 'starts_on': _later(copy.get('starts_on'), rule.get('starts_on')), 'ends_on': _earlier(copy.get('ends_on'), rule.get('ends_on')),
+    return {**{k: v for k, v in copy.items() if k != '_quota_full_window'}, '_stored_quota': stored_quota(copy), 'kind': kind, 'starts_on': _later(copy.get('starts_on'), rule.get('starts_on')), 'ends_on': _earlier(copy.get('ends_on'), rule.get('ends_on')),
             'definition': {**definition, 'rule': {'kind': kind, LIMIT_FIELDS[kind]: int(amount) if float(amount).is_integer() else amount, **settings}}}
 
 

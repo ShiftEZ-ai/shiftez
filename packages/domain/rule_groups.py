@@ -60,6 +60,16 @@ def normal(definition):
     return PolicyDefinition.model_validate(definition, context={'historical': True}).model_dump(mode='json')
 
 
+def overtime_cap(policy):
+    """A rule copy as overtime depends on it: a quota's maximum that counts as a limit (rule_catalogue.maximum_as_limit) stays
+    the quota it is stored as. What it counts for its own limit does not change."""
+    if not (stored := policy.get('_stored_quota')):
+        return policy
+    definition = {key: stored[key] for key in ('rule', 'scope') if key in stored}
+    return {**{k: v for k, v in policy.items() if k != '_stored_quota'}, **{k: v for k, v in stored.items() if k not in definition},
+            'definition': {**policy['definition'], **definition}}
+
+
 def is_cap(policy):
     rule, definition = policy['definition']['rule'], policy['definition']
     return (policy['status'] == 'active' and policy.get('active', True)

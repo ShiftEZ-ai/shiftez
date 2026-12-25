@@ -296,7 +296,8 @@ def _binding_values(data, a, b, zone):
             elif not template and (number := rule_number(rule)):
                 direction = {'lower': 'min', 'higher': 'max'}.get(number['stricter'])
                 # active_rules splits quota ranges into separate minimum and maximum copies.
-                slot = rule.get('comparison') if rule['kind'] == 'block_quota' else number['field']
+                # The page asks for a quota's maximum by that name, also where it counts as a limit.
+                slot = rule.get('comparison') if rule['kind'] == 'block_quota' else 'maximum' if copy.get('_stored_quota') else number['field']
                 slots.append(((source_id(copy), None, slot), number['field'], direction))
             for key, field, direction in slots:
                 values = numbers.setdefault(key, set())

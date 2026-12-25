@@ -465,8 +465,12 @@ and a desktop window narrowed below it gets the same rule at once.
   limit**, never with Fair share alone; otherwise it says, in one calm line, "No rest or hours limit yet" or "Rest and
   hours limits are advice only". That blocks nothing: with only this left the department is ready, the step sits under
   **Worth adding**, and no count, badge or Home card asks for it. The auto-schedule result says the same line beside its
-  outcome. Which rules limit work is the server's word (`work_limit` on each rule row).
-- The opening hours form shades the weekend, and its copy button names the days it fills.
+  outcome. A limit for one rank, or from a later date, is not a limit for everybody: the server counts **people**
+  (`packages/domain/work_limits.py`), each day from today and each duty type, and the line gives the number ("12 of 44
+  people have no rest or hours limit"). Beside a result it is the rota's own people and days. A count that could not be
+  read is said, never taken for covered.
+- The opening hours form shades the weekend. Its copy button names the days it fills, from the first day that is not
+  weekend.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
 - Sign-in (`sign_in_config.ts`) is the

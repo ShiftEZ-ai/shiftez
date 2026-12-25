@@ -2767,7 +2767,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         source = by_id[removal['shift_id']]
         removal.update(duty_labels(data, source))
     from .wish_reasons import declined_wishes
-    summary = replacement_summary(data, removals)
+    from .work_limits import rota_work_limits
+    summary = {**replacement_summary(data, removals), 'work_limits': rota_work_limits(data)}
     if any(s['type_snapshot']['definition'].get('extra_cover', False) for s in shifts if s['id'] in focus):
         from .solver_summary import summarise
         summary.update(summarise(data, validation, [], focus & selected, trial_limit=0))

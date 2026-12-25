@@ -693,6 +693,7 @@ def recover_checkpoint_candidate(snapshot, result):
         return review_allocation_quality(snapshot, coerce_diagnostic_candidate(snapshot, result))
     diagnostic = bool((snapshot or {}).get('diagnostic_proposal') or result.get('diagnostic_proposal'))
     from packages.domain.proposal_reconciliation import overlay
+    from packages.domain.work_limits import rota_work_limits
 
     additions = list(range(len(result.get('additions') or [])))
     removals = list(range(len(result.get('removals') or [])))
@@ -702,6 +703,7 @@ def recover_checkpoint_candidate(snapshot, result):
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
     return review_allocation_quality(snapshot, {**result, 'status': status, 'validation': validation,
+        'summary': {**(result.get('summary') or {}), 'work_limits': rota_work_limits(candidate)},
         'optimality_proven': False,
         'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
                     if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')})

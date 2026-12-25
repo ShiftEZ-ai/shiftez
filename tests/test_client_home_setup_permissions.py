@@ -198,7 +198,7 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
                 'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}],
                 'services': [{'id': 's1', 'calendar_id': None}], 'operating_calendars': [],
                 'assignment_types': [{'id': 't1'}], 'categories': [{'id': 'c1'}],
-                'people': [{'id': 'p1'}], 'policies': [{'id': 'pol1', 'work_limit': {'mandatory': True, 'starts_on': None, 'ends_on': None}}],
+                'people': [{'id': 'p1'}], 'policies': [{'id': 'pol1'}],
             },
             'rotas': 1,
             'attention': [],
@@ -229,7 +229,7 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
                 'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}],
                 'services': [{'id': 's1', 'calendar_id': None}], 'operating_calendars': [{'id': 'cal1'}],
                 'assignment_types': [{'id': 't1'}], 'categories': [{'id': 'c1'}],
-                'people': [{'id': 'p1'}], 'policies': [{'id': 'pol1', 'work_limit': {'mandatory': True, 'starts_on': None, 'ends_on': None}}],
+                'people': [{'id': 'p1'}], 'policies': [{'id': 'pol1'}],
             },
             'rotas': 1,
             'attention': [{'key': 'no_hours', 'count': 1}],
@@ -302,7 +302,7 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
                 'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}],
                 'services': [{'id': 's1', 'calendar_id': 'cal1'}], 'operating_calendars': [{'id': 'cal1'}],
                 'assignment_types': [{'id': 't1'}], 'categories': [{'id': 'c1'}],
-                'people': [{'id': 'p1'}], 'policies': [{'id': 'pol1', 'work_limit': {'mandatory': True, 'starts_on': None, 'ends_on': None}}],
+                'people': [{'id': 'p1'}], 'policies': [{'id': 'pol1'}],
             },
             'rotas': 0,
             'attention': [],
@@ -317,7 +317,7 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
                 'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}],
                 'services': [{'id': 's1', 'calendar_id': 'cal1'}], 'operating_calendars': [{'id': 'cal1'}],
                 'assignment_types': [{'id': 't1'}], 'categories': [{'id': 'c1'}],
-                'people': [{'id': 'p1'}], 'policies': [{'id': 'pol1', 'work_limit': {'mandatory': True, 'starts_on': None, 'ends_on': None}}],
+                'people': [{'id': 'p1'}], 'policies': [{'id': 'pol1'}],
             },
             'rotas': 1,
             'attention': [],
@@ -361,8 +361,7 @@ for (const sc of cfg.scenarios) {
     const countsResponse = {
       operating_calendars: sc.catalogues.operating_calendars.length,
       policies: sc.catalogues.policies.length,
-      work_limits: sc.catalogues.policies.filter(p => p.work_limit).length,
-      advised_limits: 0,
+      limit_mandatory: sc.catalogues.policies.some(p => p.id === 'fair') ? 0 : 1, limit_advised: 0, limit_people: 0, limit_without: 0, limit_partly: 0,
     };
     const bootCatalogues = {
       _versions: {

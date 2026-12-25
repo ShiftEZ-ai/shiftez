@@ -1020,12 +1020,12 @@ console.log(JSON.stringify({{plain:[held,gap],errors:errors.map(e=>e.message),re
     assert not any(mark in text for text in got['texts'] for mark in '\u2068\u2069')
 
 
-def test_a_result_without_any_rest_or_hours_limit_says_so(client_modules):
-    rota, limit = {'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'mandatory': True, 'starts_on': None, 'ends_on': None}
-    advice = {**limit, 'mandatory': False}
-    got = run(client_modules, "const words=n=>n?n.textContent:'';console.log(JSON.stringify([words(m.noLimitNote([{id:'fair'}],a.rota,()=>{})),"
-              "words(m.noLimitNote([{id:'fair'}],a.rota)),words(m.noLimitNote([{id:'rest',work_limit:a.limit}],a.rota,()=>{})),"
-              "words(m.noLimitNote([{id:'rest',work_limit:a.advice}],a.rota))]));",
-              {'rota': rota, 'limit': limit, 'advice': advice})
-    assert got == ['No rest or hours limit yetOpen rules', 'No rest or hours limit yet', '',
-                   'Rest and hours limits are advice only']
+def test_a_result_says_who_in_the_rota_has_no_rest_or_hours_limit(client_modules):
+    reach = {'mandatory': True, 'advised': False, 'people': 9, 'without': 0, 'partly': 0}
+    runs = [{**reach, 'mandatory': False, 'people': 0}, {**reach, 'mandatory': False, 'advised': True, 'people': 0},
+            {**reach, 'without': 3}, reach, None]
+    got = run(client_modules, "const words=n=>n?n.textContent:'';console.log(JSON.stringify([...a.runs.map(work_limits=>"
+              "words(m.noLimitNote({summary:{work_limits}},()=>{}))),words(m.noLimitNote({summary:{work_limits:a.runs[0]}})),"
+              "words(m.noLimitNote({}))]));", {'runs': runs})
+    assert got == ['No rest or hours limit yetOpen rules', 'Rest and hours limits are advice onlyOpen rules',
+                   '3 of 9 people have no rest or hours limitOpen rules', '', '', 'No rest or hours limit yet', '']

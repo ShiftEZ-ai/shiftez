@@ -3104,6 +3104,7 @@ export type GenerationSummary = {
   "skipped_priority_services"?: Array<SkippedPriorityService>;
   "lead_decisions"?: Array<LeadDecision>;
   "rotation_decisions"?: Array<RotationDecision>;
+  "work_limits"?: WorkLimitReach | null;
 };
 
 export type GithubConnect = {
@@ -8303,6 +8304,14 @@ export type WishTypeSettings = {
   "default_points"?: number;
   "approval"?: "none" | "when_soft_clash" | "always";
   "approver_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
+};
+
+export type WorkLimitReach = {
+  "mandatory": boolean;
+  "advised": boolean;
+  "people": number;
+  "without": number;
+  "partly": number;
 };
 
 export type WorkerSlotUsage = {

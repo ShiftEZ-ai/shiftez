@@ -132,7 +132,7 @@ def test_counts_only_requires_catalogue_read_and_returns_exact_shape(h, role):
     assert response.status_code == 200, response.text
     body = response.json()
     assert set(body) == {'counts', 'rules_in_force'}
-    assert set(body['counts']) == ({'policies', 'work_limits', 'advised_limits'} if role in s.PERMISSIONS['rules.read'] else {'policies'})
+    assert set(body['counts']) == ({'policies', *LIMITS} if role in s.PERMISSIONS['rules.read'] else {'policies'})
     assert isinstance(body['rules_in_force'], int)
 
 
@@ -362,44 +362,69 @@ def catalogue_rule(ident, number, *, level='mandatory', key='max', **line_fields
 
 
 HOURS = {'settings': {'max_hours': {'window': 'week'}}}
+LIMITS = ('limit_mandatory', 'limit_advised', 'limit_people', 'limit_without', 'limit_partly')
+
+
+def limited(h):
+    counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
+    return [counts[key] for key in LIMITS]
 
 
 @pytest.mark.parametrize('rule,fields,limit', [
-    ({'kind': 'min_rest', 'hours': 11}, {}, ('2026-01-01', None)),
-    ({'kind': 'max_consecutive_days', 'maximum': 6}, {'ends_on': date(2026, 11, 1)}, ('2026-01-01', '2026-11-01')),
-    (catalogue_rule('duty_spacing', 11, key='min'), {}, ('2026-01-01', None)),
-    (catalogue_rule('days_in_a_row', 6), {}, ('2026-01-01', None)),
-    (catalogue_rule('workload_limit', 48, **HOURS), {}, ('2026-01-01', None)),
-    (catalogue_rule('workload_limit', 48, ends_on='2026-09-01', **HOURS), {}, ('2026-01-01', '2026-09-01')),
+    ({'kind': 'min_rest', 'hours': 11}, {}, [1, 0]),
+    (catalogue_rule('duty_spacing', 11, key='min'), {}, [1, 0]),
+    (catalogue_rule('days_in_a_row', 6), {}, [1, 0]),
+    (catalogue_rule('workload_limit', 48, **HOURS), {}, [1, 0]),
+    (catalogue_rule('workload_limit', 48, ends_on='2026-09-01', **HOURS), {}, [0, 0]),
     # Advice is said as advice: no rota has to keep it.
-    (catalogue_rule('workload_limit', 48, level='high', **HOURS), {}, ('2026-01-01', None, False)),
-    (catalogue_rule('days_in_a_row', 6, level='high'), {}, ('2026-01-01', None, False)),
+    (catalogue_rule('workload_limit', 48, level='high', **HOURS), {}, [0, 1]),
+    (catalogue_rule('days_in_a_row', 6, level='high'), {}, [0, 1]),
     # Other subjects, and rules nobody has approved or that are switched off: a person could still work without a break.
-    (catalogue_rule('weekends_in_a_row', 2), {}, None),
-    ({'kind': 'max_duties', 'maximum': 5}, {}, None),
-    ({'kind': 'minimum_cover', 'minimum': 1}, {}, None),
-    ({'kind': 'min_rest', 'hours': 11}, {'status': 'proposed'}, None),
-    ({'kind': 'min_rest', 'hours': 11}, {'active': False}, None),
-], ids=['rest', 'days-in-a-row', 'rest-line', 'days-line', 'hours-line', 'hours-line-over', 'hours-advice', 'days-advice', 'weekends',
-        'duties', 'cover', 'waiting', 'off'])
-def test_rule_rows_say_whether_they_limit_work_and_until_when(h, rule, fields, limit):
-    before = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
-    policy = add_policy(h, rule, **fields)
-    row = next(row for row in h.get('coordinator', '/api/catalogues?include=policies')['policies'] if row['id'] == policy['id'])
-    assert row.get('work_limit') == (limit and {'mandatory': len(limit) == 2, 'starts_on': limit[0], 'ends_on': limit[1]})
-    after = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
-    # A limit whose last day has passed no longer counts (the synthetic clock is 3 Oct 2026).
-    counts = int(bool(limit) and (limit[1] is None or limit[1] > '2026-10-03'))
-    assert [after[kind] - before[kind] for kind in ('work_limits', 'advised_limits')] == (
-        [counts, 0] if limit and len(limit) == 2 else [0, counts])
+    (catalogue_rule('weekends_in_a_row', 2), {}, [0, 0]),
+    ({'kind': 'max_duties', 'maximum': 5}, {}, [0, 0]),
+    ({'kind': 'minimum_cover', 'minimum': 1}, {}, [0, 0]),
+    ({'kind': 'min_rest', 'hours': 11}, {'status': 'proposed'}, [0, 0]),
+    ({'kind': 'min_rest', 'hours': 11}, {'active': False}, [0, 0]),
+], ids=['rest', 'rest-line', 'days-line', 'hours-line', 'hours-line-over', 'hours-advice', 'days-advice', 'weekends', 'duties', 'cover',
+        'waiting', 'off'])
+def test_the_counts_say_whether_anything_limits_work(h, rule, fields, limit):
+    without_rules(h)
+    add_policy(h, rule, **fields)
+    assert limited(h) == [*limit, 0, 0, 0]  # For everybody, from today on: nobody has to be read.
 
 
-def test_the_built_in_fair_share_is_not_a_work_limit(h):
+def without_rules(h):
     with transaction(h.app.state.engine, write=True) as db:
         for row in db.scalars(select(m.Policy).where(m.Policy.department_id == h.seed['department_id'])):
             db.delete(row)
-        db.flush()
+
+
+def test_the_counts_say_how_many_people_have_no_limit_from_today_on(h):
+    without_rules(h)
+    with transaction(h.app.state.engine) as db:
+        rows = db.execute(select(m.Membership.person_id, m.Membership.category_id).where(
+            m.Membership.department_id == h.seed['department_id'])).all()
+    rank = rows[0].category_id
+    people, ranked = {row.person_id for row in rows}, {row.person_id for row in rows if row.category_id == rank}
+    rest = {'kind': 'min_rest', 'hours': 11}
+    add_policy(h, rest, definition={'scope': {'category_ids': [rank]}})
+    assert limited(h) == [1, 0, len(people), len(people - ranked), 0]
+    # A rule for everybody that only begins later leaves the days until then: "may miss", no longer "no limit".
+    add_policy(h, rest, starts_on=date(2030, 1, 1))
+    assert limited(h) == [1, 0, len(people), 0, len(people - ranked)]
+    # A person who joins moves the count at once, although no rule changed.
+    person = h.configure('people', {'display_name': 'Synthetic newcomer'})['record']['id']
+    other = next((row.category_id for row in rows if row.category_id != rank), None) or h.configure(
+        'categories', {'name': 'Synthetic other rank', 'short_code': 'SOR', 'rank': 90})['record']['id']
+    h.command('admin', 'membership.create', {'person_id': person, 'category_id': other, 'starts_on': '2026-01-01',
+                                             'reason': 'Synthetic membership'})
+    assert limited(h) == [1, 0, len(people) + 1, 0, len(people - ranked) + 1]
+
+
+def test_the_built_in_fair_share_is_not_a_work_limit(h):
+    without_rules(h)
+    with transaction(h.app.state.engine, write=True) as db:
         from apps.api.services.scoring_defaults import seed
         seed(db, h.seed['department_id'])
     counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
-    assert counts['policies'] >= 1 and counts['work_limits'] == counts['advised_limits'] == 0
+    assert counts['policies'] >= 1 and counts['limit_mandatory'] == counts['limit_advised'] == 0

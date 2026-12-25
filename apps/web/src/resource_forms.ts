@@ -95,12 +95,12 @@ export function operatingCalendarFields(ctx:Context,row?:Row){
     el('p',{class:'hint span-2'},'Closed, or open other hours, on the days of a date set. The first rule that matches a day applies; a date-specific replacement above comes before every rule.'),
     el('div',{class:'span-2'},rules),add]
     :[el('h3',{class:'span-2'},'Holidays & dates off'),el('p',{class:'hint span-2'},'No date sets yet. Add them in Configuration › Holidays & dates off, then close or change hours on those days here.')];
-  // The weekend is the department's own, so the button names the days it fills.
-  const weekend=(d:{weekday:number})=>WEEKEND_DAYS.includes(d.weekday),others=days.slice(1).filter(d=>!weekend(d));
+  // The weekend is the department's own: the button starts from the first day that is none, and names the days it fills.
+  const weekend=(d:{weekday:number})=>WEEKEND_DAYS.includes(d.weekday),[source,...others]=days.filter(d=>!weekend(d));
   const wrap=el('section',{class:'span-2 form-section'},el('h3',{},'Operating and holiday calendar'),
     el('p',{},'Days without opening hours are closed. For overnight opening, add hours on both dates. Add holidays below.'),el('div',{class:'form-grid'},zone.wrap,
     // One compact row per weekday: its name, its opening windows, and an add button.
-    others.length?button(`Copy ${WEEKDAYS[days[0].weekday]} hours to ${weekdayNames(others.map(d=>d.weekday),true)}`,()=>{const first=days[0].windows.read();for(const d of others)d.windows.set(first);},'ghost small'):'',
+    others.length?button(`Copy ${WEEKDAYS[source.weekday]} hours to ${weekdayNames(others.map(d=>d.weekday),true)}`,()=>{const first=source.windows.read();for(const d of others)d.windows.set(first);},'ghost small'):'',
     el('div',{class:'week-hours span-2'},...days.map(d=>el('div',{class:'day-row'+(weekend(d)?' weekend':''),role:'group','aria-label':WEEKDAYS[d.weekday]},el('strong',{},WEEKDAYS[d.weekday],weekend(d)?el('small',{},'Weekend'):''),d.windows.wrap))),
     el('h3',{class:'span-2'},'Holiday and date exceptions'),el('div',{class:'span-2'},exceptions),button('Add date override',()=>addOverride(),'secondary'),...dateSetPart));
   return {wrap,read:():OperatingCalendarDefinition=>({schema_version:1,timezone:zone.input.value,week:days.map(d=>({weekday:d.weekday,windows:d.windows.read()})),overrides:reads.map(read=>read()),

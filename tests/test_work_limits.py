@@ -1,0 +1,271 @@
+"""Who a mandatory rest or hours limit holds for (packages/domain/work_limits.py), judged by the real check: a person
+said to be covered gets a must-fix for too much work on every day, in every duty type and at every clinic."""
+import random
+import uuid
+from datetime import date, timedelta
+
+import pytest
+
+from packages.contracts.schemas import PolicyDefinition, TypeDefinition
+from packages.domain.conditions import active_rules
+from packages.domain.time import aware
+from packages.domain.validation import evaluate
+from packages.domain.work_limits import WorkLimits, rota_work_limits
+
+from .test_rule_lines import line, rule
+
+FIRST = date(2026, 10, 5)
+DAYS = [FIRST + timedelta(days=n) for n in range(6)]
+LAST = str(FIRST + timedelta(days=6))
+SENIOR, JUNIOR, CARE, SKILL = (f'00000000-0000-4000-8000-00000000000{n}' for n in range(1, 5))
+WARD, NIGHT, NORTH, SOUTH = (f'00000000-0000-4000-8000-00000000001{n}' for n in range(1, 5))
+# By what a rule can ask of them: their rank (kept, changed, begun, ended), a tag, a programme, a skill (for one clinic).
+PEOPLE = [f'00000000-0000-4000-8000-0000000001{n:02}' for n in range(9)]
+SEN, JUN, CHANGES, JOINS, LEAVES, TAGGED, TRAINEE, SKILLED, SKILLED_NORTH = PEOPLE
+
+
+def member(person, rank, first='2020-01-01', last=None):
+    return {'person_id': person, 'department_id': 'd', 'category_id': rank, 'starts_on': first, 'ends_on': last}
+
+
+def world(policies):
+    definition = TypeDefinition.model_validate({'requirements': [{'minimum': 1, 'maximum': 1}]}).model_dump(mode='json')
+    types = {t: {'id': t, 'department_id': 'd', 'active': True, 'revision': 1, 'name': t, 'definition': definition}
+             for t in (WARD, NIGHT)}
+    return {'organisation': {'id': 'o', 'timezone': 'Etc/GMT-2', 'week_start': 0}, 'department_ids': ['d'],
+            'workspace': {'id': 'w', 'department_id': 'd', 'starts_on': str(FIRST), 'ends_on': LAST},
+            'people': {p: {'id': p, 'active': True, 'tags': ['night team'] if p == TAGGED else []} for p in PEOPLE},
+            'types': types, 'categories': {SENIOR: {'active': True}, JUNIOR: {'active': True}},
+            'capabilities': {SKILL: {'active': True, 'name': 'Skill'}},
+            'programmes': {CARE: {'active': True, 'starts_on': '2020-01-01', 'ends_on': None}},
+            'cohorts': {}, 'rotation_types': {}, 'rotations': [], 'location_types': {'room': {'id': 'room', 'active': True, 'name': 'Room'}},
+            'locations': {'place': {'id': 'place', 'name': 'Room 1', 'active': True, 'department_id': 'd', 'parent_id': None, 'capacity': 999,
+                                    'type_id': 'room', 'location_type_id': 'room'}}, 'mentorships': [],
+            'services': {c: {'id': c, 'name': c, 'active': True, 'department_id': 'd'} for c in (NORTH, SOUTH)},
+            'memberships': [*(member(p, SENIOR) for p in (SEN, TAGGED, TRAINEE, SKILLED, SKILLED_NORTH)), member(JUN, JUNIOR),
+                            member(CHANGES, JUNIOR, last=str(DAYS[3])), member(CHANGES, SENIOR, str(DAYS[3])),
+                            member(JOINS, JUNIOR, str(DAYS[2])), member(LEAVES, SENIOR, last=str(DAYS[4]))],
+            'grants': [{'person_id': p, 'department_id': 'd', 'capability_id': SKILL, 'service_id': c, 'revoked': False,
+                        'starts_on': '2020-01-01', 'ends_on': None} for p, c in ((SKILLED, None), (SKILLED_NORTH, NORTH))],
+            'programme_memberships': [{'person_id': TRAINEE, 'programme_id': CARE, 'starts_on': '2020-01-01',
+                                       'ends_on': str(DAYS[5])}],
+            'eligibilities': [{'person_id': p, 'service_id': c, 'starts_on': '2020-01-01', 'ends_on': None}
+                              for p in PEOPLE for c in (NORTH, SOUTH)], 'exceptions': [], 'availability': [], 'closures': [], 'date_sets': {}, 'tags': {}, 'policies': policies,
+            'shifts': [], 'focus_ids': [], 'skip_coverage': True}
+
+
+def policy(definition, **row):
+    body = PolicyDefinition.model_validate(definition, context={'historical': True}).model_dump(mode='json')
+    return {'id': str(uuid.uuid4()), 'revision': 1, 'name': 'Synthetic limit', 'kind': body['rule']['kind'],
+            'department_id': 'd', 'status': 'active', 'active': True, 'starts_on': '2020-01-01', 'ends_on': None, **row,
+            'definition': body}
+
+
+REST, HOURS = {'kind': 'min_rest', 'hours': 11}, {'kind': 'max_hours', 'hours': 1, 'window': 'day'}
+
+
+def busy(data, typ, clinics, overtime=False):
+    """Everybody works 04:00–11:30 and 12:00–14:00 on every day: too little rest and too many hours, each day alone."""
+    shifts = []
+    for person in PEOPLE:
+        for day in DAYS:
+            for a, b in (('04:00', '11:30'), ('12:00', '14:00')):
+                start, end, ident = f'{day}T{a}:00+02:00', f'{day}T{b}:00+02:00', f'{person}/{day}/{a}'
+                shifts.append({'id': ident, 'workspace_id': 'w', 'assignment_type_id': typ, 'location_id': 'place', 'start': start,
+                    'end': end, 'service_ids': clinics, 'attributes': {}, 'locked': False, 'cancelled': False, 'revision': 1,
+                    'type_revision': 1, 'type_snapshot': data['types'][typ],
+                    'participants': [{'id': 'a' + ident, 'person_id': person, 'participation': 'staff', 'start': start, 'end': end,
+                                      'supervisor_person_id': None, 'overtime': overtime, 'override_reason': ''}]})
+    return {**data, 'shifts': shifts, 'focus_ids': [shift['id'] for shift in shifts]}
+
+
+def day_of(finding):
+    return str((aware(finding['start']) + timedelta(hours=2)).date())
+
+
+def judged(data):
+    """What the check itself says of each person: covered, without or partly, over the days they have a rank."""
+    hit, ranked = {p: set() for p in PEOPLE}, {}
+    duties = [*((typ, clinics) for typ in (WARD, NIGHT) for clinics in ([], [NORTH], [SOUTH])), (WARD, [], True), (NIGHT, [], True)]
+    for n, duty in enumerate(duties):
+        findings = evaluate(busy(data, *duty))['findings']
+        unranked = {(f['person_id'], day_of(f)) for f in findings if f['code'] == 'NOT_ELIGIBLE'}
+        for f in findings:
+            if f['code'] in {'MIN_REST', 'MAX_HOURS'} and f['severity'] == 'error':
+                hit[f['person_id']].add((n, day_of(f)))
+        ranked = {p: {str(day) for day in DAYS} - {day for who, day in unranked if who == p} for p in PEOPLE}
+    asked = {p: {(n, day) for n in range(len(duties)) for day in ranked[p]} for p in PEOPLE}
+    return {p: 'covered' if asked[p] <= hit[p] else 'partly' if asked[p] & hit[p] else 'without' for p in PEOPLE}
+
+
+def said(data):
+    policies = active_rules(data['policies'], context=data)
+    limits, states = WorkLimits({**data, 'policies': policies}, 'd', FIRST, LAST), {}
+    for person in PEOPLE:
+        got = limits.read(data, people=[person])
+        states[person] = ('without' if not got['mandatory'] or got['without'] else 'partly' if got['partly'] else 'covered')
+    return states
+
+
+def who(field, *values, op='any'):
+    return {'match': 'all', 'conditions': [{'field': field, 'op': op, 'values': list(values)}]}
+
+
+def dates(rng):
+    """Any whole days of the period, or no bound."""
+    a, b = sorted(rng.sample(range(-1, 7), 2))
+    return ({'starts_on': str(FIRST + timedelta(days=a))} if rng.random() < .5 else {}) | (
+        {'ends_on': str(FIRST + timedelta(days=b))} if rng.random() < .5 else {})
+
+
+WHO = [None, None, who('category_ids', SENIOR), who('category_ids', JUNIOR), who('category_ids', SENIOR, op='none'),
+       who('category_ids', SENIOR, JUNIOR), who('person_ids', SEN), who('person_ids', SEN, JUN, op='none'),
+       who('tags', 'night team'), who('programme_ids', CARE), who('programme_ids', CARE, op='none'),
+       who('capability_ids', SKILL), who('capability_ids', SKILL, op='none')]
+WHERE = [who('assignment_type_ids', WARD), who('assignment_type_ids', WARD, op='none'), who('assignment_type_ids', NIGHT, WARD),
+         who('service_ids', NORTH), who('service_ids', NORTH, op='none')]
+
+
+def generated(rng):
+    """One rule of any stored form: its own scope, one number for each person, or the catalogue's lines."""
+    form, some = rng.choice(['flat', 'personal', 'lines', 'lines', 'lines']), rng.random() < .3
+    if form == 'flat':
+        trees = [tree for tree in (rng.choice(WHO), rng.choice(WHERE) if some else None) if tree]
+        scope = {'conditions': {'match': rng.choice(['all', 'any']), 'conditions': trees}} if trees else {}
+        severity = 'mandatory' if rng.random() < .8 else 'advisory'
+        body = HOURS if severity == 'advisory' or rng.random() < .5 else REST
+        if rng.random() < .2:
+            scope['weekdays'] = rng.choice([[0, 1, 2, 3, 4], [5, 6], [0, 2]])
+        return policy({'rule': body, 'scope': scope, 'severity': severity}, **dates(rng))
+    if form == 'personal':
+        body = rng.choice([REST, HOURS])
+        rows = [{'person_id': person, 'amount': body['hours'], **({'assignment_type_ids': [WARD]} if rng.random() < .3 else {}), **dates(rng)}
+                for person in rng.sample(PEOPLE, 2)]
+        return policy({'rule': body, 'per_person': rows, 'listed_only': rng.random() < .5}, **dates(rng))
+    entry, key = rng.choice([('hours_per_period', 'max'), ('hours_per_period', 'max'), ('rest_between_duties', 'min')])
+    lines = []
+    for tree in rng.sample(WHO[1:], rng.randint(1, 3)):
+        value, level = (11, 'mandatory') if key == 'min' else rng.choice(
+            [(1, 'mandatory'), (1, 'mandatory'), (1, 'mandatory'), (None, 'mandatory'), (1, 'high'), (1, None)])
+        lines.append(line(numbers={key: {'value': value, 'level': level}}, **({'who': tree} if tree else {}),
+                          **({'where': rng.choice(WHERE)} if rng.random() < .3 else {}), **dates(rng)))
+    return {**rule(entry, *lines, settings={'max_hours': {'window': 'day'}} if key == 'max' else {}), 'starts_on': '2020-01-01',
+            **dates(rng)}
+
+
+def replaced(rng):
+    """A limit, and the narrower one of the same kind that takes its place for the people and duties it matches."""
+    broad = policy({'rule': HOURS}, **dates(rng))
+    trees = [tree for tree in (rng.choice(WHO[2:]), rng.choice([None, *WHERE])) if tree]
+    return [broad, policy({'rule': {**HOURS, 'include_overtime': rng.random() < .7}, 'overrides': [broad['id']],
+                           'scope': {'conditions': {'match': 'all', 'conditions': trees}}}, **dates(rng))]
+
+
+def rules(rng):
+    return [generated(rng) for _ in range(rng.randint(1, 4))] + (replaced(rng) if rng.random() < .3 else [])
+
+
+@pytest.mark.parametrize('seed', range(20))
+def test_nobody_is_said_to_be_limited_where_the_check_says_nothing(seed):
+    data = world(rules(random.Random(seed)))
+    real, words = judged(data), said(data)
+    # "May miss" is the careful answer where only the duty decides; the other two are promises.
+    assert {p: real[p] for p in PEOPLE if words[p] != 'partly'} == {p: words[p] for p in PEOPLE if words[p] != 'partly'}
+
+
+def ranked(rank, **row):
+    return policy({'rule': REST, 'scope': {'category_ids': [rank]}}, **row)
+
+
+def hours_lines(*rows):
+    return {**rule('hours_per_period', *(line(numbers={'max': {'value': fields.pop('value', 1), 'level': level}}, **fields)
+                                       for level, fields in rows),
+                   settings={'max_hours': {'window': 'day'}}), 'starts_on': '2020-01-01'}
+
+
+def takes_over(narrower):
+    broad = policy({'rule': HOURS})
+    return [broad, policy({'rule': narrower, 'overrides': [broad['id']], 'scope': {'conditions': who('category_ids', SENIOR)}})]
+
+
+NO_OVERTIME = {**HOURS, 'include_overtime': False}
+ALL, NONE, SOME = {p: 'covered' for p in PEOPLE}, {p: 'without' for p in PEOPLE}, {p: 'partly' for p in PEOPLE}
+CASES = {
+    'one rank only': (lambda: [ranked(SENIOR)], {**ALL, JUN: 'without', JOINS: 'without', CHANGES: 'partly'}),
+    'one rule for each rank': (lambda: [ranked(SENIOR), ranked(JUNIOR)], ALL),
+    'from a later year': (lambda: [policy({'rule': REST}, starts_on='2030-01-01')], NONE),
+    'two periods with days between': (lambda: [policy({'rule': REST}, ends_on=str(DAYS[1])),
+                                               policy({'rule': REST}, starts_on=str(DAYS[4]))], SOME),
+    'two periods without a gap': (lambda: [policy({'rule': REST}, ends_on=str(DAYS[3])),
+                                           policy({'rule': HOURS}, starts_on=str(DAYS[3]))], ALL),
+    'overtime left out': (lambda: [policy({'rule': NO_OVERTIME})], SOME),
+    'replaced by one that leaves overtime out': (lambda: takes_over(NO_OVERTIME),
+                                                 {**SOME, JUN: 'covered', JOINS: 'covered'}),
+    'replaced by one as good': (lambda: takes_over(HOURS), ALL),
+    'only at one clinic': (lambda: [policy({'rule': REST, 'scope': {'service_ids': [NORTH]}})], SOME),
+    'its own number at one clinic': (lambda: [hours_lines(('mandatory', {}), ('mandatory', {'where': who('service_ids', NORTH)}))], ALL),
+    'advice at one clinic beside it': (lambda: [hours_lines(('mandatory', {}), ('high', {'where': who('service_ids', NORTH)}))], ALL),
+    'no limit for one rank': (lambda: [hours_lines(('mandatory', {}), ('mandatory', {'who': who('category_ids', SENIOR), 'value': None}))],
+                              {**NONE, JUN: 'covered', JOINS: 'covered', CHANGES: 'partly'}),
+    'strength taken from a line for one clinic': (lambda: [hours_lines(
+        ('high', {}), ('mandatory', {'where': who('service_ids', NORTH)}), (None, {'who': who('category_ids', SENIOR, JUNIOR)}))], SOME),
+    'one duty type and then the other': (lambda: [policy({'rule': REST, 'scope': {'assignment_type_id': t}}) for t in (WARD, NIGHT)], ALL),
+    'one duty type': (lambda: [policy({'rule': REST, 'scope': {'assignment_type_id': WARD}})], SOME),
+    'advice': (lambda: [policy({'rule': HOURS, 'severity': 'advisory'})], NONE),
+}
+
+
+@pytest.mark.parametrize('case', CASES)
+def test_who_a_limit_holds_for_and_when(case):
+    make, expected = CASES[case]
+    data = world(make())
+    assert said(data) == expected
+    assert judged(data) == expected
+
+
+def test_a_run_of_duty_types_limits_only_those_types():
+    run = {'kind': 'max_consecutive_duty_days', 'maximum': 1}
+    nights = world([policy({'rule': {**run, 'assignment_type_ids': [NIGHT]}})])
+    assert set(said(nights).values()) == {'partly'}
+    assert set(said(world([policy({'rule': {**run, 'assignment_type_ids': [NIGHT, WARD]}})])).values()) == {'covered'}
+    codes = [{f['person_id'] for f in evaluate(busy(nights, typ, []))['findings'] if f['code'] == 'CONSECUTIVE_DUTY_DAYS'}
+             for typ in (NIGHT, WARD)]
+    assert codes == [set(PEOPLE), set()]
+
+
+def test_a_rota_counts_its_own_people_duty_types_and_days():
+    def counts(limits, *people, typ=WARD):
+        duties = busy(world(limits), typ, [])
+        shifts = [shift for shift in duties['shifts'] if shift['participants'][0]['person_id'] in people]
+        focus = [shift['id'] for shift in shifts]
+        return rota_work_limits({**duties, 'focus_ids': focus})
+    reach = {'mandatory': True, 'advised': False, 'people': 2, 'without': 0, 'partly': 0}
+    seniors = [ranked(SENIOR)]
+    assert counts(seniors, SEN, TAGGED) == reach  # Others in the department are not in this rota.
+    assert counts(seniors, SEN, JUN) == {**reach, 'without': 1}
+    assert counts(seniors, SEN, CHANGES) == {**reach, 'partly': 1}
+    wards = [policy({'rule': REST, 'scope': {'assignment_type_id': WARD}})]
+    assert counts(wards, SEN, JUN) == reach and counts(wards, SEN, JUN, typ=NIGHT) == {**reach, 'without': 2}
+    # A limit that ends before the rota does, and one that only begins after it.
+    assert counts([ranked(SENIOR, ends_on=str(DAYS[2]))], SEN, TAGGED) == {**reach, 'partly': 2}
+    assert counts([ranked(SENIOR, starts_on=LAST)], SEN, TAGGED) == {**reach, 'mandatory': False, 'people': 0}
+    assert counts([policy({'rule': HOURS, 'severity': 'advisory'})], SEN) == {
+        **reach, 'mandatory': False, 'advised': True, 'people': 0}
+
+
+def test_all_people_are_read_against_the_rules_once(monkeypatch):
+    """150 people and 100 rules, a rank each: every rule is asked about a person at most once for each of their spans."""
+    data = world([])
+    ranks = [f'00000000-0000-4000-8000-0000000002{n:02}' for n in range(10)]
+    people = [f'00000000-0000-4000-8000-000000001{n:03}' for n in range(150)]
+    data |= {'categories': {rank: {'active': True} for rank in ranks}, 'people': {p: {'active': True, 'tags': []} for p in people},
+             'memberships': [member(p, ranks[n % 10]) for n, p in enumerate(people)]}
+    data['policies'] = active_rules([ranked(ranks[n % 10], starts_on=f'20{20 + n // 10}-01-01') for n in range(100)], context=data)
+    limits, asked = WorkLimits(data, 'd', date(2020, 1, 1)), []
+    original = WorkLimits._holds
+    monkeypatch.setattr(WorkLimits, '_holds', lambda self, *args: asked.append(args[1]) or original(self, *args))
+    assert limits.read(data) == {'mandatory': True, 'advised': False, 'people': 150, 'without': 0, 'partly': 0}
+    assert len(asked) <= 150 * 100 * 10
+    asked.clear()
+    everyone = WorkLimits({**data, 'policies': [*data['policies'], policy({'rule': REST})]}, 'd', FIRST)
+    assert not everyone.needs_people and everyone.read(data)['mandatory'] and not asked, 'one limit for everybody answers alone'

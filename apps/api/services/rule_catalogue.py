@@ -279,8 +279,17 @@ def in_force_dependency_stamp(day, timezone, input_revision, versions):
     Workspaces and acknowledgements are deliberately absent because the in-force path
     never reads them.
     """
-    return ('rules-in-force-v3', str(day), timezone, input_revision,
+    return ('rules-in-force-v4', str(day), timezone, input_revision,
             tuple((kind, versions.get(kind)) for kind in ('policies', 'tags', 'tag_members')))
+
+
+def _work_limits(db, actor, data, day):
+    """Who has a mandatory rest or hours limit from this day on. The people are read only when the rules alone leave it open."""
+    from packages.domain.conditions import active_rules
+    from packages.domain.work_limits import ALWAYS, WorkLimits
+    from .policies import people_data
+    limits = WorkLimits({**data, 'policies': active_rules(data)}, actor.department_id, day)
+    return limits.read(people_data(db, actor, day, last=ALWAYS)[0]) if limits.needs_people else limits.result()
 
 
 def _in_force(data, rows, a, b):
@@ -1280,7 +1289,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         data.update(capture.inputs)
     data, in_force = _in_force(data, rows, a, b)
     if in_force_only:
-        return {'catalogue_counts': {'in_force': len(in_force)}}
+        return {'catalogue_counts': {'in_force': len(in_force)}, 'work_limits': _work_limits(db, actor, data, day)}
     active = [p for p in rows if p['status'] == 'active' and p['definition']['rule']['kind'] == 'catalogue'
               and not p['definition'].get('workspace_id')]
     registry = RULE_CATALOGUE_V2 if version == 2 else RULE_CATALOGUE

@@ -5,8 +5,9 @@ import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
+import type {WorkLimitReach} from './generated.js';
 import {seriesGroups} from './recurring_sessions.js';
-import {background,outcomeData,type ReadOutcome} from './api.js';
+import {background,onSessionReset,outcomeData,type ReadOutcome} from './api.js';
 
 /** `go` is missing when this person lacks permission to perform the step (packages/contracts PERMISSIONS). `kind`: the catalogue it fills. */
 export interface SetupStep {id:string;title:string;why:string;icon:IconName;count:number;unit:string;optional?:boolean;go?:()=>void;goLabel:string;kind?:string;
@@ -32,12 +33,17 @@ export interface SetupOpeners {catalogue:(kind:string)=>void;page:(view:string)=
   /** Opens the department's weekend days; missing for someone who may not change them. */
   weekend?:()=>void}
 
-/** The rules that limit rest, hours or days in a row between these days (no `to`: from that day on). The server says
- *  which rules do, until when, and whether as advice (policies.py work_limit); Fair share and the like never do. */
-export const workLimits=(rules:readonly Row[],from:string,to='')=>rules.filter(r=>r.work_limit&&(!r.work_limit.ends_on||r.work_limit.ends_on>from)&&(!to||!r.work_limit.starts_on||r.work_limit.starts_on<to));
-/** Said where a rota or the Rules step could read as safe although nothing has to hold; '' once a mandatory limit does. */
-export const workLimitWords=(mandatory:number,advised:number)=>mandatory?'':advised?'Rest and hours limits are advice only':'No rest or hours limit yet';
-export const limitWords=(rules:readonly Row[],from:string,to='')=>{const on=workLimits(rules,from,to),held=on.filter(r=>r.work_limit.mandatory).length;return workLimitWords(held,on.length-held);};
+/** Who has no mandatory rest, hours or days-in-a-row limit, in the server's count (work_limits.py), said where a rota or
+ *  the Rules step could read as safe; '' only when everyone has one, for every day and duty. */
+export const workLimitWords=(r:WorkLimitReach|null|undefined)=>{
+  if(!r)return '';
+  if(!r.mandatory)return r.advised?'Rest and hours limits are advice only':'No rest or hours limit yet';
+  const of=(n:number)=>`${n} of ${plural(r.people,'person','people')}`,some='on some days or duties';
+  return r.without?`${of(r.without)} ${r.without===1?'has':'have'} no rest or hours limit`+(r.partly?`, ${r.partly} may miss one ${some}`:'')
+    :r.partly?`${of(r.partly)} may miss a rest or hours limit ${some}`:'';};
+/** The same count as it comes with the setup counts; undefined for someone who may not read the rules. */
+const limitsIn=(c:Record<string,number>):WorkLimitReach|undefined=>c.limit_people===undefined?undefined
+  :{mandatory:!!c.limit_mandatory,advised:!!c.limit_advised,people:c.limit_people,without:c.limit_without,partly:c.limit_partly};
 /** The week with its weekend shaded and named, as a question: a new department starts with a weekend nobody chose. */
 const weekendAsk=(change:()=>void)=>el('div',{class:'setup-weekend'},el('span',{class:'setup-week','aria-hidden':'true'},...weekOrder().map(d=>el('span',{class:WEEKEND_DAYS.includes(d)?'weekend':''},WEEKDAYS[d].slice(0,2)))),
   el('span',{},WEEKEND_DAYS.length?`Weekend: ${weekdayNames(WEEKEND_DAYS)}?`:'No weekend?'),button('Change',change,'link-button',{'aria-label':'Change the weekend days'}));
@@ -71,7 +77,7 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   const hoursGo=hoursNeedService
     ?(canCap(ctx,open,'catalogue.update','services')?()=>{openFiltered('catalogue-services',{c1:['Not set']});open.catalogue('services');}:undefined)
     :cat('operating_calendars').go;
-  const unlimited=counts.work_limits===undefined?limitWords((ctx.catalogues.policies||[]) as Row[],departmentToday()):workLimitWords(counts.work_limits,counts.advised_limits||0);
+  const limits=limitsIn(counts)||knownLimits,unlimited=!limits&&counts.limit_unread?'Rest and hours limits could not be checked':workLimitWords(limits);
   const deptOwner={ownerNote:'An admin or coordinator sets this up.',doneOwnerNote:'An admin or coordinator manages this'};
   return [
     {id:'location_types',title:'Location types',icon:'grid',count:n('location_types'),unit:'location types',...cat('location_types'),goLabel:'Add location types'},
@@ -95,16 +101,19 @@ const none=(ctx:Context,kind:string)=>!(ctx.catalogues[kind]||[]).some(r=>r.acti
 const noOpeners:SetupOpeners={catalogue:()=>{},page:()=>{}};
 
 let counting:{key:string;read:Promise<Record<string,number>|null>}|null=null;
+/** Who has a limit, as last read: only the server can count it, so a badge drawn without a read of its own keeps this. */
+let knownLimits:WorkLimitReach|undefined;
+onSessionReset(()=>{knownLimits=undefined;});
 /** The setup counts without the deferred lists (S7): a required step's catalogue held since boot counts itself (services,
  *  so Opening hours still sees every service without a calendar); the rest come from one counts_only read, shared while
- *  it is in flight by the Configuration badge and Home. null when that read failed. */
+ *  it is in flight by the Configuration badge, the guide and Home. Always asked: who has a rest or hours limit is the
+ *  server's count. null when that read failed. */
 export function setupCounts(ctx:Context):Promise<Record<string,number>|null>{
   const held=(ctx.catalogues._versions||{}) as object;
-  const kinds=setupSteps(ctx,noOpeners,null).flatMap(s=>!s.optional&&s.kind&&!(s.kind in held)?[s.kind]:[]);
-  if(!kinds.length)return Promise.resolve({});
+  const kinds=setupSteps(ctx,noOpeners,null).flatMap(s=>!s.optional&&s.kind&&(s.kind==='policies'||!(s.kind in held))?[s.kind]:[]);
   const key='/api/catalogues?counts_only=true&'+kinds.map(k=>'include='+encodeURIComponent(k)).join('&');
   if(counting?.key===key)return counting.read;
-  const read:Promise<Record<string,number>|null>=background<{counts:Record<string,number>}>(key).then(r=>r.counts,()=>null)
+  const read:Promise<Record<string,number>|null>=background<{counts:Record<string,number>}>(key).then(r=>{knownLimits=limitsIn(r.counts);return r.counts;},()=>null)
     .finally(()=>{if(counting?.read===read)counting=null;});
   counting={key,read};
   return read;

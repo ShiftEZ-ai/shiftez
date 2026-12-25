@@ -266,7 +266,7 @@ const fullCtx = {{
     assignment_types: [{{id: 'at1'}}],
     categories: [{{id: 'c1'}}],
     people: [{{id: 'p1'}}],
-    policies: [{{id: 'pol1', work_limit: {{mandatory: true, starts_on: null, ends_on: null}}}}],
+    policies: [{{id: 'pol1'}}],
     recurring_series: [],
     department_content: [],
   }},
@@ -278,7 +278,7 @@ const completeText = pageStatus.textContent.trim();
 
 // A department in use whose only rule limits no rest or hours: worth adding, not counted as setup left to do.
 const worthPane = el('div', {{class: 'config-pane'}});
-setupGuidePage(worthPane, setupSteps({{...fullCtx, catalogues: {{...fullCtx.catalogues, policies: [{{id: 'fair'}}]}}}}, open, 1), []);
+setupGuidePage(worthPane, setupSteps(fullCtx, open, 1, {{limit_mandatory: 0, limit_advised: 0, limit_people: 0, limit_without: 0, limit_partly: 0}}), []);
 liftFooterStatus(worthPane);
 const worthText = pageStatus.textContent.trim();
 

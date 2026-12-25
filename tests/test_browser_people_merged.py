@@ -48,12 +48,12 @@ def expect_tabs(tabs, names):
 # Side panel tabs per role.
 TABS = {
     'staff': [],
-    'admin': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History', 'Access'],
-    'coordinator': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'admin': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History', 'Access'],
+    'coordinator': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
     'credentialer': ['Overview', 'Schedule'],
-    'approver': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
-    'auditor': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History'],
-    'programme_lead': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'approver': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'auditor': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History'],
+    'programme_lead': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
 }
 
 

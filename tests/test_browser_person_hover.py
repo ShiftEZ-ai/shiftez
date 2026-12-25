@@ -3,7 +3,7 @@ shows no hover. Synthetic names only."""
 import re
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Error, expect
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_person_card import TRAINEE, fixture
@@ -145,25 +145,38 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         for tag in TAGS:
             expect(facts_of(card, facts)).to_contain_text(tag)
         expect(facts_of(card, facts).locator('.role-chip')).to_have_count(1)
-        page.mouse.move(720, 1)  # not over the collapsed sidebar, which opens over the grid
-        expect(card).to_have_count(0)
+    faults = {}
+
+    def look(place, node, facts, opened=None):
+        """One place; the others are looked at whatever it says."""
+        try:
+            if opened:
+                opened()
+            says(node, facts)
+            page.mouse.move(720, 1)  # not over the collapsed sidebar, which opens over the grid
+            expect(card).to_have_count(0)
+        except (AssertionError, Error) as fault:
+            faults[place] = str(fault)[:600]
+            page.mouse.move(720, 1)
+
+    def rows(**view):
+        page.evaluate(CHANGE, {'columns': 'weekday', 'group': 'none', 'then': 'none', **view})
+    draft, view, matrix = f"?edit={d['id']}", page.locator('#schedule-view'), page.locator('#schedule-view .mx-grid')
     try:
-        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
         # The draft's own duty: a grey name of the published rota beside it has no card.
-        says(page.locator(f'#schedule-view button.pchip[data-assignment][data-person="{alex}"]').first, '.hc-who')
-        tab(page, 'People by rank')
-        says(page.locator(f'#schedule-view [data-row-person="{alex}"] .pg-name strong').first, None)
-        show_new(page, f"schedule/month/2026-10-14?edit={d['id']}&look=new")
-        says(page.locator(f'.wl-day:not(.wl-out) .wl-line[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who')
-        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
-        page.evaluate(CHANGE, {'rows': 'person', 'columns': 'weekday', 'group': 'none', 'then': 'none'})
-        grid = page.locator('#schedule-view .mx-grid')
-        says(grid.locator('.wk-rowhead .clamp-2').filter(has_text=name.split()[0]).first, None)
-        page.evaluate(CHANGE, {'rows': 'service', 'columns': 'weekday'})
-        says(grid.locator(f'.mx-item .pchip[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who')
+        look('Week', view.locator(f'button.pchip[data-assignment][data-person="{alex}"]').first, '.hc-who',
+             lambda: show_new(page, f'schedule/week/2026-10-14{draft}&look=new'))
+        look('People by rank', view.locator(f'[data-row-person="{alex}"] .pg-name strong').first, None, lambda: tab(page, 'People by rank'))
+        look('Month', page.locator(f'.wl-day:not(.wl-out) .wl-line[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who',
+             lambda: show_new(page, f'schedule/month/2026-10-14{draft}&look=new'))
+        show_new(page, f'schedule/week/2026-10-14{draft}&look=new')
+        look('a person as a row', matrix.locator('.wk-rowhead .clamp-2').filter(has_text=name).first, None, lambda: rows(rows='person'))
+        look('a duty in any grid', matrix.locator(f'.mx-item .pchip[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who',
+             lambda: rows(rows='service'))
         # Two drafts beside each other in a layout without the duty's card: the person's own.
-        show_new(page, f"schedule/day/2026-10-14?edit={d['id']}&mode=side&compare={other['id']}&look=new")
-        says(page.locator(f'.wl-compare button.pchip[data-details="person:{alex}"]').first, None)
+        look('two drafts', page.locator(f'.wl-compare button.pchip[data-details="person:{alex}"]').first, None,
+             lambda: show_new(page, f"schedule/day/2026-10-14{draft}&mode=side&compare={other['id']}&look=new"))
+        assert not faults, faults
     finally:
         context.close()
 

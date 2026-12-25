@@ -124,7 +124,7 @@ const datePickerModule = await loadModule('date_picker.js');
 const personLabelModule = await loadModule('person_label.js');
 
 const { AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS: AUDIT_GROUP_LABELS } = generatedModule;
-const { auditReference, auditValueLines, copyAuditReference } = await loadModule('audit_detail.js');
+const { auditReference, auditValueLines, copyAuditReference } = await loadModule('settings_history.js');
 const openedDetails = [];
 const openAuditDetail = (events, summary) => openedDetails.push([events.map(e => e.id), summary]);
 const { aOrAn, el, button, select, field, footerStatus, empty, notify, alive, badge, iconButton, isolate, formatDate, formatTime, plural, rovingList, collator, byLabel } = domModule;

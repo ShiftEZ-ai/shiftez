@@ -3,7 +3,7 @@
  *  the reason in full when opened. The server answers only what this person may change (services/settings_history.py).
  *  Where a value was not kept the row says "changed"; it never guesses. Undo and Restore are the ones each setting
  *  already has. */
-import {alive,announce,avatar,button,confirmAction,departmentTimeZone,duration,el,emptyLine,formButton,formatDay,formatTime,departmentToday,iconButton,notify,plural,readFailed,segmented,toLocal,weekdayNames,withIcon} from './dom.js';
+import {alive,announce,avatar,button,confirmAction,departmentTimeZone,departmentToday,duration,el,emptyLine,formatDay,formatTime,formButton,iconButton,moreWords,notify,plural,readFailed,segmented,toLocal,weekdayNames,withIcon} from './dom.js';
 import {skeleton} from './loading.js';
 import {addDays} from './planner_logic.js';
 import {command,get,onSessionReset,request,sessionChanged} from './api.js';
@@ -125,7 +125,7 @@ function dayWords(day:string):string{
   return day===today?'Today':day===addDays(today,-1)?'Yesterday':formatDay(day,undefined,day.slice(0,4)!==today.slice(0,4));
 }
 /** From → to, as two values with an arrow; read aloud as "from … to …". */
-export const changeStep=(c:Said)=>el('span',{class:'sh-step'},c.part?el('span',{class:'sh-part'},c.part+' '):null,
+const step=(c:Said)=>el('span',{class:'sh-step'},c.part?el('span',{class:'sh-part'},c.part+' '):null,
   c.said?el('span',{class:'sh-said'},c.said):[el('span',{class:'sr-only'},'from '),el('span',{class:'sh-was'},c.was),el('span',{class:'sh-arrow','aria-hidden':'true'},' → '),el('span',{class:'sr-only'},' to '),el('b',{class:'sh-now'},c.now)]);
 /** Value chips a closed row shows. */
 const CHIPS=2;
@@ -139,10 +139,10 @@ function saveRow(e:SettingsHistoryEntry,all:boolean,undo:Node|null):HTMLElement{
   const said=changesInWords(e.changes),zone=departmentTimeZone(),time=formatTime(e.at,zone),first=said[0]?.setting,shown=said.filter(c=>c.setting===first).slice(0,CHIPS),rest=said.length-shown.length;
   const place=placeWords(e,all);
   const more=el('div',{class:'sh-more',hidden:true},
-    said.length?el('dl',{class:'sh-list'},...said.flatMap((c,i)=>[el('dt',{},c.setting===said[i-1]?.setting?'':c.setting),el('dd',{},changeStep(c))])):null,
+    said.length?el('dl',{class:'sh-list'},...said.flatMap((c,i)=>[el('dt',{},c.setting===said[i-1]?.setting?'':c.setting),el('dd',{},step(c))])):null,
     el('p',{class:'sh-why'},e.reason));
   const head=el('button',{type:'button',class:'sh-row','aria-expanded':'false'},
-    el('span',{class:'sh-what'},el('b',{class:'sh-name'},first||'Settings saved'),said.length?el('b',{class:'sh-count'},plural(said.length,'change')):null,' ',...(first?shown.flatMap(c=>[changeStep(c),' ']):[el('span',{class:'sh-said'},'earlier values were not kept')]),
+    el('span',{class:'sh-what'},el('b',{class:'sh-name'},first||'Settings saved'),said.length?el('b',{class:'sh-count'},plural(said.length,'change')):null,' ',...(first?shown.flatMap(c=>[step(c),' ']):[el('span',{class:'sh-said'},'earlier values were not kept')]),
       rest>0?el('span',{class:'sh-rest'},`+${rest}`,el('span',{class:'sr-only'},' more')):null),
     el('span',{class:'sh-time'},time),el('span',{class:'sh-meta'},avatar(e.actor,'small'),el('span',{class:'sh-who'},e.actor),' ',el('span',{class:'sh-reason'},e.reason),place?el('span',{class:'sh-place'},' ',place):null));
   head.addEventListener('click',()=>{more.hidden=!more.hidden;head.setAttribute('aria-expanded',String(!more.hidden));});
@@ -183,4 +183,40 @@ export function settingsHistory(kind:string){
     top.append(which);
     box.append(top,list,more,...(SHARED.includes(kind)?[el('p',{class:'sh-foot'},'Shared by every department.')]:[]),status);
     body.append(box);beside={kind,again:()=>{if(alive(box))void page(true);}};void page(true);}});
+}
+
+// The audit log words its values as this history does; kept here so no page loads one more file.
+/** The values an event was stored with (audit_log.py change_list), worded as the settings history words them. */
+export const auditValues=(e:Row):Said[]=>changesInWords(((e.detail?.changes||[]) as {field:string;before:unknown;after:unknown}[])
+  .map(c=>({section:'',field:c.field,known:true,was:c.before,now:c.after})));
+
+/** Values a row of the log shows; the panel shows them all. */
+const SHOWN=2;
+export function auditValueLines(e:Row):HTMLElement[]{
+  const said=auditValues(e),rest=said.length-SHOWN;
+  return [...said.slice(0,SHOWN).map(c=>el('span',{class:'audit-value'},`${c.setting} `,step(c))),
+    ...(rest>0?[el('span',{class:'audit-value'},moreWords(rest))]:[])];
+}
+
+/** What support needs to find an entry. */
+export const auditReference=(e:Row)=>`Account ${e.actor_id} · Reference ${e.correlation_id} · ${e.action}`;
+export async function copyAuditReference(e:Row){
+  const ref=auditReference(e);
+  try{await navigator.clipboard.writeText(ref);notify('Reference copied.');}
+  catch{notify('Copying is blocked here. The reference is '+ref,'info');}
+}
+
+/** One audit entry in full, beside the log. `events`: the entry, or every repeat the log folded into one row, newest first. */
+export function openAuditDetail(events:Row[],summary:string){
+  const e=events[0],zone=departmentTimeZone(),said=auditValues(e);
+  const at=(x:Row)=>`${formatDay(toLocal(x.created_at,zone).slice(0,10),undefined,true)}, ${formatTime(x.created_at,zone)}`;
+  const line=(label:string,...value:(Node|string)[])=>[el('dt',{},label),el('dd',{},...value)];
+  dockPanel({key:'audit-entry:'+e.id,title:'Audit entry',width:460,build:({body})=>{
+    body.append(el('p',{class:'audit-said'},summary),
+      said.length?el('dl',{class:'sh-list audit-changes','aria-label':'What changed'},...said.flatMap(c=>line(c.setting,step(c)))):'',
+      el('dl',{class:'sh-list'},...line(events.length>1?`When (${events.length})`:'When',...events.map(x=>el('div',{},at(x)))),
+        ...(e.department?line('Department',e.department):[]),...(e.reason?line('Reason',e.reason):[]),
+        ...line('Reference',el('span',{class:'mono'},e.correlation_id))),
+      button('Copy reference',()=>void copyAuditReference(e),'secondary small'));
+  }});
 }

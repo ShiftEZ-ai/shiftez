@@ -25,6 +25,7 @@ from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
 from .common import bump_inputs, expected, history, outbox, scoped
+from .organisation_pause import not_paused
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
@@ -1220,13 +1221,13 @@ def absence_attention(db, actor):
 
 def followed_duties(previous, publication, wanted):
     """Where each wanted assignment of the previous version stands in the new one: (the same duty's assignment there,
-    why the others have none).
+    why the others have none and who newly has exactly that part of the session instead).
 
     A duty is the same while its session and this person's own part in it are unchanged. Who else works in that session may
     change, their supervisor too: the swap is checked again before it is published, the pairing rules included."""
     def own_part(shift, part):
         return swaps.semantic_content([{**shift, 'participants': [{**part, 'supervisor_person_id': None}]}])
-    same, ended = {}, dict.fromkeys(wanted, swaps.DUTY_CLOSED)
+    same, ended = {}, dict.fromkeys(wanted, (swaps.DUTY_CLOSED, frozenset()))
     for old, new in pairs(previous.snapshot['shifts'], publication.snapshot['shifts']):
         for part in old['participants'] if old else ():
             if part['id'] not in ended or new is None or new['cancelled'] or new.get('closed'):
@@ -1238,8 +1239,23 @@ def followed_duties(previous, publication, wanted):
                 same[part['id']] = matches[0]
                 del ended[part['id']]
             else:
-                ended[part['id']] = swaps.DUTY_CHANGED if own else swaps.DUTY_REASSIGNED
+                before = {p['person_id'] for p in old['participants']}
+                ended[part['id']] = (swaps.DUTY_CHANGED if own else swaps.DUTY_REASSIGNED, frozenset(
+                    p['person_id'] for p in new['participants'] if p['person_id'] not in before
+                    and own_part(new, {**p, 'person_id': part['person_id']}) == content))
     return same, ended
+
+
+def _why_ended(row, ended):
+    """Why a swap whose duties are not all as they were ends, or None while they are."""
+    takers = {row.first_assignment_id: row.recipient_person_id, **(
+        {row.second_assignment_id: row.proposer_person_id} if row.second_assignment_id else {})}
+    reasons = [ended[a][0] for a in takers if a in ended]
+    # The coordinator did by hand what the two had agreed: no news that somebody lost a duty.
+    done = [a for a, taker in takers.items() if a in ended and taker in ended[a][1]]
+    if done and len(done) == len(reasons):
+        return swaps.ALREADY_DONE if len(done) == len(takers) else swaps.PARTLY_DONE
+    return next(iter(reasons), None)
 
 
 def continue_swaps(db, actor, previous, publication):
@@ -1258,7 +1274,7 @@ def continue_swaps(db, actor, previous, publication):
         return
     same, ended = followed_duties(previous, publication, {a for row in rows for a in duties[row.id]})
     for row in rows:
-        reason = next((ended[a] for a in duties[row.id] if a in ended), None)
+        reason = _why_ended(row, ended)
         if previous.current and any(swaps.in_force(db, previous, db.get(m.Assignment, a)) for a in duties[row.id]):
             reason = swaps.DUTIES_APART
         if not (row.open_offer and row.recipient_person_id is None):
@@ -1286,7 +1302,7 @@ def _ended_earlier():
 
 def organisations_with_ended_earlier(db):
     D = m.Department
-    return list(db.scalars(_ended_earlier().with_only_columns(D.organisation_id, maintain_column_froms=True).distinct()
+    return list(db.scalars(_ended_earlier().where(not_paused(D.id)).with_only_columns(D.organisation_id, maintain_column_froms=True).distinct()
                            .order_by(D.organisation_id)))
 
 

@@ -222,14 +222,16 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             from apps.api.services.swaps import AUDIENCE_FAILED_MESSAGE, AUDIENCE_FAILED_TITLE
             return AUDIENCE_FAILED_TITLE, AUDIENCE_FAILED_MESSAGE
         if event.payload['notice'] == 'ended':
+            from apps.api.services.swaps import ALREADY_DONE
             row = db.get(m.SwapRequest, event.payload['swap_id'])
             zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
             own = identity.person_id is not None and identity.person_id in event.payload['person_ids']
-            return (f"{'Your' if own else 'A'} {'give-away' if row.kind == 'give' else 'swap'} ended",
+            done = event.payload['reason'] == ALREADY_DONE
+            return (f"{'Your' if own else 'A'} {'give-away' if row.kind == 'give' else 'swap'} {'is already done' if done else 'ended'}",
                     notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
-                        f" {event.payload['reason']} The published rota counts, nothing was swapped. "
+                        f" {event.payload['reason']} The published rota counts{'' if event.payload.get('moved') else ', nothing was swapped'}. "
                         'Open Schedule for the current duties.'
-                        + (' The duty can be offered again.' if event.payload.get('duty_start') else '')))
+                        + (' The duty can be offered again.' if event.payload.get('duty_start') and not event.payload.get('moved') else '')))
         if event.payload['notice'] in {'approval_due', 'still_waits'}:
             row = db.get(m.SwapRequest, event.payload['swap_id'])
             zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone

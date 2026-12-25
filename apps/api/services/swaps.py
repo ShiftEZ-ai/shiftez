@@ -27,6 +27,7 @@ from .leave_disclosure import staff_overlap_labels
 from . import former_staff
 from .common import scoped, expected, outbox, supersede_outbox, neutral_rota_name
 from .conditional_reads import row_revision_stamp
+from .organisation_pause import not_paused
 from .people import active_people_on
 from .person_record import require_person
 from .schedule import current_ids, current_publications, is_current
@@ -48,6 +49,8 @@ AUDIENCE_NOTICE_TITLE = "Nobody eligible can take this duty"
 DUTY_CLOSED = "A duty in it is no longer in the published rota."
 DUTY_CHANGED = "A duty in it changed in the published rota."
 DUTY_REASSIGNED = "A duty in it now belongs to somebody else."
+ALREADY_DONE = "Another change of the rota already did what was agreed. Nothing more is needed."
+PARTLY_DONE = "Another change of the rota already gave one of its two duties to the other person."
 DUTIES_APART = "Its two duties are now in two different rotas."
 DUTY_UNAVAILABLE = "A duty in it is closed or locked."
 PERSON_UNAVAILABLE = "One of the two people can no longer take part in swaps."
@@ -1036,7 +1039,7 @@ def ending(db, row, reason):
     duties = [summary(publication, a) for a in (row.first_assignment_id, row.second_assignment_id) if a]
     prepared = row if row.workspace_id else last_prepared(db, row)
     review = change_before_archive(db, prepared)["review_snapshot"] if prepared else None
-    return {**({"notice": "ended", "reason": reason} if reason else {}), "review_route": bool(review and review["route_id"]),
+    return {**({"notice": "ended", "reason": reason} if reason else {}), "moved": reason in {ALREADY_DONE, PARTLY_DONE}, "review_route": bool(review and review["route_id"]),
             "duties": [{key: duty[key] for key in ("type", "location", "start", "end")} for duty in duties]}
 
 
@@ -1072,7 +1075,7 @@ def _agreed_ahead(db):
 
 def organisations_with_agreed(db):
     D = m.Department
-    return list(db.scalars(_agreed_ahead(db).with_only_columns(D.organisation_id, maintain_column_froms=True).distinct()
+    return list(db.scalars(_agreed_ahead(db).where(not_paused(D.id)).with_only_columns(D.organisation_id, maintain_column_froms=True).distinct()
                            .order_by(D.organisation_id)))
 
 

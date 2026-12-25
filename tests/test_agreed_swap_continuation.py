@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.errors import Problem
 from apps.api.services import reviews, swaps
 from apps.worker import main as worker
 from packages.domain.time import aware
@@ -827,3 +828,63 @@ def test_two_agreed_swaps_approved_at_the_same_moment_are_both_published_in_the_
     approve(h, swap)
     audience_ready(h)
     both_are_published(h, *agreed)
+
+
+def done_notices(h, role):  # noqa: F811
+    return [item for item in notices(h, role) if item['title'].endswith(' is already done')]
+
+
+@pytest.mark.parametrize('stuck', [True, False], ids=['not prepared', 'in review'])
+def test_a_coordinator_who_gives_the_duty_to_the_agreed_colleague_by_hand_ends_the_give_away_as_done(both, monkeypatch, stuck):  # noqa: F811
+    """Tried on v0.1.4: nobody heard anything. All three hear it once, and nothing sounds as if the colleague lost the duty."""
+    h = both  # noqa: F811
+    publication, first, _, _ = _base_source_pair(h)
+    if stuck:
+        def refused(*_args, **_kwargs):
+            raise Problem(422, 'SWAP_INVALID', 'The complete duty transfer failed validation; no change was saved')
+        with monkeypatch.context() as unprepared:
+            unprepared.setattr(swaps, 'prepare', refused)
+            row = agree(h, publication, first, None, 'give')
+        assert row['status'] == 'accepted' and row['prepare_refusal']
+    else:
+        row = agree(h, publication, first, None, 'give')
+        assert row['status'] == 'reviewing'
+    audience_ready(h)
+    latest = change_published_by_a_person(h, publication, first, person_id=h.seed['people'][1])
+    audience_ready(h)
+    assert published_shifts(h, latest)[0]['participants'][0]['person_id'] == h.seed['people'][1]
+    assert newest(h, row['id'])['status'] == 'withdrawn'
+    for role in (*READERS, 'coordinator'):
+        assert ended_notices(h, role) == []
+        notice, = done_notices(h, role)
+        assert swaps.ALREADY_DONE in notice['message']
+        assert not [words for words in ('somebody else', 'offered again', 'nothing was swapped') if words in notice['message']]
+    assert done_notices(h, 'staff_three') == []
+
+
+def test_half_of_an_exchange_done_by_hand_is_said_as_it_is(h):  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    audience_ready(h)
+    change_published_by_a_person(h, publication, first, person_id=h.seed['people'][1])
+    audience_ready(h)
+    assert newest(h, row['id'])['status'] == 'withdrawn'
+    for role in READERS:
+        notice, = ended_notices(h, role)
+        assert swaps.PARTLY_DONE in notice['message'] and 'nothing was swapped' not in notice['message']
+
+
+def test_a_paused_organisation_is_left_alone_until_it_runs_again(h, monkeypatch):  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    agree(h, publication, first, second)
+    audience_ready(h)
+    due = begins(h, first, second) - timedelta(hours=24)
+    freeze_clock(monkeypatch, lambda: due)
+
+    def pause(moment):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Organisation, h.seed['organisation_id']).paused_at = moment
+    pause(due)
+    assert watched(h) == 0
+    pause(None)
+    assert watched(h) == 1

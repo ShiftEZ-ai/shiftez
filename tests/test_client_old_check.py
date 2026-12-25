@@ -32,6 +32,7 @@ SETUP = """
     coverage:shifts.map(s=>full(s.id)),...(input.changed?{scope:'command_changes',stale_since:at(days[0],1),stale_shift_ids:['broke','fine']}:{})}},shifts,wishes:[],leave:[]};
   if(input.never)data.workspace.validation=null;
   if(input.locked)shifts[0].locked=true;
+  if(input.absent)shifts[0].absence_reports=[{person_id:'a',status:'approved'}];
   if(input.short){data.workspace.validation.findings=[{code:'SUPERVISION_GAP',severity:'error',message:'No supervisor',shift_id:'broke'}];Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});
     if(input.short==='and a pairing')data.workspace.validation.findings.push({code:'SUPERVISION_PAIRING',severity:'error',message:'Not together',shift_id:'broke'});
     if(input.short==='and a rule')data.workspace.validation.findings.push({code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'});}
@@ -320,6 +321,12 @@ def test_every_filter_on_a_check_asks_the_shared_rule():
     # `isStatus` says what is known of a session; a filter asks `keepsStatus`.
     asks = {path.name for path in SRC.glob('*.ts') if re.search(r'\bisStatus\(', path.read_text(encoding='utf-8'))}
     assert asks == {'wb_dims.ts'}
+
+
+def test_the_list_counts_places_open_beyond_the_one_somebody_away_leaves(client_modules):
+    said = {cover: drawn(client_modules, ['list'], absent=True, cover=cover)['list']['said'] for cover in ('open', 'filled')}
+    assert 'Absent · needs cover · 1 more' in said['open'], said['open'][:600]
+    assert 'Absent · needs cover' in said['filled'] and ' more' not in said['filled'], said['filled'][:600]
 
 
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):

@@ -340,8 +340,10 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
   },{placement:'below'});});
   return {
     bar,all,head,banner,selected,
-    /** Call before drawing rows: the ids now shown (for select-all). */
-    show(ids:string[]){shown=ids;boxes.clear();groups.clear();sync();},
+    /** Call before drawing rows: the ids now shown (for select-all). `kept`: rows on the page may stay, with their boxes. */
+    show(ids:string[],kept=false){shown=ids;groups.clear();
+      const now=new Set(ids);for(const [id,list] of boxes){const live=kept&&now.has(id)?list.filter(b=>b.isConnected):[];live.length?boxes.set(id,live):boxes.delete(id);}
+      sync();},
     box(id:string,label:string){
       const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':'Select '+label}) as HTMLInputElement;b.checked=selected.has(id);
       b.addEventListener('change',()=>{mark(id,b.checked);sync();});

@@ -1330,8 +1330,14 @@ function fitHeight(root:HTMLElement){
   if(root.dataset.scroll==='page'){root.style.removeProperty('--dt-top');return;}
   const s=root.querySelector<HTMLElement>(':scope>.dt-body>.table-scroll, :scope>.panel>.dt-body>.table-scroll');if(!s?.isConnected)return;
   const host=s.closest<HTMLElement>('.page-contained');
-  root.style.setProperty('--dt-top',`${Math.round(s.getBoundingClientRect().top+(host?host.scrollTop-host.getBoundingClientRect().top:scrollY))}px`);
+  // A list drawn before at this window width starts from its last place, so the table is laid out once at its height, not
+  // once in full and again beside its scrollbar.
+  const key=`${root.dataset.table}|${innerWidth}`,known=lastTop.get(key),put=(top:string)=>{if(root.style.getPropertyValue('--dt-top')!==top)root.style.setProperty('--dt-top',top);};
+  if(known&&!root.style.getPropertyValue('--dt-top'))put(known);
+  const top=`${Math.round(s.getBoundingClientRect().top+(host?host.scrollTop-host.getBoundingClientRect().top:scrollY))}px`;
+  put(top);lastTop.set(key,top);
 }
+const lastTop=new Map<string,string>();
 /** fitHeight in the next frame, once however often the list redraws before it: reading the layout straight after
  *  writing the rows forced a layout per draw (PI-5, SH-05); the frame lays out once before it paints. */
 const fitting=new WeakSet<HTMLElement>();
@@ -1397,7 +1403,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const pageActions=(ids:string[])=>{const own=(spec.bulk?.(ids)||[]).map(a=>({...a,run:(...x:Parameters<BulkAction['run']>)=>{actOn(spec.id);return a.run(...x);}}));return [...(universal()?own.map(a=>({...a,primary:false})):own),...theirs()];};
   // The list as the server knows it: Paste names and Select by condition resolve there (on the list's As of day).
   const serverBase=()=>spec.collection?{collection:spec.collection,...(spec.parent?.()?{parent:spec.parent()!}:{}),...(v.as_of?{where:{as_of:v.as_of}}:{})}:null;
-  const bulk:{all:HTMLInputElement;bar:HTMLElement;selected:Set<string>;show:(ids:string[])=>void;box:(id:string,label:string)=>HTMLInputElement;group:(ids:string[],label:string)=>HTMLInputElement;head?:HTMLElement;banner?:HTMLElement;keys?:(scope:HTMLElement)=>void}|null=spec.bulk||(editable.length||universal()||theirs().length)&&!ext?bulkSelection(spec.noun,ids=>[...editAction(ids),...pageActions(ids)],undefined,
+  const bulk:{all:HTMLInputElement;bar:HTMLElement;selected:Set<string>;show:(ids:string[],kept?:boolean)=>void;box:(id:string,label:string)=>HTMLInputElement;group:(ids:string[],label:string)=>HTMLInputElement;head?:HTMLElement;banner?:HTMLElement;keys?:(scope:HTMLElement)=>void}|null=spec.bulk||(editable.length||universal()||theirs().length)&&!ext?bulkSelection(spec.noun,ids=>[...editAction(ids),...pageActions(ids)],undefined,
     // A child list remembers its selection for its parents only (another parent set starts afresh).
     {key:selectionKey(spec.id,spec.parent?.()),held:()=>unsettled().length>0,matching:()=>matches().filter(pickable).map(spec.rowId),all:()=>base().filter(pickable).map(spec.rowId),base:serverBase,asOf:()=>v.as_of?showDay(v.as_of):'',
       // Paged on the server: "Select all N matching" is the server's matches of the search (counted by the resolver);
@@ -1410,7 +1416,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         if(!b||n===undefined||onlyChanged||Object.keys(v.filters).some(k=>!own(k))||v.conditions&&!tree)return null;
         const f=Object.fromEntries(Object.entries(v.filters).filter(([k])=>own(k)));
         const so=normalSearch(v.search_options);
-        return {...b,where:{...b.where,...(v.q.trim()?{q:v.q.trim()}:{}),...(so?{search_options:so}:{}),...(Object.keys(f).length?{filters:f}:{}),...(tree?{conditions:tree}:{})}};}}):ext?{all:extAll!,bar:el('span',{}),selected:ext.set,show:(ids:string[])=>{extShown=ids;extBoxes.clear();extSync();},box:(id:string,label:string)=>{
+        return {...b,where:{...b.where,...(v.q.trim()?{q:v.q.trim()}:{}),...(so?{search_options:so}:{}),...(Object.keys(f).length?{filters:f}:{}),...(tree?{conditions:tree}:{})}};}}):ext?{all:extAll!,bar:el('span',{}),selected:ext.set,show:(ids:string[],kept=false)=>{extShown=ids;for(const [id,b] of extBoxes)if(!kept||!b.isConnected||!ids.includes(id))extBoxes.delete(id);extSync();},box:(id:string,label:string)=>{
     const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':'Select '+label}) as HTMLInputElement;b.checked=ext.set.has(id);
     b.addEventListener('change',()=>{b.checked?ext.set.add(id):ext.set.delete(id);extSync();ext.changed();});b.addEventListener('click',e=>e.stopPropagation());extBoxes.set(id,b);return b;},
     group:(ids:string[],label:string)=>{const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':`Select all ${label}`}) as HTMLInputElement;
@@ -1458,7 +1464,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const withView=(b:Builtin,baseFilters=v.filters)=>{const f={...baseFilters};for(const k of dims()){if(b.filters[k]?.length)f[k]=[...b.filters[k]];else delete f[k];}return f;};
   // A view's own count: its rows, whatever is typed in the search (R-35: "All requests 4", not "0" while searching).
   const countOf=(b:Builtin)=>b.count??matches(withView(b),'',null).length;
-  const applyBuiltin=(b:Builtin)=>{if(b.open){b.open();return;}if(v.preset){apply({...defaultDefinition(),filters:withView(b,defaultDefinition().filters)},'');return;}v.filters=withView(b);v.viewId='';v.preset=pin?.label||'';v.page=0;draw();};
+  const applyBuiltin=(b:Builtin)=>{if(b.open){b.open();return;}if(v.preset){apply({...defaultDefinition(),filters:withView(b,defaultDefinition().filters)},'');return;}v.filters=withView(b);v.viewId='';v.preset=pin?.label||'';v.page=0;redraw();};
   /** The filter the list shows by itself: the saved view's, else the active preset's, else its defaults with the built-in
    *  view shown (Status = Active on People, a status view on Feedback). Filter counts only what differs from it (X-01, A-33). */
   const ownFilter=():FilterState=>{const named=saved.find(x=>x.id===v.viewId);
@@ -1516,12 +1522,12 @@ export function dataTable<T>(spec:TableSpec<T>){
   const searchOptions:SearchOptionsSpec|undefined=can?{value:()=>v.search_options||undefined,set:next=>{v.search_options=normalSearch(next);v.page=0;},can}:undefined;
   // An adopted toolbar popover or column-value filter picker may outlive this table instance across a page redraw:
   // route its interactive updates to the live mounted table for the same id so edits never write into a detached body.
-  const drawLive=(resetScroll=false)=>{
+  const drawLive=(resetScroll=false,byPage=false)=>{
     if(!root.isConnected){
       const live=document.querySelector<HTMLElement>(`[data-table="${CSS.escape(spec.id)}"]`);
       if(live&&live!==root){tableDraws.get(live)?.();return;}
     }
-    draw(resetScroll);
+    if(byPage)draw(resetScroll);else redraw(resetScroll);
   };
   const parts:Omit<ToolbarSpec,'label'>={
     // A long list searched here waits for a pause in typing (one draw, not one per key: PI-3); a short one answers each key.
@@ -1643,10 +1649,10 @@ export function dataTable<T>(spec:TableSpec<T>){
   // ↑ ↓ step through every row (other pages, rows behind "Show N more"): the one opened is drawn first.
   const positionOf=(order:{r:T;page:number}[],i:number):PanelPosition=>({index:i,total:order.length,noun:spec.noun[0],
     ...(spec.panelNumber?{number:spec.panelNumber(order[i].r)}:{}),go:j=>{const x=drawnOrder()[j];if(!x)return;
-    if(x.page!==v.page){v.page=x.page;draw();}
+    if(x.page!==v.page){v.page=x.page;redraw();}
     if(!body.querySelector(rowMark(spec.rowId(x.r)))){const {groupKey}=layoutNow(),then=v.then&&v.then!==groupKey?v.then:'',keys=(k:string)=>{
       const c=spec.columns.find(c=>c.key===k),group=c?.group?.(x.r),values=list(c?.facet?.(x.r));return group?groupsIn(group).map(g=>g.key):values.length?values:['—'];};
-      for(const k of keys(groupKey)){unlimited.add(k);if(then)for(const k2 of keys(then))unlimited.add(k+' › '+k2);}draw();}
+      for(const k of keys(groupKey)){unlimited.add(k);if(then)for(const k2 of keys(then))unlimited.add(k+' › '+k2);}redraw();}
     openRow(x.r);}});
   let pendingOpen:string|null=null,pendingRead:Promise<unknown>|null=null;
   const openRow=(r:T)=>{const id=spec.rowId(r);if(busy()){pendingOpen=id;return;}
@@ -1702,15 +1708,33 @@ export function dataTable<T>(spec:TableSpec<T>){
   };
   const rowOf=(r:T,cols:Column<T>[],groupKey='',then='')=>{
     const groupedKeys=new Set([groupKey,then].filter(Boolean));
-    return opener(el('tr',{'data-row':spec.rowId(r)},...(bulk?[el('td',{class:'dt-check'},boxOf(r))]:[]),...cols.map((c,i)=>cellOf(r,c,i>0&&groupedKeys.has(c.key))),
+    const tr=opener(el('tr',{'data-row':spec.rowId(r)},...(bulk?[el('td',{class:'dt-check'},boxOf(r))]:[]),...cols.map((c,i)=>cellOf(r,c,i>0&&groupedKeys.has(c.key))),
       ...(spec.rowActions||spec.rowButtons?[el('td',{class:'dt-actions-col'},...actionsOf(r))]:[])),r);
+    // Wrapped pills make a tall row: its cells then read from the top (app.css, which cannot ask the row's cells cheaply).
+    if(tr.querySelector(':scope>td.dt-wrap .pill-list'))tr.classList.add('dt-pills');
+    return tr;
   };
+  // An unwrapped composed name scrolls with its row instead of staying pinned (app.css .dt-composed).
+  const markComposed=(tbody:HTMLElement)=>tbody.closest('table')?.classList.toggle('dt-composed',!!tbody.querySelector('td:not(.dt-wrap)>.ct-main'));
   // Group headings carry a box that ticks the group (mixed when part of it is ticked; rolls up to select-all).
   const headingRow=(k:string,rows:T[],name:string,closed:boolean,key:string,width:number,sub=false)=>el('tr',{class:'dt-group'+(sub?' dt-subgroup':'')},el('td',{colspan:String(width)},...groupHead(k,rows,name,closed,key)));
   const roving=new WeakMap<HTMLElement,()=>void>();
   // The table drawn last: Show more (more rows of the same list, the earlier ones unchanged) appends to it instead of
   // building every row again, so 300 rows cost what 100 new ones do (SH-02).
-  let drawn:{sig:string;items:T[];tbody:HTMLElement;groupKey:string;cols:string}|null=null;
+  let drawn:{sig:string;items:T[];tbody:HTMLElement;groupKey:string;cols:string;rowSig?:string;rows:Map<string,DrawnRow>;head:HTMLElement;scroll:HTMLElement}|null=null;
+  // A view change (search, filter, sort, page, a group opened or shut) moves rows, it does not change them: rows of the
+  // same records drawn alike stay as they are, and only the others are built. A draw a page asks for (`refresh`: what
+  // the cells read may have changed) builds every row.
+  type DrawnRow={r:T;tr:HTMLElement};
+  let viewChange=false;
+  const redraw=(resetScroll=false)=>{viewChange=true;draw(resetScroll);};
+  // All a row's look depends on besides its record: its columns, and the day and settings its cells read.
+  const rowSignature=(cols:Column<T>[],groupKey:string,then:string)=>JSON.stringify([cols.map(c=>[c.key,v.wrap.includes(c.key),v.widths?.[c.key]]),groupKey,then,v.as_of,menuSlot,v.preset||'',[...recentlyChanged(spec.id)||[]]]);
+  /** `want` in order inside `tbody`: rows already in place are not touched. */
+  function arrange(tbody:HTMLElement,want:HTMLElement[]){
+    const stay=new Set<Element>(want);for(const n of [...tbody.children])if(!stay.has(n))n.remove();
+    const left=[...tbody.children];let i=0;
+    for(const n of want){if(left[i]===n){i++;continue;}const j=left.indexOf(n,i);if(j>=0)left.splice(j,1);if(left[i])left[i].before(n);else tbody.append(n);}}
   function appendRows(items:T[],groupKey:string):boolean{
     const was=drawn;if(!was||!was.tbody.isConnected||was.groupKey!==groupKey||items.length<=was.items.length||!was.items.every((r,i)=>items[i]===r))return false;
     const cols=colsOf(items,groupKey);if(cols.map(c=>c.key).join()!==was.cols)return false;
@@ -1719,7 +1743,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     const byId=new Map(was.items.map(r=>[spec.rowId(r),r]));
     for(const tr of tbody.querySelectorAll<HTMLElement>(':scope>tr[data-row]')){const r=byId.get(tr.dataset.row!),cell=tr.querySelector(':scope>td.dt-check');
       if(r&&cell){const b=boxOf(r);cell.replaceChildren(...(b?[b]:[]));}}
-    if(!groupKey)tbody.append(...items.slice(was.items.length).map(r=>rowOf(r,cols)));
+    const add=(r:T,at='')=>{const tr=rowOf(r,cols,at&&groupKey);was.rows.set(at+'\n'+spec.rowId(r),{r,tr});return tr;};
+    if(!groupKey)tbody.append(...items.slice(was.items.length).map(r=>add(r)));
     else{const headings=new Map<string,HTMLElement>();
       for(const tr of tbody.querySelectorAll<HTMLElement>(':scope>tr.dt-group'))headings.set(tr.querySelector<HTMLElement>('.dt-group-toggle')?.dataset.group||'',tr);
       const groups=grouped(items,groupKey);
@@ -1727,8 +1752,8 @@ export function dataTable<T>(spec:TableSpec<T>){
         // A group's heading (its count and box) is drawn again; its rows stay.
         const prior=headings.get(k),head=headingRow(k,rows,name,closed,k,width);
         if(prior)tbody.replaceChild(head,prior);else tbody.insertBefore(head,next);
-        if(!closed)for(const r of rows)if(!old.has(r))tbody.insertBefore(rowOf(r,cols,groupKey),next);});}
-    roving.get(tbody)?.();
+        if(!closed)for(const r of rows)if(!old.has(r))tbody.insertBefore(add(r,k),next);});}
+    roving.get(tbody)?.();markComposed(tbody);
     drawn={...was,items};return true;
   }
   // ---- Column width and order by pointer ----
@@ -1742,7 +1767,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const keys=orderedCols().slice(1).map(x=>x.key),from=keys.indexOf(c.key),at=keys.indexOf(to.dataset.col!);
     if(from<0||at<0)return;keys.splice(from,1);keys.splice(at,0,c.key);v.order=keys;draw();
     body.querySelector<HTMLElement>(`thead th[data-col="${CSS.escape(c.key)}"] .dt-sort`)?.focus({preventScroll:true});});}
-  function tableOf(items:T[],groupKey:string){
+  function tableOf(items:T[],groupKey:string,keep=false){
     const then=v.then&&v.then!==groupKey?v.then:'';
     const cols=colsOf(items,groupKey,then);
     const head=el('tr',{},...(bulk?[el('th',{class:'dt-check'},bulk.head||checkTarget(bulk.all))]:[]),...cols.map((c,i)=>{
@@ -1752,7 +1777,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       const others=cols.slice(1),at=others.indexOf(c);
       const b=columnHeader({label:c.label,
         content:c.unit?el('span',{class:'dt-column-label'},c.label,' ',el('span',{class:'dt-col-unit'},`(${c.unit})`)):undefined,
-        sort:sortableCols.includes(c)?{dir,set:d=>{v.sort=d?[c.key,d]:null;v.then_sort=[];v.page=0;draw();}}:undefined,
+        sort:sortableCols.includes(c)?{dir,set:d=>{v.sort=d?[c.key,d]:null;v.then_sort=[];v.page=0;redraw();}}:undefined,
         filter:own&&c.facet&&values(c).length?panel=>panel.append(multiPick(c.label,values(c).map(([x,n])=>({value:x,label:x,hint:c.options?undefined:String(n)})),v.filters[c.key]||[],
           picked=>{if(picked.length)v.filters[c.key]=picked;else delete v.filters[c.key];v.page=0;drawLive();},'Any',false,undefined,`table:${stateId}:col-filter:${c.key}`).wrap):undefined,
         group:c.facet?{on:v.group===c.key,set:g=>{v.group=g?c.key:'';if(!g||v.then===c.key)v.then='';v.page=0;draw();}}:undefined,
@@ -1772,20 +1797,29 @@ export function dataTable<T>(spec:TableSpec<T>){
       const th=el('th',{scope:'col',class:cls,'aria-label':headingLabel||undefined,'data-col':c.key,'data-reorder':i>0&&others.length>1?'':undefined,...(sortableCols.includes(c)?{'aria-sort':on?(dir==='asc'?'ascending':'descending'):'none'}:{})},b,widthGrip(c));
       sized(th,v.widths?.[c.key]);if(i>0&&others.length>1)dragToOrder(th,c);return th;}),
       ...(spec.rowActions||spec.rowButtons?[el('th',{class:'dt-actions-col'},el('span',{class:'sr-only'},'Actions'))]:[]));
-    const width=head.childElementCount,tbody=el('tbody',{});
-    const row=(r:T)=>rowOf(r,cols,groupKey,then),heading=(k:string,rows:T[],name:string,closed:boolean,key:string,sub=false)=>headingRow(k,rows,name,closed,key,width,sub);
-    if(groupKey){for(const [k,rows,name] of grouped(items,groupKey)){const closed=v.collapsed.includes(k);tbody.append(heading(k,rows,name,closed,k));if(closed)continue;
-      if(!then){const [few,more]=limited(k,rows,name);tbody.append(...few.map(row),...(more?[el('tr',{class:'dt-more-row'},el('td',{colspan:String(width)},more))]:[]));continue;}
-      for(const [k2,sub,subName] of grouped(rows,then)){const key=k+' › '+k2,shut=v.collapsed.includes(key);tbody.append(heading(k2,sub,subName,shut,key,true));if(!shut)tbody.append(...sub.map(row));}}}
-    else tbody.append(...items.map(row));
-    roving.set(tbody,roveRows(tbody));
-    drawn={sig:'',items,tbody,groupKey,cols:cols.map(c=>c.key).join()};
+    const rowSig=rowSignature(cols,groupKey,then),was=keep&&drawn?.rowSig===rowSig?drawn:null,had=was?.rows,rows=new Map<string,DrawnRow>();
+    const width=head.childElementCount,tbody=was?.tbody||el('tbody',{}),content:HTMLElement[]=[];
+    // A record in two groups has a row in each: `at` is its group.
+    const rowIn=(at:string)=>(r:T)=>{const key=at+'\n'+spec.rowId(r),old=had?.get(key),
+      tr=old&&old.r===r&&!rows.has(key)&&!old.tr.querySelector('.dt-editor')?old.tr:rowOf(r,cols,groupKey,then);rows.set(key,{r,tr});return tr;};
+    const heading=(k:string,rows:T[],name:string,closed:boolean,key:string,sub=false)=>headingRow(k,rows,name,closed,key,width,sub);
+    if(groupKey){for(const [k,rs,name] of grouped(items,groupKey)){const closed=v.collapsed.includes(k);content.push(heading(k,rs,name,closed,k));if(closed)continue;
+      if(!then){const [few,more]=limited(k,rs,name);content.push(...few.map(rowIn(k)),...(more?[el('tr',{class:'dt-more-row'},el('td',{colspan:String(width)},more))]:[]));continue;}
+      for(const [k2,sub,subName] of grouped(rs,then)){const key=k+' › '+k2,shut=v.collapsed.includes(key);content.push(heading(k2,sub,subName,shut,key,true));if(!shut)content.push(...sub.map(rowIn(key)));}}}
+    else content.push(...items.map(rowIn('')));
+    drawn={sig:'',items,tbody,groupKey,cols:cols.map(c=>c.key).join(),rowSig,rows,head,scroll:was?.scroll||tbody};
+    if(was){
+      was.head.replaceWith(head);arrange(tbody,content);roving.get(tbody)?.();markComposed(tbody);
+      return {scroll:was.scroll,head,kept:true};
+    }
+    tbody.append(...content);roving.set(tbody,roveRows(tbody));
     const hint=`dt-rove-${++roveSequence}`;
     // The hint follows the table: the table stays the scroller's first child (its height is the content's).
     const scroll=scrollEdge(el('div',{class:'table-scroll',tabindex:0,'aria-label':`${spec.noun[1]} table`},
       // Every shared table is named by its caption (WCAG 1.3.1, QA-127e), visually hidden: the page heading says it.
       el('table',{class:'dt-table','aria-describedby':hint},el('caption',{class:'sr-only'},spec.noun[1].charAt(0).toUpperCase()+spec.noun[1].slice(1)),el('thead',{},head),tbody),el('span',{class:'sr-only',id:hint},ROVE_HINT)));
-    return {scroll,head};
+    drawn.scroll=scroll;markComposed(tbody);
+    return {scroll,head,kept:false};
   }
   // ---- Inline editing ----
   function cellOf(r:T,c:Column<T>,inGroup=false){
@@ -1915,10 +1949,10 @@ export function dataTable<T>(spec:TableSpec<T>){
   // Groups opened past their limit this visit ("Show N more").
   const unlimited=new Set<string>();
   const limited=(k:string,rows:T[],name:string):[T[],HTMLElement|null]=>{const n=spec.groupLimit;if(!n||unlimited.has(k)||rows.length<=n+1)return [rows,null];
-    return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);draw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${name==='—'?'None':name}`})];};
+    return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);redraw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${name==='—'?'None':name}`})];};
   // The redraw replaces the toggle: keep keyboard focus on the same group instead of dropping it to the page.
   const groupToggle=(k:string,n:string,closed:boolean,name=k)=>sharedGroupToggle(el('strong',name.length>56?{'data-tip':name}:{},name==='—'?'None':name),n,!closed,()=>{
-    v.collapsed=closed?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];draw();[...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});},
+    v.collapsed=closed?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];redraw();[...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});},
     {cls:'dt-group-toggle',attrs:{'data-group':k}});
   function grouped(items:T[],key:string){
     const c=spec.columns.find(x=>x.key===key),groups=new Map<string,[string,T[],string]>();
@@ -1951,6 +1985,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   // After a change the owning list reads its records again (afterChange) before the rows are drawn anew.
   const reload=async()=>{await spec.afterChange?.();if(root.isConnected)draw();};
   function draw(resetScroll=false){
+    // Taken first: a page called back below may draw the list itself.
+    const byView=viewChange;viewChange=false;
     if(account!==tableAccount)return;  // a delayed search from a signed-out table cannot write into another account
     const scroller=body.querySelector<HTMLElement>(':scope>.table-scroll');
     const left=scroller?.isConnected?scroller.scrollLeft:v.scroll?.left||0,top=scroller?.isConnected?scroller.scrollTop:v.scroll?.top||0;
@@ -1989,8 +2025,9 @@ export function dataTable<T>(spec:TableSpec<T>){
     // one list's calendar outgrows a few hundred rows.
     const shown=layout==='calendar'||layout==='timeline'?rows:rows.slice(v.page*per,(v.page+1)*per);
     period.hidden=layout!=='timeline';if(layout==='timeline')paintPeriod();
+    const keep=byView&&layout==='table'&&!spec.decorate&&!!drawn?.tbody.isConnected;let inPlace=false;
     whole=wholeGroups(rows,groupKey,layout!=='board'&&v.then&&v.then!==groupKey?v.then:'');
-    bulk?.show(shown.filter(pickable).map(spec.rowId));
+    bulk?.show(shown.filter(pickable).map(spec.rowId),keep);
     menuSlot=!!spec.rowActions&&shown.some(r=>spec.rowActions!(r).length>0);
     // The count is out of what the page offers (after its own `where`); the source total keeps recovery controls visible.
     const total=spec.rows.length,offered=spec.where?base().length:total;
@@ -2016,7 +2053,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     // "Show changed · N": the rows the last bulk change changed, one toggle away.
     const changed=recentlyChanged(spec.id),inList=changed?base().filter(r=>changed.has(spec.rowId(r))).length:0;if(!inList)onlyChanged=false;
     changedSlot.replaceChildren(...(inList?[(()=>{const b=el('button',{type:'button',class:'dt-tool'+(onlyChanged?' on':''),'aria-pressed':String(onlyChanged)},icon('check'),el('span',{class:'dt-tool-label'},`Show changed · ${inList}`));
-      b.addEventListener('click',()=>{onlyChanged=!onlyChanged;v.page=0;draw();});return b;})(),
+      b.addEventListener('click',()=>{onlyChanged=!onlyChanged;v.page=0;redraw();});return b;})(),
       // "Undo last change" stays with the list (and History has the batch) until the next change.
       ...(onlyChanged?[]:[iconButton('Stop marking changed rows','close',()=>{forgetChanged(spec.id);draw();},{class:'bare'})])]:[]));
     // "Undo last change" + History sit with the list's status in the page footer (design §3.1b) until the next change.
@@ -2042,7 +2079,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         v.filters={};v.conditions=null;v.q='';v.search_options=undefined;v.viewId='';v.preset=pin?.label||'';v.page=0;
         if(v.as_of)setAsOf('');
         if(bar.search)bar.search.value='';
-        draw();
+        redraw();
       },'secondary small'):null;
       const action=none?clear:(spec.emptyAction?.()??null);
       spec.onEmptyAction?.(!none&&!!action);
@@ -2054,10 +2091,11 @@ export function dataTable<T>(spec:TableSpec<T>){
     const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key),v.preset||'']);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;
     if(layout!=='sheet')footStatus.textContent='';
-    if(!(appendable&&appendRows(shown,groupKey))){drawn=null;
+    if(!(appendable&&appendRows(shown,groupKey))){
+      if(layout!=='table')drawn=null;
       if(layout==='table'){
-        const {scroll,head}=tableOf(shown,groupKey);
-        body.replaceChildren(scroll);
+        const {scroll,head,kept}=tableOf(shown,groupKey,keep);inPlace=kept;
+        if(!kept)body.replaceChildren(scroll);
         // A second redraw can remove this table before the first frame sees it connected.
         watchEdge(scroll);trackWidths(head);drawn!.sig=sig;
       }
@@ -2087,14 +2125,15 @@ export function dataTable<T>(spec:TableSpec<T>){
       status:`Page ${v.page+1} of ${pages}`,
       hasPrevious:v.page>0,
       hasNext:v.page<pages-1,
-      onPrevious:()=>{v.page--;draw();},
-      onNext:()=>{v.page++;draw();},
+      onPrevious:()=>{v.page--;redraw();},
+      onNext:()=>{v.page++;redraw();},
     });
     fitLater(root);
     if(root.isConnected)closeOrphanPopover();
     markOpen(body,false,spec.onOpen?m=>{const order=drawnOrder(),i=order.findIndex(x=>rowMark(spec.rowId(x.r))===m);return i<0?undefined:positionOf(order,i);}:undefined);
-    const next=body.querySelector<HTMLElement>(':scope>.table-scroll');if(next?.isConnected&&(left!==0||v.scroll.top!==0)){next.scrollLeft=left;next.scrollTop=v.scroll.top;v.scroll.left=next.scrollLeft;v.scroll.top=next.scrollTop;}
+    const next=body.querySelector<HTMLElement>(':scope>.table-scroll');if(next?.isConnected&&(v.scroll.top!==0||(inPlace?top:left)!==0)){next.scrollLeft=left;next.scrollTop=v.scroll.top;v.scroll.left=next.scrollLeft;v.scroll.top=next.scrollTop;}
     // Redrawn controls keep keyboard ownership; focusing must not undo the scroll position just restored.
+    if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});  // its row moved
     if(focused&&!focused.isConnected&&(focusKey||focusSelector)&&document.activeElement===document.body){
       const byKey=focusKey?root.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`):null;
       const host=focusSelector?root.querySelectorAll<HTMLElement>(focusSelector)[focusAt]:undefined;
@@ -2211,7 +2250,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(next.length)v.filters={...v.filters,[key]:[...next]};
     else{const f={...v.filters};delete f[key];v.filters=f;}
     v.page=0;
-    drawLive();
+    drawLive(false,true);  // a page's own call: its rows may have changed with it
   };
   const filters=():FilterState=>({filters:{...v.filters},conditions:v.conditions||null});
   /** One row's cell saved from elsewhere on the row (its menu), exactly as an edit in the cell. */

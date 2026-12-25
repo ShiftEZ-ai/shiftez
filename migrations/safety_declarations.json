@@ -813,5 +813,10 @@
   "0179_view_tabs": {
     "class": "additive",
     "sha256": "b3f1b532b046920100f2f37f6b312d62e19e15b188296db3fa844e950a438451"
+  },
+  "0180_organisation_pause": {
+    "class": "additive",
+    "sha256": "b4b19d2d73b46a7254c0f12d56389f7e58fe5589737852b74925e3a18921765f",
+    "review": "Adds two nullable organisation columns, paused_at and paused_reason. Existing organisation records are preserved and stay active."
   }
 }

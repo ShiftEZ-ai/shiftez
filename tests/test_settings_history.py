@@ -12,6 +12,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import github_integrations, settings_history
 from packages.contracts import schemas as s
+from packages.domain import time as domain_time
 from .conftest import grant_branding_editor
 from .governance_support import identity
 from .test_organisation_isolation import OTHER
@@ -836,50 +837,60 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
 
 def stored(h, model):
     with transaction(h.app.state.engine) as db:
-        return db.execute(select(model.id, model.revision, model.definition).where(
+        return db.execute(select(model.id, model.revision, model.definition, model.created_at).where(
             model.department_id == h.seed['department_id']).order_by(model.revision)).all()
 
 
-def test_every_settings_command_records_the_settings_its_version_holds(on_each):
-    """Restore finds a save's version by the settings both hold: each command that writes a version writes the same
-    into the save's record, one version a command (the first one also keeps what was there before)."""
-    h = on_each
+def saved_by_command(h, values):
+    """Real saves as fast as they go, page display and scoring in turn, each with a value of its own: value -> version id."""
+    made = {'display': {}, 'auto_schedule': {}}
     scoring = me(h)[0]['generation_defaults']['scoring']
-    numbers = {part: scoring[part] for part in ('weights', 'strengths')}
-    department = h.seed['department_id']
-    display_, score = m.DisplaySettingsVersion, m.ScoreSettingsVersion
+    for value in values:
+        made['display'][value] = display(h, whereabouts={'area_share': value, 'max_areas': 2})['version_id']
+        definition = {'strengths': scoring['strengths'], 'weights': {**scoring['weights'], 'fairness': value}}
+        latest = stored(h, m.ScoreSettingsVersion)
+        made['auto_schedule'][value] = h.command('admin', 'score.settings', {'definition': definition, 'reason': REASON},
+                                                 h.seed['department_id'], latest[-1].revision if latest else None)['settings']['id']
+    return made
 
-    def scored(fairness):
-        return {**numbers, 'weights': {**numbers['weights'], 'fairness': fairness}}
 
-    def command(kind, payload, revision):
-        return h.command('admin', kind, {**payload, 'reason': REASON}, department, revision)
-    saves = [
-        ('department_display', {display_}, lambda: display(h, whereabouts={'area_share': 31, 'max_areas': 2}, honorifics=[' Dr ', 'Prof'])),
-        ('department_display', {display_}, lambda: command(
-            'department.display.restore', {'version_id': stored(h, display_)[0].id}, me(h)[0]['revision'])),
-        ('department_settings', {display_}, lambda: save(h, print_min_scale=0.75)),
-        ('department_settings', {display_}, lambda: save(h, generation_controls={'extension_minutes': 7})),
-        ('department_settings', {score}, lambda: save(h, generation_defaults={'scoring': scored(31)})),
-        ('department_settings', {score}, lambda: command('score.settings', {'definition': scored(32)}, stored(h, score)[-1].revision)),
-        ('department_settings', {score}, lambda: command(
-            'score.settings.rollback', {'version_id': stored(h, score)[-2].id}, stored(h, score)[-1].revision)),
-        ('department_settings', {display_, score}, lambda: save(h, print_min_scale=0.8, generation_defaults={'scoring': scored(33)})),
-    ]
-    for step, (kind, writes, act) in enumerate(saves):
-        before = {model: len(stored(h, model)) for model in (display_, score)}
-        act()
-        with transaction(h.app.state.engine) as db:
-            row = db.execute(select(m.DefinitionHistory.kind, m.DefinitionHistory.snapshot).where(
-                m.DefinitionHistory.object_id == department, m.DefinitionHistory.kind.in_(settings_history.DEPARTMENT_KINDS))
-                .order_by(m.DefinitionHistory.object_revision.desc()).limit(1)).one()
-        assert row.kind == kind, step
-        for model, count in before.items():
-            now = stored(h, model)
-            assert len(now) - count == ((1 if count else 2) if model in writes else 0), (step, model)
-            if model in writes:
-                read = settings_history._scoring if model is score else dict
-                assert read(now[-1].definition) == read(row.snapshot[settings_history.SNAPSHOT_KEY[model]]), (step, model)
+def offered(entry):
+    """(what the save set, the version its Restore names or None, whether the row says that there is none)."""
+    changes = said(entry)
+    value = next(changes[name][1] for name in ('whereabouts.area_share', 'scoring.weights.fairness') if name in changes)
+    return value, (entry.get('undo') or {}).get('payload', {}).get('version_id'), entry.get('no_restore', False)
+
+
+def test_many_quick_saves_keep_the_restore_of_each(on_each, monkeypatch):
+    """Commands one after another, more than the versions a page looks through at once: every row names its own."""
+    h = on_each
+    monkeypatch.setattr(settings_history, 'BATCH', 4)
+    made = saved_by_command(h, range(41, 71))
+    for section, model in (('display', m.DisplaySettingsVersion), ('auto_schedule', m.ScoreSettingsVersion)):
+        versions = stored(h, model)
+        assert len(versions) == 31 and len({row.created_at for row in versions}) == 31, 'a version a command, each at its own time'
+        own = {**made[section], 70: made[section][69]}  # the latest save goes back to the one before it
+        for limit in (1, 7, 100):
+            rows = [offered(entry) for entry in every_page(h, section, limit)]
+            assert rows == [(value, own[value], False) for value in range(70, 40, -1)], (section, limit)
+
+
+def test_where_the_clock_went_back_over_many_saves_a_row_says_it_has_no_restore(on_each, monkeypatch):
+    """The second half of the saves carries earlier times than the first. A page that starts deep among them may not find
+    a save's version in the few it reads: then the row says so. It never names another one."""
+    h = on_each
+    monkeypatch.setattr(settings_history, 'BATCH', 3)
+    made = saved_by_command(h, range(41, 53))
+    monkeypatch.setattr(domain_time, '_offset', domain_time._offset - timedelta(minutes=10))
+    later = saved_by_command(h, range(53, 65))
+    for section in made:
+        own = {**made[section], **later[section], 64: later[section][63]}
+        whole = [offered(entry) for entry in every_page(h, section, 100)]
+        assert whole == [(value, own[value], False) for value in range(64, 40, -1)], section
+        deep = [offered(entry) for entry in every_page(h, section, 1)]
+        assert [value for value, _, _ in deep] == list(range(64, 40, -1)), section
+        assert all((version, lost) in ((own[value], False), (None, True)) for value, version, lost in deep), section
+        assert any(lost for _, _, lost in deep), section
 
 
 def migration_0140(db):

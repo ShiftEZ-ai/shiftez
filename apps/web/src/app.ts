@@ -34,7 +34,7 @@ import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
-import {calendarPeriod,addDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
+import {calendarPeriod,addDays,copyDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
 let schedSearch:SearchOptions|undefined;
@@ -109,13 +109,13 @@ import {noteRunAnswer,runSilent,runSilentWords,nextTryDue,runWaits,runWaitsWords
 import {recordUse} from './record_use.js';
 import {SHORT_LISTS,factChips,factsOf,gapsOf,missingOf,needsMark,numberCell,peopleMark,saidOnce,usualHours} from './record_list.js';
 import {autoscheduleSection} from './autoschedule_settings.js';
-import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
+import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,runStage,runTimes,runStops,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
-import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
+import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,placeLimit,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
@@ -181,7 +181,7 @@ import {popup,underHand} from './dom.js';  // what a button opens (UX › contro
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
-import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type ComparedValues} from './draft_baseline.js';
+import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type ComparedValues,departmentChangeLines} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -4789,7 +4789,12 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
           details.append(el('p',{},'These rules follow department defaults. This draft keeps its adjustments.'));
       });
       return [labels.join(' / '),details,...(decide?[decide(group)]:[])];});
-    const list=table(['Group','Change',...(decide?['Decision']:[])],rows);list.classList.add('span-2');body.append(list);
+    const list=table(['Group','Change',...(decide?['Decision']:[])],rows);
+    // What changed in a line each; every value, field by field, is folded unless one of them needs a decision
+    // or a new comparison put the choices back to the department's.
+    const lines=departmentChangeLines(preview.changes||[],(kind,n)=>plural(n,...({settings:['setting','settings'],policies:['rule','rules']} as Record<string,[string,string]>)[kind]||[singularOf(kind),kindLabel(kind).toLowerCase()]));
+    if(lines.length)body.append(el('div',{class:'span-2'},el('ul',{},...lines.map(x=>el('li',{},bidi(x)))),decide?el('strong',{},'Take this into this rota?'):null));
+    body.append(el('details',{class:'span-2',open:!lines.length||!!message||groups.some(g=>g.conflict||g.required)},el('summary',{},decide?'Compare and choose':'Compare values'),list));
   };
   if(!editable){
     dockPanel({key:'baseline-review',title:'Review draft baseline',
@@ -7578,6 +7583,11 @@ function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>voi
     else navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));};
   return {focused:()=>at?.cause.id,chips:c=>causeChips(c,data,at?.cause.id===c.id?at.shift?.id||'':'',s=>go(c,s),again),
     assign:c=>assignable(c)&&at?.cause.id!==c.id?()=>{const sid=String(c.fixes?.[0]?.scope?.shift_id||''),s=sessionsOf(c,data).find(x=>x.id===sid)||sessionsOf(c,data)[0];if(s)go(c,s);}:null,
+    place:c=>{const at1=placeLimit(c,(data.workspace.validation?.findings||[]) as Row[]);if(!at1)return null;
+      const s=sessionsOf(c,data).filter(x=>!x.locked&&!isClosed(x)),mine=s.find(x=>at?.cause.id===c.id&&x.id===at.shift?.id)||s[0],place=find('locations',at1.resource_id);
+      return {line:`${place?labelOf(place):'This place'} · ${at1.sessions} sessions at once, limit ${at1.limit}`,run:mine?()=>shiftForm(ctx(),data,mine):null,
+        more:[...(mine?[formButton('Remove session…',()=>bulkImpactDialog(ctx(),data,[String(mine.id)],'remove',()=>{}),'secondary small')]:[]),
+          ...(place&&catalogueEditable('locations')?[formButton('Change the place’s limit…',()=>catalogueForm(ctx(),'locations',place),'secondary small')]:[])]};},
     replace:c=>{if(assignable(c))return null;const t=replaceableSession(c,data.shifts,at?.cause.id===c.id?at.shift?.id:undefined);return t?()=>openReplace(c,t.shift,String(t.assignment.id)):null;},
     fill:c=>at?.cause.id===c.id&&at.shift?(assignable(c)&&!at.shift.locked&&!isClosed(at.shift)?fillBox(c,at.shift,data,again):!panel&&fixFocus?.chosen?sessionFocusBox(c,at.shift,data):null):null};
 }
@@ -7883,7 +7893,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     manualRequests.get(id)?.restore.set(column,()=>redrawAfterPress(column,()=>pageHooks.redraw?.()));  // drawn busy: drawn again when it settles
     watchGateCheck(id,d,s,state,()=>redrawAfterPress(column,()=>{if(alive(column))pageHooks.redraw?.();}),column);
     return state;};
-  const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{focused:()=>inPlace().focused?.(),chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null}:{act:undefined})};
+  const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{focused:()=>inPlace().focused?.(),chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null,place:c=>inPlace().place?.(c)||null}:{act:undefined})};
   // One hooks object: the page sets its redraw on it (fix_list.ts), which the chips call.
   const checkSummary=(summary:FixSummary):FixSummary=>{const stop=data&&!data.workspace.validation_current?checkStopFor(data.workspace):null;
     if(stop){const drawn=data!.workspace;return {...summary,checking:false,check_stop:{lead:stop.lead,cause:stop.cause,tryAgain:stop.refused?undefined:()=>checkAgain(stop,drawn)}};}
@@ -8394,19 +8404,21 @@ let readOnlySession:(s:Row)=>void=()=>{};
  *  markFields' cue says it is optional: no placeholder says it again. */
 const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;return r;};
 function copySelected(data:WorkspaceData){
-  const ids=[...selected],first=data.shifts.filter(s=>selected.has(s.id)).map(s=>toLocal(s.start,zone()).slice(0,10)).sort()[0]||departmentToday();
-  const shift=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
+  const ids=[...selected],chosen=data.shifts.filter(s=>selected.has(s.id)),dayOf=(at:string)=>toLocal(at,zone()).slice(0,10);
+  const first=chosen.map(s=>dayOf(s.start)).sort()[0]||departmentToday();
+  // The last day a session takes: one that ends at midnight ends on the day before.
+  const last=chosen.map(s=>dayOf(new Date(Date.parse(String(s.end))-1).toISOString())).sort().at(-1)||first;
+  const may=copyDays(data.workspace as Row&{starts_on:string;ends_on:string},first,last,shiftMonth(first,1));  // clamped: 31 Jan → 28/29 Feb
   const days=(a:string,b:string)=>Math.round((Date.parse(b+'T12:00:00Z')-Date.parse(a+'T12:00:00Z'))/864e5);
   // S-12: the first target day (the shared date picker) with presets, not a day-offset number. OD-17: an undoable draft
   // edit takes an optional note; left empty, the history records the routine reason.
   formDialog(`Copy ${plural(ids.length,'session')} to…`,'',form=>{
-    const target=field('First day of the copies','date',shift(first,7),{required:true,min:shift(first,-92),max:shift(first,92)});
-    const nextMonth=shiftMonth(first,1);  // clamped: 31 Jan → 28/29 Feb, 31 May → 30 Jun
-    const presets=el('div',{class:'actions sched-presets'},...([['+1 week',shift(first,7)],['+2 weeks',shift(first,14)],['Next month',nextMonth]] as [string,string][])
-      .map(([label,day])=>button(label,()=>{setDateValue(target.input,day);target.input.dispatchEvent(new Event('change',{bubbles:true}));},'secondary small')));
+    const target=field('First day of the copies','date',may.day,{required:true,min:may.min,max:may.max});
+    const presets=el('div',{class:'actions sched-presets'},...may.presets.map(([label,day])=>button(label,()=>{setDateValue(target.input,day);target.input.dispatchEvent(new Event('change',{bubbles:true}));},'secondary small')));
     // The server copies at most 100 sessions in one change: say so beside the day, before Save. inlineCheck re-applies it
     // after the date picker's own check, which clears custom validity on every new day (a preset, typing, the calendar).
-    inlineCheck(target,()=>ids.length>100?`Copy up to 100 sessions at a time (${ids.length} selected).`:'');
+    inlineCheck(target,()=>ids.length>100?`Copy up to 100 sessions at a time (${ids.length} selected).`
+      :may.day?'':'These sessions fill the whole rota, so no other day has room for a copy. Choose fewer sessions, or give the rota more days.');
     const reason=routineNote();
     form.append(target.wrap,presets,reason.wrap);
     const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}),
@@ -8462,7 +8474,7 @@ function seriesFollowing(data:WorkspaceData){
     const series=select('Recurring session',choices(rows('recurring_series'))),from=field('From','date',data.workspace.starts_on,{required:true,min:data.workspace.starts_on,max:data.workspace.ends_on});
     attachEmptySetup(ctx(),series,'recurring_series');
     const people=select('Assigned people',[{value:'preserve_offsets',label:'Keep the people already assigned'},{value:'clear',label:'Remove the people from the updated sessions'}],'preserve_offsets');
-    const replace=check('I reviewed replacing manual changes, closed sessions and assigned people',false),reason=area('Change reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
+    const replace=check('Also replace sessions that were changed, closed or have people',false),reason=area('Change reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     people.wrap.classList.add('span-2');// How dates and people carry over is explanation, not a warning: contextual help on the From field (S-13).
     attachHelp(from.wrap.querySelector('label'),helpButton('How dates carry over','Dates follow the recurring session’s own time zone. People are never cut short to fit a shorter session.','field-help'));
     form.append(series.wrap,from.wrap,people.wrap,replace.wrap,reason.wrap);
@@ -11662,9 +11674,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   const outsideGroup=outsideGroupLine(result);
   if(outsideGroup)body.append(outsideGroup);
   if(r?.phase_timings){
-    const stages=generationPhaseTimings(r.search_waited_seconds==null?r.phase_timings:{...r.phase_timings,search_seconds:r.search_waited_seconds},runSeconds);
-    if(r.first_solution_seconds!=null)stages.push(`first candidate after ${runSeconds(Number(r.first_solution_seconds))}`);
-    details.append(el('p',{class:'muted run-phases'},stages.join(' · ')));
+    details.append(el('p',{class:'muted run-phases'},runTimes(result).join(' · ')));
   }
   // Why the fair share search stopped (its warning, when there is one, is with the other warnings above the details).
   const fair=r?.fair_share_search as Row|undefined;
@@ -12349,7 +12359,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const priorities=cpSat?el('div',{class:'auto-run-options'},el('span',{class:'pick-label',id:presetId},'Priorities'),presets,weights,fairnessHelp,el('div',{class:'auto-numbers'},minutes.wrap,fairness.wrap),
       permits(CAPABILITY.ADMIN)?withIcon(button('Change scoring settings',()=>navigate('configuration/auto_schedule'),'ghost small'),'settings'):''):'';
   const presetName=()=>PRESETS.find(p=>p.key===st().preset)?.label||PRESETS[0].label;
-  /** A run under review is said as it was run (its job: who, what it kept, its priorities), never as the setup now:
+  /** A run under review is said as it was run (its job: who, what it kept, its priorities, when it
+   *  stops), still going or finished, never as the setup now:
    *  the setup may have changed since. Its dates and clinics are the duties it actually had (run_context: the selected
    *  duties' extent and their clinics); an older run without that record claims none. */
   const reviewedSummary=(j:Row)=>{const scope=j.generation_scope,o=j.effective_options||{},ctxt=j.run_context as JobRunContext|null|undefined,sel=ctxt?.selection_window;
@@ -12357,10 +12368,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const days=sel?` · duties ${formatDate(sel.start,zone())} – ${formatDate(new Date(Date.parse(sel.end)-1).toISOString(),zone())}`:'';
     // ME-19: a run over every clinic of the rota says "all clinics" (as What to fill does); a long list says how many.
     const ran=ctxt?.service_ids||[],every=services.length>0&&services.every(x=>ran.includes(x.value));
-    const clinics=!ran.length||every?' · all clinics':ran.length>3?` · ${plural(ran.length,'clinic')}`:` · ${ran.map(id=>name('services',id)).join(', ')}`;
+    const clinics=!ctxt?'':!ran.length||every?' · all clinics':ran.length>3?` · ${plural(ran.length,'clinic')}`:` · ${ran.map(id=>name('services',id)).join(', ')}`;
     return [el('b',{},`Run of ${stamp(j.created_at)}`),days,clinics,' · ',scopeLine(scope),
-      keptOld===undefined?'':keptOld?' · kept existing assignments':' · could change existing assignments',
-      cpSat&&o.weight_preset?` · ${PRESETS.find(p=>p.key===o.weight_preset)?.label||PRESETS[0].label}`:cpSat&&j.effective_options?` · ${PRESETS[0].label}`:''];};
+      keptOld===undefined?'':['queued','running'].includes(j.status)?keptOld?' · keeps existing assignments':' · may change existing assignments'
+        :keptOld?' · kept existing assignments':' · could change existing assignments',
+      cpSat&&o.weight_preset?` · ${PRESETS.find(p=>p.key===o.weight_preset)?.label||PRESETS[0].label}`:cpSat&&j.effective_options?` · ${PRESETS[0].label}`:'',
+      runStops(j)?` · ${runStops(j)}`:''];};
 
   // 3 · Review & apply: progress while it runs, then the review (filled in by load()).
   const feedback=el('div',{class:'scheduling-result','aria-live':'polite'}),history=el('div',{class:'scheduling-history'});
@@ -12386,7 +12399,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const found=Array.isArray(reported)?(reported as Row[]).filter(i=>i&&typeof i==='object'&&i.code):[];if(!found.length)return '';
     const key=job.id+JSON.stringify(found);if(early.key!==key)early={key,node:precheckIssues(data,found)};return early.node!;};
     // reasons: the places a run found nobody can fill, kept on screen while the chosen "Fill everything else" runs.
-  let active=false,review:Row|null=null,continuation:HTMLButtonElement|null=null,shortfall:Row|null=null,staleNote='',staleChanges:{job:Row;total:number}|null=null,reasons:HTMLElement|null=null;
+  // `cardRun`: the run the card shows, going or ended; its settings are its own (reviewedSummary), never the form's.
+  let active=false,cardRun:Row|null=null,review:Row|null=null,continuation:HTMLButtonElement|null=null,shortfall:Row|null=null,staleNote='',staleChanges:{job:Row;total:number}|null=null,reasons:HTMLElement|null=null;
   // The "fill everything else" run the person chose after a run found places nobody can fill: its reasons stay.
   const continuedNotes=(diagnostic:boolean)=>diagnostic?[el('p',{class:'hint'},'Some places cannot be filled, so this run fills everything else and leaves those open for you.'),
     ...(reasons?[reasons]:[])]:[];
@@ -12522,7 +12536,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       syncChildren(body,[setupLine,...(staleNote?[el('p',{class:'auto-stale',role:'status'},icon('alert'),staleNote)]:[]),...(staleAction()?[staleAction()!]:[]),
         ...setupNotes,...(st().editing?[fill]:[]),...(priorities?[priorities]:[]),...(active||st().starting?[el('p',{},button('Show run',showRun,'link-button'))]:review||feedback.querySelector('.auto-outcome')?[el('p',{},button('Back to the result',()=>{st().step=3;drawStep();},'link-button'))]:[])]);
     }else{
-      const summary=line(review?reviewedSummary(review):[...fillSummary(),cpSat?` · ${presetName()}`:''],()=>{st().step=1;st().editing=true;drawStep();});
+      // A run just asked for and not read yet is said by the form it was asked with, never by the run before it.
+      const going=st().starting||active&&!['queued','running'].includes(cardRun?.status),ran=going?null:review||cardRun;
+      const summary=line(ran?reviewedSummary(ran):[...fillSummary(),cpSat?` · ${presetName()}`:''],()=>{st().step=1;st().editing=true;drawStep();});
       if(feedback.parentNode===body)body.firstChild!.replaceWith(summary);
       else body.replaceChildren(summary,feedback,history);
     }
@@ -12772,6 +12788,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     for(const node of [...feedback.childNodes])if(node!==cancelRun?.row)node.remove();
     panel.dataset.run=String((liveRunning||latestRead)?.id||'');  // whose buttons these are (pressIn)
     history.replaceChildren();feedback.inert=history.inert=false;feedback.removeAttribute('aria-busy');review=null;continuation=null;shortfall=null;let latestRun:Row|null=null;
+    cardRun=[liveRunning,latestRead].find(j=>j?.kind==='generation')||null;
     feedback.setAttribute('aria-live',liveRunning?'off':'polite');
     if(!liveRunning)announceRun('');
     if(liveRunning){const running=liveRunning;
@@ -12814,7 +12831,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           progress.append(el('p',{class:'muted'},`Queued. Cancelling leaves the draft unchanged.${ops?' ':' If it stays queued, ask an operator to check the scheduler.'}`,opsLink()));
         }
       }
-      progress.append(checkingRules?el('p',{role:'status'},running.status==='queued'?'Waiting to start…':`Checking rules · ${elapsed}s elapsed`):generationProgress(running,elapsed,running.diagnostic_proposal,false,defaults,liveWorker),
+      progress.append(checkingRules?el('p',{role:'status'},running.status==='queued'?'Waiting to start…':`Checking rules · ${elapsed}s elapsed`):generationProgress(running,elapsed,running.diagnostic_proposal,false,liveWorker),
         // maintenance: edits made meanwhile no longer end the run; the finished proposal is checked against them (A4).
         ...(!checkingRules&&running.status==='running'&&!liveness?.nonresponding?[el('p',{class:'muted auto-keep-working'},'You can keep working. Edits are checked against the result when it finishes.')]:[]),
         ...(checkingRules?[el('progress',{'aria-label':'Rule check in progress'})]:[]));
@@ -13003,7 +13020,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const linked=sequenceStepResult(full);
       const liveText=jl?.nonresponding?(j.status==='running'?'No sign of life':'Not responding')
         :j.status==='queued'?(jl?.restarted?`Waiting for attempt ${jl.attempt}`:'Waiting to start')
-        :[stageLabel(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(serverNow()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
+        :[runStage(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(serverNow()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
       return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},runTime(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[]),...(jl?.restarted&&!['queued','running'].includes(j.status)?[` · restarted (attempt ${jl.attempt})`]:[])),
           j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result,keptExisting(full))):''),
         badge(state,tone),

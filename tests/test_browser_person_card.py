@@ -393,7 +393,8 @@ def test_contact_autofill_marks_only_own_contact_fields(browser, live_server, h,
 @pytest.mark.parametrize('screen', ['home', 'requests'])
 def test_a_coordinator_on_a_phone_keeps_the_requests_tab(browser, live_server, h, screen):
     """A name on a phone opens the person's page on the card; the tabs a coordinator has there stay, from Home and Requests."""
-    from .test_browser_requests import leave, whole_list
+    from .test_browser_requests import leave
+    from .test_browser import whole_list
     leave(h)  # the staff account's own request, waiting for a decision
     name = h.get('staff', f"/api/people/{h.seed['people'][0]}/card")['person']['display_name']
     context, page = sign_in(browser, live_server, 'coordinator', PHONE, phone_notice=True)

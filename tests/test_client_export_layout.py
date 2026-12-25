@@ -626,12 +626,12 @@ def test_supervision_away_and_published_duties_keep_their_words(client_modules):
     on = [{'person_id': 'p018', 'participation': 'supervisor', 'team_lead': True}, {'person_id': 'p019', 'participation': 'trainee', 'supervisor_person_id': 'p018', 'absent': True}]
     data = schedule([session(1, '2026-12-07', on), session(2, '2026-12-07', ['p018'], '18:00', 2, context=True)], who, ['2026-12-07'])
     cells = [r[-1] for r in draw(client_modules, data, 'services', properties=[{'key': 'people', 'on': True}, {'key': 'time', 'on': False}])['rows'] if 'Person 018 Sample' in r[-1]]
-    assert cells == ['Person 018 Sample (Team lead, Supervisor), Person 019 Sample (Trainee, away)', 'Person 018 Sample · published']
+    assert cells == ['Person 018 Sample (Team lead, Supervisor), Person 019 Sample (Trainee, absent)', 'Person 018 Sample · published']
     assert 'with Person 018 Sample' in draw(client_modules, data, 'people')['text']
 
 
 def test_someone_reported_absent_is_never_said_to_be_there_nor_the_session_covered(client_modules):
-    """A published rota keeps the check it was approved with. Someone who reported absent since is away on every sheet, fills
+    """A published rota keeps the check it was approved with. Someone who reported absent since is absent on every sheet, fills
     no place, and nobody works "with" them; the places are the screen's own count (coverOf). A reader the server tells
     nothing of the absence reads nothing of it."""
     def duty(i, day, who, **extra):
@@ -664,14 +664,14 @@ def test_someone_reported_absent_is_never_said_to_be_there_nor_the_session_cover
         said = '\n'.join(sheet['text'])
         if sheet['k'] == 'totals':  # duties as the Schedule's own Counts adds them: it says nobody is there
             continue
-        assert 'away' in said, sheet['k']
-        # Gamma's one duty is reported: every mention of the name on it says away (in People and bars, the row's name stands alone).
+        assert 'absent' in said and 'away' not in said, sheet['k']
+        # Gamma's one duty is reported: every mention of the name on it says absent (in People and bars, the row's name stands alone).
         if sheet['k'] not in ('people', 'bars'):
-            assert not re.search(r'Gamma Sample(?!\s*\(?\s*away)', said), sheet['k']
+            assert not re.search(r'Gamma Sample(?!\s*\(?\s*absent)', said), sheet['k']
         else:
-            pairs = re.findall(r'with Alpha Sample( \(away\))?', said)
-            assert pairs and '' in pairs and ' (away)' in pairs, sheet['k']
-    assert not any('away' in t for sheet in untold['sheets'] for t in sheet['text'])
+            pairs = re.findall(r'with Alpha Sample( \(absent\))?', said)
+            assert pairs and '' in pairs and ' (absent)' in pairs, sheet['k']
+    assert not any('absent' in t for sheet in untold['sheets'] for t in sheet['text'])
 
 
 def test_hours_are_the_segments_worked_not_the_span_around_a_gap(client_modules):
@@ -867,7 +867,7 @@ def test_with_open_places_off_the_places_filled_count_none_that_is_open(client_m
 
 @pytest.mark.parametrize('key', LAYOUTS)
 def test_with_status_off_nothing_says_published_or_closed_and_who_is_away_is_still_said(client_modules, key):
-    """A closed session would then read as one that is on, so it is left out; who is away stays with their other marks."""
+    """A closed session would then read as one that is on, so it is left out; who is absent stays with their other marks."""
     who, period = people(20), days('2026-12-07', 4)
     data = schedule([session(0, period[0], [{'person_id': 'p018', 'absent': True}], cover='short'), session(1, period[1], ['p018'], closed=True), session(2, period[2], ['p019'], context=True), session(3, period[3], [])], who, period)
     on, off = run(client_modules, """return [true, false].map(status => { const l = layout(input.key), m = x.buildLayout(input.data, l, status), d = r.renderLayout(m), rows = x.layoutRows(x.buildLayout(input.data, x.csvForm(l), status), r.markWords);
@@ -876,7 +876,7 @@ def test_with_status_off_nothing_says_published_or_closed_and_who_is_away_is_sti
     for said in (off['page'], json.dumps(off['rows'])):
         assert not re.search('losed|ublished|Status', said), said
     if key != 'totals':
-        assert 'losed' in on['page'] and 'ublished' in on['page'] and 'away' in off['page'] and 'away' in json.dumps(off['rows'])
+        assert 'losed' in on['page'] and 'ublished' in on['page'] and 'absent' in off['page'] and 'absent' in json.dumps(off['rows'])
     if key in ('bars', 'list'):
         assert on['rows'][0][-1] == 'Status' and len(off['widths']) == 1
     if key == 'bars':

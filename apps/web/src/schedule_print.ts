@@ -43,7 +43,7 @@ export interface PrintParticipant{
   end:string;
   participation?:string;
   supervisor_person_id?:string|null;
-  /** Their supervisor is away from this session, so nothing says they work with them. */
+  /** Their supervisor is absent on this session, so nothing says they work with them. */
   supervisor_absent?:boolean;
   team_lead?:boolean;
   overtime?:boolean;

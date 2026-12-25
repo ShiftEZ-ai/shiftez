@@ -400,7 +400,7 @@ export const sheetFacts=(m:LayoutModel):string=>!m.total?'':[plural(m.drawn,'ses
   m.filled?`${m.filled.have} of ${m.filled.need} places filled${m.filled.open?` · ${m.filled.open} open`:''}`:''].filter(Boolean).join(' · ');
 
 // ---- Words (CSV cells, accessible names) ----
-export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:'away',leaving:'leaving',proposed:'proposed'};
+export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:'absent',leaving:'leaving',proposed:'proposed'};
 /** A session of which nothing chosen is known here: it is still counted, and its name stays out. */
 export const UNSAID='Session';
 export const openWords=(n:number)=>`${n} open ${n===1?'place':'places'}`;
@@ -441,7 +441,7 @@ export function layoutRows(m:LayoutModel,mark:(k:Person['marks'][number])=>strin
     out.push([...(grouped?[m.groupHead]:[]),...(people?['Person']:[]),...colour,...(timed?['Start date','Start','End date','End']:['Date']),...facts.map(fieldName),...(!people&&m.fields.includes('people')?['People']:[]),...(people?['Marks']:[]),...(m.fields.includes('open')?['Open places']:[]),...(m.status?['Status']:covered?['Places filled / needed']:[])]);
     for(const g of m.groups)for(const {line,i} of g.lines.flatMap(line=>[...line.bars.map(b=>b.item),...[...line.cells.values()].flat()].map(i=>({line,i})))){
       const a=toLocal(i.start,m.zone),b=toLocal(i.end,m.zone),said=new Map(i.facts.map(f=>[f.key,f.text]));
-      const away=i.self?.state?STATE_WORDS[i.self.state]:'',own=i.self?[...i.self.marks.map(mark),i.lead&&'with '+i.lead,!m.status&&away].filter(Boolean).join(', '):'';  // who is away is always said
+      const away=i.self?.state?STATE_WORDS[i.self.state]:'',own=i.self?[...i.self.marks.map(mark),i.lead&&'with '+i.lead,!m.status&&away].filter(Boolean).join(', '):'';  // who is absent is always said
       out.push([...(grouped?[g.name]:[]),...(people?[i.self?i.self.name:line.name||(i.state==='open'?'Open places':i.state==='closed'?'Closed':m.none)]:[]),...(colour.length?[i.colourName]:[]),
         ...(timed?[a.slice(0,10),a.slice(11),b.slice(0,10),b.slice(11)]:[i.date]),...facts.map(k=>said.get(k)||''),
         ...(!people&&m.fields.includes('people')?[[...(i.people||[]).map(p=>personWords(p,mark)),...(!m.status&&i.state==='none'?[m.none]:[]),...(i.others?[`+${plural(i.others,'other')}`]:[])].join('; ')]:[]),...(people?[own]:[]),

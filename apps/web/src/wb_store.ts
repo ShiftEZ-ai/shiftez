@@ -2,7 +2,7 @@
  *  draw again on `store.on`; where a view is kept is known here only. Views are today's saved views (table_view.*), so
  *  the server's permissions, limits, defaults, Undo and live changes are the same ones. */
 import {notify,ownDefault,phoneQuery,CAPABILITY} from './dom.js';
-import {ApiError,command,ownErrors,onSessionReset,sessionChanged} from './api.js';
+import {ApiError,command,ownErrors,onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {bulkContext} from './bulk.js';
 import {fetchViewList,keepPageState,keepShown,keptPageState,takeView,viewsNow,type SavedView} from './table_view.js';
 import type {TableViewDefaults,TableViewDefinition,ViewTabs} from './generated.js';
@@ -29,7 +29,7 @@ export class ViewStore<V extends WbView=WbView>{
   readonly page:Page;readonly ready:Promise<void>;
   /** Why the saved views could not be read, for the page's Retry; the built-in ones still work. */
   error:unknown=null;
-  #builtIns:BuiltIn<V>[];#rows:Saved[]=[];#defaults:TableViewDefaults={} as TableViewDefaults;#tabs:Tab<V>[]=[];#open='';#kept:Kept;#view:V;/** Saves of its own whose announcement has not been heard yet. */#own:{kind:string}[]=[];#ghost:Tab<V>|null=null;#wait=0;/** The saved views have been read once. */#listed=false;
+  #builtIns:BuiltIn<V>[];#rows:Saved[]=[];#defaults:TableViewDefaults={} as TableViewDefaults;#tabs:Tab<V>[]=[];#open='';#kept:Kept;#view:V;/** Saves of its own whose announcement has not been heard yet. */#own:{kind:string}[]=[];#ghost:Tab<V>|null=null;#wait=0;/** The saved views have been read once. */#listed=false;/** Its tabs wait for an earlier save of them. */#queued=false;/** The session in which its tabs were last arranged. */#session=0;
   #listeners=new Set<(what:StoreEvent)=>void>();#stop:(()=>void)[]=[];
   constructor(page:Page,builtIns:BuiltIn<V>[],asked=''){
     this.page=page;this.#builtIns=builtIns;
@@ -237,16 +237,31 @@ export class ViewStore<V extends WbView=WbView>{
     return {...(sent.includes('order')?{order:ids(k.order)}:{}),...(sent.includes('hidden')?{hidden:ids(k.hidden)}:{}),...(sent.includes('style')?{style:k.style}:{})};}
   /** Several moves in a row are saved once. Nothing is sent before the saved views are read: their tabs would be lost. */
   #arranged(...what:(keyof ViewTabs)[]){this.#kept.unsent=[...new Set([...this.#kept.unsent,...what])];this.#keep();if(!this.#listed)return;
-    clearTimeout(this.#wait);this.#wait=window.setTimeout(()=>void this.#sendTabs(),800);}
-  async #sendTabs(){this.#wait=0;const sent=this.#kept.unsent,tabs=this.#tabsNow(sent);if(!sent.length)return;
+    this.#session=sessionKey();clearTimeout(this.#wait);this.#wait=window.setTimeout(()=>void this.#sendTabs(),800);}
+  /** One save at a time, each with the arrangement as it is when its turn comes: the server keeps what arrives last. */
+  #sendTabs():Promise<void>{this.#wait=0;if(this.#queued)return Promise.resolve();
+    this.#queued=true;const turn=(tabSaves.get(this.page)||Promise.resolve()).then(()=>this.#sendNow());tabSaves.set(this.page,turn);return turn;}
+  async #sendNow():Promise<void>{this.#queued=false;const sent=this.#kept.unsent,tabs=this.#tabsNow(sent);if(this.#over()||!sent.length)return;
+    // Arranged again meanwhile: that is sent by its own turn.
+    const newer=()=>this.#over()||!!this.#wait||this.#queued;
     try{const r=await this.#sending<{defaults:TableViewDefaults}>('table_view.set_tabs',{table_key:KEY[this.page],tabs});this.#defaults=r.defaults;
-      // Moved again meanwhile: that is sent by its own turn.
-      if(!this.#wait){this.#kept.unsent=[];this.#keep();}}
-    catch{/* it stays arranged in this browser, and is sent again when the views are next read */}}
+      if(!newer()){this.#kept.unsent=[];this.#keep();}}
+    catch(e){if(newer()||sessionChanged(e))return;
+      // Refused for what it says, it would be refused on every visit: back to how the tabs were saved.
+      if(e instanceof ApiError&&e.status>=400&&e.status<500&&!NOT_NOW.has(e.status)){this.#kept.unsent=[];this.#arrange(this.#defaults.tabs||{order:[],hidden:[],style:'both'});
+        this.#build();this.#keep();this.#say('tabs');notify('Your tabs could not be saved, so they are back as they were.','warning');return;}
+      // It stays arranged in this browser, and is sent again when the views are next read.
+      notify('Your tabs are not saved yet. They stay as they are on this device, and are saved when you next open this page.','warning');}}
+  /** Somebody else may be signed in since: nothing is sent or said, whoever closed this store and in whatever order. */
+  #over(){return this.#session!==sessionKey();}
   /** The account's arrangement, except for what was arranged here and is still to be sent. */
   #arrange(tabs:ViewTabs|null|undefined){if(!tabs)return;const own=this.#kept.unsent,k=this.#kept;
     if(!own.includes('order'))k.order=[...tabs.order||[]];if(!own.includes('hidden'))k.hidden=[...tabs.hidden||[]];if(!own.includes('style'))k.style=tabs.style||'both';k.first=(phoneQuery.matches?tabs.phone_first:tabs.first)||'';}
 }
+/** Refused for the moment, whatever was sent: signed out, too slow, something else in the way, too many at once. */
+const NOT_NOW=new Set([401,408,409,429]);
+/** The newest save of each page's tabs: a page left and opened again waits for the save it left behind. */
+const tabSaves=new Map<Page,Promise<void>>();onSessionReset(()=>tabSaves.clear());
 /** Pages opened in this visit: a return shows the view that was left open, a first visit the default. */
 const visited=new Set<Page>();onSessionReset(()=>visited.clear());
 /** `asked`: the view the address names. `planner`: whether this person plans drafts (some built-in views need it). */

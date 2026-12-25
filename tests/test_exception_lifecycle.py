@@ -283,3 +283,35 @@ def test_conversion_blockers_identify_pending_proposal_and_inheriting_person_lin
     assert own.person_ids == [person]
     assert own.line_ids == [lines_of(inherited)[1][0]['id']]
     assert own.reason.startswith('Not in the catalogue yet: ')
+
+
+def applies(h, policy, day, person=0):
+    found = h.get('coordinator', f"/api/policies/applies?person_id={h.seed['people'][person]}&day={day}")['rules']
+    return next(r for r in found if r['policy_id'] == policy['id'])
+
+
+def test_which_rule_applies_names_the_exception_on_its_days_only(h):
+    policy = h.policy({'kind': 'max_duties', 'maximum': 3}, exception=True)
+    exc = request(h, policy)
+    assert 'exception' not in applies(h, policy, '2026-10-05')  # only asked for
+    h.command('approver', 'exception.approve', {'reason': REASON}, exc['id'], exc['revision'])
+    for day in ('2026-10-04', '2026-10-10'):
+        assert applies(h, policy, day)['exception'] == {'id': exc['id'], 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    assert 'exception' not in applies(h, policy, '2026-10-03')
+    assert 'exception' not in applies(h, policy, '2026-10-11')
+    assert 'exception' not in applies(h, policy, '2026-10-05', person=1)
+
+
+def test_an_exception_whose_rule_changed_reads_stale_to_every_reader(h):
+    asked_for = h.policy({'kind': 'max_duties', 'maximum': 3}, exception=True)
+    waiting = request(h, asked_for)
+    approved = request(h, asked_for, '2099-10-04', '2099-10-11')
+    approved = h.command('approver', 'exception.approve', {'reason': REASON}, approved['id'], approved['revision'])['record']
+    readers = ('coordinator', 'approver', 'auditor')
+    assert not any(row(h, role, exc)['stale'] for role in readers for exc in (waiting, approved))
+    assert applies(h, asked_for, '2099-10-05')['exception']['id'] == approved['id']
+    h.command('approver', 'policy.retire', {'reason': REASON}, asked_for['id'], asked_for['revision'])
+    assert all(row(h, role, exc)['stale'] is True for role in readers for exc in (waiting, approved))
+    assert row(h, 'approver', waiting)['can_approve'] is False
+    withdrawn = h.command('coordinator', 'exception.end', {'reason': REASON}, waiting['id'], waiting['revision'])['record']
+    assert row(h, 'coordinator', withdrawn)['stale'] is False

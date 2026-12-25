@@ -74,14 +74,20 @@ def test_pointing_at_the_name_while_the_card_reads_never_keeps_an_answer_from_be
     assert got[2] == got[3] == ['Third']
 
 
-@pytest.mark.parametrize('pointing', [False, True], ids=['the card', 'a hover'])
-def test_the_new_day_never_joins_a_read_of_yesterday_from_before_a_change(client_modules, pointing):
-    """A read is on its way, a change arrives, and the department's day turns before the read ends."""
-    ask = "sum.cardRead('p1',true).catch(()=>{});" if pointing else ''
-    got = live(client_modules, HOVER + f"""slow=600;tags=['Second'];change('people');await wait(330);
-      tags=['Third'];change('people');now=Date.parse('2026-12-25T00:00:30Z');{ask}for(const tick of ticks)tick();
+def test_a_hover_of_the_new_day_never_joins_a_read_of_yesterday_from_before_a_change(client_modules):
+    """The open card reads, a change arrives, and the department's day turns before the read ends: then somebody points."""
+    got = live(client_modules, HOVER + """slow=600;tags=['Second'];change('people');await wait(330);
+      tags=['Third'];change('people');now=Date.parse('2026-12-25T00:00:30Z');sum.cardRead('p1',true).catch(()=>{});for(const tick of ticks)tick();
       await wait(2600);say();out.push((await sum.cardRead('p1',true)).person.tags);""")
     assert got[0][0] == 'Third' and got[1] == ['Third']
+
+
+def test_a_card_opened_on_the_new_day_never_joins_a_read_of_yesterday_from_before_a_change(client_modules):
+    """The same with the hover first: its read is on its way over the change and midnight, then the name is opened."""
+    got = live(client_modules, HOVER + """slow=600;tags=['Second'];sum.cardRead('p2',true).catch(()=>{});await wait(50);
+      tags=['Third'];change('people');now=Date.parse('2026-12-25T00:00:30Z');const later=pc.personCard(ctx,{id:'p2',revision:1,display_name:'Dr Synthetic Person'});
+      await wait(2600);out.push(['Second','Third'].filter(t=>later.textContent.includes(t)));""")
+    assert got == [['Third']]
 
 
 @pytest.mark.parametrize('pointing', [False, True], ids=['card alone', 'and a hover'])

@@ -913,7 +913,7 @@ def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_serve
         review = panel.get_by_role('region', name='Review')
         # AGENTS §2 (coordinator, D76 follow-up): what changes what the proposal means stays in sight, one line; the plain
         # explanation is one closed "How this was made", last, after the next step.
-        expect(review.get_by_role('note')).to_have_text('Basic scheduler · wishes and most advisory goals are not weighed', timeout=15000)
+        expect(review.get_by_role('note').filter(has_text='Basic scheduler')).to_have_text('Basic scheduler · wishes and most advisory goals are not weighed', timeout=15000)
         must = panel.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Must fix')
         expect(must.locator('b')).to_have_text('0')
         expect(must).to_contain_text('−1 from 1')

@@ -1023,9 +1023,9 @@ console.log(JSON.stringify({{plain:[held,gap],errors:errors.map(e=>e.message),re
 def test_a_result_without_any_rest_or_hours_limit_says_so(client_modules):
     rota, limit = {'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'mandatory': True, 'starts_on': None, 'ends_on': None}
     advice = {**limit, 'mandatory': False}
-    got = run(client_modules, "const t=n=>n?n.textContent:'';console.log(JSON.stringify([t(m.noLimitNote([{id:'fair'}],a.rota,()=>{})),"
-              "t(m.noLimitNote([{id:'fair'}],a.rota)),t(m.noLimitNote([{id:'rest',work_limit:a.limit}],a.rota,()=>{})),"
-              "t(m.noLimitNote([{id:'rest',work_limit:a.advice}],a.rota))]));",
+    got = run(client_modules, "const words=n=>n?n.textContent:'';console.log(JSON.stringify([words(m.noLimitNote([{id:'fair'}],a.rota,()=>{})),"
+              "words(m.noLimitNote([{id:'fair'}],a.rota)),words(m.noLimitNote([{id:'rest',work_limit:a.limit}],a.rota,()=>{})),"
+              "words(m.noLimitNote([{id:'rest',work_limit:a.advice}],a.rota))]));",
               {'rota': rota, 'limit': limit, 'advice': advice})
     assert got == ['No rest or hours limit yetOpen rules', 'No rest or hours limit yet', '',
                    'Rest and hours limits are advice only']

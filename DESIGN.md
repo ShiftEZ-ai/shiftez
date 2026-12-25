@@ -119,6 +119,9 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   card and page of paper shows the clock (`waitMark`, "Checking") and none of the old result; one that ended without an
   answer keeps the clock ("Not checked since the last change") and shows what had to be fixed again. Read a check only
   through `findingsNow`, `outOfDate` (`planner_logic.ts`) and `coverOf`; `tests/test_client_old_check.py` draws them all.
+- **A "+N" is never quieter than what it hides**: it carries the worst mark of the people or sessions behind it with the
+  count, the clock of a check under way, and their words in its name; a press on the mark lists them (`carryIssues`;
+  the Schedule's own layouts: `markMore`). `tests/test_client_more_marks.py` draws every one.
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
   rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
   couldn’t be read); "open places", "Fix list" and "session" are the

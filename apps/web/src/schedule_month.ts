@@ -7,7 +7,7 @@ import {drawnPeople,markToday,markWeekend,ownDutyNotice,weekRowLabel} from './pl
 import {tag} from './planner_rules.js';
 import {clashMark} from './double_booking.js';
 import {openMarkerFrom} from './issue_marker.js';
-import {dayCard,dayEntries,dressSessions,issuesMark,markAdded,markGone,markPublished,outsideDraft,proposedOn,wishStar,withMenu} from './schedule_dress.js';
+import {dayCard,dayEntries,dressSessions,issuesMark,markAdded,markMore,markGone,markPublished,outsideDraft,proposedOn,wishStar,withMenu} from './schedule_dress.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
@@ -146,6 +146,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
       card.append(...shown.map(l=>l.node));
       if(hidden.length){const more=overflowMore(hidden.length,['line','lines'],{of:`on ${formatDate(day,b.zone)}`,action:'open the day',cls:'wl-line wl-rest',as:'button'});
         more.dataset.session=[...new Set(hidden.flatMap(l=>((l.node.matches('.wl-line')?l.node:l.node.querySelector<HTMLElement>('.wl-line')!).dataset.session||'').split(' ')))].join(' ');
+        const rest=more.dataset.session.split(' ');markMore(b,more,list.filter(s=>rest.includes(String(s.id))),formatDate(day,b.zone));
         more.tabIndex=-1;more.addEventListener('click',e=>{e.stopPropagation();b.open('day',day,b.days);});card.append(more);}
     }
     if(b.heads.count&&t.need)card.append(el('small',{class:'wl-fill'+(t.short?' short':''),'aria-hidden':'true'},`${t.have}/${t.need}`));

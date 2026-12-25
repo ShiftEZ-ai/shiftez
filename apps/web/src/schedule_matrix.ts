@@ -4,7 +4,8 @@ import {el,formatDate,formatTime,groupToggle,LEGEND_ORDER,plural} from './dom.js
 import {markToday,markWeekend,roving,scheduleWidths} from './planner_week.js';
 import {sessionCode} from './schedule_item.js';
 import {dayHead,dayNumber,dayNumbers,factsOf,waitOf,waitWords,weekdayName,type LayoutBoard} from './schedule_layout.js';
-import {dressSessions,markPublished,outsideDraft} from './schedule_dress.js';
+import {dayIssues,dressSessions,markMore,markPublished,outsideDraft} from './schedule_dress.js';
+import {carryIssues} from './issue_marker.js';
 import {sessionPeople} from './schedule_people.js';
 import {iconTile} from './wb_grid.js';
 import {wbIcon} from './wb_icons.js';
@@ -49,7 +50,8 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     const open=el('button',{type:'button',class:own?`mx-duty duty-${b.tint(s)}`:'mx-time','data-details':'session:'+s.id,'aria-label':label,...(b.hooks?{'data-ctip':label}:{'data-tip':label})},
       ...(own?[type.icon(),el('span',{class:'truncate'},v.cells==='codes'?sessionCode(b.ctx,s):type.name),o.columns[0]?.day?null:el('small',{},`${weekdayName(day)} ${dayNumber(day)}`)]:[when]));
     open.addEventListener('click',()=>b.open('session',String(s.id)));
-    if(own&&at.some(([d,k])=>d==='person'&&k))dressSessions(b,open,[s],{person:at.find(([d])=>d==='person')![1],cell:false});else dressSessions(b,open,[s],{cell:false});
+    const person=own&&at.find(([d,k])=>d==='person'&&k)?.[1];
+    if(person){dressSessions(b,open,[s],{person,cell:false});if(b.hooks)carryIssues(open,dayIssues(b,[s],person),{title:b.fullName(person),key:b.legend});}else dressSessions(b,open,[s],{cell:false});
     // A row of one person's value cannot hold the session's open places: they belong to nobody yet.
     const names=own?[]:who?sessionPeople(coded,{...s,participants:who} as Row,{teams:false,gaps:at.some(([,key])=>key===''),still:o.still}):sessionPeople(coded,s,{limit:o.still?undefined:v.teamRows,still:o.still});
     return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':'')+(s.context?' wl-ctx':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null,waitOf(b,[s])),
@@ -69,6 +71,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     if(v.cells==='counts'){n.classList.add('wk-sum');n.append(count(here,at,c,name));return n;}
     n.append(...here.slice(0,limit).map(s=>item(s,at,c.key)));
     if(here.length>limit){const more=el('button',{type:'button',class:'pchip more'},`+${here.length-limit}`);more.setAttribute('aria-label',`${plural(here.length-limit,'more session')} in ${name}, ${c.label}`);
+      markMore(b,more,here.slice(limit),`${name}, ${c.label}`,personal&&!nobody?s=>about(s,at,c.key).map(p=>String(p.person_id)):undefined);
       more.addEventListener('click',()=>{const from=n.children.length-1;more.remove();n.append(...here.slice(limit).map(s=>item(s,at,c.key)));n.children[from]?.querySelector('button')?.focus();});n.append(more);}
     return n;
   }

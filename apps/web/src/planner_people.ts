@@ -15,7 +15,8 @@ import {scheduleLeave} from './schedule.js';
 import {TERMS} from './terms.js';
 import {tag,ruleSummary,dayTitle,addsToSelection,selectSession} from './planner_rules.js';
 import {leaveTypeName,causeText} from './findings.js';
-import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom} from './issue_marker.js';
+import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom,carryIssues,type Issue} from './issue_marker.js';
+import {clashesOf,clashText} from './double_booking.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
 
@@ -34,6 +35,10 @@ export const tagChips=(p:Row)=>((p.tags||[]) as string[]).slice(0,2).map(t=>{con
 export function dutyIssues(w:WorkspaceData['workspace']):Map<string,Row[]>{
   const out=new Map<string,Row[]>();for(const f of findingsNow(w))if(f.person_id&&f.shift_id&&f.severity==='error'){const k=f.person_id+':'+f.shift_id;out.set(k,[...(out.get(k)||[]),f]);}
   return out;}
+/** What is wrong with one person's duty: the check's must fixes, and a double booking the rota holds that the check has not said. */
+export function dutyProblems(found:ReadonlyMap<string,Row[]>|null,s:Row,person:string):Issue[]{
+  const mine=found?.get(person+':'+s.id)||[],clash=mine.some(f=>f.code==='TIME_OVERLAP')?undefined:clashesOf(s,person)[0];
+  return [...mine.map(f=>findingIssue(f)),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),shift:String(s.id)}]:[])];}
 /** A trainee's recorded supervisor on the same session (never rank or team lead): their id, or ''. */
 export const supervisorOn=(s:Row,p:Row):string=>p.participation==='trainee'&&p.supervisor_person_id&&(s.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?String(p.supervisor_person_id):'';
 let redrawPeople:(()=>void)|null=null;
@@ -331,7 +336,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           const cell=el('div',{class:'pg-cell'+ctxCls(d)+(more?' two':''),role:'gridcell','data-day':d});
           layer.wish(cell,person.id,d);
           for(const {shift,p} of more?items.slice(0,1):items){
-            const problem=(issues.get(person.id+':'+shift.id)||[]).map(f=>findingIssue(f));
+            const problem=dutyProblems(issues,shift,person.id);
             // A trainee on the same session as their named supervisor is paired: with Supervision teams on, ↳ and the
             // supervisor's code (paper: their name, on a line of its own); its accessible name and card always say who.
             const trainee=p.participation==='trainee',lead=leadOf(shift,p);
@@ -370,11 +375,9 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             const first=items[0].shift,chip=cell.querySelector(':scope>.pg-chip')!;
             const fold=el('span',{class:'pg-fold','aria-hidden':'true'},sessionCode(ctx,first));fold.classList.add('duty-'+stampChip(fold,first,person.id));
             m.prepend(fold);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+chip.getAttribute('aria-label'));
-            const issuesOf=(s:Row)=>(issues.get(person.id+':'+s.id)||[]).map(f=>findingIssue(f));
-            const own=issuesOf(first),held=items.slice(1).flatMap(({shift})=>issuesOf(shift));
-            const rest=issueMarker(held,{title:fullNameOf(person),inside:true,key});
-            if(items.slice(1).some(({shift})=>old.has(String(shift.id))))m.append(waitMark(data.workspace,key));
-            if(rest){m.append(rest);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+issueLabel(held));}
+            const own=dutyProblems(issues,first,person.id),held=items.slice(1).flatMap(({shift})=>dutyProblems(issues,shift,person.id));
+            carryIssues(m,held,{title:fullNameOf(person),key,wait:items.slice(1).some(({shift})=>old.has(String(shift.id)))?{mark:waitMark(data.workspace,key),words:checkWords(data.workspace).toLowerCase()}:null});
+            const rest=m.querySelector(':scope>.iss-mark');
             // The first duty's must-fix is on its chip; folded, one mark stands for the whole day's (app.css).
             if(own.length){const all=issueMarker([...own,...held],{title:fullNameOf(person),inside:true,key})!;all.classList.add('pg-fold-iss');rest?.classList.add('pg-held');m.append(all);}
             cell.append(key.mark(m,'more',el('b',{class:'pg-more lg-mark','aria-hidden':'true'},'+1'),'More duties',3));

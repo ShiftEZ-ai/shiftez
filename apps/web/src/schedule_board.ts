@@ -2,7 +2,7 @@
 import {el,emptyLine,formatDate,formatTime,hoverCard,plural,overflowMore,LEGEND_ORDER} from './dom.js';
 import {ownDutyNotice} from './planner_week.js';
 import {shiftPlace} from './schedule_item.js';
-import {dressSessions,issuesMark,sessionCard,sessionEntries,withMenu} from './schedule_dress.js';
+import {dressSessions,issuesMark,markMore,sessionCard,sessionEntries,withMenu} from './schedule_dress.js';
 import {clashMark} from './double_booking.js';
 import {sessionPeople} from './schedule_people.js';
 import {factsOf,troubleOn,waitOf,waitWords,fixCount,weekdayName,dayNumber,type LayoutBoard,type Shown} from './schedule_layout.js';
@@ -43,7 +43,7 @@ export function boardLayout(host:HTMLElement,b:LayoutBoard,o:{/** The view's own
     const ids=list.map(s=>String(s.id)),cards=el('ul',{class:'wl-cards'});
     const draw=(from:number)=>{cards.append(...list.slice(from,from+limit).map(s=>card(s,ids,shown.name)));const left=list.length-from-limit;
       if(left<=0)return;
-      const more=overflowMore(left,['session','sessions'],{of:`in ${shown.name}`,action:'show them',cls:'wl-line wl-rest',as:'button'}),li=el('li',{},more);
+      const more=overflowMore(left,['session','sessions'],{of:`in ${shown.name}`,action:'show them',cls:'wl-line wl-rest',as:'button'}),li=el('li',{},markMore(b,more,list.slice(from+limit),shown.name));
       more.addEventListener('click',()=>{const next=cards.children.length-1;li.remove();draw(from+limit);cards.children[next]?.querySelector('button')?.focus();});cards.append(li);};
     draw(0);
     root.append(el('section',{class:'wl-col',role:'listitem','aria-label':`${shown.name}, ${plural(list.length,'session')}`},

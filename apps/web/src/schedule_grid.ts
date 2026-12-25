@@ -5,8 +5,8 @@
 import {el,legend,type Legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
 import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu,openPlaces,markOpen,emptyRow,showPairs,waitMark} from './planner_week.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
-import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson,tagChips,dutyIssues,supervisorOn} from './planner_people.js';
-import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom} from './issue_marker.js';
+import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson,tagChips,dutyIssues,dutyProblems,supervisorOn} from './planner_people.js';
+import {issueList,findingIssue,carryIssues,type Issue} from './issue_marker.js';
 import {tag,addsToSelection} from './planner_rules.js';
 import {openDetails} from './details.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
@@ -168,16 +168,17 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const pairs=!!table&&showPairs('chip'),issues=table?dutyIssues(data.workspace):null;
   const issuesOf=(list:Unit[])=>issues?list.flatMap(u=>(issues.get(u.pid+':'+u.s.id)||[]).map(f=>findingIssue(f))):[];
   const pairOf=(u:Unit)=>{const p=table&&u.pid?(u.s.participants as Row[]).find(x=>x.person_id===u.pid):undefined,lead=p?supervisorOn(u.s,p):'';return {lead:lead?people.get(lead):undefined,alone:p?.participation==='trainee'&&!lead};};
-  const markIssues=(n:HTMLElement,list:Unit[])=>{const clock=waiting(list.map(u=>u.s),key);if(clock){n.append(clock);n.setAttribute('aria-label',n.getAttribute('aria-label')+' · '+checkWords(data.workspace).toLowerCase());}
-    const found=issuesOf(list),mark=found.length?issueMarker(found,{title:fullNameOf(people.get(list[0].pid)),inside:true,key}):null;
-    if(mark){n.append(mark);openMarkerFrom(n);n.setAttribute('aria-label',n.getAttribute('aria-label')+' · '+issueLabel(found));}};
+  // What stands for several duties ("+N", "2×M") carries what is wrong with every one, a double booking too: no tag of theirs is drawn.
+  const heldIssues=(list:Unit[])=>list.flatMap(u=>dutyProblems(issues,u.s,u.pid));
+  const markIssues=(n:HTMLElement,list:Unit[],found:Issue[])=>{const clock=waiting(list.map(u=>u.s),key);
+    carryIssues(n,found,{title:fullNameOf(people.get(list[0].pid))||n.getAttribute('aria-label')||'',key,wait:clock&&{mark:clock,words:checkWords(data.workspace).toLowerCase()}});};
   const moreKey=(node:Element)=>{key.mark(node,'more',el('b',{class:'tl-more lg-mark','aria-hidden':'true'},'+2'),'More here: select to see all',3);};
   const cellLabel=new WeakMap<HTMLElement,string>();
   /** `all`: the duties it stands for when they read the same ("2×M"). */
   const chip=(u:Unit,extra='',parts=partsOf(u),all=[u])=>{
-    const s=u.s,problem=issuesOf(all),clash=clashTag(s,u.pid||undefined),words=itemWords(parts),{lead,alone}=pairOf(u);
+    const s=u.s,problem=all.length>1?heldIssues(all):issuesOf(all),clash=clashTag(s,u.pid||undefined),words=itemWords(parts),{lead,alone}=pairOf(u);
     const b=el('button',{type:'button',class:`pg-chip${s.context?' sd-greychip':''}`,'data-session':s.id,'data-person':u.pid},
-      ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),problem.length?null:clash,
+      ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),problem.some(x=>x.code==='TIME_OVERLAP')?null:clash,
       lead&&pairs?key.mark(el('span',{class:'pr'},'↳ '+hooks.code(lead)),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1):null);
     // The chip is the drawn mark of its code and its hue (dom.ts legend `mark`).
     // The place is in its name unless a shown property says it (QA-127a): a row may be a person, not a place.
@@ -185,7 +186,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const own=chipName(s,extra,!!clash,b);  // its key entry too, whatever it is called
     b.setAttribute('aria-label',(all.length>1?`${all.length} ${s.type_snapshot.name} sessions, ${extra}`:own+place+(words.length?', '+words.join(', '):''))+(lead?' · with '+fullNameOf(lead):alone?' · without their supervisor':''));
     if(alone){b.classList.add('alone');key.mark(b,'alone',el('span',{class:'pg-chip alone','aria-hidden':'true'},'TR'),'Trainee without their supervisor',1);}
-    const c=weekView.colourBy==='type'?dutyColour(s):colours.seenChip(s,u.pid,b);b.classList.add('duty-'+c);colours.codeMark(s,b);table?.chip(b,s,parts.some(x=>x.key==='time'));markIssues(b,all);
+    const c=weekView.colourBy==='type'?dutyColour(s):colours.seenChip(s,u.pid,b);b.classList.add('duty-'+c);colours.codeMark(s,b);table?.chip(b,s,parts.some(x=>x.key==='time'));markIssues(b,all,problem);
     hoverCard(b,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${c}`},sessionCode(ctx,s)),el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatDate(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${shiftPlace(ctx,s)}${lead?' · with '+fullNameOf(lead):''}`))),
       ...(problem.length?[issueList(problem,{interactive:false})]:clashesOf(s,u.pid||undefined,true).map(x=>el('p',{class:'clash-tag'},clashText(x)))),
       // One line per cell: the day's protected time, which the chip shows only as its corner.
@@ -236,7 +237,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const rest=codes.slice(drawn.length).flatMap(x=>x.units);
     if(rest.length){
       const m=overflowMore(rest.length,['session','sessions'],{of:`in ${label}`,action:`show all ${sorted.length}`,cls:'link-button tl-more sg-more'});
-      moreKey(m);markIssues(m,rest);more.set(m,{units:sorted,title:label});node.append(m);
+      moreKey(m);markIssues(m,rest,heldIssues(rest));more.set(m,{units:sorted,title:label});node.append(m);
     }
     return node;};
   // The groups' fill per day: only when rows are people and the group is of sessions (a session's places are no rank's).

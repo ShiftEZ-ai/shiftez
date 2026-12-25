@@ -5,8 +5,8 @@ import {personPill} from './person_pill.js';
 import {teamGroups} from './planner_teams.js';
 import {drawnPeople} from './planner_week.js';
 import {teamView,teamProblem} from './team_view.js';
-import {openMarkerFrom} from './issue_marker.js';
-import {dressSessions,issuesMark,markAdded,markGone,proposedOn,wishStar} from './schedule_dress.js';
+import {carryIssues,openMarkerFrom} from './issue_marker.js';
+import {dayIssues,dressSessions,issuesMark,markAdded,markGone,proposedOn,wishStar} from './schedule_dress.js';
 import {factsOf,markYou,type DraftMarks,type LayoutBoard,type Marked} from './schedule_layout.js';
 import type {Row} from './types.js';
 
@@ -42,12 +42,13 @@ export function sessionPeople(b:LayoutBoard,s:Row,o:PeopleOptions={}):HTMLElemen
   if(o.teams===false||!shows('supervisor'))out.push(...drawn.shown.map(pill));
   else for(const team of teamGroups(drawn.shown,roster)){
     const problem=teamProblem(team,roster,id=>f.must.filter(x=>x.person_id===id).map(x=>({...x})));
-    out.push(team.length>1||problem?teamView(team,{density:'row',layout:'box',nameOf:b.name,fullName:b.fullName,member:e=>pill(e.p),problem,key,hue,limit:o.limit,more:()=>b.open('session',String(s.id))}):pill(team[0].p));
+    out.push(team.length>1||problem?teamView(team,{density:'row',layout:'box',nameOf:b.name,fullName:b.fullName,member:e=>pill(e.p),problem,key,hue,limit:o.limit,issues:hidden=>b.hooks?hidden.flatMap(e=>dayIssues(b,[s],String(e.p.person_id))):[],more:()=>b.open('session',String(s.id))}):pill(team[0].p));
   }
   // Search shows some of a session's people: the others are one number, never left out in silence.
   if(drawn.hidden.length){
     const n=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':`${plural(drawn.hidden.length,'other person','other people')}, not shown by the search`}),class:'pchip others'},`+${drawn.hidden.length}`);
     if(!o.still)n.addEventListener('click',e=>{e.stopPropagation();b.open('session',String(s.id));});
+    if(b.hooks)carryIssues(n,drawn.hidden.flatMap(id=>dayIssues(b,[s],id)),{title:b.duty(s).name,key});
     out.push(key.mark(n,'others',el('span',{class:'pchip others lg-mark','aria-hidden':'true'},'+2'),'Others on the session, not shown by the search',LEGEND_ORDER.mark));
   }
   for(const id of adds)out.push((n=>(markAdded(key,n),n))(personPill({label:'+ '+b.name(id),full:b.fullName(id),person:id,base:el('span',{'aria-label':'Proposed: '+b.fullName(id)})})));

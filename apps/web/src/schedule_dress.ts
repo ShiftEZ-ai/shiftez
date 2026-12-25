@@ -4,14 +4,14 @@
 import {el,icon,formatDate,formatTime,hoverCard,menu as openMenu,plural,toLocal,LEGEND_ORDER,type Legend} from './dom.js';
 import {assignmentEntries,attendance,hcHead,line,lockEntries,openAssignment,showAdvisory,whyHere,wishMark,workLines,type Duty,type MenuEntry} from './planner_week.js';
 import {addsToSelection,ruleSummary,selectSession,tag,type Target} from './planner_rules.js';
-import {findingIssue,issueList,issueMarker,type Issue} from './issue_marker.js';
+import {carryIssues,findingIssue,issueList,issueMarker,type Issue} from './issue_marker.js';
 import {clashesOf,clashText} from './double_booking.js';
 import {ISSUE_LIST_LIMIT} from './generated.js';
-import {isClosed} from './planner_logic.js';
+import {ABSENCE_CODES,isClosed} from './planner_logic.js';
 import {routeHash} from './routes.js';
 import {sessionCode,shiftPlace} from './schedule_item.js';
 import {wishWords} from './wishes.js';
-import {factsOf,troubleOn,waitWords,type LayoutBoard} from './schedule_layout.js';
+import {factsOf,troubleOn,waitOf,waitWords,type LayoutBoard} from './schedule_layout.js';
 import type {Row} from './types.js';
 
 const peopleOf=(s:Row)=>(s.participants||[]) as Row[];
@@ -53,9 +53,23 @@ function fixList(b:LayoutBoard,sessions?:readonly Row[]){
   const h=b.hooks,w=b.data.workspace;if(!h?.editable||h.open||w.status==='published')return undefined;
   return ()=>{if(!h.fixList?.(sessions?.length===1?{shift:String(sessions[0].id)}:undefined))b.ctx.navigate(routeHash('schedule',['issues'],{draft:w.id}).slice(1));};
 }
-/** A day's issues: what the check found, and somebody away or in two places on a session it has no finding for. */
-export const dayIssues=(b:LayoutBoard,sessions:readonly Row[]):Issue[]=>[...sessions.flatMap(s=>{const f=factsOf(b).of(s);
-  return !s.context&&f.state==='fix'&&!f.must.length&&f.trouble?[{severity:'error' as const,words:troubleOn(b,f),where:`${b.duty(s).name} ${timesOf(b,s)}`,shift:String(s.id)}]:[];}),...issuesOf(b,sessions)];
+/** Everything wrong on these sessions, or with one person on them: what the check found, and somebody away or in two
+ *  places whom it has not named. */
+export const dayIssues=(b:LayoutBoard,sessions:readonly Row[],person?:string):Issue[]=>[...sessions.flatMap(s=>{const f=factsOf(b).of(s);if(s.context||f.state==='closed')return [];
+  const at={severity:'error' as const,where:`${b.duty(s).name} ${timesOf(b,s)}`,shift:String(s.id)},said=(id:string,...codes:string[])=>f.must.some(x=>String(x.person_id||'')===id&&codes.includes(x.code));
+  return peopleOf(s).map(p=>String(p.person_id)).filter(id=>!person||id===person).flatMap(id=>[
+    ...(f.away.has(id)&&!said(id,...ABSENCE_CODES)?[{...at,words:`${b.name(id)} away`}]:[]),
+    ...(clashesOf(s,id).length&&!said(id,'TIME_OVERLAP')?[{...at,code:'TIME_OVERLAP',words:`${b.name(id)} in two places`}]:[])]);}),...issuesOf(b,sessions,person)];
+/** "+N" over sessions, or over what `people` have on them, says the worst of what it hides: its mark, or the open places when
+ *  nothing must be fixed, and the clock. */
+export function markMore<T extends HTMLElement>(b:LayoutBoard,more:T,hidden:readonly Row[],title:string,people?:(session:Row)=>readonly string[]):T{
+  if(!b.hooks)return more;
+  const facts=factsOf(b),issues=people?hidden.flatMap(s=>people(s).flatMap(id=>dayIssues(b,[s],id))):dayIssues(b,hidden),open=hidden.reduce((n,s)=>n+(people?0:facts.of(s).open),0),must=issues.some(i=>i.severity==='error');
+  carryIssues(more,issues,{title,key:b.legend,wait:{mark:waitOf(b,hidden),words:waitWords(b,hidden)}});
+  if(open){more.setAttribute('aria-label',`${more.getAttribute('aria-label')||more.textContent} · ${plural(open,'open place')}`);
+    if(!must)more.append(b.legend.mark(el('span',{class:'wl-gap','aria-hidden':'true'},icon('plus'),String(open)),'open',el('span',{class:'wl-gap must lg-mark','aria-hidden':'true'},icon('plus')),'Open place',LEGEND_ORDER.state));}
+  more.classList.toggle('bad',must);more.classList.toggle('short',!must&&open>0);
+  return more;}
 /** The marker of a day, a row or a session: its card lists the issues, a press keeps the list open with Fix or Why.
  *  Beside a day or a row it says how many sessions are to fix, as their other marks do. */
 export function issuesMark(b:LayoutBoard,sessions:readonly Row[],title:string,o:{inside?:boolean;words?:boolean;person?:string}={}):HTMLElement|null{

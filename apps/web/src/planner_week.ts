@@ -10,14 +10,14 @@ import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LE
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,outOfDate,knownAbsences,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,outOfDate,knownAbsences,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
 import {teamView,teamProblem,teamLabel,teamIssue,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {timesOfDay,timeOfDayAt} from './times_of_day.js';
-import {issueMarker,issueGlyph,issueLabel,findingIssue,issueList,SEVERITY_WORDS,LEVEL_WORDS,type Issue as MarkIssue} from './issue_marker.js';
+import {issueMarker,issuesIn,carryIssues,issueGlyph,issueLabel,findingIssue,issueList,SEVERITY_WORDS,LEVEL_WORDS,type Issue as MarkIssue} from './issue_marker.js';
 import {mustWords} from './fix_list.js';
 import {routeHash} from './routes.js';
 import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
@@ -30,7 +30,7 @@ import {listFacts,tagChips,whoChips} from './person_chips.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
-import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
+import {clashMark,clashNote,clashTag,clashesOf,clashText} from './double_booking.js';
 import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
 import {wishWords} from './wishes.js';
 import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
@@ -1384,7 +1384,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           // data-limit: the live auto-schedule view keeps the first CELL_LIMIT showing as chips move (and replaces the chips
           // it changes, so a click finds them again).
           const more=overflowMore(chips.length-CELL_LIMIT,CELL_MORE.noun,{...CELL_MORE,cls:'pchip more',attrs:{'data-limit':String(CELL_LIMIT),'data-cell':cellKey(r,day)}});
-          chips[CELL_LIMIT-1].after(more);
+          chips[CELL_LIMIT-1].after(carryIssues(more,hiddenIn(chips.slice(CELL_LIMIT)),{title:`${r.type} · ${dayTitle(day)}`,key}));
         }
         row.append(cell);
       }
@@ -1395,6 +1395,16 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   /** Month: one band per week (its days' headers), then one lane per group whose cells show the first few people
    *  (density: compact 3, comfortable 2) and "+N more", which lists the day's whole lane. Days of the next or last
    *  month fill the first and last band, greyed. */
+  /** What a Month cell's "+N" hides: the trouble of the people and sessions it has not drawn. */
+  function monthRest(list:readonly Row[],cell:HTMLElement):MarkIssue[]{
+    const drawn=new Set([...cell.querySelectorAll<HTMLElement>('.pchip[data-person]')].map(c=>c.dataset.shift+':'+c.dataset.person));
+    return list.flatMap(s=>{const people_=s.participants as Row[],hidden=people_.filter(p=>!drawn.has(s.id+':'+p.person_id)),at=`${s.type_snapshot.name} ${time(s)}`;
+      const away=absentFrom(s,w.status,[...byKey.get(s.id)||[],...knownAbsences(w,s.id)]);
+      return [...hidden.flatMap(p=>{const said=personIssues(s,p,false),who=fullNameOf(people.get(p.person_id)),has=(...codes:string[])=>said.some(i=>codes.includes(i.code||'')),clash=has('TIME_OVERLAP')?undefined:clashesOf(s,p.person_id)[0];
+          return [...said.map(i=>({...i,where:`${at} · ${who}`})),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),where:at,shift:String(s.id)}]:[]),
+            ...(away.has(p.person_id)&&!has(...ABSENCE_CODES)?[{severity:'error' as const,words:`${who} absent`,where:at,shift:String(s.id)}]:[])];}),
+        ...(cell.querySelector(`.wk-open-row [data-shift="${s.id}"]`)||hooks.hidePlanningBadges||(people_.length&&!hidden.length)?[]:sessionIssues(s).map(f=>findingIssue(f,at)))];});
+  }
   function monthBands(){
     const unit=DIMENSIONS.find(d=>d.key===weekView.groupBy),idleWords=(n:number)=>unit?plural(n,unit.one,unit.many):plural(n,'group');
     const js=((period.weekStart??ctx.me.organisation.week_start??6)+1)%7,dow=(d:string)=>new Date(d+'T12:00:00Z').getUTCDay();
@@ -1428,7 +1438,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           if(total>limit){
             const more=overflowMore(total-limit,['entry','entries'],{of:`on ${formatDate(d,zone)}, ${group.name}`,action:'show all',cls:'pchip more',
               attrs:{'data-sessions':list.map(s=>s.id).join(' '),'data-group':group.name,'data-day':formatDate(d,zone),'data-label':`${group.name}, ${formatDate(d,zone)}`}});
-            cell.append(more);
+            cell.append(carryIssues(more,monthRest(list,cell),{title:`${group.name}, ${formatDate(d,zone)}`,key,wait:list.some(s=>stale.has(s.id))?{mark:waitMark(w,key),words:checkWords(w).toLowerCase()}:null}));
           }
           row.append(cell);
         }
@@ -1542,12 +1552,16 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  view's Supervisor property off, the chips are drawn side by side (chipCount counts them so). Declarations, not
    *  const arrows: the grid above draws its cells before these lines run. */
   function teamName(id:string){return people.has(id)?viewName(people.get(id)):'Named supervisor';}
+  /** What is wrong with the people of chips a "+N" hides: their marks, and an absence no mark says. */
+  function hiddenIn(chips:readonly HTMLElement[]):MarkIssue[]{
+    const away=chips.flatMap(c=>[...(c.matches('.absent')?[c]:[]),...c.querySelectorAll<HTMLElement>('.pchip.absent')]).filter(c=>!c.querySelector('.iss-mark'));
+    return [...issuesIn(chips),...away.map(c=>({severity:'error' as const,words:`${fullNameOf(people.get(c.dataset.person||''))} absent`}))];}
   function teamBox(s:Row,team:TeamEntry<Row>[],members:HTMLElement[],problem:TeamProblem|null):HTMLElement[]{
     if(!showPairs())return members;
     // At most three trainee rows on screen; "+N more" opens the session with everyone (print shows everyone).
     return [teamView(team,{density:bands||weekView.compact?'compact':'card',nameOf:teamName,fullName:id=>people.has(id)?fullNameOf(people.get(id)):'Named supervisor',
       rankOf:id=>rankOn(ctx.catalogues,id,dayOf(s)),member:e=>members[team.indexOf(e)],problem,
-      limit:weekView.forPrint?undefined:weekView.look?.teamRows?.()??weekView.teamRows,more:()=>{const x=hooks.open?s:sessionNow(s.id);if(x)(hooks.open||hooks.details)(x);},
+      limit:weekView.forPrint?undefined:weekView.look?.teamRows?.()??weekView.teamRows,issues:hidden=>hiddenIn(hidden.map(e=>members[team.indexOf(e)])),more:()=>{const x=hooks.open?s:sessionNow(s.id);if(x)(hooks.open||hooks.details)(x);},
       layout:teamLayout(),key,act:()=>hooks.open?hooks.open(s):openPanel({kind:'session',shift:s.id})})];
   }
   /** The session's rule problems are all ones a team box on it already says (Needs supervisor, Over the limit): its

@@ -126,8 +126,9 @@ def collect(db, _context, _instances):
     refs = db.info.setdefault('_input_changes', {})
     metadata_only = db.info.setdefault('_input_metadata_only', set())
     rows = set(db.new) | set(db.dirty) | set(db.deleted)
-    # Classify ORM edits before their history records, retaining the classification across flushes.
-    for row in sorted(rows, key=lambda row: isinstance(row, m.DefinitionHistory)):
+    # Classify ORM edits before their history records, retaining the classification across flushes. One flush can hold
+    # several versions of a record: in revision order the newest is the one named, whatever order the set gives.
+    for row in sorted(rows, key=lambda row: (1, row.object_revision) if isinstance(row, m.DefinitionHistory) else (0, 0)):
         if isinstance(row, m.DefinitionHistory):
             kind, ident, version = row.kind, row.object_id, row.object_revision
         elif type(row) in KINDS:

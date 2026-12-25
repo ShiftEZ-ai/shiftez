@@ -289,6 +289,24 @@ def test_bulk_delete_matches_orm_delete_shape_deduplicates_and_skips_when_untrac
         assert by_key['shifts', s0['id']] == {'kind': 'shifts', 'id': s0['id'], 'revision': s0['revision']}
 
 
+@pytest.mark.parametrize('walked', [(1, 2), (2, 1)], ids=['newest last', 'newest first'])
+def test_two_history_rows_of_one_record_in_one_flush_name_its_newest_revision(h, monkeypatch, walked):
+    """A batch that edits one person twice adds both revisions at once, and a set gives them back in any order."""
+    ident = h.seed['people'][0]
+    # A set of small whole numbers is walked in ascending order, so this fixes the order of the two rows.
+    monkeypatch.setattr(m.DefinitionHistory, '__hash__', lambda row: walked.index(row.snapshot['step']))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.info['_track_input_changes'] = True
+        revision = db.get(m.Person, ident).revision
+        rows = [m.DefinitionHistory(
+            department_id=h.seed['department_id'], kind='people', object_id=ident, object_revision=revision + step,
+            snapshot={'step': step}, actor_id=h.seed['identities']['coordinator'], reason='Synthetic batch') for step in walked]
+        assert [row.snapshot['step'] for row in set(rows)] == list(walked)
+        db.add_all(rows)
+        db.flush()
+        assert list(db.info['_input_changes'].values()) == [{'kind': 'people', 'id': ident, 'revision': revision + 2}]
+
+
 def test_bulk_delete_audit_refs_preserve_organisation_isolation(h):
     w_a = h.workspace()
     w_a = h.shift(w_a, people=[h.seed['people'][0]])['workspace']

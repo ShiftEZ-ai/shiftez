@@ -607,7 +607,7 @@ def test_auth_history_is_self_or_admin_for_every_role(linked, role):
     assert all("actor_display_name" not in row for row in data["events"])
     for suffix in ("", "?from=2026-09-01&to=2026-09-01"):
         linked.get(role, f"/api/people/{peer}/auth-activity{suffix}", status=200 if role == "admin" else 403)
-    linked.get(role, "/api/audit", status=200 if role in {"operator", "auditor"} else 403)
+    linked.get(role, "/api/audit", status=200 if role in s.PERMISSIONS["audit.read"] else 403)
     with transaction(linked.app.state.engine, write=True) as db:
         db.get(m.Identity, linked.seed["identities"][role]).person_id = None
     linked.get(role, f"/api/people/{own}/auth-activity", status=200 if role == "admin" else 403)

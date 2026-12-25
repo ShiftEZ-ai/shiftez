@@ -9,7 +9,7 @@ from copy import deepcopy
 import hashlib
 import json
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, insert, or_, select
 from sqlalchemy.orm import object_session
 
 from apps.api import models as m
@@ -129,10 +129,17 @@ def capture_manifest(db, baseline, payload, included_sources):
         baseline_id=baseline.id, schema_version=MANIFEST_FORMAT, dependency_count=len(evidence),
         source_counts=counts, manifest_hash=_evidence_hash(evidence), completeness="complete")
     db.add(manifest)
+    # The manifest row supplies the foreign-key identity. Flush only that row,
+    # then insert dependency evidence as one Core executemany batch instead of
+    # constructing and flushing one ORM object per captured source row. This
+    # preserves the immutable evidence shape while avoiding substantial
+    # Python instrumentation overhead on department-sized drafts.
     db.flush()
-    db.add_all([m.WorkspaceBaselineDependency(department_id=baseline.department_id,
-        manifest_id=manifest.id, **item) for item in evidence])
-    db.flush()
+    if evidence:
+        db.execute(insert(m.WorkspaceBaselineDependency), [
+            {"department_id": baseline.department_id, "manifest_id": manifest.id, **item}
+            for item in evidence
+        ])
     return manifest
 
 
@@ -158,9 +165,11 @@ def copy_manifest(db, source, copy):
         source_counts=deepcopy(earlier.source_counts), manifest_hash=earlier.manifest_hash, completeness=earlier.completeness)
     db.add(manifest)
     db.flush()
-    db.add_all([m.WorkspaceBaselineDependency(department_id=copy.department_id, manifest_id=manifest.id, **item)
-                for item in evidence])
-    db.flush()
+    if evidence:
+        db.execute(insert(m.WorkspaceBaselineDependency), [
+            {"department_id": copy.department_id, "manifest_id": manifest.id, **item}
+            for item in evidence
+        ])
     return manifest
 
 

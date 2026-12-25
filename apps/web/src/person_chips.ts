@@ -42,3 +42,9 @@ export function tagChips(tags:readonly string[],two=false):HTMLElement|null{
   const n=two?tagsInTwoRows(tags):tags.length;
   return el('div',{class:'who-chips'},...tags.slice(0,n).map(tagChip),n<tags.length?overflowMore(tags.length-n,['tag','tags'],{as:'span'}):null);
 }
+/** The same chips as the head of a duty's card on a person's name (the Week, and every layout of the new look); null when
+ *  the reader's lists say nothing of them. */
+export function whoHead(c:Catalogues,id:string):HTMLElement|null{
+  const f=listFacts(c,id),chips=f?[whoChips(f,false),tagChips(f.tags,true)].filter((n):n is HTMLElement=>!!n):[];
+  return chips.length?el('div',{class:'hc-who'},...chips):null;
+}

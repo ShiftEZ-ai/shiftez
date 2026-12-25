@@ -58,6 +58,7 @@ const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.j
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 """
     shown = node(DOM_GLOBALS + setup + words + feed + r"""
 const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
@@ -2808,15 +2809,13 @@ console.log(JSON.stringify({{
 }}));
 """
     got = node(script)
-    for permitted_key in ('asAdmin', 'asCoord', 'asOwnerLead'):
+    for permitted_key in ('asAdmin', 'asCoord'):
         assert got[permitted_key] == {
             'catWarn': True, 'catButtons': ['Add members'], 'catClass': 'link-button',
             'bandWarn': True, 'bandButtons': ['Add members'],
         }, (permitted_key, got[permitted_key])
-    # A programme lead whose own current membership is in prog-a (active on today=2026-10-01, ending before the Oct 5 block) leads prog-a.
-    assert got['asMemberLead']['catButtons'] == ['Add members'] and got['asMemberLead']['bandButtons'] == ['Add members'], got['asMemberLead']
-    # Unauthorized viewers never receive Add members, even when the warning badge is shown.
-    for denied_key in ('asLeadOtherProg', 'asApprover', 'asAuditor'):
+    # Unauthorized viewers, a programme's own lead among them, never receive Add members, even when the warning badge is shown.
+    for denied_key in ('asOwnerLead', 'asMemberLead', 'asLeadOtherProg', 'asApprover', 'asAuditor'):
         assert got[denied_key] == {
             'catWarn': True, 'catButtons': [], 'catClass': '',
             'bandWarn': True, 'bandButtons': [],
@@ -2959,6 +2958,7 @@ const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 const singularOf=()=>'record', kindLabel=()=>'', find=()=>undefined, plural=(n,one,many)=>`${{n}} ${{n===1?one:many}}`;
 const link=(label)=>el('button',{{type:'button'}},label);
 """

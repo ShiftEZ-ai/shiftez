@@ -114,3 +114,48 @@ def test_a_tap_opens_the_card_and_shows_no_hover(browser, live_server, h):
         expect(page.locator('.hovercard')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_server, h):
+    """The new look (`?look=new`): a name on a duty has the duty's card with the person's facts first, a person's own row
+    has the person card, in the Week, the Month, People by rank and a grid with people as rows."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_new_schedule_people import tab
+    from .test_browser_schedule import october
+    from .test_browser_workbench_schedule import CHANGE
+    _, d = october(h)
+    alex = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        who = db.get(m.Person, alex)
+        who.tags = TAGS
+        name = who.display_name
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    card = page.locator('.hovercard')
+
+    def facts_of(shown, facts):
+        return shown.locator(facts) if facts else page.locator('.hovercard.who-card')
+
+    def says(node, facts):
+        node.scroll_into_view_if_needed()
+        node.hover()
+        expect(card).to_have_count(1)
+        expect(card).to_contain_text(name)
+        for tag in TAGS:
+            expect(facts_of(card, facts)).to_contain_text(tag)
+        expect(facts_of(card, facts).locator('.role-chip')).to_have_count(1)
+        page.mouse.move(1, 1)
+        expect(card).to_have_count(0)
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        says(page.locator(f'#schedule-view button.pchip[data-person="{alex}"]').first, '.hc-who')
+        tab(page, 'People by rank')
+        says(page.locator(f'#schedule-view [data-row-person="{alex}"] .pg-name strong').first, None)
+        show_new(page, f"schedule/month/2026-10-14?edit={d['id']}&look=new")
+        says(page.locator(f'.wl-day .wl-line[data-person="{alex}"]').first, '.hc-who')
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.evaluate(CHANGE, {'rows': 'person', 'columns': 'weekday', 'group': 'none', 'then': 'none'})
+        says(page.locator('#schedule-view .wk-rowhead .clamp-2').filter(has_text=name).first, None)
+    finally:
+        context.close()

@@ -200,6 +200,17 @@ def _fact_problem(fact):
         return 'data.line.numbers', 'Overtime offers must be advisory.'
 
 
+def _without_tag_mark(definition):
+    """A definition as it is stored: `who_group` is this server's own mark on a line that names people by a tag
+    (conditions.with_tags), not something a rule's schema knows."""
+    rule = definition.get('rule')
+    lines = rule.get('lines') if isinstance(rule, dict) and rule.get('kind') == 'catalogue' else None
+    if not isinstance(lines, list) or not any(isinstance(line, dict) and 'who_group' in line for line in lines):
+        return definition
+    return {**definition, 'rule': {**rule, 'lines': [
+        {k: v for k, v in line.items() if k != 'who_group'} if isinstance(line, dict) else line for line in lines]}}
+
+
 def compatibility_issues(data):
     from packages.contracts.schemas import has_quota_policy
     from .conditions import active_rules
@@ -212,7 +223,7 @@ def compatibility_issues(data):
                      'message': 'The active policy needs a definition.'}]
         carrier = policy.get('_v2_validation_definition')
         definition = carrier if carrier is not None else policy['definition']
-        found = definition_issues(definition, historical=True, defer_goals=defer_goals)
+        found = definition_issues(_without_tag_mark(definition), historical=True, defer_goals=defer_goals)
         if found:
             return found
         projected = (policy.get('_zero_max_projection') or policy.get('_live_zero_line_ids'))

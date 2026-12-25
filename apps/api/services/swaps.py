@@ -24,6 +24,7 @@ from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts
                                 inactive_series_shift_ids)
 from .access import SWAP_AUTOMATION_ISSUER
 from .leave_disclosure import staff_overlap_labels
+from .organisation_pause import not_paused
 from . import former_staff
 from .common import scoped, expected, outbox, supersede_outbox, neutral_rota_name
 from .conditional_reads import row_revision_stamp
@@ -886,10 +887,12 @@ def open_stamp(db, department_id):
 
 def continued_offers(db, row):
     """The earlier forms of an open offer that publications carried on, newest first. An Undo keeps the publication and
-    starts anew: its colleagues heard in between that the offer was taken."""
+    starts anew, as its colleagues heard in between that the offer was taken; one that came before anybody heard does not."""
     while row.reopened_from_id:
         earlier = db.get(m.SwapRequest, row.reopened_from_id)
-        if earlier.publication_id == row.publication_id:
+        if earlier.publication_id == row.publication_id and not db.scalar(select(m.Outbox.id).where(
+                m.Outbox.state == "superseded",
+                m.Outbox.event_key.in_([f"swap:{earlier.id}:2:{step}" for step in ("accept", "counteroffer", "withdraw", "reject")]))):
             return
         yield earlier
         row = earlier
@@ -901,10 +904,16 @@ def offer_notice(db, row):
 
 
 def told_before(db, row):
-    """Who already has the notice of this same offer from before a publication carried it on."""
-    notices = [offer_notice(db, earlier) for earlier in continued_offers(db, row)]
-    return {pid for notice in notices if notice is not None and notice.state not in {"superseded", "failed"}
-            for pid in notice.payload["person_ids"]}
+    """Who knows of this same offer from before a publication carried it on: by its notice, or as the one who reopened it."""
+    told = set()
+    for earlier in continued_offers(db, row):
+        notice = offer_notice(db, earlier)
+        if notice is None or notice.state in {"superseded", "failed"}:
+            continue
+        told.update(notice.payload["person_ids"])
+        if earlier.reopened_from_id:
+            told.add(db.scalar(select(m.Identity.person_id).where(m.Identity.id == notice.payload.get("actor_id"))))
+    return told
 
 
 def tell_owner(db, row, outcome, *, reason=None):
@@ -925,7 +934,7 @@ def tell_owner(db, row, outcome, *, reason=None):
 
 def _refused_automation(columns, paused):
     """Open offers without colleagues only because their department's automation was refused as a disabled sign-in.
-    One found dead once (resume_audience) is not among them again."""
+    One found dead once (resume_audience) is not among them again. A paused organisation's wait until it goes on."""
     S, J, I, D = m.SwapRequest, m.Job, m.Identity, m.Department
     return (select(*columns).select_from(S).join(D, D.id == S.department_id)
         .join(m.Outbox, m.Outbox.event_key == 'swap:' + S.id + ':1:reopened')
@@ -933,7 +942,7 @@ def _refused_automation(columns, paused):
         .join(J, and_(J.department_id == S.department_id, J.requested_by == I.id, J.kind == "swap_audience",
                       J.status == "failed", J.error_code == "ACCESS_REVOKED",
                       J.input_snapshot["swap_id"].as_string() == S.id))
-        .where(unclaimed_open(), S.id.not_in(paused), m.Outbox.payload["audience_failed"].as_boolean().is_(True),
+        .where(unclaimed_open(), not_paused(S.department_id), S.id.not_in(paused), m.Outbox.payload["audience_failed"].as_boolean().is_(True),
                m.Outbox.payload["audience_settled"].as_boolean().is_not(True)))
 
 
@@ -960,9 +969,10 @@ def resume_audience(db, swap_id, job_id):
     It trusts neither id: job and notice must be this offer's own, in the organisation this transaction names."""
     job, row = db.get(m.Job, job_id, with_for_update=True), db.get(m.SwapRequest, swap_id)
     notice = offer_notice(db, row) if row is not None else None
-    if (job is None or notice is None or job.kind != "swap_audience" or (job.input_snapshot or {}).get("swap_id") != row.id
+    department = db.get(m.Department, row.department_id) if row is not None else None
+    if (job is None or notice is None or department is None or job.kind != "swap_audience" or (job.input_snapshot or {}).get("swap_id") != row.id
             or not row.department_id == job.department_id == notice.department_id
-            or db.info.get("rota_organisation_id") != db.get(m.Department, row.department_id).organisation_id):
+            or db.info.get("rota_organisation_id") != department.organisation_id):
         return False
     if (job.status != "failed" or not notice.payload.get("audience_failed") or notice.payload.get("audience_settled")
             or row.status != "offered" or row.recipient_person_id is not None or aware(row.expires_at) <= m.now()):

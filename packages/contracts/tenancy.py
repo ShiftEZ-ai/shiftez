@@ -177,6 +177,7 @@ TABLES = {
     "oidc_flows": Table(platform("Pending sign-in state")),
     "operating_calendars": Table(DEPARTMENT, "definition"),
     "organisation_feature_flags": Table(DIRECT),
+    "organisation_settings": Table(DIRECT, "values"),
     "organisations": Table(Owner("organisation", scope="id")),
     "outbox": Table(DEPARTMENT, "payload"),
     "people": Table(DIRECT, "rota_aliases tags"),
@@ -379,7 +380,9 @@ CACHES = {
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
-             "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due _supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
+             "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
+             "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",
+             platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
     **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END _REFUSED_OFFER_RETRIES", platform("Worker retry times by job id")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),

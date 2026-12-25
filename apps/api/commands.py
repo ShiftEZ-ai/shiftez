@@ -134,7 +134,8 @@ def command_roles(command):
         return ['approver']
     if kind == "account.end_other_sessions":
         return ALL_ROLES
-    if kind in {'department.settings', 'department.display', 'department.display.restore', 'department.sessions'} or kind.startswith('account.'):
+    if kind in {'organisation.settings', 'department.settings', 'department.display', 'department.display.restore',
+                'department.sessions'} or kind.startswith('account.'):
         return ['admin']
     if kind.startswith("planner_view."):
         return sorted(planner_tools.PLANNER_ROLES)
@@ -346,6 +347,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == "session.revoke":
         from .services import person_accounts
         return person_accounts.revoke(db, actor, command, settings)
+    if kind == 'organisation.settings':
+        from .services import organisation_settings
+        return organisation_settings.change(db, actor, command)
     if kind == 'department.settings':
         return access.department_settings(db, actor, command, settings)
     if kind in {'score.settings', 'score.settings.rollback'}:
@@ -795,14 +799,21 @@ def _authorize_request_results(db, actor, results):
                 "FORBIDDEN", "This request is outside your current authority", 403)
 
 
+ROLE_CHANGES = {'role.grant', 'role.restore', 'role.revoke'}
+
+
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         branding.require_editor(db, actor)
-    if kind in {'role.grant', 'role.restore', 'role.revoke'}:
+    if kind == 'organisation.settings':
+        from .services import organisation_settings
+        organisation_settings.require_editor(db, actor)
+    if kind in ROLE_CHANGES:
         from .services.access import require_role_change
-        require_role_change(db, actor, result['record']['role'], grant=kind != 'role.revoke')
+        from .services.organisation_settings import acting_in
+        require_role_change(db, acting_in(db, actor, result['record']['department_id']), result['record']['role'], grant=kind != 'role.revoke')
     if kind == 'timeline.rotation':
         from .services import timeline_commands
         timeline_commands.authorize_result(db, actor, result)
@@ -1316,6 +1327,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():
             live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
+            if command.kind in ROLE_CHANGES and result['record']['department_id'] != actor.department_id:
+                live.signal(db, result['record']['department_id'], **change, writer_id=actor.identity_id)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id
         if generation_step is not None:
@@ -1410,7 +1423,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 target_id = made.get('id')
             else:
                 target_id = command.target_id or made.get('id')
-            event = command_event(db, command.kind, result, department_id=actor.department_id,
+            # A role given or removed in another department is that department's event.
+            where = result['record']['department_id'] if command.kind in ROLE_CHANGES else actor.department_id
+            event = command_event(db, command.kind, result, department_id=where,
                                 actor_id=actor.identity_id, target_id=target_id, reason=reason,
                                 detail={"receipt_id": receipt_id, 'input_changes': list(db.info.get('_input_changes', {}).values()), "payload_fields": sorted(
                                     key for key in command.payload if key != "token" or command.kind != "integration.github.connect"),

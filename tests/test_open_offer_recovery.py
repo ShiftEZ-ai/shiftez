@@ -4,6 +4,7 @@ On PostgreSQL the worker's own login reads and writes, as in an installation."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 import threading
+import time
 
 import pytest
 from sqlalchemy import delete, event, func, select
@@ -13,6 +14,7 @@ from apps.api.db import bind_organisation, transaction
 from apps.api.services import swaps
 from apps.worker import main as worker
 from packages.domain.time import aware
+from .background_readers import watched
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
@@ -100,6 +102,38 @@ def count_statements(engine, statements):
 def statuses(owner, jobs):
     with transaction(owner) as db:
         return set(db.scalars(select(m.Job.status).where(m.Job.id.in_(jobs))))
+
+
+def withdraw(owner, jobs):
+    with transaction(owner, write=True) as db:
+        for job_id in jobs:
+            row = db.get(m.SwapRequest, db.get(m.Job, job_id).input_snapshot['swap_id'])
+            row.status, row.revision = 'withdrawn', row.revision + 1
+
+
+@pytest.fixture
+def wait(monkeypatch):
+    """Lets the worker's clock run ahead by so many seconds."""
+    ahead, clock = [0], time.monotonic
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: clock() + ahead[0])
+
+    def forward(seconds):
+        ahead[0] += seconds
+    return forward
+
+
+@pytest.fixture
+def raising(monkeypatch):
+    """The jobs whose offer cannot be read, and every try at one of them."""
+    jobs, tries, resume = set(), [], swaps.resume_audience
+
+    def damaged(db, swap_id, job_id):
+        if job_id in jobs:
+            tries.append(job_id)
+            raise RuntimeError('Synthetic damage in one offer')
+        return resume(db, swap_id, job_id)
+    monkeypatch.setattr(swaps, 'resume_audience', damaged)
+    return jobs, tries
 
 
 def offer_of(owner, job_id):
@@ -236,7 +270,13 @@ def test_two_workers_at_once_take_each_offer_up_once(two, monkeypatch):
         taken = [run.result(timeout=120) for run in [pool.submit(worker.resume_refused_offers, one) for one in engines]]
     assert sum(taken) == 5
     assert statuses(first.owner, good) == {'queued'} and statuses(first.owner, dead) == {'failed'}
-    assert owners_told(first.owner) == 5
+    with transaction(first.owner) as db:  # one job and one notice of each offer, one word to each owner of a dead one
+        for job_id in good + dead:
+            offer = db.get(m.Job, job_id).input_snapshot['swap_id']
+            assert list(db.scalars(select(m.Job.id).where(m.Job.input_snapshot['swap_id'].as_string() == offer))) == [job_id]
+            states = dict(db.execute(select(m.Outbox.event_key, m.Outbox.state).where(m.Outbox.event_key.like(f'swap:{offer}:%'))).all())
+            assert states == ({f'swap:{offer}:1:reopened': 'queued'} if job_id in good else
+                              {f'swap:{offer}:1:reopened': 'superseded', f'swap:{offer}:1:audience_failed': 'queued'})
 
 
 def test_an_old_worker_beside_the_new_one_costs_an_offer_only_time(two):
@@ -295,21 +335,106 @@ def test_a_missing_notice_holds_up_no_other_offer(two):
         assert not swaps.resume_audience(db, db.get(m.Job, lost).input_snapshot['swap_id'], lost)
 
 
-def test_a_hundred_good_offers_in_two_organisations_are_taken_up_in_one_round(two):
+def test_a_small_organisation_is_served_before_a_large_one_is_through(two, monkeypatch):
     engine, first, second = two
-    statements = []
+    statements, order, resume = [], [], swaps.resume_audience
     count_statements(engine, statements)
+    monkeypatch.setattr(swaps, 'resume_audience', lambda db, swap_id, job_id: order.append(job_id) or resume(db, swap_id, job_id))
 
-    def round_with(count):
-        jobs = first.offers(count) + second.offers(count)
+    def round_with(large, small):
+        jobs = first.offers(large), second.offers(small)
         start()
         statements.clear()
-        assert worker.resume_refused_offers(engine) == 2 * count and statuses(first.owner, jobs) == {'queued'}
-        return len(statements)
+        order.clear()
+        assert worker.resume_refused_offers(engine) == large + small and statuses(first.owner, sum(jobs, [])) == {'queued'}
+        return len(statements), [order.index(job) for job in jobs[1]]
 
-    few, many = round_with(1), round_with(50)
-    print(f'\nHUNDRED {engine.dialect.name}: statements={many} per_offer={(many - few) / 98:.1f} two_offers={few}')
-    assert (many - few) / 98 <= 25, 'each offer costs a fixed handful of statements'
+    (few, _), (many, places) = round_with(1, 1), round_with(100, 3)
+    print(f'\nHUNDRED {engine.dialect.name}: statements={many} per_offer={(many - few) / 101:.1f} two_offers={few}')
+    assert max(places) < 28, 'after 25 of the large one at the latest'
+    assert (many - few) / 101 <= 25, 'each offer costs a fixed handful of statements'
+
+
+def test_an_offer_that_raises_rests_for_ten_minutes_and_holds_up_no_other(two, raising, wait):
+    engine, first, second = two
+    jobs, tries = raising
+    broken, *others = first.offers(3) + second.offers(1)
+    jobs.add(broken)
+    assert worker.resume_refused_offers(engine) == 3
+    assert statuses(first.owner, others) == {'queued'} and tries == [broken]
+    wait(300)
+    worker._refused_offers_resumed.clear()  # a round that starts before its time is up does not ask about it
+    assert worker.resume_refused_offers(engine) == 0 and tries == [broken]
+    wait(601)
+    assert worker.resume_refused_offers(engine) == 0 and tries == [broken] * 2
+    jobs.clear()
+    wait(601)
+    assert worker.resume_refused_offers(engine) == 1 and statuses(first.owner, [broken]) == {'queued'}
+
+
+def test_the_list_of_resting_offers_holds_only_those_of_the_last_round(two, raising, wait):
+    engine, first, _ = two
+    jobs, tries = raising
+    for _ in range(3):
+        jobs.update(first.offers(30))
+        assert worker.resume_refused_offers(engine) == 0
+        assert len(worker._REFUSED_OFFER_RETRIES) == len(jobs)
+        withdraw(first.owner, jobs)
+        jobs.clear()
+        wait(601)
+    assert worker.resume_refused_offers(engine) == 0
+    assert worker._REFUSED_OFFER_RETRIES == {} and len(tries) == 90
+
+
+def test_an_organisation_whose_offers_are_gone_before_its_turn_ends_the_round(two, monkeypatch):
+    engine, first, second = two
+    sides = [(side, side.offers(1)) for side in (first, second)]
+    monkeypatch.setattr(worker, 'REFUSED_OFFER_PASS_SECONDS', 0)
+    assert worker.resume_refused_offers(engine) == 1
+    (_, left), = [(side, jobs) for side, jobs in sides if statuses(first.owner, jobs) == {'failed'}]
+    withdraw(first.owner, left)
+    assert worker.resume_refused_offers(engine) == 0
+    assert engine not in worker._refused_offers_waiting and engine in worker._refused_offers_resumed
+    assert statuses(first.owner, left) == {'failed'}
+
+
+def test_a_paused_organisation_s_offers_wait_until_it_goes_on(two):
+    engine, first, second = two
+    waiting, other = first.offers(1), second.offers(1)
+
+    def pause(at):
+        with transaction(first.owner, write=True) as db:
+            db.get(m.Organisation, first.id).paused_at = at
+        start()
+    pause(m.now())
+    assert worker.resume_refused_offers(engine) == 1
+    assert statuses(first.owner, waiting) == {'failed'} and statuses(first.owner, other) == {'queued'}
+    pause(None)
+    assert worker.resume_refused_offers(engine) == 1 and statuses(first.owner, waiting) == {'queued'}
+
+
+def test_taking_up_offers_reads_guarded_rows_only_once_named(two):
+    engine, first, second = two
+    if engine.dialect.name != 'postgresql':
+        return  # only its tables are guarded
+    first.offers(1)
+    second.offers(1, dead=True)
+    with watched(engine) as seen:
+        assert worker.resume_refused_offers(engine) == 1
+    seen.check('refused offers')
+
+
+def test_an_offer_without_its_department_is_left_alone(two, monkeypatch):
+    """The keys of the database rule it out. The function that writes still answers instead of failing."""
+    engine, first, _ = two
+    job_id, = first.offers(1)
+    offer = offer_of(first.owner, job_id)
+    with transaction(engine, write=True) as db:
+        bind_organisation(db, first.id)
+        get = db.get
+        monkeypatch.setattr(db, 'get', lambda model, key, **options: None if model is m.Department else get(model, key, **options))
+        assert swaps.resume_audience(db, offer, job_id) is False
+    assert statuses(first.owner, [job_id]) == {'failed'} and owners_told(first.owner) == 0
 
 
 def test_the_search_for_colleagues_uses_the_rule_as_published_for_both_logins(two):

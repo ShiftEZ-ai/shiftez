@@ -2,7 +2,7 @@
  *  with its team, next, leave, every visible contact (tap to copy, Call / Message where configured), hours against the
  *  limit in force, clinics and skills, and how many rules apply. It comes from GET /api/people/{id}/card (sections and
  *  contacts the server permits) and the contact-type rows; nothing about a type, label or visibility is decided here. */
-import {bidi,el,button,icon,iconButton,note,notify,formatDate,formatDay,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,labelOf,colourOf,holdsLists,overflowMore,type Child,departmentToday} from './dom.js';
+import {bidi,el,button,formButton,opensForm,icon,iconButton,note,notify,formatDate,formatDay,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,labelOf,colourOf,holdsLists,overflowMore,type Child,departmentToday} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,sessionChanged,sessionKey} from './api.js';
 import {skeleton} from './loading.js';
@@ -161,11 +161,11 @@ function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],typ
     const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${label} ${c.value}`,'data-tip':'Copy'},el('small',{},label),el('span',{class:'mono'},c.value));
     value.addEventListener('click',()=>void copy(c));
     return el('li',{class:'pc-contact'},value,el('span',{class:'pc-contact-actions'},
-      c.can_edit&&t?iconButton('Edit '+label,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
+      c.can_edit&&t?opensForm(iconButton('Edit '+label,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'})):'',
       iconButton('Copy '+label,'copy',()=>void copy(c),{class:'pc-act'}),
       act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${label} ${c.value}`,'data-tip':`${act.verb} ${label}`},icon(act.icon)):''));};
   return {list:shown.length?el('ul',{class:'pc-contacts','aria-label':'Contact'},...shown.map(row)):null,
-    add:empty.length?button('Add contact',()=>contactForm(p,empty,own),'',{class:'link-button'}):null};
+    add:empty.length?formButton('Add contact',()=>contactForm(p,empty,own),'',{class:'link-button'}):null};
 }
 
 /** One contact value through person.contact.set (revision-checked; the reply's Undo is played as returned). */

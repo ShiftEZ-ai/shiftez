@@ -331,7 +331,7 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
             expect(help_button).to_have_attribute('aria-pressed', 'true')
             help_panel = page.locator('.wk-panel')
             expect(help_panel).to_contain_text('How to read this schedule')
-            expect(help_panel).to_contain_text('The status footer shows open places')
+            expect(help_panel).to_contain_text('Someone is needed')
             expect(page.locator('#schedule-view')).to_have_attribute('aria-label', f'{view} view')
             if index % 2:
                 page.keyboard.press('Escape')

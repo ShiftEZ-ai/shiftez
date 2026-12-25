@@ -5,11 +5,11 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
-import {select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -1505,7 +1505,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(s.locked){const unlock=hooks.editable&&hooks.lock?hooks.lock:null,why=unlock&&hooks.sessionsHeld?el('span',{class:'sr-only',id:`wk-lock-why-${++lockWhySerial}`},onlyRotaCoordinator('lock')):null,
       mark=unlock?el('button',{type:'button',class:'wk-lock','data-shift':s.id,'data-export-skip':'','aria-label':`Unlock ${s.type_snapshot.name} at ${formatTime(s.start,zone)} on ${formatDate(s.start,zone)}`,
         ...(why?{'aria-disabled':'true','aria-describedby':why.id,'data-tip':why.textContent}:{'data-tip':'Locked: auto-schedule keeps it as it is. Click to unlock.'})},icon('lock'),why)
-        :el('span',{class:'wk-lock','data-export-skip':'','data-tip':'Locked session · kept as-is by auto-schedule','aria-label':'Locked session'},icon('lock'));
+        :el('span',{class:'wk-lock','data-export-skip':'','data-tip':'Locked session · kept as-is by auto-schedule',role:'img','aria-label':'Locked session'},icon('lock'));
       out.push(key.mark(mark,'locked',el('span',{class:'lg-mark lg-icon','aria-hidden':'true'},icon('lock')),'Locked: kept as-is by auto-schedule'));}
     const clash=clashMark(s,hooks.refresh,()=>sessionNow(s.id));
     if(clash)out.push(key.mark(clash,'clash',CLASH_SWATCH(),CLASH_WORDS));
@@ -1593,10 +1593,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // A must fix's Fix is its cause in the Fix list panel (D78 ↔ FIXLIST-UX), the same item the panel lists.
     const atCause=(fs:Row[])=>!hooks.open&&fs.some(f=>f.severity==='error')&&!!hooks.fixList?.({shift:s.id});
     if(own.length){
+      // With nobody on it, all its issues are the open place's: one marker, never two side by side.
+      const atPlace=(f:Row)=>!s.participants.length||OPEN_PLACE_CODES.has(String(f.code));
       const title=`${s.type_snapshot.name}, ${formatDate(s.start,zone)} ${time(s)}`,gapPill=out.find(n=>n.matches('.pchip.gap:not(.role-gap)'));
-      const atOpen=gapPill?own.filter(f=>OPEN_PLACE_CODES.has(String(f.code))):[],rest=own.filter(f=>!atOpen.includes(f));
+      const atOpen=gapPill?own.filter(atPlace):[],rest=own.filter(f=>!atOpen.includes(f));
       // Read again when opened (the draft as held now), split the same way.
-      const split=!!gapPill,now=(atGap:boolean)=>()=>asNow(()=>{const x=sessionNow(s.id);return x?sessionIssues(x).filter(f=>atGap===(split&&OPEN_PLACE_CODES.has(String(f.code)))).map(f=>findingIssue(f)):[];});
+      const split=!!gapPill,now=(atGap:boolean)=>()=>asNow(()=>{const x=sessionNow(s.id);return x?sessionIssues(x).filter(f=>atGap===(split&&(!x.participants.length||OPEN_PLACE_CODES.has(String(f.code))))).map(f=>findingIssue(f)):[];});
       if(gapPill&&atOpen.length)out[out.indexOf(gapPill)]=el('div',{class:'wk-open-row'},gapPill,
         issueMarker(atOpen.map(f=>findingIssue(f)),{title,key,now:now(true),act:()=>atCause(atOpen)||(hooks.open?hooks.open(s):openPanel({kind:'fill',shift:s.id}))}));
       if(rest.length)out.push(el('span',{class:'wk-cell-mark'},issueMarker(rest.map(f=>findingIssue(f)),{title,key,now:now(false),act:()=>atCause(rest)||(hooks.open?hooks.open(s):openPanel({kind:'session',shift:s.id}))})));
@@ -1604,11 +1606,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // While an affected cell is checking, replace its earlier markers with the clock until checking settles.
     if(pending)out.push(el('span',{class:'wk-cell-mark'},el('span',{class:'wk-pending',role:'img','aria-label':'Checking'},icon('clock'))));
     if(usual)out.push(el('small',{class:'wk-coverage-state'},usual));
-    // Said in words only where nothing else in view says it: a covered session, an out-of-date check (the footer's Needs a
-    // check says it once for the rota) and a headcount gap beside its own "1 open" stay for screen readers alone.
-    if(coverageState){const {labels}=coverageState,only=labels.length===1?labels[0]:'';
-      const said=only==='Covered'||only==='Unknown'&&hooks.fresh===false||only==='Mandatory headcount gap'&&open>0&&prop('open').on;
-      out.push(el('small',{class:'wk-coverage-state'+(said?' sr-only':''),'aria-label':coverageText(coverageState)},coverageText(coverageState)));}
+    // Seen in words only where nothing else in view says it: a covered session, an out-of-date check (the footer's Needs a
+    // check says it once for the rota) and a headcount gap beside its own "1 open" stay for screen readers alone. A role
+    // or advisory gap is named as in Coverage; the full state is always read out, and is the tip.
+    if(coverageState){const {labels}=coverageState,full=coverageText(coverageState),opened=open>0&&prop('open').on;
+      const seen=labels.map(l=>l==='Covered'||l==='Unknown'&&hooks.fresh===false||l==='Mandatory headcount gap'&&opened?'':GAP_WORDS[l]||l).filter(Boolean).join(' · ');
+      out.push(el('small',{class:'wk-coverage-state'+(seen?'':' sr-only'),...(seen&&seen!==full?{'data-tip':full}:{})},el('span',{class:'sr-only'},full),seen?el('span',{'aria-hidden':'true'},seen):''));}
     return out;
   }
 
@@ -1707,19 +1710,33 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   });
 }
 
+/** What the key under the grid cannot say: what to press, where things are, and which keys work. Shown, not told. */
 function helpPanel(close:()=>void){
-  const items=[['Draft and status','The header names the draft you edit and its workflow. Published days around it are grey and read-only; an accent edge marks where the draft starts. The status footer shows open places, what must be fixed, overlaps and the score. Draft edits are visible only to planners.'],
-    ['Choose a view','The saved view comes first in the toolbar. View settings (the sliders) chooses the layout (Calendar, Timeline, People, Coverage, List) and the range (Day to Month), how people are named, and the layers: published, one draft (or two side by side, or overlaid), leave and wishes; Open the year overview shows the year. In Year and Month a solid dot is published, a hollow one a draft, a half one two rotas on a day; colour is health. On phones, Agenda lists sessions by day; Grid groups them by service, duty type or location.'],
-    ['People, Coverage and List','People groups duties by person. Coverage compares places filled with places needed. List shows each session as a row, card or board item.'],
-    ['Fill open places','Select an open place in Grid, a short Coverage cell, or Fill open place in a List row menu. Resolve works through open places and what must be fixed, one by one.'],
-    ['Keyboard','The grid is one Tab stop. Arrow keys move between day headers, rows, names and open places; Home and End go along a row, Ctrl+Home to the first heading; Enter opens one; Shift+F10 opens its menu. Tab from a heading reaches its resize grip, which ← → resize. In a fill panel, type to find a person. Esc closes the panel.'],
-    ['Names and tags',`Grid chips identify people. Small tags mark trainees (${legendMark('tr').short}), supervisors (${legendMark('sup').short}), ${legendMark('lead').label.toLowerCase()}s (${legendMark('lead').short}) and overtime (${legendMark('ot').short}). A trainee's chip follows their supervisor's, marked ↳. A red ! means a rule is broken. Grid colour follows your View setting.`],
-    ['Why someone can or cannot work','Open a session and choose Why: everyone, grouped as assigned, could work here, blocked by a rule, unavailable or not eligible, with the reason. A person shows one person across the sessions in view. Rules lists the rules for the session.'],
-    ['Change things from here','Open session details to edit a draft. Grid and People shortcuts can add sessions, record leave or propose rules and exceptions. They use the same forms as Configuration.'],
-    ['Your views',`Press ${SCHED_VIEWS.slice(0,-1).map(v=>v.letter).join(', ')} or ${SCHED_VIEWS.at(-1)!.letter} to switch views; Saved views keep a view with its filters. ‹ Today › moves through time across every rota.`]];
+  const keys=(...names:string[])=>names.map(n=>el('kbd',{},n)),dot=(kind:string)=>el('i',{class:'wk-help-dot '+kind});
+  const row=(sample:Child[],title:string,words='')=>el('li',{},el('span',{class:'wk-help-sample'},...sample),el('span',{},el('strong',{},title),words?el('span',{},words):''));
+  const part=(title:string,...rows:HTMLElement[])=>el('section',{},el('h3',{class:'wk-h3'},title),el('ul',{class:'wk-help'},...rows));
+  const phone=phoneQuery.matches,parts=[
+    part('What you see',
+      row([el('span',{class:'pchip gap','aria-hidden':'true'},'+1 open')],'Someone is needed','Press it to choose who.'),
+      row([...(['tr','sup','lead','ot'] as MarkKey[]).map(k=>markTag(k))],'Marks beside a name',(['tr','sup','lead','ot'] as MarkKey[]).map(k=>legendMark(k).label).join(', ')+'. ↳ stands under their supervisor.'),
+      row([el('span',{class:'wk-help-day','aria-hidden':'true'})],'Grey days','Not in this draft; read only. The coloured edge is where the draft starts.'),
+      row([dot('full'),dot('ring'),dot('half')],'Year and Month dots','Published, draft, two rotas on one day.'),
+      row([icon('eye')],'Drafts','Only planners see them.')),
+    part('What you can do',
+      row([icon('sliders')],'View settings',phone?'Agenda lists the days; Grid groups them. Names, leave and wishes too.':'Layout, days shown, names, leave and wishes.'),
+      row([icon('help')],'Why','In an open session: who could work it, and what stops the others.'),
+      row([icon('target')],'Resolve problems one by one','In Rota tools, while something must be fixed.')),
+    ...(phone?[]:[part('Keys',
+      row(keys('←','↑','↓','→'),'Move','On a heading’s edge: make it wider or narrower.'),
+      row(keys('Home','End'),'Start or end of the row','With Ctrl: of the grid.'),
+      row(keys('Enter'),'Open'),
+      row(keys('Shift F10'),'Menu'),
+      row(keys('X'),'Tick a session','Shift X: all up to here.'),
+      row(keys(...SCHED_VIEWS.map(v=>v.letter)),'Views',SCHED_VIEWS.map(v=>v.label).join(', ')+'.'),
+      row(keys('?'),'Every shortcut'))])];
   const x=el('button',{type:'button',class:'icon-button bare','aria-label':'Close help','data-tip':'Close · Esc'},icon('close'));x.addEventListener('click',close);
   const aside=el('aside',{class:'wk-panel','aria-labelledby':'wk-help-title'},el('header',{class:'wk-panel-head'},el('h2',{id:'wk-help-title'},'How to read this schedule'),el('div',{class:'side-head-actions'},panelResizeButton(),x)),
-    el('ol',{class:'wk-help'},...items.map(([t,b],i)=>el('li',{},el('span',{class:'wk-num'},String(i+1)),el('span',{},el('strong',{},t),el('span',{},b))))));
+    el('div',{class:'wk-help-parts'},...parts));
   aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}});return sidePanel(aside,{key:'schedule',dismiss:close});
 }
 
@@ -2288,7 +2305,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
   const {result,list,search,issue}=o,breakable=o.breakable||((c:Row)=>c.override_allowed===true);
   if(result.replace_refusal){list.replaceChildren(note(`${result.replace_refusal}.`,'info'));return;}
   const supervisorPick=(c:Row,plan:StaffingSupervisionPlan)=>o.supervisorPick?.(c,plan,render)||'';
-  let warnOpen=false;
+  let warnOpen=false,whole=false;
   const warned=(d:HTMLDetailsElement)=>{d.addEventListener('toggle',()=>{warnOpen=d.open;});return d;};
   const render=()=>{
     const q=search.value.trim().toLowerCase();
@@ -2322,7 +2339,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f),...findingMetaTags(f)))),
         choose?supervisorPick(c,plan!):'');
     };
-    const limit=search.value?50:o.limit||8;
+    const limit=whole?Infinity:search.value?50:o.limit||8;
     list.replaceChildren(
       result.issue_gone?note('The rota was checked again and this issue changed. Everyone who can work the session is listed; open the Fix list for its current causes.'):'',
       // Nobody listed resolves it on their own (the server said so for each): said once, before the people, with the
@@ -2333,8 +2350,8 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         // How the list is worked out: contextual help, not a paragraph under it (S-10).
         result.basis?el('button',{type:'button',class:'icon-button bare','aria-label':'How this list is worked out','data-help':'','data-tip':result.basis},icon('help')):''),
       ...(ok.length?ok.slice(0,limit).map((c:Row,i:number)=>card(c,'ok',i===0)):result.provisional_page?[]:q?[emptyLine(rows.length?'No people who pass every rule match this search.':'No people match this search.',button('Clear search',()=>{search.value='';o.onSearch?.('');render();search.focus();},'secondary small'))]:[emptyLine('Nobody passes every rule for this session.')]),
-      ok.length>limit?moreButton(`Show all ${ok.length}`):'',
-      ...(!warn.length?[]:!o.brief?[el('h3',{class:'wk-h3'},'Would add a warning · '+warn.length),...warn.slice(0,limit).map((c:Row)=>card(c,'warn'))]
+      ok.length>limit?moreButton('ok',ok.length,limit):'',
+      ...(!warn.length?[]:!o.brief?[el('h3',{class:'wk-h3'},'Would add a warning · '+warn.length),...warn.slice(0,limit).map((c:Row)=>card(c,'warn')),...(warn.length>limit?[moreButton('warn',warn.length,limit)]:[])]
         // UIUX-AUDIT L21: in the Fix list the people who fit stay the one choice; who would add a warning folds behind its
         // count (open when nobody fits), and stays open across a redraw once opened.
         // Live check F4: the count and the rows are one array (everyone behind the fold, which is closed until opened).
@@ -2357,8 +2374,10 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         blocked.length>(q?100:60)?el('p',{class:'muted'},`Search to see the other ${blocked.length-(q?100:60)}.`):''):'',
       '');
   };
-  const moreButton=(text:string)=>{const b=el('button',{type:'button',class:'link-button'},text);b.addEventListener('click',()=>{search.value=' ';render();search.value='';});return b;};
-  search.addEventListener('input',()=>{o.onSearch?.(search.value);render();});
+  /** Everyone, and the focus on the first person who was not there. */
+  const moreButton=(tone:'ok'|'warn',total:number,from:number)=>{const b=el('button',{type:'button',class:'link-button'},`Show all ${total}`);
+    b.addEventListener('click',()=>{whole=true;render();list.querySelectorAll<HTMLElement>(`.wk-cand.${tone}`)[from]?.querySelector<HTMLElement>('button,select')?.focus();});return b;};
+  search.addEventListener('input',()=>{whole=false;o.onSearch?.(search.value);render();});
   /** RUL-E04: breaking a mandatory rule (leave, time away, protected time, an "at most 0" line) is a manual, reasoned
    *  decision: a required reason, then the same-button armed confirm. The blocking issue stays visible after saving. */
   function breakRule(candidate:Row,opener:HTMLButtonElement){

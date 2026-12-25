@@ -339,6 +339,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       ...items.filter(it => !lead(it) && !firstChosen.has(it.c.value) && !recent.has(it.c.value))];
     if (words.length && cfg.lookupMore && looked?.query === q) shown.push(...looked.items);
     if (onlyGroups.size) shown = shown.filter(it => onlyGroups.has(it.c.group || ''));
+    const onChip = [...chips.children].indexOf(document.activeElement!);
     chips.replaceChildren(...groupNames.map(name => {
       const on = onlyGroups.has(name), n = items.filter(it => it.c.group === name).length;
       const chip = el('button', {type: 'button', class: 'picker-chip' + (on ? ' on' : ''), 'aria-pressed': String(on)}, name, el('span', {class: 'picker-count'}, String(n)));
@@ -346,6 +347,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       chip.addEventListener('click', () => { on ? onlyGroups.delete(name) : onlyGroups.add(name); draw(); });
       return chip;
     }));
+    if (onChip >= 0) (chips.children[onChip] as HTMLElement | undefined)?.focus();  // drawn again: the keyboard stays on its group
     list.replaceChildren(); rows = [];
     const drawn = shown.slice(0, LIMIT);
     let group: string | null = null, section: HTMLElement = list;

@@ -27,6 +27,7 @@ from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
+from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
@@ -489,7 +490,7 @@ def dispatch_pending(engine):
         reminders = duty_reminders.due_checks(db, now, limit)
         due = db.scalar(select(m.Outbox.id).where(
             m.Outbox.state.in_(['queued', 'retry']), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
-            m.Outbox.payload['audience_pending'].as_boolean().is_not(True),
+            m.Outbox.payload['audience_pending'].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
             m.Outbox.next_attempt_at <= m.now()).limit(1))
         if not (checks or reminders or due or announcements.reconcile(db, pending_only=True) or events.reconcile(db, pending_only=True)):
             return set()
@@ -513,7 +514,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     event_departments = event_service.reconcile(db)
     reconciled |= event_departments
     events = list(db.scalars(select(m.Outbox).where(m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
-        m.Outbox.payload["audience_pending"].as_boolean().is_not(True),
+        m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
@@ -1109,7 +1110,7 @@ def persist_generation_terminal(engine, claim, result, *, deadline):
 def enabled_jobs():
     disabled = select(m.Workspace.id).join(m.Department).where(
         m.Workspace.origin == 'auto', m.Department.score_check_enabled.is_(False))
-    return or_(m.Job.workspace_id.is_(None), m.Job.workspace_id.not_in(disabled))
+    return and_(not_paused(m.Job.department_id), or_(m.Job.workspace_id.is_(None), m.Job.workspace_id.not_in(disabled)))
 
 
 def oldest_queued_job(engine):
@@ -3600,7 +3601,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
     with transaction(engine) as db:
-        pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(
+        pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(not_paused(m.Department.id),
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
                 m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
     for department_id, values in pending:

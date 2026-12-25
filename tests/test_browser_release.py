@@ -62,7 +62,7 @@ def test_new_session_asks_for_a_service_instead_of_a_failed_preview(browser, liv
         expect(dialog.locator('.field-error').filter(has_text='Choose at least one clinic')).to_be_visible()
         first.check()
         page.clock.run_for(1000)
-        expect(dialog.get_by_text('Not saved yet: review what this changes', exact=False)).to_be_visible(timeout=20000)
+        expect(dialog.get_by_text('Not saved yet.', exact=False)).to_be_visible(timeout=20000)
         assert not bad
     finally:
         context.close()

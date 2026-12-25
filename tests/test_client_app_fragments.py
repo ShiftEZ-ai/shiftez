@@ -2032,6 +2032,7 @@ const fixListFor = async (id, data, force) => {
   return {summary: {must: 1, could: 0}, causes: []};
 };
 const reportError = () => calls.push('reportError');
+const sessionChanged = () => false;
 const couldntLoad = s => s;
 const redraw = () => calls.push('redraw');
 const focusIn = () => () => {};
@@ -2083,7 +2084,8 @@ console.log(JSON.stringify({first: calls.slice(0, beforeStale), afterStale, afte
         'dockPanel',
     ], got
     assert got['afterStale'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
-    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
+    # The draw still current says that its rota could not be read (#4676); the overtaken one said nothing.
+    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True], 'reportError'], got
 
 
 def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_modules):

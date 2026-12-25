@@ -154,7 +154,7 @@ class N{constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.datase
   append(...c){for(const x of c){if(typeof x!=='string')x.parent=this;this.children.push(x);}}prepend(...c){for(const x of c.reverse()){if(typeof x!=='string')x.parent=this;this.children.unshift(x);}}
   remove(){const p=this.parent;if(p)p.children.splice(p.children.indexOf(this),1);}addEventListener(){}
   all(){return this.children.flatMap(c=>typeof c==='string'?[]:[c,...c.all()]);}}
-globalThis.document={createElement:t=>new N(t),body:new N('body')};
+globalThis.document={createElement:t=>new N(t),querySelectorAll:()=>[],body:new N('body')};  // no window is open
 const visible=n=>n.classList.contains('sr-only')?'':n.text+n.children.map(c=>typeof c==='string'?c:visible(c)).join('');
 """
 

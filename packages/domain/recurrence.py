@@ -640,7 +640,7 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
 
     def closed(occurrence):
         intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
-        for demand, a, _, b in resource_intervals(occurrence, type_definition):
+        for demand, a, _, b in resource_intervals(occurrence, type_definition, snapshot['organisation']['timezone']):
             pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
             if pool is None:
                 raise SeriesResourceUnknown(demand['resource_pool_id'])

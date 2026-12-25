@@ -1,4 +1,4 @@
-"""#4621: staffing set in minutes keeps its times on the wall on the night the clocks go back, so no part of it loses its minimum."""
+"""#4621, #4981: staffing, rooms and equipment set in minutes keep their times on the wall on the night the clocks go back, so no part of it loses its minimum."""
 import ast
 import re
 from copy import deepcopy
@@ -11,7 +11,7 @@ import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.domain.time import aware, local_stamp, staffing_minutes, within_duty_duration_limit
+from packages.domain.time import aware, duty_minutes, local_stamp, within_duty_duration_limit
 from packages.domain.validation import duty_requirements, effective_type_definition, evaluate, on_its_date, weakens_type_staffing
 from .test_night_clock_change import london, nights  # noqa: F401 - the fixture
 
@@ -38,7 +38,7 @@ def floors(rows, start, end, step=5):
 @pytest.mark.parametrize('zone', AUTUMN)
 def test_every_part_of_the_night_keeps_its_minimum(zone):
     start, end = night(zone, AUTUMN[zone])
-    dated = lambda *rows: [(r['from_minute'], r['to_minute']) for r in staffing_minutes(list(rows), start, end, zone)]
+    dated = lambda *rows: [(r['from_minute'], r['to_minute']) for r in duty_minutes(list(rows), start, end, zone)]
     assert dated(row(0, 720, 2)) == [(0, None)]
     assert dated(row(0, 600, 3), row(600, 720, 2)) == [(0, 660), (660, None)]
     # Evening boundaries stay; "until the end" stays. Real minutes up to the real end were right before and stay so.
@@ -50,7 +50,7 @@ def test_every_part_of_the_night_keeps_its_minimum(zone):
 def test_a_boundary_that_comes_twice_means_its_first_moment_for_both_rows():
     zone = 'Europe/Berlin'
     start, end = night(zone, AUTUMN[zone])
-    rows = staffing_minutes([row(0, 390, 3), row(390, 720, 2)], start, end, zone)
+    rows = duty_minutes([row(0, 390, 3), row(390, 720, 2)], start, end, zone)
     first = datetime(2027, 10, 31, 2, 30, tzinfo=ZoneInfo(zone), fold=0)
     assert start + rows[0]['to_minute'] * MINUTE == start + rows[1]['from_minute'] * MINUTE == aware(first)
     # No gap and nothing counted twice: exactly one row at every moment.
@@ -58,7 +58,7 @@ def test_a_boundary_that_comes_twice_means_its_first_moment_for_both_rows():
         assert len(duty_requirements({'requirements': rows}, start, end, t, t + MINUTE)) == 1
     # A duty that begins in the first of the two hours starts with its first row.
     begins = aware(datetime(2027, 10, 31, 2, 15, tzinfo=ZoneInfo(zone), fold=0))
-    assert [(r['from_minute'], r['to_minute']) for r in staffing_minutes([row(0, 30, 2), row(30, 345, 1)], begins, end, zone)] == [(0, 30), (30, None)]
+    assert [(r['from_minute'], r['to_minute']) for r in duty_minutes([row(0, 30, 2), row(30, 345, 1)], begins, end, zone)] == [(0, 30), (30, None)]
 
 
 def test_generated_patterns_match_the_ordinary_night_and_leave_every_other_duty_alone():
@@ -74,11 +74,11 @@ def test_generated_patterns_match_the_ordinary_night_and_leave_every_other_duty_
             rows.append(row(rng.choice((0, 60, 300)), rng.choice((480, 600, 720, None)), rng.randint(1, 5)))
         kept = deepcopy(rows)
         for plain in (AUTUMN[zone] - 7 * DAY, date(2027, 3, 27), date(2027, 3, 13), date(2027, 6, 5)):
-            assert staffing_minutes(rows, *night(zone, plain), zone) is rows
+            assert duty_minutes(rows, *night(zone, plain), zone) is rows
             untouched += 1
         ordinary = floors(rows, *night(zone, AUTUMN[zone] - 7 * DAY))
         start, end = night(zone, AUTUMN[zone])
-        got, was = floors(staffing_minutes(rows, start, end, zone), start, end), floors(rows, start, end)
+        got, was = floors(duty_minutes(rows, start, end, zone), start, end), floors(rows, start, end)
         local = [(start + i * 5 * MINUTE).astimezone(ZoneInfo(zone)) for i in range(len(got))]
         clock = local[0].replace(tzinfo=None)
         twice = [t for t in local if t.fold]
@@ -102,13 +102,14 @@ def test_until_the_end_and_up_to_the_maximum_are_equal_so_that_change_is_no_redu
         end = start + rng.randint(3, 160) * 5 * MINUTE
         if within_duty_duration_limit(start, end, 720, zone):
             seen += 1
-            assert set(floors(staffing_minutes(upto['requirements'], start, end, zone), start, end)) == {2}
+            assert set(floors(duty_minutes(upto['requirements'], start, end, zone), start, end)) == {2}
     assert seen > 1000
 
 
 def booked(h, rows, people, **definition):
     """The night of the change with whole-duty people, or (person, start, end), saved through the API."""
-    typ, _ = nights(h, requirements=rows, **definition)
+    # Without set hours, so that someone may be booked for a part of it.
+    typ, _ = nights(h, requirements=rows, default_timing=None, **definition)
     w = h.workspace(start='2027-10-25', end='2027-11-08')
     people = [p if isinstance(p, str) else dict(zip(('person_id', 'start', 'end'), p)) for p in people]
     return typ, h.shift(w, START, END, people=people, typ=typ['id'], seed_restricted=True)['workspace']
@@ -160,16 +161,10 @@ def test_both_schedulers_fill_the_last_hour(london, engine):  # noqa: F811
     assert aware(participant['start']) <= at(SEVEN) and aware(participant['end']) == at(END)
 
 
-def test_a_published_night_shows_the_gap_and_names_a_later_minimum(london, monkeypatch):  # noqa: F811
-    from apps.api.services import published_changes
+def test_a_published_night_shows_the_gap_and_names_a_later_minimum(london):  # noqa: F811
     h = london
     typ, w = booked(h, [row(0, 720, 1)], h.seed['people'][:1])
-    w = h.lifecycle(h.lifecycle(w, 'submit')['workspace'], 'approve', role='approver')['workspace']
-    published = h.lifecycle(w, 'publish', role='publisher')
-    pub = (published.get('publication') or {}).get('id') or published['workspace']['publication_id']
-    checked, scope = [], published_changes.validation_scope
-    monkeypatch.setattr(published_changes, 'validation_scope',
-                        lambda db, workspace, data, **more: (scope(db, workspace, data, **more), checked.append(data.get('_published_session_checks')))[0])
+    pub = h.publish(w)['publication_id']
     path = f'/api/publications/{pub}/coverage'
     assert h.get('coordinator', path)['evaluation']['valid']
     with transaction(h.app.state.engine, write=True) as db:
@@ -215,14 +210,76 @@ def test_two_copies_may_each_fill_a_place_in_the_last_hour():
     assert [b['kind'] for b in bundles] == ['both_changed']
 
 
+def equipment(h, zone, last, first=0):
+    """One piece of equipment, a night that reserves it, and a morning duty that needs it from 07:00."""
+    from .test_resources_calendars import pool
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
+    item = pool(h)
+    need = {'resource_pool_id': item['id'], 'units': 1}
+    night_typ, _ = nights(h, resources=[{**need, 'from_minute': first, 'to_minute': last}])
+    morning = h.configure('assignment_types', {'name': 'Morning', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 0}], 'resources': [need]}})['record']
+    return night_typ, morning
+
+
+@pytest.mark.parametrize('zone,saturday,last,clash', [
+    ('Europe/London', date(2027, 10, 30), 720, ('07:00', '08:00')),   # the night of the change: the case that was silent
+    ('Europe/London', date(2027, 10, 30), None, ('07:00', '08:00')),  # without an end minute
+    ('Europe/London', date(2027, 10, 30), 660, None),                 # free from 07:00 on the wall, that night too
+    ('Europe/London', date(2027, 11, 6), 720, ('07:00', '08:00')),    # an ordinary night
+    ('Asia/Dubai', date(2027, 10, 30), 720, ('07:00', '08:00'))])     # a zone without clock changes
+def test_equipment_of_the_night_is_not_free_an_hour_too_early(h, zone, saturday, last, clash):
+    night_typ, morning = equipment(h, zone, last)
+    start, end = night(zone, saturday)
+    w = h.workspace(start='2027-10-25', end='2027-11-15')
+    w = h.shift(w, start.isoformat(), end.isoformat(), people=[], typ=night_typ['id'])['workspace']
+    seven, noon = (local_stamp(saturday + DAY, clock, zone) for clock in ('07:00', '12:00'))
+    w = h.shift(w, seven.isoformat(), noon.isoformat(), people=[], typ=morning['id'])['workspace']
+    found = {(aware(f['start']), aware(f['end'])) for f in h.detail(w)['workspace']['validation']['findings'] if f['code'] == 'POOLED_RESOURCE_CAPACITY'}
+    assert found == ({tuple(local_stamp(saturday + DAY, clock, zone) for clock in clash)} if clash else set())
+    if clash:
+        assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_the_resource_report_counts_the_whole_night(london):  # noqa: F811
+    from packages.domain.resources import resource_report
+    h = london
+    night_typ, _ = equipment(h, 'Europe/London', 720)
+    w = h.shift(h.workspace(start='2027-10-25', end='2027-11-08'), START, END, people=[], typ=night_typ['id'])['workspace']
+    line, = resource_report(h.snapshot(w))['rows']
+    assert (line['unit_hours'], line['peak_required_units']) == (13, 1)
+
+
+@pytest.mark.parametrize('last,dates', [(1430, ['2027-10-24']), (1380, ['2027-10-24', '2027-10-31'])])
+def test_a_recurring_session_is_left_out_when_its_equipment_is_closed_at_the_real_end(london, last, dates):  # noqa: F811
+    """Sundays from 00:30 to 00:20 the next day; the equipment is closed on Monday 1 November. On the night of the change
+    its last minutes used to end at 23:20 on Sunday."""
+    from .test_date_set_calendars import date_set
+    from .test_resources_calendars import pool
+    from .test_series_overlap_api import preview
+    h = london
+    closed = date_set(h, '2027-11-01', '2027-11-01')
+    calendar = h.configure('operating_calendars', {'name': 'Equipment', 'starts_on': '2020-01-01', 'definition': {'timezone': 'Europe/London',
+        'week': [{'weekday': day, 'windows': [{'start_time': '00:00', 'end_time': '24:00'}]} for day in range(7)], 'overrides': [],
+        'date_set_rules': [{'date_set_id': closed['id'], 'windows': []}]}})['record']
+    item = pool(h, calendar_id=calendar['id'])
+    typ = h.configure('assignment_types', {'name': 'Long day', 'starts_on': '2020-01-01', 'definition': {'maximum_duration_minutes': 1430,
+        'requirements': [{'minimum': 0}], 'resources': [{'resource_pool_id': item['id'], 'units': 1, 'from_minute': 0, 'to_minute': last}]}})['record']
+    value = {'name': 'Sundays', 'starts_on': '2027-10-24', 'ends_on': '2027-11-02', 'assignment_type_id': typ['id'],
+             'location_id': h.seed['locations'][0], 'definition': {'timezone': 'Europe/London', 'anchor': '2027-10-24',
+             'service_ids': [h.seed['services'][0]], 'days': [{'weekday': 6, 'start_time': '00:30', 'end_time': '00:20'}]}}
+    assert [row['occurrence_on'] for row in preview(h, value)['occurrences']] == dates
+
+
 # Every function that reads the stored minutes, and why it reads the right ones. A new reader takes its rows from
 # `effective_type_definition` (or its view), or passes stored rows through `on_its_date` / `staffing_rows`, once.
 RESOLVED = 'rows come from effective_type_definition or its view'
 SETTING = 'reads the setting itself, not a duty on a date'
 READERS = {
-    'packages/domain/time.py': {'staffing_minutes': 'the rule'},
+    'packages/domain/time.py': {'duty_minutes': 'the rule'},
     'packages/domain/validation.py': {
-        'staffing_rows': 'the rule', 'display_only_change.core': SETTING, 'weakens_type_staffing.spans': SETTING,
+        'display_only_change.core': SETTING, 'weakens_type_staffing.spans': SETTING,
         'requirement_window': RESOLVED, 'coverage_boundaries': RESOLVED, 'duty_requirements': RESOLVED, 'evaluate': RESOLVED,
         'evaluate.tightening_caused': 'staffing_rows'},
     'packages/domain/cp_sat.py': {'_prepare': RESOLVED},
@@ -232,7 +289,7 @@ READERS = {
     'packages/domain/finding_causes.py': {'FindingCauses.capacity': RESOLVED, 'FindingCauses.coverage': RESOLVED},
     'packages/domain/score_normalization.py': {'workload_normalization': RESOLVED},
     'packages/domain/workspace_merge.py': {'plan': 'staffing_rows'},
-    'packages/domain/resources.py': {'resource_intervals': 'rooms and equipment, not staffing: their own issue'},
+    'packages/domain/resources.py': {'resource_intervals': 'duty_minutes, for each of its callers'},
     'packages/contracts/schemas.py': dict.fromkeys(('RequirementSegment', 'RequirementSegment.bounds', 'ResourceRequirement',
                                                     'ResourceRequirement.ordered', 'TypeDefinition.combinations', 'requirement_key'), SETTING)}
 # The client edits and names the setting; every figure of a duty comes from the server.

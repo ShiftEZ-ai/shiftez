@@ -233,11 +233,13 @@ def repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
     return max(timedelta(0), aware(start).astimezone(local).utcoffset() - aware(end).astimezone(local).utcoffset())
 
 
-def staffing_minutes(rows: list[dict], start: datetime, end: datetime, zone: str) -> list[dict]:
-    """Staffing rows count minutes from the start of the duty. When the clocks go back during it, those minutes are times
-    on the wall: a row that reaches the end on the wall lasts until the end, and later boundaries move with the clock.
+def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str) -> list[dict]:
+    """Staffing and reserved rooms or equipment count minutes from the start of the duty. When the clocks go back during
+    it, those minutes are times on the wall: a row that reaches the end on the wall lasts until the end, and later boundaries move with the clock.
     A time that comes twice means the first of its two moments, for the end of one row and the start of the next alike.
     Returns the rows with real minutes; any other duty gets its own rows back, untouched. Apply it once."""
+    if all(row.get('to_minute') is None and not row.get('from_minute') for row in rows):
+        return rows
     repeated = repeated_time(start, end, zone)
     if not repeated:
         return rows

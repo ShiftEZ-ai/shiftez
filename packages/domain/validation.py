@@ -15,8 +15,8 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, local_clock, local_midnight, overlaps, parse_date, union_hours,
-                   staffing_minutes, within_duty_duration_limit, zone_info)
+from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, local_clock, local_midnight, overlaps, parse_date, union_hours,
+                   within_duty_duration_limit, zone_info)
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
@@ -484,10 +484,8 @@ def effective_issued_definition(issued, current, *, draft=False):
 
 
 def staffing_rows(data, shift, rows):
-    """A duty's stored staffing rows, as every reader must see them on its own date (`time.staffing_minutes`)."""
-    if all(row.get('to_minute') is None and not row.get('from_minute') for row in rows):
-        return rows
-    return staffing_minutes(rows, shift['start'], shift['end'], data['organisation']['timezone'])
+    """A duty's stored staffing rows, as every reader must see them on its own date (`time.duty_minutes`)."""
+    return duty_minutes(rows, shift['start'], shift['end'], (data.get('organisation') or {}).get('timezone'))
 
 
 def on_its_date(data, shift, definition):

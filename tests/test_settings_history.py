@@ -843,8 +843,7 @@ def stored(h, model):
 
 def saved_by_command(h, values):
     """Real saves as fast as they go, page display and scoring in turn, each with a value of its own: value -> version id."""
-    made = {'display': {}, 'auto_schedule': {}}
-    scoring = me(h)[0]['generation_defaults']['scoring']
+    made, scoring = {'display': {}, 'auto_schedule': {}}, s.ScoreSettingsDefinition().model_dump(mode='json')
     for value in values:
         made['display'][value] = display(h, whereabouts={'area_share': value, 'max_areas': 2})['version_id']
         definition = {'strengths': scoring['strengths'], 'weights': {**scoring['weights'], 'fairness': value}}
@@ -922,8 +921,9 @@ def test_the_first_scoring_version_of_an_older_department_can_be_restored(on_eac
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed['department_id'])
         department.generation_defaults = s.GenerationOptions().model_dump(mode='json')
-        db.flush()
-        assert not db.scalars(select(m.ScoreSettingsVersion)).all()
+    save(h, reason='Synthetic save from before', print_min_scale=0.9)  # so the next save has one before it to compare with
+    assert not stored(h, m.ScoreSettingsVersion)
+    with transaction(h.app.state.engine, write=True) as db:
         migration_0140(db)
     first, = stored(h, m.ScoreSettingsVersion)
     assert 'scoring' in first.definition and 'weights' not in first.definition

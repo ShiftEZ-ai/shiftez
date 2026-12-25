@@ -1,11 +1,11 @@
-/** Which look a page opens in while the new Schedule and Rules are built beside today's. `?look=new` in the address turns
- *  the new one on for this account in this browser and `?look=today` turns it off; nothing in the product offers it yet. */
+/** Which look a page opens in: the Schedule in the new one, Rules in today's until its new page covers everything. `?look=new`
+ *  in the address turns the new one on for this account in this browser and `?look=today` turns it off. */
 import {phoneQuery} from './dom.js';
 import {keepPageState,keptPageState} from './table_view.js';
 
 export type WbPage='schedule'|'rules';
 /** Flip a page to true once it covers every feature of today's page. */
-export const WB_DEFAULT:Readonly<Record<WbPage,boolean>>={schedule:false,rules:false};
+export const WB_DEFAULT:Readonly<Record<WbPage,boolean>>={schedule:true,rules:false};
 /** The page's look from the address, else as last chosen in this browser, else the default. A phone keeps today's page. */
 export function workbenchOn(page:WbPage,query:URLSearchParams=new URLSearchParams(location.hash.split('?')[1]||'')):boolean{
   const asked=query.get('look');

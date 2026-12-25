@@ -276,6 +276,11 @@ def browser(chromium,request):
 # Seeded as the neutral copy with no previous-name value (storage_names.ts), which every deployment's page reads.
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
+# Today's Schedule and Rules stay behind ?look=today, and a phone always has today's page: the tests written for them open
+# them as an account that chose today's look, unless the test's address asks for the new one or it passes todays_look=False.
+TODAYS_LOOK="""(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
+  return read.call(this,key)??(/^rota\\.table\\..*page:wb-look-/.test(key)?'"today"':null);};})()"""
+
 
 class Clocked:
     """The worker's Browser whose every page reads the test calendar (conftest TEST_NOW) as the server does: Date and
@@ -290,7 +295,7 @@ class Clocked:
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,todays_look=True,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
         if self.coverage is not None or coverage_inventory:
@@ -304,6 +309,7 @@ class Clocked:
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
+        if todays_look:context.add_init_script(TODAYS_LOOK)
         return context
 
 

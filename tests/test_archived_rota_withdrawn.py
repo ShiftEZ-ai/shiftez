@@ -1,7 +1,10 @@
 """What archiving a published rota does to its people (issue 4840): they hear once that their duties to come are withdrawn,
 never that an archived rota was published, and a coordinator can say that a rota was not worked, so it counts nowhere."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
 
+import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
@@ -23,6 +26,11 @@ def deliver(h):
     """The worker's own delivery of every waiting notice, whatever its time."""
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(m.Outbox.__table__.update().where(m.Outbox.state == 'queued').values(next_attempt_at=m.now()))
+    with transaction(h.app.state.engine, write=True) as db:
+        dispatch_batch(db)
+
+
+def deliver_due(h):
     with transaction(h.app.state.engine, write=True) as db:
         dispatch_batch(db)
 
@@ -368,3 +376,67 @@ def test_a_back_notice_lost_to_a_second_archive_is_made_up_for(rotas, monkeypatc
     deliver(h)
     heard = [message for title, message in inbox(h) if title == 'Your duties in October rota changed']
     assert len(heard) == 2 and heard[0].startswith('Was: No duty') and 'Now: No duty' in heard[1]
+
+
+@pytest.mark.postgres
+def test_a_restore_while_the_worker_sends_waits_and_tells_the_same_people(pg, monkeypatch):
+    """The withdrawal is written but not yet stored when Restore is pressed: it must not be missed."""
+    from apps.worker import main as worker
+    h = pg
+    _, _, w = two_people(h)
+    deliver(h)
+    known = len(inbox(h)), len(inbox(h, 'staff_b'))
+    archived = archive(h, w)
+    sending, go_on = Event(), Event()
+
+    def held(db, event):
+        sending.set()
+        assert go_on.wait(20)
+    monkeypatch.setattr(worker, 'on_final', held)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            delivery = pool.submit(deliver, h)
+            assert sending.wait(20)
+            pressed = pool.submit(h.lifecycle, archived, 'restore')
+            Event().wait(.5)
+            assert not pressed.done()  # it waits for the delivery under way
+        finally:
+            go_on.set()
+        delivery.result(30)
+        assert pressed.result(30)['workspace']['status'] == 'published'
+    deliver(h)
+    assert (len(inbox(h)), len(inbox(h, 'staff_b'))) == (known[0] + 2, known[1] + 2)
+    assert inbox(h)[0][1].startswith('Was: No duty') and 'Now: No duty' in inbox(h)[1][1]
+
+
+@pytest.mark.postgres
+def test_a_delivery_while_restore_is_under_way_sends_no_withdrawal(pg, monkeypatch):
+    from apps.api.services import restore_check
+    h = pg
+    _, _, w = two_people(h)
+    deliver(h)
+    known = len(inbox(h)), len(inbox(h, 'staff_b'))
+    archived = archive(h, w)
+    with transaction(h.app.state.engine, write=True) as db:  # due now
+        withdrawal(db, publication_of(h, w)).next_attempt_at = m.now()
+    told, go_on, tell = Event(), Event(), restore_check.tell
+
+    def held(*args):
+        answer = tell(*args)
+        args[0].flush()
+        told.set()
+        assert go_on.wait(20)
+        return answer
+    monkeypatch.setattr(restore_check, 'tell', held)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            pressed = pool.submit(h.lifecycle, archived, 'restore')
+            assert told.wait(20)
+            delivery = pool.submit(deliver_due, h)
+            Event().wait(.5)
+        finally:
+            go_on.set()
+        assert pressed.result(30)['workspace']['status'] == 'published'
+        delivery.result(30)
+    deliver(h)
+    assert (len(inbox(h)), len(inbox(h, 'staff_b'))) == known

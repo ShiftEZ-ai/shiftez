@@ -252,3 +252,23 @@ def test_the_rest_noted_beside_a_duty_counts_worked_duties_and_no_withdrawn_one(
     assert noted() == 150.0  # since midnight after 2 October, not the 6 hours since the withdrawn night
     h.command('coordinator', 'workspace.worked', {'worked': False, 'reason': 'Only a trial'}, old['id'], old['revision'])
     assert noted() is None  # nobody worked that rota
+
+
+def test_the_rest_noted_on_a_swap_offer_counts_no_withdrawn_duty(h):
+    from .governance_support import identity
+    from .test_rest_gap_streak_cards import audience_ready
+    a = h.get('staff', '/api/me')['person_id']
+    b = next(p for p in h.seed['people'] if p != a)
+    identity(h, 'staff_two', ['staff'], b)
+    old = h.workspace('Archived rota', '2026-10-01', '2026-10-09')
+    for night in (2, 8):
+        old = h.shift(old, *day(night, '18:00', '24:00'), people=[b])['workspace']
+    archive(h, h.publish(old)['workspace'])
+    later = h.shift(h.workspace('Next rota', '2026-10-09', '2026-10-16'), *day(9, '06:00', '10:00'), people=[a])['workspace']
+    published = h.publish(later)
+    [duty] = h.detail(published['workspace'])['shifts']
+    offer = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': published['publication_id'],
+        'assignment_id': duty['participants'][0]['id'], 'expires_at': (m.now() + timedelta(days=1)).isoformat(), 'reason': 'Open cover offer'})['swap']
+    audience_ready(h)
+    # Since midnight after 2 October, not the 6 hours since the withdrawn night.
+    assert h.get('staff_two', '/api/swaps/' + offer['id'])['swap']['viewer_turnaround']['rest_before_hours'] == 150.0

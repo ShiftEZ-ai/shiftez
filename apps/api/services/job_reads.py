@@ -78,8 +78,9 @@ def json_fields(db, source, names, joins, *, known_object=False, path=()):
     """Parse a PostgreSQL JSON object once for all requested keys, keeping unrelated evidence in storage."""
     if db.get_bind().dialect.name == 'sqlite':
         return {key: source.op('->', return_type=JSON)('$.' + '.'.join((*path, key))) for key in names}
-    if path:
-        source = source[path]
+    for key in path:
+        # A record of its own: a path expression named twice below would parse the whole stored document twice.
+        source = json_fields(db, source, (key,), joins)[key]
     obj = source if known_object else case((func.json_typeof(source) == 'object', source), else_=literal({}, JSON))
     record = func.json_to_record(obj).table_valued(*(column(name, JSON) for name in names)).render_derived(
         with_types=True).lateral()
@@ -374,29 +375,47 @@ def status_metadata(db, job_id, *, version=None):
              *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
              *[('summary', key) for key in JOB_SUMMARY_FIELDS]]
     boolean_paths = {('validation', 'valid'), ('score_completed',), ('diagnostic_proposal',), ('resume_available',)}
+    # PostgreSQL parses a JSON document again for every path expression, and a kept run's metadata holds its whole
+    # reconciliation. Take each part's fields in one pass there, and read deeper paths from those small values.
+    sqlite, joins = db.get_bind().dialect.name == 'sqlite', []
+    parts = {} if sqlite else {
+        'input_snapshot': json_fields(db, m.Job.read_metadata, [*inputs, 'input_manifest', 'generation_manifest'],
+                                      joins, path=('input_snapshot',)),
+        'result': json_fields(db, m.Job.read_metadata, [*dict.fromkeys(path[0] for path in paths), 'generation_manifest'],
+                              joins, path=('result',))}
+
+    def at(*path):
+        """One value of the read metadata. A JSON null reads as absent here: `metadata_type` tells them apart."""
+        if len(path) < 2 or path[0] not in parts:
+            return m.Job.read_metadata[path]
+        value = parts[path[0]][path[1]]
+        return value[path[2:]] if len(path) > 2 else value
+
     result_columns = []
     for path in paths:
         result_path = ('result', *path)
         if path in boolean_paths:
-            column = generation_boolean(db, m.Job.read_metadata, *result_path)
+            column = (generation_boolean(db, m.Job.read_metadata, *result_path) if sqlite
+                      else generation_boolean(db, at(*result_path[:2]), *result_path[2:]))
         elif path == ('search_elapsed_seconds',):
-            column = _search_seconds_column(db, m.Job.read_metadata, result_path)
+            column = _search_seconds_column(db, m.Job.read_metadata, result_path) if sqlite else at(*result_path)
         else:
-            column = m.Job.read_metadata[result_path]
+            column = at(*result_path)
         result_columns.append(column)
 
-    def metadata_type(*path):
-        if db.get_bind().dialect.name == 'sqlite':
+    def metadata_type(*path, exact=False):
+        if sqlite:
             return func.json_type(m.Job.read_metadata, '$.' + '.'.join(path))
-        return func.json_typeof(m.Job.read_metadata[path])
+        # Only `exact` tells a JSON null from an absent key.
+        return func.json_typeof(m.Job.read_metadata[path] if exact else at(*path))
 
     def input_type(*path):
-        return metadata_type('input_snapshot', *path)
+        return metadata_type('input_snapshot', *path, exact=True)
 
     def digest(*path):
         # Read one extra character to reject a matching prefix on a longer string.
         return case((metadata_type(*path).in_(('text', 'string')),
-                     func.substr(m.Job.read_metadata[path].as_string(), 1, 65)))
+                     func.substr(at(*path).as_string(), 1, 65)))
 
     def launch_columns(source):
         path = (source, 'generation_manifest')
@@ -406,16 +425,19 @@ def status_metadata(db, job_id, *, version=None):
                   for item in (metadata_type(*generation, key), digest(*generation, key))))
 
     input_launch = launch_columns('input_snapshot')
-    query = select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
+    query = select(*[at('input_snapshot', key) for key in inputs],
         *result_columns, input_type('generation_engine'), input_type('input_manifest'),
         digest('input_snapshot', 'input_manifest', 'components', 'toolchain'),
         digest('input_snapshot', 'input_manifest', 'token'),
         *input_launch, *launch_columns('result'),
-        metadata_type('input_fingerprint'), m.Job.read_metadata['input_fingerprint'].as_string(),
+        metadata_type('input_fingerprint', exact=True), m.Job.read_metadata['input_fingerprint'].as_string(),
         m.Job.input_fingerprint, input_type(),
         result_state_column(db),
         m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.read_metadata[RECOVERY_WAIT]
         ).where(m.Job.id == job_id)
+    query = query.select_from(m.Job)
+    for part in joins:
+        query = query.join(part, true())
     if version is not None:
         query = query.where(m.Job.revision == version[0], m.Job.attempts == version[1])
     values = db.execute(query).one_or_none()
@@ -822,23 +844,34 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         return {**(stats or {'total': 0, 'eligible': 0, 'reasons': {}}),
                 'candidates': candidates[offset:offset + limit], 'diagnostic_count': count,
                 'proposal_identity': proposal, 'identity': page_identity(proposal, phase, diagnostic_index, shift_id)}
-    stats = m.Job.result_summary['evidence', *stats_path]
-    fallback = m.Job.result_summary['evidence', *group, 'shift_id'].as_string() if diagnostic_index is not None else literal(None)
-    sqlite = db.bind.dialect.name == 'sqlite'
+    sqlite, joins = db.bind.dialect.name == 'sqlite', []
+    # PostgreSQL parses the summary, the size of the whole result, once for its two keys instead of once for each path.
+    kept = None if sqlite else json_fields(db, m.Job.result_summary, ('evidence', PROPOSAL_DIGEST), joins)
+
+    def summary_value(key, *path):
+        if sqlite:
+            return m.Job.result_summary[(key, *path)] if path else m.Job.result_summary[key]
+        return kept[key][path] if path else kept[key]
+
+    stats = summary_value('evidence', *stats_path)
+    fallback = summary_value('evidence', *group, 'shift_id').as_string() if diagnostic_index is not None else literal(None)
 
     def array(value):
         kind = func.json_type(value) if sqlite else func.json_typeof(value)
         return case((kind == 'array', value), else_=literal([], JSON))
 
-    count = (func.json_array_length(array(m.Job.result_summary['evidence', *diagnostics]))
+    count = (func.json_array_length(array(summary_value('evidence', *diagnostics)))
              if diagnostic_index is not None else literal(0))
     # The same statement picks the format and reads its rows, including during worker completion.
     reference = m.Job.result[CANDIDATE_EVIDENCE_REF] if top_level else literal(None, JSON)
     summary = select(stats.label('stats'), fallback.label('evidence_shift'), count.label('diagnostic_count'),
                      reference.label('reference'), unvalidated_checkpoint_column(db).label('unvalidated'),
                      m.Job.input_fingerprint.label('fingerprint'), m.Job.completed_at.label('completed_at'),
-                     m.Job.result_summary[PROPOSAL_DIGEST].label('content'),
-                     m.Job.result_summary['evidence', CANDIDATE_EVIDENCE_REF].label('projected_reference'))
+                     summary_value(PROPOSAL_DIGEST).label('content'),
+                     summary_value('evidence', CANDIDATE_EVIDENCE_REF).label('projected_reference'))
+    summary = summary.select_from(m.Job)
+    for part in joins:
+        summary = summary.join(part, true())
     summary = summary.where(*version).cte('metadata')
     result = func.coalesce(completed_feasibility_payload(), m.Job.result) if phase else m.Job.result
     if sqlite:

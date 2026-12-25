@@ -4548,9 +4548,10 @@ def create_app(settings: Settings | None = None, engine=None):
             current = domain_snapshot(db, workspace)
             from .input_changes import changed_facts
             rows = changed_facts(db, {'input_manifest': frozen}, current, actor.department_id, 0 if since is None else since)
-            return {'changes': rows[offset:offset + limit], 'total': len(rows), 'offset': offset, 'limit': limit,
+            from .serialization import fast_json_response
+            return fast_json_response({'changes': rows[offset:offset + limit], 'total': len(rows), 'offset': offset, 'limit': limit,
                     'has_more': offset + limit < len(rows), 'current_fingerprint': current['fingerprint'],
-                    'attribution_complete': bool(frozen) and all(r['attribution_complete'] for r in rows)}
+                    'attribution_complete': bool(frozen) and all(r['attribution_complete'] for r in rows)})
 
     @app.get('/api/jobs/{job_id}/reconciliation')
     def job_reconciliation(job_id: str, request: Request,
@@ -4633,7 +4634,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if value['result'] or value['delta'] or (value['progress'] or {}).get('result'):
                 from .services.former_staff import of_run
                 value = of_run(db, actor, job.id, value)
-            return {'job': value}
+            from .serialization import fast_json_response
+            return fast_json_response({'job': value})
 
     @app.get("/api/jobs/{job_id}")
     def job_detail(job_id: str, request: Request, full: bool = False):
@@ -4774,7 +4776,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.jobs import catalogue_proof_stale
                 value['check_stale'] = catalogue_proof_stale(db, actor, job.input_snapshot)
             from .services.former_staff import of_run
-            return {"job": of_run(db, actor, job.id, disclose_leave(db, actor, json_value(value)))}
+            from .serialization import fast_json_response
+            # Already plain JSON, and megabytes of it: FastAPI's own encoder would walk every value of it once more.
+            return fast_json_response({"job": of_run(db, actor, job.id, disclose_leave(db, actor, json_value(value)))})
 
     @app.get("/api/jobs/{job_id}/evidence")
     def job_evidence(job_id: str, request: Request, offset: int = Query(0, ge=0),

@@ -1,5 +1,5 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
-import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
+import {issueGlyph,issueList,focusShown,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,menu,menuItem,menuSource,opens,type MenuEntry,notify,download,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
 import {get,keptRead,forgetInflight,downloadBlob,ApiError,onSessionReset,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
@@ -313,7 +313,10 @@ export function causeRows(id:string,sections:{head?:HTMLElement;causes:FixCause[
  *  the exact rule lines. */
 function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   const rows=c.evidence||[],parts:Child[]=[],zone=departmentTimeZone();
-  for(const text of [...new Set(rows.flatMap(r=>[r.explanation,r.reason]).filter((x):x is string=>!!x))].slice(0,3))parts.push(el('p',{},text));
+  // The first three explanations; the others open in place, so none is left out in silence.
+  const said=[...new Set(rows.flatMap(r=>[r.explanation,r.reason]).filter((x):x is string=>!!x))].map(text=>el('p',{},text));
+  parts.push(...said.slice(0,3));
+  if(said.length>3){const more:HTMLElement=button(`Show all ${said.length} explanations`,()=>{more.replaceWith(...said.slice(3));focusShown(said[3]);},'link-button');parts.push(more);}
   const metaTags:string[]=[];
   for(const r of rows){
     if(r.rule_version!=null){const v=`v${r.rule_version}`;if(!metaTags.includes(v))metaTags.push(v);}

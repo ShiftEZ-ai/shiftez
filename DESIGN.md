@@ -362,6 +362,12 @@ and a desktop window narrowed below it gets the same rule at once.
   causes sit beyond the page) with **Show 50 more** and **Show all N**; safety causes always come first and it never
   cuts rows in silence. Keyboard presses on **Show 50 more** or **Show all N** move focus into the first newly revealed
   row while mouse clicks never jump scroll, and live redraws keep focus, scroll position, Filter, Group, Sort and open rows.
+- **A check's issues** (`check_issues.ts`: the preview of a rule change, a check's results, a run's details): every issue of
+  the check, `CHECK_PAGE_SIZE` a page ("201–240 of 912"), must fix first, then by strength and day, in one order however the
+  check is read. Level and Kind narrow a check longer than a page; their numbers stay the whole check's. **Export** is
+  always the whole check, each issue once, and names the filter on screen.
+  A check older than the rota says **Changed since this check.** with **Check again** for who may ask (it leads to the Fix
+  list); one that cannot be compared says that, and never claims a change.
 - **Fix list beside the Planner** (the approved Fix list mockup): on a desktop the Fix list is the Planner's docked side
   panel (`dockPanel` key `fix-list`), opened by the footer's health, Rota tools, Home, the run card and a must-fix marker's
   **Fix** (the same item). Must fix is open, Could improve collapsed (Show), grouped by what to do when the server
@@ -446,6 +452,8 @@ and a desktop window narrowed below it gets the same rule at once.
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
   all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
+  search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
   that match, each with where it is and its line; Enter or a click opens the section at that setting, scrolled to,
   tinted for a moment and focused, on this page without redrawing it, so unsaved edits stay. The same settings are in the
@@ -528,8 +536,19 @@ and a desktop window narrowed below it gets the same rule at once.
   Score review lists every soft rule line of a draft (the shared collection table) with its tier, weight and points
   lost (the number and its share, never a coloured bar), sorted by points lost; a tier or a Fair share weight changes
   through the governed rule proposal; Must lines last, not editable. The score's parts that lost points sit beside it;
-  the plain explanation is its "?". Coordinators see this tab only. Reset to recommended and History (with Restore) sit
-  beside the page's title.
+  the plain explanation is its "?". Coordinators see this tab only. Reset to recommended and History sit beside the
+  page's title.
+- Settings history (`settings_history.ts`, `GET /api/settings/history`): one history for every setting, behind History
+  beside each settings page's title, in the docked side panel, so the setting stays in view. It opens at that page's changes; "All settings" shows every change this person may
+  see. One row a save, newest first, under its day: the setting, from → to in a chip (two at most, then "+3"; the new
+  value is never the one cut short), the reason, who and when. Opened, a row lists every change and the reason in full,
+  each said once. A value that was never kept says "changed", and a secret only ever says that. Undo and Restore are at
+  the end of a row only where the setting has them, ask for a reason, say what goes back together, and wait while the
+  page holds unsaved edits; the list then reads again. Who reads a change is who may make it (`settings_history.SECTIONS`, `writers`). A setting the
+  organisation's departments share (name and logo, sign-in, organisation) lists the saves of all of them, each naming its
+  department when it is another one. A new
+  setting is added to that list and to `settings_defs.ts`. A record's own history (a duty type, a planning group) stays
+  with the record.
 - Auto-schedule run card (the approved run card mockup): one card, no steps. Setup is one line (dates,
   clinics, people, keep existing) with Change, which opens those fields under it; anything that changes what happens
   (nothing to fill, what the basic scheduler does not weigh, a choice kept on this device) stays above them. Then the
@@ -578,7 +597,10 @@ and a desktop window narrowed below it gets the same rule at once.
   description; a reason the control's place already says (first or last page, nothing changed, a run
   stopping) is its description for screen readers only, never shown twice); a list filtered to nothing
   offers Show all. An empty state is `empty()` (a page or section) or `emptyLine()` (a card, panel, popover or list):
-  one short sentence and at most one next action, never a hand-written muted "No …" line.
+  one short sentence and at most one next action, never a hand-written muted "No …" line. A Configuration or Programmes
+  list with nothing in it shows its title and that one action; what the kind is for is behind the "?" beside the section's
+  name, as above a full list. A line stays only where the name does not say what it is (`line` in `config_kinds.ts`:
+  Resource pools, Scheduling groups, Contact types, Tags, Attachments) or for what the kind changes (`effect`).
 - A read that failed is never an empty state: "No … yet" is only what an answered read says. A read the server
   refuses (403) says "Not available for your role." as information, with no Retry; any other failure is an error with
   Retry inside the message. One builder: `readFailed()` in `dom.ts` (`tests/test_web_ssot_guards.py` keeps it so).
@@ -1253,6 +1275,8 @@ and a desktop window narrowed below it gets the same rule at once.
       chips model).
     - **Items go to their session**: an item on one session, and each chip, is a button. It shows its session, moving
       the schedule to that week or day when needed (as a `?shift=` link does), focused and highlighted (`markShift`).
+    - **Nothing left out in silence**: a list cut short ends in **Show all N** (`issueList`, `allRows`), which opens the
+      rest in place and puts the keyboard on its first row, or in **Open all** below. Never only "N more".
     - **Open all**: the list ends with **Open all in Fix list (N)** where the reader has a Fix list (a coordinator on a
       desktop draft). It opens the Fix list panel at exactly those causes ("Showing k of M · Show all").
     - **Other actions**: a must fix's old **Fix** button gives way to Open all; **Why** stays for could improve. Issues

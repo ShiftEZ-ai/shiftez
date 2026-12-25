@@ -76,7 +76,7 @@ import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar} from './selection_bar.js';
 import {openDetails,parseDetails,provideDetails,refreshDetails,setDetailsSource,detailsSource,type DetailsKind,type DetailsOptions} from './details.js';
-import {registerDetailsRecords} from './details_records.js';
+import {registerDetailsRecords,personTeam} from './details_records.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
@@ -9374,6 +9374,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       const own=rows('exceptions').some(r=>r.person_id===p.id);
       return el('div',{class:'ph'},whichRuleLookup(p.id,false),own?profileSection('Exceptions','',exceptionsTable(refresh,p.id)):'');
     }:undefined,
+    team:()=>personTeam(p.id),
     feed:events=>auditFeed(events),
   });
   let shown=tab,panelHead:((title:string,sub:string)=>void)|null=null,panelTab:((key:string)=>void)|null=null;

@@ -281,8 +281,28 @@ function dayView(host:DetailsHost,day:string):DetailsView|null{
     load:()=>{const s=detailsSource();return s&&day>=s.from&&day<=s.to?dayBody(host,s,day):host.read(day,day).then(x=>dayBody(host,x,day));}};
 }
 
+/** Everyone who shares a session with this person, with how many, and as whose supervisor or trainee. */
+export function workedWith(shifts:readonly Row[],id:string){
+  const out=new Map<string,{n:number;supervises:boolean;supervised:boolean}>();
+  for(const s of shifts){if(isClosed(s))continue;
+    const on=(s.participants||[]) as Row[],mine=on.filter(p=>p.person_id===id);if(!mine.length)continue;
+    for(const other of peopleOn(s)){if(other===id)continue;const was=out.get(other)||{n:0,supervises:false,supervised:false};
+      was.n++;was.supervised||=mine.some(p=>p.supervisor_person_id===other);
+      was.supervises||=on.some(p=>p.person_id===other&&p.supervisor_person_id===id);out.set(other,was);}}
+  return [...out].map(([other,x])=>({id:other,...x}));
+}
+let registered:DetailsHost|null=null;
+/** A person's Team tab: who they work with most in the days on screen (elsewhere, the four weeks from this one). */
+export function personTeam(id:string):HTMLElement{
+  const paint=(src:DetailsSource)=>el('div',{class:'det'},el('p',{class:'det-range'},rangeWords(src)),
+    peopleList(workedWith(src.shifts,id).map(x=>({id:x.id,n:x.n,sub:[x.supervised?'Supervises them':'',x.supervises?'Supervised by them':''].filter(Boolean).join(' · ')||undefined})),['session together','sessions together'],'No shared sessions in these days'));
+  const held=detailsSource();if(held)return paint(held);
+  return registered?reading('their team',()=>sourceNow(registered!),paint):el('div',{});
+}
+
 /** Registered once by app.ts. */
 export function registerDetailsRecords(host:DetailsHost){
+  registered=host;
   for(const kind of RECORD_KINDS)provideDetails(kind,{view:id=>recordView(host,kind,id)});
   provideDetails('day',{view:id=>dayView(host,id)});
 }

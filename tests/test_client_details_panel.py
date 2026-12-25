@@ -38,3 +38,20 @@ def test_sessions_and_people_of_a_record(client_modules):
     assert facts('place', 'site') == {'s': ['s2'], 'p': ['p21']}
     # A tag of people: their sessions, and only its members.
     assert facts('tag', 't1') == {'s': ['s1', 's2'], 'p': ['p22']}
+
+
+def test_who_a_person_works_with_and_who_supervises_whom(client_modules):
+    data = source()
+    data['shifts'][1]['participants'][0]['supervisor_person_id'] = 'p2'
+    data['shifts'].append({**data['shifts'][1], 'id': 's3', 'cancelled': True})  # a closed session counts for nobody
+    assert run(client_modules, "[r.workedWith(i.shifts,'p2'),r.workedWith(i.shifts,'p1')]", data) == [
+        [{'id': 'p1', 'n': 1, 'supervises': True, 'supervised': False}], [{'id': 'p2', 'n': 1, 'supervises': False, 'supervised': True}]]
+
+
+def test_the_same_session_on_other_days(client_modules):
+    url = (client_modules / 'session_tabs.js').as_uri()
+    at = lambda id, day, hour='08', place='room': {'id': id, 'start': f'2026-10-{day}T{hour}:00:00Z', 'assignment_type_id': 't', 'location_id': place, 'service_ids': ['c1']}
+    script = f"const i=JSON.parse(process.argv[1]),m=await import({json.dumps(url)});console.log(JSON.stringify(m.sameOnOtherDays(i,i[0],'UTC').map(s=>s.id)))"
+    rows = [at('a', '06'), at('later', '08'), at('sooner', '05'), at('night', '07', '20'), at('elsewhere', '07', place='other')]
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(rows)], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0 and json.loads(out.stdout) == ['sooner', 'later'], out.stderr

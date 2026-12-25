@@ -83,22 +83,23 @@ export function panelResizeButton():HTMLButtonElement{
   b.addEventListener('click',()=>{
     const host=b.closest<HTMLElement>('.side-panel'),ctrl=host&&resizers.get(host);if(!ctrl)return;
     menu(b,'Panel width',()=>{
-      let widen:HTMLButtonElement,narrow:HTMLButtonElement,reset:HTMLButtonElement;
+      let widest:HTMLButtonElement,widen:HTMLButtonElement,narrow:HTMLButtonElement,reset:HTMLButtonElement;
       const sync=()=>{
         const cur=ctrl.width(),top=ctrl.max();
-        widen.disabled=cur>=top;narrow.disabled=cur<=ctrl.min;reset.disabled=ctrl.isDefault();
+        widest.disabled=widen.disabled=cur>=top;narrow.disabled=cur<=ctrl.min;reset.disabled=ctrl.isDefault();
       };
       const moveFocus=(from:HTMLButtonElement,preferred:HTMLButtonElement)=>{
         if(!from.disabled)return;
         const next=[preferred,reset].find(x=>!x.disabled);
         if(next){from.tabIndex=-1;next.tabIndex=0;next.focus();}
       };
+      widest=menuItem('Widest','widen',()=>{closePopover();const next=ctrl.step(ctrl.max()-ctrl.width());announce(`Panel width ${next} pixels`,true);});
       widen=menuItem('Widen','widen',()=>{const next=ctrl.step(ACTION_STEP);announce(`Panel width ${next} pixels`,true);sync();moveFocus(widen,narrow);});
       narrow=menuItem('Narrow','narrow',()=>{const next=ctrl.step(-ACTION_STEP);announce(`Panel width ${next} pixels`,true);sync();moveFocus(narrow,widen);});
       reset=menuItem('Reset width','reset',()=>{closePopover();const next=ctrl.reset();announce(`Panel width reset to ${next} pixels`,true);});
       sync();
       const first=[widen,narrow,reset].find(x=>!x.disabled);if(first)first.setAttribute('data-autofocus','');
-      return [widen,narrow,reset];
+      return [widen,narrow,widest,reset];
     },{placement:'below'});
   });
   return b;

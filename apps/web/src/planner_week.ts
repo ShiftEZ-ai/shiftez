@@ -34,6 +34,8 @@ import {wishWords} from './wishes.js';
 import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
 import {guard,panelSearch} from './dom.js';
 import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
+import {otherDays,sessionChanges} from './session_tabs.js';
+import {CAPABILITY} from './dom.js';
 import {canOpenDetails,detailsChip,type DetailsRef} from './details.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -166,7 +168,7 @@ type Cover={required:number;scheduled:number;available:number;gap:boolean;open:n
 export type FillIssue={key:string;title:string;detail?:string;rule_id?:string;severity?:string};
 type Panel={workspace:string;kind:'session'|'fill'|'person'|'help';shift?:string;assignment?:string;replace?:string;flash?:string;more?:boolean;q?:string;issue?:FillIssue;
   /** The session panel's tab (Session, Why or Rules) and what the Why tab looks at. */
-  tab?:'session'|'why'|'rules';why?:WhyState;
+  tab?:'session'|'why'|'rules'|'days'|'changes';why?:WhyState;
   /** The fill search's first focus is handled: the panel took it, or a linked replacement keeps it on the grid. */
   searched?:boolean;
   /** The revision this panel's own edit saved (its reply's): its result stays drawn until a newer revision is held, and
@@ -2098,7 +2100,9 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     chooseSupervisor:(s:Row)=>info.open({kind:'fill',shift:s.id}),
     remove:(s:Row,r:Row)=>removeFromPanel(hooks,w,s,r.assignment_id)};
   panelBody.append(tabs('Session panel',[['session','Session',()=>body],['why','Why',()=>whyTab(ctx,data,shift,info.range,state.why||(state.why={}),whyHooks)],
-    ['rules','Rules',()=>{drawRules();return rulesPane;}]],state.tab||'session',k=>{const was=state.tab||'session';state.tab=k as Panel['tab'];
+    ['rules','Rules',()=>{drawRules();return rulesPane;}],
+    ['days','Other days',()=>otherDays(ctx,data.shifts,shift,{name:id=>fullNameOf(people.get(id))||'Someone',open:s=>info.open({kind:'session',shift:s.id,tab:'session'})})],
+    ...(ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)?[['changes','Changes',()=>sessionChanges(ctx,w.id,shift.id)] as [string,string,()=>Node]]:[])],state.tab||'session',k=>{const was=state.tab||'session';state.tab=k as Panel['tab'];
       // Why › A person rings that person's duties instead of the session: the schedule follows the tab.
       // The Session tab is built only when shown (it checks everyone for a fill): opening it later draws it.
       // Only the Session tab may need drawing; the ring just moves (SI-40).

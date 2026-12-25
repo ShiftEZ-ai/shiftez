@@ -111,3 +111,37 @@ def test_a_phone_shows_the_panel_as_a_sheet_and_staff_see_no_rules(browser, live
         nothing_cut(panel)
     finally:
         context.close()
+
+
+def test_the_session_panel_has_other_days_and_changes_and_a_person_their_team(browser, live_server, h):
+    w = h.workspace('Details panel check')
+    for day in (5, 6):
+        w = h.shift(w, start=f'2026-10-0{day}T08:00:00+02:00', end=f'2026-10-0{day}T12:00:00+02:00', people=h.seed['people'][:2])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1500, 'height': 900})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        page.evaluate("([id, day]) => location.hash = `schedule/week/${day}?edit=${id}`", [w['id'], DAY])
+        page.locator('button.pchip').first.click()
+        side = page.locator('.wk-panel')
+        side.get_by_role('tab', name='Changes', exact=True).click()
+        expect(side.locator('.history-list')).to_contain_text('Session created')
+        side.get_by_role('tab', name='Other days', exact=True).click()
+        expect(side.locator('.st-day')).to_have_text([re.compile('^Tue 6 Oct')])
+        side.locator('.st-days .det-chip').first.click()
+        person = page.locator('.dock-panel.person-panel')
+        person.get_by_role('tab', name='Team', exact=True).click()
+        expect(person.locator('.det-person')).to_have_count(1)
+        expect(person.locator('.det-person')).to_contain_text('2')
+        # Widest in one choice, and back to the usual width.
+        before = person.bounding_box()['width']
+        person.get_by_role('button', name='Panel width').click()
+        page.get_by_role('menuitem', name='Widest').click()
+        page.wait_for_function("w => document.querySelector('.dock-panel').getBoundingClientRect().width > w", arg=before)
+        # Back to the session.
+        person.get_by_role('button', name=re.compile('^Back to ')).click()
+        expect(page.locator('.wk-panel')).to_be_visible()
+        page.locator('.wk-panel .st-day').click()
+        expect(page.locator('.wk-panel .side-head')).to_contain_text('Tue 6 Oct')
+    finally:
+        context.close()

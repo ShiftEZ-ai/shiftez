@@ -165,16 +165,18 @@ def test_a_chain_of_context_drafts_in_the_batch_is_checked_from_its_first_draft(
 
 @both_databases
 def test_an_automatic_supervisor_counts_the_batch_s_earlier_edit_of_the_context_draft(h, monkeypatch):
-    """One duty a fortnight with the same supervisor: named in the earlier draft, that supervisor is not named again."""
+    """One duty a fortnight with the same supervisor: chosen in the earlier draft, whose edit is still held back when the
+    later duty is reached, that supervisor is not named again."""
     from .test_attachments import setup
     trainee, other, mentor, typ = setup(h, 'preferred')
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'rolling', 'window_days': 14, 'group_by': 'supervisor'},
              {'person_id': trainee})
     earlier, (first,) = rota(h, 0, lambda w: [duty(h, w, 13, typ=typ)])
     later, (second,) = rota(h, 1, lambda w: [duty(h, w, 15, typ=typ)], context=earlier)
-    team = [{'person_id': trainee, 'participation': 'trainee'}, *({'person_id': person, 'participation': 'supervisor'}
-                                                                for person in (other, mentor))]
-    _, _, counted = run(h, monkeypatch, sent(later, [edit(earlier, first, people=team), edit(later, second, people=team)]))
+    pair = [{'person_id': person, 'participation': 'supervisor'} for person in (other, mentor)]
+    chosen = [{'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': mentor}, *pair]
+    open_pair = [{'person_id': trainee, 'participation': 'trainee'}, *pair]
+    _, _, counted = run(h, monkeypatch, sent(later, [edit(earlier, first, people=chosen), edit(later, second, people=open_pair)]))
     assert counted == (2, 2)
     named = [p['supervisor_person_id'] for workspace in (earlier, later) for row in h.detail(workspace)['shifts']
              for p in row['participants'] if p['person_id'] == trainee]

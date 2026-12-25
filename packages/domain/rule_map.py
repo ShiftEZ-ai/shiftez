@@ -1487,7 +1487,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     """Projection of the validator's run/gap metrics and the shape evaluator's observed runs."""
     from .patterns import shape_counts, shape_duties, shape_types
     from .time import overlaps
-    from .validation import consecutive_day_count, workload_day_observations, workload_gaps, workload_selected, workload_weekend_runs
+    from .validation import consecutive_day_count, workload_day_observations, pair_scope, workload_gaps, workload_selected, workload_weekend_runs
     rule, zone, rows = policy['definition']['rule'], data['organisation']['timezone'], []
     selected, unknown = workload_selected(data, policy, pid, entries)
     focus = {s['id'] for s, _, lo, hi in entries if s['id'] in data['focus_ids'] and overlaps(a, b, lo, hi)}
@@ -1499,10 +1499,9 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
                              'comparison': comparison, 'limit': limit, 'metric': 'days'})
         return rows or _reach_unobserved(rule, a, b, status='no_observations')
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
-        targets = ({s['id'] for s, _, lo, hi in entries if s['id'] in focus and policy_applies(data, policy, pid, s, lo, hi)}
-                   if rule['kind'] == 'min_rest' else focus)
+        names = pair_scope(data, policy, pid) if rule['kind'] == 'min_rest' else None
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
-        for observation in workload_gaps(data, rule, selected, targets):
+        for observation in workload_gaps(data, rule, selected, focus, names):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),
                          'actual': None if observation['unknown_location'] else round(observation['actual_hours'] * factor, 4),
                          'limit': observation['required_hours'] * factor, 'comparison': 'minimum',

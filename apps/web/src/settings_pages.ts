@@ -60,8 +60,9 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
   const savedKey=`department:${p.base.dept.id}`;
   const {asks:both,lost}=kept?.kind===p.kind?rows.putBack(kept.typed):{asks:[],lost:[]};if(kept?.kind===p.kind)kept=null;
   const asked=el('div',{class:'two-editors',role:'group','aria-label':'Changed by someone else',hidden:!both.length&&!lost.length},...lost.map(x=>note(x,'warning')),...(both.length?[note('You both changed this. Choose one.','warning'),sideBySide(both)]:[]));
-  /** A setting that both changed still waits for its answer. */
-  const open=()=>[...asked.querySelectorAll('tbody tr')].some(r=>!r.querySelector('input:checked'));
+  /** What was typed for a setting that both changed, while it waits for its answer: unsaved, though the rows hold the
+   *  newer value. It keeps Save on, so all that asks "is anything unsaved" by it (both Undos, leaving, the bar) knows. */
+  const waiting=():Change[]=>[...asked.querySelectorAll('tbody tr')].flatMap((r,i)=>r.querySelector('input:checked')?[]:both[i].lines.map(l=>({label:l.label,was:l.theirs,now:l.mine})));
   const save=button(p.button||'Save settings',()=>{
     answered(asked);
     if(!rows.valid(laid?.open)||p.extra&&!p.extra.valid())return;
@@ -69,12 +70,12 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
       try{const result=await p.send(rows.values(),reason);notify(p.done);markSettingsSaved(savedKey,result.department?.updated_at||result.organisation?.updated_at);await host.saved(result);}
       catch(e){if(!stale.refused(e))throw e;}},p.confirm,settingDiff(changes()),p.routine);
   },'primary',{disabled:true,why:TERMS.nothingChanged});
-  const touched=()=>{p.check?.(rows.values());rows.sync();sayChanges(save,changes());paintSettingsFooter(foot,!save.disabled||open(),[...p.at,settingsSavedAt(savedKey)]);};
+  const touched=()=>{p.check?.(rows.values());rows.sync();sayChanges(save,[...changes(),...waiting()]);paintSettingsFooter(foot,!save.disabled,[...p.at,settingsSavedAt(savedKey)]);};
   // A page with tabs holds tools of its own (a review, a preview): Enter in one of those never saves the settings.
   const form=el(laid?'div':'form',{class:'settings-rows',...(laid?{}:{novalidate:true})},...(p.notices||[]),laid?.node||rows.panel());
   form.addEventListener('input',touched);form.addEventListener('change',touched);
   form.addEventListener('submit',e=>{e.preventDefault();if(!save.disabled)save.click();});
-  host.setLeave(()=>!save.disabled||open());asked.addEventListener('change',touched);touched();
+  host.setLeave(()=>!save.disabled);asked.addEventListener('change',touched);touched();
   // Undo of a save made on another section, while this one is being edited: the edits stay, on the new revision.
   undoInPlace(done=>{
     if(!form.isConnected||save.disabled||done.some(d=>d.kind===p.command||!DEPARTMENT_COMMANDS.includes(d.kind)))return false;

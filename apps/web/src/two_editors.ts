@@ -19,9 +19,16 @@ const exact=(v:unknown)=>JSON.stringify(sorted(v))??'';
 const openDays=(v:unknown)=>Array.isArray(v)&&v.length&&v.every(x=>plain(x)&&'weekday' in x&&Array.isArray(x.windows))
   ?(v as {weekday:number;windows:unknown[]}[]).filter(x=>x.windows.length).sort((a,b)=>a.weekday-b.weekday):v;
 /** Empty in the form ('') and empty in the record (null, no list) are the same. */
-const same=(a:unknown,b:unknown)=>{const n=(x:unknown)=>{const v=openDays(x);return v===''||v==null||Array.isArray(v)&&!v.length?'':exact(v);};return n(a)===n(b);};
+const empty=(v:unknown)=>v===''||v==null||Array.isArray(v)&&!v.length;
+/** Settings whose form leaves out what is empty or off inside them, while the record names it. */
+const SPARSE=new Set(['audience','default_audience','entries']);
+const filled=(v:unknown):unknown=>Array.isArray(v)?v.map(filled):plain(v)?Object.fromEntries(Object.entries(v).filter(([,x])=>!empty(x)&&x!==false).map(([k,x])=>[k,filled(x)])):v;
+const same=(path:string,a:unknown,b:unknown)=>{const n=(x:unknown)=>{const v=openDays(SPARSE.has(path)?filled(x):x);return empty(v)?'':exact(v);};return n(a)===n(b);};
+/** A series form sends its clock choices only when they were changed there, and a record without any has no such setting:
+ *  always compared, so that no choice of the other person is kept or lost unseen. */
+const CLOCK='definition.time_overrides';
 /** The stored switch, not today's state of a dated record. */
-const stored=(r:Row):Values=>flat({...r,active:r.configured_active??r.active});
+const stored=(kind:string,r:Row):Values=>({...(kind==='recurring_series'?{[CLOCK]:{}}:{}),...flat({...r,active:r.configured_active??r.active})});
 
 const DATES=['starts_on','ends_on','active','inactive_from'];
 /** Fields that only mean something together, by kind: half of each version could be a record nobody meant. In every kind
@@ -77,13 +84,13 @@ const carried=<T extends Values>(kind:string,v:T,from?:Values):T=>(CARRIED[kind]
 /** What the record holds now that it did not when the form opened. `was` and `latest` are the record then and now,
  *  `opened` and `now` what the form would send then and now. `meant`: fields it opened with already changed. */
 export function differences(kind:string,was:Row,latest:Row,opened:Values,now:Values,meant:readonly string[]=[]):Difference[]{
-  const w=stored(carried(kind,was)),l=stored(carried(kind,latest)),o=flat(carried(kind,opened)),n=flat(carried(kind,now));
-  const paths=[...new Set([...Object.keys(o),...Object.keys(n)])].filter(p=>!CONSTANT.includes(p));
+  const w=stored(kind,carried(kind,was)),l=stored(kind,carried(kind,latest)),o=flat(carried(kind,opened)),n=flat(carried(kind,now));
+  const paths=[...new Set([...Object.keys(o),...Object.keys(n),...(kind==='recurring_series'?[CLOCK]:[])])].filter(p=>!CONSTANT.includes(p));
   const typed=new Set(paths.filter(p=>meant.includes(p)||exact(o[p])!==exact(n[p]))),touched=new Set([...typed].map(p=>keyOf(kind,p)));
   const all=paths.flatMap(path=>{
     if(!(path in w)&&!(path in l))return [];  // asked only when sending (send to the inbox again)
     const before=path in w?w[path]:o[path],theirs=l[path],mine=n[path]===undefined?before:n[path],key=keyOf(kind,path);
-    return same(mine,theirs)?[]:[{path,mine,theirs,key,asks:touched.has(key),changed:!same(before,theirs)}];});
+    return same(path,mine,theirs)?[]:[{path,mine,theirs,key,asks:touched.has(key),changed:!same(path,before,theirs)}];});
   // Where the other person changed one field of a group, one's own other fields of it are part of the same question.
   const news=new Set(all.filter(d=>d.changed).map(d=>d.key));
   return all.filter(d=>d.changed||typed.has(d.path)&&news.has(d.key)).map(({changed:_,...d})=>d);
@@ -154,7 +161,7 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
   const questions=(list:Difference[]):Question[]=>[...new Set(list.map(d=>d.key))].map(key=>({key,fields:list.filter(d=>d.key===key)}));
   /** What an answer was given to: the other person's values, and for “theirs” one's own too. A further change by either
    *  asks again, so that nothing typed after “Use theirs” is dropped. */
-  const to=({key,fields}:Question,side:Side)=>exact([Object.entries(stored(carried(kind,latest!))).filter(([p])=>keyOf(kind,p)===key),side==='theirs'?fields.map(d=>[d.path,d.mine]):0]);
+  const to=({key,fields}:Question,side:Side)=>exact([Object.entries(stored(kind,carried(kind,latest!))).filter(([p])=>keyOf(kind,p)===key),side==='theirs'?fields.map(d=>[d.path,d.mine]):0]);
   const answer=(q:Question):Side|undefined=>{const a=answers.get(q.key);return a&&a.to===to(q,a.side)?a.side:q.fields[0].asks?undefined:'theirs';};
   const line=(d:Difference)=>{const key=d.path.replace('definition.',''),[mine,theirs]=say.both(kind,key,d.mine,d.theirs);return {label:say.label(kind,key),mine,theirs};};
   const state=(list:Question[])=>exact(list.map(q=>[q,answer(q)]));

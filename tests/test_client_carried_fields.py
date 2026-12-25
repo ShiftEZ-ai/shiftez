@@ -137,6 +137,19 @@ SAID = {
     # "Times are local to …" above the times, which mean something only with it.
     ('recurring_series', 'definition.timezone'),
 }
+# What a form leaves out and the server then keeps as stored (or refuses, or fills in): no form sends them, so nothing of
+# them can be lost. A new setting of the contract is named here, or gets a second value above.
+KEPT = {
+    'people': ['given_name', 'family_name', 'work_email'],
+    'rotation_types': ['short_name', 'leave_policy'],
+    'categories': ['sort_order', 'short_code'],
+    'leave_types': ['short_name'],
+    'contact_types': ['action_off'],
+    'department_content': ['also_email', 'email_sender', 'email_sender_identity_id'],
+    'event_types': ['also_email'],
+    'assignment_types': ['definition.programme_required', 'definition.required_programme_ids'],
+    'tags': ['short_name'],
+}
 # Asked on each save, never stored.
 ASKED = {('department_content', 'notify')}
 # The events form saves by itself and has no comparison.
@@ -180,10 +193,11 @@ const put=(paths)=>{const r=structuredClone(row);for(const path of paths){const 
 const carried=path=>(m.CARRIED[kind]||[]).some(c=>(path.replace(/\.\d+/g,'')+'.').startsWith(c+'.'));
 
 const first=await sent(row),was=open(row).shows;
-// Every setting that the form sends, or that stands in a part it sends, has a second value here.
+// Every setting of the contract has a second value here, or is named as one that the form leaves to the server.
 const top=p=>p.split('.').slice(0,p.startsWith('definition.')?2:1);
-const missing=__SETTINGS__.filter(p=>!p.endsWith('.id')&&has(first,top(p))&&!Object.keys(others).some(o=>(o+'.').startsWith(p+'.')||(p+'.').startsWith(o+'.')));
-assert.deepEqual(missing,[],'Give each of these a second value in KINDS');
+const missing=__SETTINGS__.filter(p=>!p.endsWith('.id')&&!Object.keys(others).some(o=>(o+'.').startsWith(p+'.')||(p+'.').startsWith(o+'.')));
+assert.deepEqual(missing,__KEPT__,'Give each of these a second value in KINDS, or name it in KEPT when its form leaves it to the server');
+assert.deepEqual(missing.filter(p=>has(first,top(p))),[],'The form sends these: they need a second value in KINDS');
 const part=Object.keys(others).filter((_,i)=>i%__PARTS__===__PART__);
 const hidden=part.filter(p=>has(first,top(p))&&open(put([p])).shows===was);
 const said=__SAID__;
@@ -212,5 +226,5 @@ def test_every_kind_is_opened():
 def test_a_setting_without_a_control_is_carried_along(client_modules, kind, part, parts):
     run(client_modules, OPEN.replace('__CASE__', json.dumps([kind, *KINDS[kind]]))
         .replace('__SETTINGS__', json.dumps([p for p in settings(CATALOGUE_SCHEMAS[kind]) if (kind, p) not in ASKED]))
-        .replace('__PARTS__', str(parts)).replace('__PART__', str(part))
+        .replace('__KEPT__', json.dumps(KEPT.get(kind, []))).replace('__PARTS__', str(parts)).replace('__PART__', str(part))
         .replace('__SAID__', json.dumps([p for k, p in SAID if k == kind])))

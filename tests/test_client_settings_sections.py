@@ -484,6 +484,38 @@ out.said = said(); out.value = control('organisation_name').value;
     assert locked == {'said': ['“Organisation name” can no longer be changed here; your entry “My name for it” was not saved.'], 'value': 'Synthetic Health'}
 
 
+WAITING = RELOAD + """
+await draw('swaps'); put('swap_open_offer_cap', 9);
+await reloaded('swaps', () => { me = {...me, department: {...me.department, revision: 8, swap_open_offer_cap: 5}}; });
+const asks = () => /9 offers/.test(box().textContent) && !box().hidden;
+"""
+
+
+@pytest.mark.parametrize('beside', ['', "put('swap_offer_window_days', 3);"], ids=['alone', 'beside-another-edit'])
+def test_a_question_without_an_answer_is_unsaved_for_undo_and_leaving(client_modules, beside):
+    """Both changed the cap and nobody has chosen yet: no Undo and no closing of the page drops the typed 9 unsaid."""
+    entry = {'id': 'e1', 'at': '2026-12-25T10:00:00Z', 'actor': 'Synthetic Person', 'reason': 'Synthetic', 'first': False,
+             'department': None, 'changes': [{'section': 'swaps', 'field': 'swap_open_offer_cap', 'known': True, 'was': 25, 'now': 5, 'about': None}],
+             'undo': {'kind': 'department.settings.restore', 'target_id': 'dept-1', 'expected_revision': 8, 'latest': True,
+                      'payload': {'history_id': '01900000-0000-7000-8000-000000000001'}}}
+    out = run_section(client_modules, 'swaps', WAITING + beside + """
+const api = await import(%s), dom = await import(%s), before = globalThis.fetch;
+globalThis.fetch = async (url, opts) => String(url).includes('/api/settings/history') ? reply({entries: [%s], next_cursor: null, sections: ['swaps']}) : before(url, opts);
+out.unsaved = [asks(), leave(), target.querySelector('.save-bar').hidden, dom.typedWords([target]).join().includes('9 offers')];
+const named = (root, words) => root.querySelectorAll('button').find(b => words.test([b.textContent, b.attrs['aria-label'], b.attrs.title, b.attrs['data-tip']].join(' ')));
+named(target, /history/i).click(); await until(() => named(document.body, /Undo this change/)); named(document.body, /Undo this change/).click();
+await until(() => document.body.textContent.includes('Save or discard your changes first.')); out.history = [document.body.textContent.includes('Save or discard your changes first.'), asks()];
+let redrawn = 0; api.onUndone(async () => { redrawn++; await draw('swaps'); });
+await api.applyUndone([{kind: 'department.sessions', result: {department: {...me.department, revision: 9}}}]);
+out.section = [redrawn, asks()];
+const sent = commands.length; saveButton().click(); out.save = [commands.length - sent, asks()];
+const theirs = box().querySelectorAll('input').at(-1); theirs.checked = true; theirs.dispatchEvent(new Event('change', {bubbles: true}));
+out.answered = [saveButton().disabled, leave()];
+""" % (json.dumps((client_modules / 'api.js').as_uri()), json.dumps((client_modules / 'dom.js').as_uri()), json.dumps(entry)))
+    assert out == {'unsaved': [True, True, False, True], 'history': [True, True], 'section': [0, True], 'save': [0, True],
+                   'answered': [not beside, bool(beside)]}
+
+
 def test_a_section_that_is_not_shown_again_names_every_entry(client_modules):
     out = run_section(client_modules, 'department', RELOAD + """
 put('department_name', 'My ward');

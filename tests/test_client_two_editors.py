@@ -148,6 +148,49 @@ def test_a_contact_the_form_leaves_out_stays_with_the_server(client_modules):
     assert typed['asks'] == {'work_phone': True} and 'work_phone' not in typed['theirs'] and typed['mine']['work_phone'] == '300'
 
 
+def test_the_same_change_by_both_is_no_question(client_modules):
+    """The form leaves out what is empty or off; the server names it."""
+    where = {'match': 'all', 'conditions': [{'field': 'roles', 'op': 'any', 'values': ['staff']}]}
+    lists = {key: [] for key in ('roles', 'person_ids', 'category_ids', 'service_ids', 'programme_ids', 'capability_ids', 'tags')}
+    everyone, staff = {'everyone': True, 'where': None, **lists}, {'everyone': False, 'where': where, **lists}
+    entry = {'id': 'e1', 'name': 'Feast', 'repeat': 'once', 'first_day': '2026-10-01', 'last_day': '2026-10-02', 'last_day_of_month': False}
+    full = {**entry, 'start_year': None, 'fixed_duration': False, 'overrides': []}
+    rows = [('department_content', 'audience', everyone, {'everyone': True}, staff, {'everyone': False, 'where': where}),
+            ('event_types', 'default_audience', everyone, {'everyone': True}, staff, {'everyone': False, 'where': where}),
+            ('date_sets', 'entries', [full], [entry], [{**full, 'last_day_of_month': True}], [{**entry, 'last_day_of_month': True}])]
+    same = [case(kind, {'id': 'r1', 'revision': 1, key: was}, {key: stored}, {key: opened}, {key: typed})
+            for kind, key, was, opened, stored, typed in rows]
+    apart = [{**row, 'latest': {**row['latest'], key: other}} for row, (_, key, *_), other in zip(same, rows, (
+        {**staff, 'where': {**where, 'conditions': [{**where['conditions'][0], 'values': ['admin']}]}}, everyone, [{**full, 'last_day': '2026-10-03'}]))]
+    got = run(client_modules, MERGE, same + apart)
+    assert [row['asks'] for row in got] == [{}, {}, {}, {'audience': True}, {}, {'entries': True}]
+
+
+def test_a_clock_choice_of_a_series_is_compared_when_only_one_has_it(client_modules):
+    """The form sends its clock choices only when they were changed there."""
+    days, later = [{'weekday': 0, 'start_time': '01:30', 'end_time': '04:00'}], [{'weekday': 0, 'start_time': '02:30', 'end_time': '04:00'}]
+    first, second = {'2026-10-25': {'start': 'first', 'end': None}}, {'2026-10-25': {'start': 'second', 'end': None}}
+
+    def series(days, choices=None):
+        return {'definition': {'days': days, **({'time_overrides': choices} if choices else {})}}
+    row, form = {'id': 's1', 'revision': 1, 'name': 'Weekly', **series(days)}, {'name': 'Weekly', **series(days)}
+    chosen = {**row, **series(days, first)}
+    mine = {'definition': {'days': later, 'time_overrides': second}}
+    theirs_new, theirs_gone, only_theirs, both_new = run(client_modules, MERGE, [
+        case('recurring_series', row, series(days, first), form, series(later)),
+        case('recurring_series', chosen, series(days), form, series(later)),
+        case('recurring_series', row, series(days, first), form, {'name': 'Weekly 2'}),
+        case('recurring_series', row, series([*days, {**days[0], 'weekday': 1}]), form, mine)])
+    clock = 'definition.time_overrides'
+    assert theirs_new['asks'][clock] and theirs_gone['asks'][clock] and only_theirs['asks'] == {clock: False}
+    # Mine: the choices as they were when the form opened, sent by name so that the server does not keep the others.
+    assert theirs_new['mine']['definition'] == {'days': later, 'time_overrides': {}}
+    assert theirs_gone['mine']['definition'] == {'days': later, 'time_overrides': first}
+    # Theirs: left out, and the server keeps what is stored.
+    assert all('time_overrides' not in got['theirs']['definition'] for got in (theirs_new, theirs_gone, only_theirs, both_new))
+    assert both_new['asks'][clock] and both_new['mine']['definition'] == mine['definition']
+
+
 def test_what_the_form_does_not_show_never_asks_and_is_sent_as_stored_now(client_modules):
     """A rotation's mentor, a duty type's old lead cap and a date set's exceptions have no control in their forms."""
     rotation = {'id': 'r1', 'revision': 1, 'person_id': 'a', 'mentor_id': 'm1', 'service_id': 's1', 'starts_on': '2026-01-01', 'ends_on': '2026-03-01'}
@@ -181,7 +224,7 @@ def test_what_the_form_does_not_show_never_asks_and_is_sent_as_stored_now(client
     assert cap['asks'] == {} and cap['mine'] == {'name': 'Clinic 2', 'definition': {'lead': later, 'supervision': limit}}
     assert both_leads['asks'] == {'definition.lead': True}
     assert both_leads['mine']['definition']['lead'] == {**later, 'maximum': 3} and both_leads['theirs']['definition']['lead'] == {**later, 'minimum': 2}
-    # A part that the other person took away and this one keeps comes back whole.
+    # A part that the other person took away and this one keeps is sent whole; the server decides (it refuses a team lead).
     assert lead_gone['mine']['definition'] == {'lead': {**lead, 'maximum': 3}, 'supervision': duty['definition']['supervision']}
     assert lead_gone['theirs']['definition'] == {'lead': None, 'supervision': None}
     # Exceptions belong to the way an entry repeats: once that changes there are none.

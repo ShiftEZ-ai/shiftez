@@ -240,10 +240,11 @@ def test_people_whose_groups_change_in_the_time_are_not_settled():
 
 
 def test_the_sentence_is_one_and_the_same_everywhere():
-    lines = [line('max', 2), line('min', 3), line('max', 1.5)]
-    said = [covered_words(lines, behind) for behind in ({'max': [0]}, {'min': [1]}, {'max': [0, 2]}, {'max': [0], 'min': [1]})]
+    lines = [line('max', 2), line('min', 3), line('max', 1.5), line('max', 0)]
+    said = [covered_words(lines, behind) for behind in ({'max': [0]}, {'min': [1]}, {'max': [0, 2]}, {'max': [0], 'min': [1]}, {'max': [3]})]
     assert said == ['Covered by line 1: at most 2 is always reached first', 'Covered by line 2: at least 3 always asks for as much',
-                    'Covered by line 1 and line 3: at most 2 and at most 1.5 are always reached first', 'Covered by line 1 and line 2: at most 2 and at least 3 always come first']
+                    'Covered by line 1 and line 3: at most 2 and at most 1.5 are always reached first', 'Covered by line 1 and line 2: at most 2 and at least 3 always come first',
+                    'Covered by line 4: not allowed at all']
 
 
 @pytest.mark.parametrize('seed', range(4))

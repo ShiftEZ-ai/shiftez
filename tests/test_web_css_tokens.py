@@ -7,6 +7,9 @@ import math
 import re
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.invariant(guards=("apps/web/public/",))
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / 'apps/web/public'
 SHEETS = {href: (PUBLIC / href.lstrip('/')).read_text(encoding='utf-8')

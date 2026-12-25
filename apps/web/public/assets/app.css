@@ -6539,6 +6539,7 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .bm-edit:hover,.bm-edit.is-open{background:var(--accent-soft);color:var(--accent-text);text-decoration-color:var(--accent)}
 .bm-ready{display:inline-flex;align-items:center;gap:calc(var(--space-1-5) - var(--space-px));font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--muted)}
 .bm-ready .icon{width:14px;height:14px;color:var(--ok)}
+.bm-failed{display:grid;justify-items:start;gap:var(--space-0-5)}
 .bm-reading{display:inline-flex;align-items:center;gap:var(--space-2);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--info-text)}
 .bm-progress{width:56px;height:6px;border-radius:var(--radius-full);background:var(--sub);overflow:hidden}
 .bm-progress i{display:block;height:100%;width:40%;border-radius:var(--radius-full);background:var(--info);animation:bm-read 1.4s var(--ease) infinite alternate}

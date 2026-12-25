@@ -187,6 +187,7 @@ function key():void{const codes=new Map<string,{c:string;n:string;night?:1}>();i
     U.view!=='cover'&&U.view==='staff'&&U.colour==='service'?D.services.map(s=>el('span',{class:s.h},el('i'),el('bdi',{},s.n))):[],
     U.view==='grid'&&(U.span==='week'||phone.matches)?[...seen].filter(m=>MARKS[m]).map(m=>el('span',{},el('b',{class:'code'},MARKS[m][0]),MARKS[m][1])):seen.has('A')&&!phone.matches&&U.view!=='cover'?el('span',{},el('b',{class:'code '+(U.view==='staff'?'gone':'part')},el('bdi',{},U.view==='staff'?'D':'2')),U.view==='staff'?MARKS.A[1]:'Someone on it is absent'):[],
     U.view==='grid'&&U.span==='month'&&!phone.matches?el('span',{},el('b',{class:'code'},'3'),'People on it'):null,has.open&&U.view!=='staff'?el('span',{},el('b',{class:'openkey'+(U.span==='month'&&!phone.matches?U.view==='cover'?' soft':' firm':'')},U.span==='month'&&!phone.matches?'1':'1 open'),'Open places'):null,
+    U.view==='staff'&&U.span==='month'&&D.sessions.some(s=>s.w?.some(w=>w.n))?el('span',{},el('b',{class:'code need'},'D'),'Supervisor missing or over their limit'):null,
     U.view==='staff'&&D.away?el('span',{},el('i',{class:'hatch'}),'Away'):null,U.view==='staff'&&D.rot?el('span',{},el('i',{class:'rule'}),'Rotation'):null,U.view==='staff'&&D.goal?el('span',{},el('i',{class:'aim'}),'Target'):null].flat().filter((x):x is HTMLElement=>!!x));}
 function draw():void{
   label=shortened();const ds=shownDays();if(!ds.includes(picked))picked=ds.includes(today)?today:ds[0];

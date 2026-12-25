@@ -206,7 +206,7 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
     """Staff, a month's square, the person's window, its hours and the CSV say what the week's Grid says. A closed session is
     closed in the CSV, people kept back are said to be there, and what comes next is in the order of the days."""
     period = days('2026-12-07', 14)
-    data = schedule([session(0, period[8], ['p018']), session(1, period[1], [{'person_id': 'p018', 'absent': True}, {'person_id': 'p019', 'supervisor_person_id': 'p018'}], kind=1, type_name='Missed duty'), session(2, period[3], ['p018'], kind=2, type_name='Kept duty'),
+    data = schedule([session(0, period[8], ['p018']), session(1, period[1], [{'person_id': 'p018', 'absent': True}, {'person_id': 'p019', 'supervisor_person_id': 'p018'}], kind=1, type_name='Missed duty'), session(2, period[3], ['p018', {'person_id': 'p019', 'participation': 'trainee', 'team_problem': {'words': 'Needs supervisor', 'open': True}}], kind=2, type_name='Kept duty'),
                      session(3, period[2], ['p018'], closed=True, kind=3, type_name='Shut duty'), session(4, period[0], [], kind=4, type_name='Hidden duty')], people(20), period, people_partial=True)
     context, page = read_page(browser, made(client_modules, tmp_path, data)[0])
     try:
@@ -241,7 +241,7 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
         rows = list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
         assert [(r['Date'], r['Duty'], r['Status'], r['People']) for r in rows] == [
             (period[0], 'Hidden duty', 'Draft', 'People not shown'), (period[1], 'Missed duty', 'Draft', 'Person 018 Sample (Absent on this duty); Person 019 Sample'),
-            (period[2], 'Shut duty', 'Closed', ''), (period[3], 'Kept duty', 'Draft', 'Person 018 Sample'), (period[8], 'Duty 0', 'Draft', 'Person 018 Sample')]
+            (period[2], 'Shut duty', 'Closed', ''), (period[3], 'Kept duty', 'Draft', 'Person 018 Sample; Person 019 Sample (Trainee, Needs supervisor)'), (period[8], 'Duty 0', 'Draft', 'Person 018 Sample')]
     finally:
         context.close()
     assert page.faults == []

@@ -44,7 +44,6 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
-from packages.domain.whereabouts import short_label
 from . import models as m
 from . import auth as auth_clock, oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -1687,7 +1686,8 @@ def create_app(settings: Settings | None = None, engine=None):
         out = ([{**record(person), 'is_test': marked} for person, marked in rows]
                if show_person_classification else [record(r) for r in rows])
         if kind in {'services', 'locations'}:
-            out = [{**row, 'code': short_label(row['name'], row['short_code'])} for row in out]
+            from .services.catalogue import with_code
+            out = [with_code(kind, row) for row in out]
         if kind == "people":
             from .services.people import current_people, imported_aliases
             from packages.domain.people import person_aliases

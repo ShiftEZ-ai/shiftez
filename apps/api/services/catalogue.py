@@ -9,6 +9,7 @@ from pydantic import Field
 from sqlalchemy import JSON, Text, cast, event, inspect, literal, or_, select, union_all
 from packages.contracts import schemas as s
 from packages.domain.recurrence import MAX_PREVIEW_DAYS, series_edit_defaults
+from packages.domain.whereabouts import short_label
 from apps.api import models as m
 from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
 from apps.api.errors import INTEGRITY_CONFLICT_MESSAGE, Problem, require
@@ -99,6 +100,11 @@ class CatalogueWrite(s.SeriesOverlapAcknowledgement):
     reason: s.Reason
     members: s.TagMemberChange | None = None
     owner_identity_id: None = None
+
+
+def with_code(kind, row):
+    """A clinic or place with the short form every view writes, the same in a list and in a save's answer."""
+    return {**row, 'code': short_label(row['name'], row['short_code'])} if kind in {'services', 'locations'} else row
 
 
 def rank_code(value):
@@ -649,7 +655,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         undo = {'undo': {'kind': 'catalogue.update', 'target_id': row.id, 'expected_revision': row.revision,
                 'payload': {'catalogue': kind, 'value': previous or {**value.model_dump(mode='json'), 'active': False},
                             'reason': payload.reason}}}
-    current = {**record(row), **local_contacts}
+    current = with_code(kind, {**record(row), **local_contacts})
     if kind == 'people':
         current['is_test'] = test_flag
     return {"record": current, "previous_value": previous, "affected_count": affected,

@@ -208,3 +208,16 @@ def test_people_kept_back_from_this_reader_are_said_to_be_there(client_modules):
     others = 'Counts the others on a session, never who'
     assert whole == [{'d': 0, 'x': 'none'}, {'d': 0, 'w': [{'p': 0}], 'more': 2}] and told == [others]
     assert part == [{'d': 0, 'kept': 1}, {'d': 0, 'w': [{'p': 0}], 'more': 2}] and warned == [others, 'Says where people are not shown to you']
+
+
+def test_a_trainee_without_a_supervisor_is_in_the_file_as_the_sheets_say_it(client_modules):
+    """The words the sheets write, with Supervision on; off, nothing of it is in the file and the open place still is."""
+    period = days('2026-12-07', 2)
+    alone = {'person_id': 'p019', 'participation': 'trainee', 'team_problem': {'words': 'Needs supervisor', 'open': True}}
+    pair = [{'person_id': 'p018', 'participation': 'supervisor'}, {'person_id': 'p020', 'participation': 'trainee', 'supervisor_person_id': 'p018'}]
+    data = schedule([session(1, period[0], [alone], cover='short'), session(2, period[1], pair)], people(21), period)
+    code = """const src = {schedule: input, name: id => input.people[id].display_name, title: '', department: '', period: '', draft: true, status: '', by: '', filters: [], made: 'now'};
+        return [['people', 'supervisor', 'open'], ['people', 'open']].map(on => pageData(src, on, true).page.sessions);"""
+    on, off = run(client_modules, code, data, pageData='page_data')
+    assert [[w.get('n') for w in s['w']] for s in on] == [['Needs supervisor'], [None, None]] and on[0]['o'] == 2
+    assert 'supervisor' not in str(off).lower() and off[0]['o'] == 2

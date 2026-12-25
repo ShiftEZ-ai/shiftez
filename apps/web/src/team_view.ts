@@ -81,6 +81,10 @@ export function problemWords(problem:TeamProblem,nameOf:(id:string)=>string):{te
     default:return {text:TEAM_PROBLEM_WORDS[problem.kind],tip:''};
   }
 }
+/** The same in words that stand alone beside a name, where no marker or tip can explain them (paper, a file). */
+export const problemSaid=(p:TeamProblem):string=>p.kind==='elsewhere'?'Supervisor '+TEAM_PROBLEM_WORDS.elsewhere.toLowerCase():problemWords(p,()=>'').text;
+/** Its entry in a paper key, whichever of the problems it is. */
+export const PROBLEM_KEY='Supervisor missing or over their limit';
 /** A team's problem as the shared marker's issue. */
 export function teamIssue(problem:TeamProblem,nameOf:(id:string)=>string):Issue{
   const w=problemWords(problem,nameOf);return {severity:SEVERITY[problem.kind],words:w.text,...(w.tip?{where:'with '+w.tip}:{})};

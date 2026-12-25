@@ -642,8 +642,96 @@ def test_supervision_away_and_published_duties_keep_their_words(client_modules):
     on = [{'person_id': 'p018', 'participation': 'supervisor', 'team_lead': True}, {'person_id': 'p019', 'participation': 'trainee', 'supervisor_person_id': 'p018', 'absent': True}]
     data = schedule([session(1, '2026-12-07', on), session(2, '2026-12-07', ['p018'], '18:00', 2, context=True)], who, ['2026-12-07'])
     cells = [r[-1] for r in draw(client_modules, data, 'services', properties=[{'key': 'people', 'on': True}, {'key': 'time', 'on': False}])['rows'] if 'Person 018 Sample' in r[-1]]
-    assert cells == ['Person 018 Sample (Team lead, Supervisor), Person 019 Sample (Trainee, away)', 'Person 018 Sample · published']
+    assert cells == ['Person 018 Sample (Team lead, Supervisor), Person 019 Sample (Trainee, absent)', 'Person 018 Sample · published']
     assert 'with Person 018 Sample' in draw(client_modules, data, 'people')['text']
+
+
+def test_someone_reported_absent_is_never_said_to_be_there_nor_the_session_covered(client_modules):
+    """A published rota keeps the check it was approved with. Someone who reported absent since is absent on every sheet, fills
+    no place, and nobody works "with" them; the places are the screen's own count (coverOf). A reader the server tells
+    nothing of the absence reads nothing of it."""
+    def duty(i, day, who, **extra):
+        at = {'start': f'2026-10-{day}T08:00:00Z', 'end': f'2026-10-{day}T16:00:00Z'}
+        return {'id': i, **at, 'assignment_type_id': 't', 'service_ids': ['v'], 'location_id': 'l', 'type_snapshot': {'name': 'Clinic', 'definition': {}},
+                'participants': [{'id': i + p['person_id'], **at, **p} for p in who], **extra}
+    team = [{'person_id': 'a', 'participation': 'supervisor'}, {'person_id': 'b', 'participation': 'trainee', 'supervisor_person_id': 'a'}]
+    def reported(i, p): return [{'person_id': p, 'assignment_id': i + p, 'request_id': 'r', 'status': 'submitted'}]
+    rota = [duty('s1', '05', team, absence_reports=reported('s1', 'a')), duty('s2', '06', team), duty('s3', '07', [{'person_id': 'c'}], absence_reports=reported('s3', 'c'))]
+    check = {'findings': [], 'coverage': [{'shift_id': i, 'status': 'covered', 'required': n, 'scheduled': n, 'available_eligible': n, 'places_needed': n, 'places_filled': n, 'places_open': 0}
+                                          for i, n in (('s1', 2), ('s2', 2), ('s3', 1))]}
+    got = run(client_modules, """
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: [['a', 'Alpha'], ['b', 'Beta'], ['c', 'Gamma']].map(([id, n]) => ({id, display_name: n + ' Sample'})),
+            services: [{id: 'v', name: 'Ward'}], locations: [{id: 'l', name: 'Room'}], assignment_types: [{id: 't', name: 'Clinic'}], categories: [], memberships: [], tags: [], tag_members: []}};
+        const of = shifts => {
+            const held = {workspace: {id: 'w', status: 'published', validation: input.check}, shifts}, screen = coverOf(held);
+            const data = buildPrintData(ctx, {...held}, {mode: 'week', days: ['2026-10-05', '2026-10-06', '2026-10-07'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true});
+            return {screen: shifts.map(s => screen.get(s.id)).map(c => [c.available, c.required, c.open]), paper: data.sessions.map(s => [s.cover.available, s.cover.required, s.open_known]),
+                sheets: input.keys.map(k => { const l = layout(k, k === 'bars' ? {properties: [{key: 'supervisor', on: true}]} : {}), m = x.buildLayout(data, l), d = r.renderLayout(m), all = d.root.querySelectorAll('[aria-label]').map(n => n.getAttribute('aria-label'));
+                    return {k, filled: m.filled, text: [d.root.textContent, ...all, ...x.layoutRows(x.buildLayout(data, x.csvForm(l)), r.markWords).map(z => z.join(' | '))],
+                        bands: m.cover && m.cover.map(c => [c.have, c.need, c.open])}; })};
+        };
+        return [of(input.rota), of(input.rota.map(({absence_reports, ...s}) => s))];""", {'rota': rota, 'check': check, 'keys': LAYOUTS}, coverOf='planner_week', buildPrintData='schedule_print')
+    told, untold = got
+    assert told['screen'] == told['paper'] == [[1, 2, 1], [2, 2, 0], [0, 1, 1]]
+    assert untold['screen'] == untold['paper'] == [[2, 2, 0], [2, 2, 0], [1, 1, 0]]
+    for sheet in told['sheets']:
+        assert sheet['bands'] in (None, [[1, 2, 1], [2, 2, 0], [0, 1, 1]]), sheet['k']
+        assert (sheet['filled']['have'], sheet['filled']['need'], sheet['filled']['open']) == (3, 5, 2), sheet['k']
+        said = '\n'.join(sheet['text'])
+        if sheet['k'] == 'totals':  # duties as the Schedule's own Counts adds them: it says nobody is there
+            continue
+        assert 'absent' in said and 'away' not in said, sheet['k']
+        # Gamma's one duty is reported: every mention of the name on it says absent (in People and bars, the row's name stands alone).
+        if sheet['k'] not in ('people', 'bars'):
+            assert not re.search(r'Gamma Sample(?!\s*\(?\s*absent)', said), sheet['k']
+        else:
+            pairs = re.findall(r'with Alpha Sample( \(absent\))?', said)
+            assert pairs and '' in pairs and ' (absent)' in pairs, sheet['k']
+    assert not any('absent' in t for sheet in untold['sheets'] for t in sheet['text'])
+
+
+def test_a_trainee_without_a_supervisor_says_so_on_every_sheet(client_modules):
+    """Three trainees: one supervised, one without a supervisor, one whose supervisor is absent. The check counts the missing
+    supervisor as an open place and the screen's marker says it, so paper and data say it in words: on Week and Month, on
+    every layout with the field on, once each. With Supervision off the open place is counted as any other."""
+    def duty(i, day, who, **extra):
+        at = {'start': f'2026-10-{day}T08:00:00Z', 'end': f'2026-10-{day}T16:00:00Z'}
+        return {'id': i, **at, 'assignment_type_id': 't', 'service_ids': ['v'], 'location_id': 'l', 'type_snapshot': {'name': 'Clinic', 'definition': {}},
+                'participants': [{'id': i + p['person_id'], **at, **p} for p in who], **extra}
+    def pair(sup, trainee): return [{'person_id': sup, 'participation': 'supervisor'}, {'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': sup}]
+    rota = [duty('s1', '05', pair('a', 'b')), duty('s2', '06', [{'person_id': 'c', 'participation': 'trainee'}]),
+            duty('s3', '07', pair('d', 'e'), absence_reports=[{'person_id': 'd', 'assignment_id': 's3d', 'request_id': 'r', 'status': 'submitted'}])]
+    def row(i, required, eligible, filled, places): return {'shift_id': i, 'status': 'gap' if filled < places else 'covered', 'required': required, 'scheduled': required,
+                                                            'available_eligible': eligible, 'places_needed': places, 'places_filled': filled, 'places_open': places - filled}
+    check = {'coverage': [row('s1', 2, 2, 2, 2), row('s2', 1, 1, 1, 2), row('s3', 2, 2, 2, 2)],
+             'findings': [{'code': 'SUPERVISION_PAIRING', 'severity': 'error', 'shift_id': 's2', 'person_id': 'c', 'message': 'x'}]}
+    got = run(client_modules, """
+        const names = [['a', 'Alpha'], ['b', 'Beta'], ['c', 'Gamma'], ['d', 'Delta'], ['e', 'Epsilon']];
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: names.map(([id, n]) => ({id, display_name: n + ' Sample'})),
+            services: [{id: 'v', name: 'Ward'}], locations: [{id: 'l', name: 'Room'}], assignment_types: [{id: 't', name: 'Clinic'}], categories: [], memberships: [], tags: [], tag_members: []}};
+        const said = n => [n.textContent, ...n.querySelectorAll('[aria-label]').map(x => x.getAttribute('aria-label'))].join('\\n');
+        const paper = (mode, on) => { weekView.props = propertiesOf(null).map(p => ({...p, on: p.key === 'supervisor' ? on : ['label', 'open', 'time'].includes(p.key)}));
+            return buildPrintData(ctx, {workspace: {id: 'w', status: 'draft', validation: input.check}, shifts: input.rota}, {mode, days: ['2026-10-05', '2026-10-06', '2026-10-07'], weekStart: 0,
+                label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true}); };
+        const drawn = (mode, on) => { const {root} = renderSchedulePrint(paper(mode, on)); return [...root.querySelectorAll('.pchip.gap')].map(n => n.textContent).concat(root.textContent); };
+        const sheet = (k, on) => { const data = paper('week', true), l = layout(k, {properties: ['people', 'supervisor', 'open', 'code'].map(key => ({key, on: key !== 'supervisor' || on}))}), m = x.buildLayout(data, l);
+            return [k, said(r.renderLayout(m).root), x.layoutRows(x.buildLayout(data, x.csvForm(l)), r.markWords).map(z => z.join(' | ')).join('\\n')]; };
+        return {week: drawn('week', true), month: drawn('month', true), plain: drawn('week', false), sheets: input.keys.map(k => sheet(k, true)), off: input.keys.map(k => sheet(k, false))};""",
+              {'rota': rota, 'check': check, 'keys': [k for k in LAYOUTS if k != 'totals']}, buildPrintData='schedule_print', renderSchedulePrint='schedule_print', weekView='planner_week', propertiesOf='schedule_item')
+    for way in ('week', 'month'):
+        *places, text = got[way]
+        # The missing supervisor in an open place's box, over the trainee; the absent supervisor's place as an open one.
+        assert places == ['Needs supervisor', '+ 1 open place'], (way, places)
+        assert text.count('Needs supervisor') == 1 and re.search('Needs supervisor.{0,3}Gamma Sample', text), (way, text)
+    assert got['plain'][:-1] == ['+ 1 open place', '+ 1 open place'] and 'Needs supervisor' not in got['plain'][-1]
+    for (key, sheet, rows), (_, bare, bare_rows) in zip(got['sheets'], got['off']):
+        # Said of the one trainee it is true of, and once; the place it stands for is not counted beside it again.
+        assert 'Needs supervisor' in sheet and rows.count('Needs supervisor') == 1, (key, sheet, rows)
+        assert not re.search(r'(Alpha|Beta|Delta|Epsilon) Sample[^|\n;,]{0,40}Needs supervisor', rows), (key, rows)
+        if key in ('services', 'days', 'calendar'):
+            assert rows.count('1 open place') == 1 and bare_rows.count('1 open place') == 2, (key, rows)
+        assert 'absent' in rows and not re.search(r'Alpha Sample[^|\n]{0,24}absent', rows), (key, rows)
+        assert 'Needs supervisor' not in bare + bare_rows, key
 
 
 def test_hours_are_the_segments_worked_not_the_span_around_a_gap(client_modules):
@@ -839,7 +927,7 @@ def test_with_open_places_off_the_places_filled_count_none_that_is_open(client_m
 
 @pytest.mark.parametrize('key', LAYOUTS)
 def test_with_status_off_nothing_says_published_or_closed_and_who_is_away_is_still_said(client_modules, key):
-    """A closed session would then read as one that is on, so it is left out; who is away stays with their other marks."""
+    """A closed session would then read as one that is on, so it is left out; who is absent stays with their other marks."""
     who, period = people(20), days('2026-12-07', 4)
     data = schedule([session(0, period[0], [{'person_id': 'p018', 'absent': True}], cover='short'), session(1, period[1], ['p018'], closed=True), session(2, period[2], ['p019'], context=True), session(3, period[3], [])], who, period)
     on, off = run(client_modules, """return [true, false].map(status => { const l = layout(input.key), m = x.buildLayout(input.data, l, status), d = r.renderLayout(m), rows = x.layoutRows(x.buildLayout(input.data, x.csvForm(l), status), r.markWords);
@@ -848,7 +936,7 @@ def test_with_status_off_nothing_says_published_or_closed_and_who_is_away_is_sti
     for said in (off['page'], json.dumps(off['rows'])):
         assert not re.search('losed|ublished|Status', said), said
     if key != 'totals':
-        assert 'losed' in on['page'] and 'ublished' in on['page'] and 'away' in off['page'] and 'away' in json.dumps(off['rows'])
+        assert 'losed' in on['page'] and 'ublished' in on['page'] and 'absent' in off['page'] and 'absent' in json.dumps(off['rows'])
     if key in ('bars', 'list'):
         assert on['rows'][0][-1] == 'Status' and len(off['widths']) == 1
     if key == 'bars':

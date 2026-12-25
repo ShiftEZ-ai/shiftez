@@ -54,7 +54,7 @@ from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, all
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
-from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
+from .errors import Problem, constraint_name, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, without_round_evidence
 from . import agent_transport
@@ -478,6 +478,8 @@ def create_app(settings: Settings | None = None, engine=None):
     async def integrity_error(request, exc):
         refusal = integrity_problem(exc)
         request.state.error_code = refusal.code
+        log.warning("database_constraint_refused", extra={"correlation_id": request.state.correlation_id,
+                    "constraint_name": constraint_name(exc), **database_failure_fields(exc)})
         return JSONResponse({"error": {"code": refusal.code, "message": refusal.message},
                              "correlation_id": request.state.correlation_id}, status_code=refusal.status)
 
@@ -1211,6 +1213,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
+        def stream_failed(exc):
+            # The request line said 200 when the stream opened; the page only learns that it must reconnect.
+            log.error("live_stream_failed", extra={"correlation_id": getattr(request.state, "correlation_id", None),
+                                                   **database_failure_fields(exc)})
+
         async def updates():
             nonlocal seen, topics, renewed_at
             # Flush a comment before the pulse transaction so proxies and the
@@ -1230,7 +1237,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     # Pulses can suppress ping frames, but must never suppress lease renewal.
                     try:
                         renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
-                    except (DatabaseWriteTimeout, SQLAlchemyError):
+                    except (DatabaseWriteTimeout, SQLAlchemyError) as exc:
+                        stream_failed(exc)
                         renewed = False
                     if not renewed:
                         yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
@@ -1272,13 +1280,16 @@ def create_app(settings: Settings | None = None, engine=None):
                         topics, seen = eligible, tuple(previous.get(topic, -1) for topic in eligible)
                         advanced = True  # also when the periodic check found it: nothing else would say that the job ended
                 except Problem as exc:
+                    if exc.status >= 500:
+                        stream_failed(exc)
                     if exc.status == 401:
                         yield "event: expired" + NL + "data: {}" + NL + NL
                     else:
                         yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
                     return
-                except Exception:
+                except Exception as exc:
                     # A transient database or server failure must reconnect, never sign the person out.
+                    stream_failed(exc)
                     yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
                     return
         return ClosingStreamingResponse(
@@ -5417,9 +5428,15 @@ def create_app(settings: Settings | None = None, engine=None):
                     "people": [{"id": i, "display_name": n, "person_id": pid} for i, n, pid in actors[:2000]],
                     "people_has_more": len(actors) > 2000, "person_id": f["person_id"], "target_id": f['target_id']}
 
+    def spooled(spool):
+        with spool:
+            while data := spool.read(65536):
+                yield data
+
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
         limit_exports(request)
+        import tempfile
         from .streaming import ClosingStreamingResponse as StreamingResponse
         from packages.domain.reports import CsvWriter
         from zoneinfo import ZoneInfo
@@ -5436,7 +5453,9 @@ def create_app(settings: Settings | None = None, engine=None):
         span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
 
-        def rows():
+        # Written in full before the reply starts, so a failure answers an error instead of a cut file with status 200.
+        spool = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
+        try:
             writer = CsvWriter()
             if total > cap:
                 writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
@@ -5457,13 +5476,15 @@ def create_app(settings: Settings | None = None, engine=None):
                             for e, name, _, _ in batch]))):
                         writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), event['actor_display_name'] or "Account not available",
                                     e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id,
+                                    e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id,
                                     values_text(event['detail']), event.get('department') or department))
-                # Release the snapshot before yielding so a slow client cannot
-                # leave an idle-in-transaction connection holding locks.
-                yield writer.take()
-            if not selected:
-                yield writer.take()
-        return StreamingResponse(rows(), media_type="text/csv; charset=utf-8", headers={
+                spool.write(writer.take().encode("utf-8"))
+            spool.write(writer.take().encode("utf-8"))  # the heading alone when nothing matched
+            spool.seek(0)
+        except Exception:
+            spool.close()
+            raise
+        return StreamingResponse(spooled(spool), media_type="text/csv; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
 
     @app.get("/api/audit.jsonl")
@@ -5528,13 +5549,6 @@ def create_app(settings: Settings | None = None, engine=None):
             spool.close()
             raise
 
-        def stream():
-            try:
-                while data := spool.read(65536):
-                    yield data
-            finally:
-                spool.close()
-
         headers = {
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Audit-Count": str(exported_count),
@@ -5545,7 +5559,7 @@ def create_app(settings: Settings | None = None, engine=None):
             headers["X-Audit-Cursor-Overlap-Seconds"] = str(audit_log.AUDIT_CURSOR_OVERLAP_SECONDS)
         if truncated:
             headers["X-Export-Truncated"] = str(cap)
-        return StreamingResponse(stream(), media_type="application/x-ndjson; charset=utf-8", headers=headers)
+        return StreamingResponse(spooled(spool), media_type="application/x-ndjson; charset=utf-8", headers=headers)
 
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)

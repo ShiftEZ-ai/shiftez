@@ -1,10 +1,14 @@
 """Streaming responses own and close their iterators, including interrupted downloads."""
 from collections.abc import AsyncIterable
+import logging
 from threading import Lock
 
 from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
+
+log = logging.getLogger("rota.api")
 
 
 class _OwnedIterator:
@@ -33,6 +37,13 @@ class ClosingStreamingResponse(StreamingResponse):
     async def __call__(self, scope, receive, send):
         try:
             await super().__call__(scope, receive, send)
+        except ClientDisconnect:
+            raise
+        except Exception as exc:
+            # The request line already reported the status sent with the first byte.
+            log.error("response_stream_failed", exc_info=exc, extra={
+                "correlation_id": scope.get("state", {}).get("correlation_id"), "error_code": type(exc).__name__})
+            raise
         finally:
             with CancelScope(shield=True):
                 try:

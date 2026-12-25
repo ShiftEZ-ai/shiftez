@@ -27,6 +27,7 @@ from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
+from .failure_logging import job_exception_fields
 
 log = logging.getLogger("rota.worker.email")
 
@@ -563,12 +564,14 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
             child.state, child.last_error = "sent", None
             delivery.state, delivery.error_code, delivery.sent_at = "sent", None, m.now()
         except Exception as exc:
+            unknown = {}
             if isinstance(exc, DeliveryError):
                 error = exc
             elif isinstance(exc, Problem) and exc.code == "EMAIL_ORGANISER_ADDRESS_MISSING":
                 error = DeliveryError(exc.code, draft=True)
             else:
                 error = DeliveryError("EMAIL_DELIVERY_ERROR", retry=True)
+                unknown = job_exception_fields(exc)
             retry = error.retry and (child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED
                                      or not attempted or error.code in {'GRAPH_THROTTLED', 'SMTP_RECIPIENT_REJECTED'})
             if retry and not attempted:
@@ -585,7 +588,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
             child.last_error = delivery.error_code = (TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
                 if error.retry and not retry else error.code)
             log.warning("email_delivery_failed", extra={"outbox_id": child.id, "error_code": error.code,
-                        "attempts": child.attempts, "state": child.state})
+                        "attempts": child.attempts, "state": child.state, **unknown})
         child.revision += 1
         delivery.revision += 1
         departments.add(child.department_id)

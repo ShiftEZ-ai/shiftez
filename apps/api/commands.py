@@ -1000,6 +1000,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     state = {'workspace.submit': 'draft', 'workspace.approve': 'submitted', 'workspace.publish': 'approved'}[command.kind]
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
                     planning.require_official_context(db, workspace)
+                    # Before the check is computed; an approval may reject items instead, which its writer tells apart.
+                    if command.kind != 'workspace.approve':
+                        planning.schedule.require_free_days(db, actor, workspace)
                 # Pending drafts go directly to lifecycle so authority and state checks keep their usual order.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'

@@ -116,6 +116,35 @@ def test_archive_a_published_rota_hides_it_from_staff_until_restored(browser, li
         context.close()
 
 
+def test_a_new_rota_on_archived_published_days_waits_for_restore_and_then_offers_how_to_fit(browser, live_server, h):
+    october(h)
+    w = next(r for r in h.get('coordinator', '/api/workspaces')['workspaces'] if r['name'] == 'October rota')
+    h.lifecycle(w, 'archive')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 950})
+    try:
+        show(page, 'schedule/week/2026-10-04?edit=none')
+        page.get_by_role('button', name='New rota', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New rota')
+        name = dialog.get_by_label('Rota name', exact=True)
+        expect(name).not_to_have_value('')
+        name.fill('Planned again')
+        dialog.get_by_label('First day', exact=True).fill('2026-10-10')
+        dialog.get_by_label('Last day', exact=True).fill('2026-10-20')
+        held = dialog.get_by_role('group', name='Archived rota on these days')
+        expect(held).to_contain_text('October rota · Archived')
+        expect(held).to_contain_text('Keeps 10–13 Oct 2026')
+        create = dialog.locator('button[type=submit]')
+        expect(create).to_be_disabled()
+        held.get_by_role('button', name='Restore October rota', exact=True).click()
+        # Published again: the same form now asks how the draft fits beside it, and can be sent.
+        expect(dialog.get_by_role('radiogroup', name='How should the draft fit?')).to_be_visible()
+        expect(held).to_have_count(0)
+        expect(create).to_be_enabled()
+        assert h.detail(w)['workspace']['archived_at'] is None
+    finally:
+        context.close()
+
+
 def test_archive_offers_undo_that_restores(browser, live_server, h):
     w = h.lifecycle(h.shift(h.workspace('Submitted rota', '2026-11-01', '2026-11-08'), *at(1, month=11))['workspace'], 'submit')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')

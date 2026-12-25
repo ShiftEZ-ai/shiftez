@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import defer
 from apps.api import models as m
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from packages.domain.time import aware, local_midnight
 
 LIVE = ("draft", "submitted", "approved")  # rotas still being planned or reviewed
@@ -122,10 +122,13 @@ def _publications(department_ids, start, end, light, workspace_ids=None, *, arch
     return query.order_by(P.starts_on, P.sequence)
 
 
-def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False):
+def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False,
+                         include_archived=False):
     """In-force publications meeting [start, end), oldest first. `light` defers snapshots and validation.
-    What people see and planners work with. What counts for a person's rest, hours and fairness: `counted_publications`."""
-    query = _publications(department_ids, start, end, light, workspace_ids)
+    What people see and planners work with. What counts for a person's rest, hours and fairness: `counted_publications`.
+
+    `include_archived` is for whoever asks which days are taken (`archived_holds`, `flags`), never for reading duties."""
+    query = _publications(department_ids, start, end, light, workspace_ids, archived=None if include_archived else False)
     return query if as_query else list(db.scalars(query))
 
 
@@ -247,6 +250,44 @@ def overlaps(db, department_id, workspace):
             "conflict": conflict, "options": [] if workspace.base_publication_id else options(workspace, pubs)}
 
 
+def archived_holds(db, actor, workspace):
+    """Archived published rotas that keep days of this one (a saved rota, or a `candidate`), oldest first.
+
+    Nobody reads an archived rota, but its publication stays current, so the database still refuses another one on its
+    days (migration 0050). The way out is to restore it: `can_restore` says whether this person may, `ask` who else."""
+    from . import planning
+    from .common import neutral_rota_name
+    from .workspace_access import access_record
+    start, end = window(db, workspace)
+    rows = []
+    for pub, held in db.execute(current_publications(db, [workspace.department_id], start, end, light=True, as_query=True,
+                                                     include_archived=True).where(m.Workspace.archived_at.is_not(None))
+                                .add_columns(m.Workspace).options(defer(m.Workspace.validation),
+                                                                  defer(m.Workspace.review_snapshot),
+                                                                  defer(m.Workspace.archive_state))):
+        rows.append({"id": pub.id, "sequence": pub.sequence, "name": neutral_rota_name(held.name), "workspace_id": held.id,
+                     "revision": held.revision, "starts_on": pub.starts_on.isoformat(), "ends_on": pub.ends_on.isoformat(),
+                     "effective_until": pub.effective_until.isoformat() if pub.effective_until else None,
+                     "overlap": span(start, end, pub.starts_on, until(pub)),
+                     "can_restore": "workspace.restore" in planning.allowed_actions(db, actor, held, published=True),
+                     "ask": "Rota Coordinator" if access_record(db, held)["purpose"] == "integrated" else "coordinator"})
+    return rows
+
+
+def require_free_days(db, actor, workspace):
+    """Refuse a rota for days an archived published rota keeps, before anybody plans, reviews or publishes it."""
+    rows = archived_holds(db, actor, workspace)
+    if not rows:
+        return
+    from packages.domain.rota_summary import human_date_range
+    held = "; ".join(f"“{r['name']}” is archived and keeps {human_date_range(**r['overlap'])}" for r in rows)
+    them = "it" if len(rows) == 1 else "them"
+    asked = next((r["ask"] for r in rows if not r["can_restore"]), None)
+    raise Problem(409, "ARCHIVED_ROTA_KEEPS_DAYS",
+                  f"{held}. " + (f"Ask a {asked} to restore {them} first." if asked else f"Restore {them} first."),
+                  {"archived": rows})
+
+
 def options(workspace, pubs):
     """The three ways to place a rota beside published ones, with the dates each would use."""
     if not pubs:
@@ -271,9 +312,10 @@ def options(workspace, pubs):
     ]
 
 
-def candidate(starts_on, ends_on, base_publication_id=None, replaces_publication_id=None):
-    """The dates of a rota about to be created, shaped like a workspace for `overlaps`."""
-    return SimpleNamespace(id=None, starts_on=starts_on, ends_on=ends_on, base_publication_id=base_publication_id,
+def candidate(department_id, starts_on, ends_on, base_publication_id=None, replaces_publication_id=None):
+    """The dates of a rota about to be created, shaped like a workspace for `overlaps` and `archived_holds`."""
+    return SimpleNamespace(id=None, department_id=department_id, starts_on=starts_on, ends_on=ends_on,
+                           base_publication_id=base_publication_id,
                            replaces_publication_id=replaces_publication_id)
 
 
@@ -326,7 +368,8 @@ def make_room(db, workspace):
 
 
 def flags(db, department_id, rows):
-    """Per rota in a list: competing drafts for the same days and published rotas it overlaps without a decision.
+    """Per rota in a list: competing drafts for the same days, published rotas it overlaps without a decision and, only
+    where there are any, archived published rotas that keep its days (`archived_holds`).
     shortcut: compares every live rota with every other (tens per department); index by date if that grows."""
     live = [r for r in rows if r.status in LIVE and r.archived_at is None]
     if not live:
@@ -335,10 +378,15 @@ def flags(db, department_id, rows):
     W = m.Workspace
     drafts = list(db.execute(select(W.id, W.starts_on, W.ends_on).where(
         _competing_draft_clause(department_id, lo, hi))))
-    pubs = current_publications(db, [department_id], lo, hi, light=True)
+    pubs, archived = [], []
+    for pub, archived_at in db.execute(current_publications(db, [department_id], lo, hi, light=True, as_query=True,
+                                                            include_archived=True).add_columns(W.archived_at)):
+        (pubs if archived_at is None else archived).append(pub)
     result = {}
     for r in live:
         start, end = window(db, r)
         result[r.id] = {"drafts": [i for i, a, b in drafts if i != r.id and a < end and start < b],
                         "publications": [p.id for p in pubs if p.starts_on < end and start < until(p) and not acknowledged(r, p)]}
+        if held := [p.id for p in archived if p.starts_on < end and start < until(p)]:
+            result[r.id]["archived"] = held
     return result

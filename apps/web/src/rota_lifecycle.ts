@@ -3,7 +3,7 @@
  *  Archive's message offers Undo (api.ts UNDO: it restores); a baseline-backed Delete is a recoverable archive and offers
  *  Undo too, while a legacy no-baseline delete is permanent. The Archived rotas panel lists them with who, when and why,
  *  and the actions available while archived. */
-import {formButton,el,button,empty,confirmAction,notify,reportError,formatDate,departmentDateTime,statusLabel,type IconName,PAGE_WHY} from './dom.js';
+import {formButton,el,button,icon,empty,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentToday,statusLabel,type IconName,PAGE_WHY} from './dom.js';
 import {get,command,rotaMeta,ApiError,deleteWasRecoverable} from './api.js';
 import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
@@ -50,16 +50,23 @@ export function lifecycleActions(w:Row):Lifecycle[]{
   return one?[one]:[];
 }
 
+/** A published rota with days still to come: archived, it leaves staff without a rota and keeps those days. */
+const keepsDays=(w:Row)=>w.status==='published'&&String(w.ends_on)>departmentToday();
+
 /** The one line that says what changes; nothing for a plain draft. */
 // A baseline-backed draft is archived, not erased (server: planning.py has_baseline_clause), so only a legacy delete is final.
 const consequence=(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>)=>!lifecyclePresentation(w,kind).archives?'This can’t be undone.'
+  :keepsDays(w)?'Staff will stop seeing this rota. Its days stay taken: no other rota can be made for them.'
   :w.status==='published'?'Staff will stop seeing this rota.'
   :['submitted','approved'].includes(w.status)?'Its review is withdrawn.'
   :w.purpose==='integrated'?'It stops being this period’s rota.':'';
 
 /** Archive or delete `w`: its reason (optional for a draft), then the armed second press. */
 export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done:()=>unknown){
-  const {label}=lifecyclePresentation(w,kind);
+  const {label,archives}=lifecyclePresentation(w,kind);
+  // Archiving is no way to plan published days anew: the two that work are named before the press.
+  const instead=archives&&keepsDays(w)?el('div',{class:'notice info span-2',role:'note'},el('strong',{},'To plan these days again, keep it published'),
+    el('ul',{},el('li',{},'New rota › Replace from a date'),el('li',{},'Schedule tools › Change a published rota…'))):undefined;
   confirmAction(`${label} · ${w.name}`,consequence(w,kind),async reason=>{
     const r=await command(kind,{reason},w.id,w.revision);
     if(kind==='workspace.delete_draft'&&r==null){await done();return confirmDelete(w,done);}
@@ -67,7 +74,7 @@ export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'
     notify(kind==='workspace.archive'||deleteWasRecoverable(r)?`${w.name} archived.`:`${w.name} deleted.`);
     await done();
   // Owner, 8 Nov: Archive always arms, and a baseline-backed Delete is archive-like, so every Delete arms too (Undo follows).
-  },label,undefined,w.status==='draft',true);
+  },label,instead,w.status==='draft',true);
 }
 
 /** A Delete with no reply claims neither outcome: the rota read again says which (gone, archived), else Retry. */
@@ -86,6 +93,32 @@ export async function restoreRota(w:Row,done:(w:Row)=>unknown){
   const r=await command<{workspace:Row}>('workspace.restore',{reason:'Restored'},w.id,w.revision);
   notify(`${w.name} restored.`);
   await done(r.workspace);
+}
+
+/** Archived published rotas that keep days of a rota being planned (GET /api/schedule/overlaps `archived`): each with
+ *  the days concerned and its one way out, Restore, or whom to ask for it (the server says who may). */
+export function archivedHolds(rows:readonly Row[],restored:(w:Row)=>unknown):HTMLElement{
+  const why='An archived rota is hidden from staff, but its days stay taken. Restored, it can be changed or replaced from a date.';
+  return el('div',{class:'span-2',role:'group','aria-label':'Archived rota on these days'},...rows.map(r=>el('div',{class:'rc-issue'},icon('inbox'),
+    el('span',{class:'issue-text'},el('strong',{},`${r.name} · Archived`),
+      el('small',{},`Keeps ${dayRange(r.overlap.starts_on,lastIncludedDate(r.overlap.ends_on))}${r.can_restore?'':` · Ask a ${r.ask} to restore it`}`)),
+    helpButton(`Why ${r.name} keeps these days`,why),
+    r.can_restore?restoreHeld(r,restored):null)));
+}
+const restoreHeld=(r:Row,restored:(w:Row)=>unknown)=>button('Restore',()=>restoreRota({id:r.workspace_id,revision:r.revision,name:r.name},restored).catch(reportError),
+  'secondary small',{'aria-label':`Restore ${r.name}`});
+/** The first archived rota this person may restore of those a refusal names (the server's ARCHIVED_ROTA_KEEPS_DAYS). */
+const refusedBy=(error:unknown):Row|undefined=>error instanceof ApiError&&error.code==='ARCHIVED_ROTA_KEEPS_DAYS'
+  ?((error.details as {archived?:Row[]}|undefined)?.archived||[]).find(r=>r.can_restore):undefined;
+/** The same way out beside a form's refusal that arrives only on the press (the rota was archived meanwhile). */
+export function restoreRefused(error:unknown,restored:(w:Row)=>unknown):HTMLButtonElement|undefined{
+  const r=refusedBy(error);return r&&restoreHeld(r,restored);
+}
+/** The same for a press outside a form: the refusal as a message with Restore. False: another error, or nothing to restore. */
+export function saidWithRestore(error:unknown):boolean{
+  const r=refusedBy(error);if(!r)return false;
+  notify((error as Error).message,'error',{label:'Restore',run:()=>restoreRota({id:r.workspace_id,revision:r.revision,name:r.name},()=>undefined).catch(reportError)},error);
+  return true;
 }
 
 /** The rota's lifecycle entries for a menu (Rota tools, Schedule tools), driven only by `allowed_actions`.

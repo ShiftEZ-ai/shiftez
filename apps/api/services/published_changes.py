@@ -761,6 +761,8 @@ def command(db, actor, command, settings):
     row = change_list(db, publication.id)
     if row is None:
         require(command.kind in {'publication.change', 'publication.changes.prepare'}, 'NOT_FOUND', 'No changes have been started', 404)
+        schedule.require_free_days(db, actor, schedule.candidate(
+            publication.department_id, publication.starts_on, publication.ends_on, publication.id))
         workspace = new_workspace(db, actor, publication)
         row = m.PublicationChangeList(department_id=actor.department_id, publication_id=publication.id,
                                      workspace_id=workspace.id, changes=[])

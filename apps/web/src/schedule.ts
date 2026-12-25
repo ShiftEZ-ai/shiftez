@@ -680,7 +680,8 @@ function gapOf(data:WorkspaceData,s:Row){
 }
 
 // ---- Overlap: where a draft fits beside the published rotas (GET /api/schedule/overlaps) ----
-export type Overlaps={starts_on:string;ends_on:string;publications:Row[];drafts:Row[];conflict:boolean;options:Row[]};
+/** `archived`: archived published rotas that keep some of the days (rota_lifecycle.ts archivedHolds). */
+export type Overlaps={starts_on:string;ends_on:string;publications:Row[];drafts:Row[];archived?:Row[];conflict:boolean;options:Row[]};
 export type OverlapValue={choice:'start_after'|'replace_from'|'amend';starts_on:string;publication_id?:string};
 /** The three ways to place a rota beside a published one, as a radio group. One component for New draft, the footer's
  *  overlap pill and Publish…. Unavailable options stay visible with the server's reason. `keep` (an earlier group's

@@ -2331,7 +2331,8 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
     return assignment_map
 
 
-def create_workspace(db, actor, command, settings):
+def create_workspace(db, actor, command, settings, *, trial=False):
+    """A new draft. `trial`: one the caller rolls back (an import's coverage check), which may lie on days it could not keep."""
     require_role(actor, "coordinator")
     payload = dict(command.payload)
     baseline_scope = payload.pop("baseline", None)
@@ -2361,6 +2362,9 @@ def create_workspace(db, actor, command, settings):
         require(base.current, "SUPERSEDED_BASE", "Start an amendment from the current publication", 409)
         require(value.starts_on == base.starts_on and value.ends_on == base.ends_on,
                 "AMENDMENT_SCOPE", "A change to a published rota keeps that rota's dates")
+    if not trial:
+        schedule.require_free_days(db, actor, schedule.candidate(
+            actor.department_id, value.starts_on, value.ends_on, value.base_publication_id, value.replaces_publication_id))
     workspace = m.Workspace(created_at=command_time(db), department_id=actor.department_id, created_by=actor.identity_id,
                             last_edited_by=actor.identity_id, **value.model_dump(exclude={
                                 'source_workspace_id', 'source_revision', 'copy_people', 'copy_alignment', 'series_ids', 'generate_assignments',
@@ -4414,6 +4418,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         require_role(actor, "coordinator")
     if action in {'submit', 'approve', 'publish'}:
         require_official_context(db, workspace)
+        # A reviewer who rejects an item returns the rota to its coordinator: that never needs free days.
+        if action != 'approve' or all(item.accept for item in value.decisions):
+            schedule.require_free_days(db, actor, workspace)
     if action == "reopen":
         require(workspace.status in {"submitted", "approved"}, "WORKFLOW_STATE", "Only a reviewed candidate can be reopened", 409)
         return_note = workspace.return_note

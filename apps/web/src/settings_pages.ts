@@ -1,7 +1,7 @@
 /** Configuration's settings sections: each draws its rows (settings_rows.ts) from the one list of settings
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
-import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
+import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace} from './api.js';
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -84,9 +84,6 @@ type Rows={entries:SettingEntry[];leads?:Record<string,Node>;notices?:Node[];lim
 const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
   department(host,v){
     const locked=host.me().can_edit_organisation_settings?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!!locked;
-    // Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice.
-    const zones=((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone'))||[];
-    const zoneChoices=[...new Set([String(v.timezone),...zones,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z}));
     const d=(k:string)=>defOf('department',k);
     // The week as a strip that starts on the chosen first day, its weekend shaded.
     const weekend=setControl(d('weekend_days'),v.weekend_days,weekdayOptions(),'No weekend',day=>day.slice(0,3)),grid=weekend.node.querySelector('.check-grid')!;
@@ -95,7 +92,7 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
     return {check:now=>start(Number(now.week_start)||0),entries:[
       ['department_name',textControl(d('department_name'),v.department_name,{maxLength:160})],
       ['organisation_name',textControl(d('organisation_name'),v.organisation_name,{maxLength:160,disabled}),{locked}],
-      ['timezone',selectControl(d('timezone'),v.timezone,zoneChoices,{disabled}),{locked}],
+      ['timezone',selectControl(d('timezone'),v.timezone,timeZoneChoices(String(v.timezone)),{disabled}),{locked}],
       ['week_start',selectControl(d('week_start'),v.week_start,weekdayOptions(),{disabled}),{locked}],
       ['weekend_days',weekend],
       ['operating_calendar_id',selectControl(d('operating_calendar_id'),v.operating_calendar_id,host.calendars(String(v.operating_calendar_id)),{required:false,empty:'Department weekend days'})],

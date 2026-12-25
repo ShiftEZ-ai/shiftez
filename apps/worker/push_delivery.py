@@ -14,12 +14,13 @@ from sqlalchemy import func, or_, select, update
 from apps.api import models as m
 from apps.api.auth import current_roles, department_roles, session_active, session_activity_state, session_limits
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
-from apps.api.db import retry_write, transaction
+from apps.api.db import organisation_engine, retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
 from apps.api.services import branding, notifications, published_cover_alerts, pwa
 from apps.api.services import pwa_transport as transport
+from apps.api.services.organisation_pause import not_paused
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
@@ -165,7 +166,7 @@ def claim_batch(db, settings):
     if not slots:
         return []
     query = select(m.Outbox, m.PushDelivery).join(m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id).outerjoin(
-        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(m.Outbox.kind == 'push',
+        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(m.Outbox.kind == 'push', not_paused(m.Outbox.department_id),
             m.Outbox.state.in_(('queued', 'retry')), m.Outbox.next_attempt_at <= m.now(),
             or_(m.PushTransportLease.outbox_id.is_(None), m.PushTransportLease.until <= m.now()))
     ranked = query.with_only_columns(m.Outbox.id.label('event_id'), func.row_number().over(
@@ -213,6 +214,7 @@ def claim_batch(db, settings):
             event.state, event.last_error = 'failed', TIMED_DUTY_UNCONFIRMED[delivery.event_id]
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
+            'organisation_id': db.get(m.Department, delivery.department_id).organisation_id,
             'owner': lease.owner, 'authorization': authorization,
             'timeout': config.timeout_seconds, 'origin': origin, 'key_id': subscription.vapid_key_id,
             'concurrency': policy['delivery']['concurrency']})
@@ -296,7 +298,7 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
 
 
 def _send(engine, settings, claim):
-    engine = engine.execution_options(rota_defer_busy_writer=False)
+    engine = organisation_engine(engine.execution_options(rota_defer_busy_writer=False), claim['organisation_id'])
     # A fresh projection narrows privacy/access immediately before I/O; no transaction spans the send.
     denied, prepared = None, None
     with transaction(engine) as db:
@@ -372,7 +374,7 @@ def _send(engine, settings, claim):
 
 def dispatch_pending(engine, settings):
     with transaction(engine) as db:
-        if db.scalar(select(m.Outbox.id).where(m.Outbox.kind == 'push',
+        if db.scalar(select(m.Outbox.id).where(m.Outbox.kind == 'push', not_paused(m.Outbox.department_id),
                 m.Outbox.state.in_(('queued', 'retry')), m.Outbox.next_attempt_at <= m.now()).limit(1)) is None:
             return set()
     claims = retry_write(engine, lambda db: claim_batch(db, settings))

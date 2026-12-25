@@ -37,6 +37,8 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+ROLE_WITH_ARTICLE: dict[RoleName, str] = {
+    role: ("an " if label[0] in "AEIOU" else "a ") + label for role, label in ROLE_LABELS.items()}
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
 DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
 DATABASE_TIMEOUT_MESSAGES = {
@@ -135,6 +137,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
     "feature_flags.read": ("admin",),
     "department.create": SYSTEM_ROLES,
+    "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
@@ -239,9 +242,9 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
-    "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
+    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
@@ -267,6 +270,9 @@ REQUEST_SORT_FIELDS: tuple[str, ...] = get_args(RequestSortField)
 MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
+AUTH_ACTIVITY_RANGE_MAX_DAYS = 366  # One read of a person's sign-ins.
+SELF_APPROVED_RECENT_DAYS = 30  # Home counts these self-approved decisions and its panel lists them.
+TIGHT_TURNAROUND_DEFAULT_HOURS = 12  # Rest up to this reads as tight where no minimum-rest rule asks for more.
 SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
 AVAILABILITY_RANGE_MAX_DAYS = 366
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
@@ -623,6 +629,7 @@ SWAP_LIMITS = {"minimum": 1, "maximum": 2_147_483_647, "offer_window_days": 7, "
 WishKind = Literal['prefer_off', 'prefer_on', 'prefer_shift_type', 'avoid_shift_type',
                    'max_days_in_row', 'min_days_off_together', 'max_weekends_in_row', 'whole_weekends']
 PATTERN_WISH_KINDS = frozenset({'max_days_in_row', 'min_days_off_together', 'max_weekends_in_row', 'whole_weekends'})
+WEEKEND_WISH_KINDS = frozenset({'max_weekends_in_row', 'whole_weekends'})
 
 WISH_KINDS: tuple[str, ...] = get_args(WishKind)
 MAX_WISH_POINTS = MAX_DB_INT
@@ -2852,9 +2859,12 @@ class DateSetAdjustmentInput(DateSetEntryDeleteInput):
         return self
 
 
+DATE_SET_IMPORT_CHARACTERS = 1024 * 1024
+
+
 class DateSetImportInput(DateSetDeleteInput):
     format: Literal['csv', 'ical']
-    content: str = Field(min_length=1, max_length=1024 * 1024)
+    content: str = Field(min_length=1, max_length=DATE_SET_IMPORT_CHARACTERS)
 
 
 class DateSetCopyInput(DateSetDeleteInput):
@@ -3970,8 +3980,8 @@ class BalanceGoal(Schema):
     # Pair exposure: who the partners are (e.g. consultants), and whether sharing a session or a named supervision counts.
     partners: Conditions | None = Field(default=None, json_schema_extra={'x-applies-to': {'metric': ['pair_exposure']}})
     pairing: Literal['present', 'supervised'] = Field(default='present', json_schema_extra={'x-applies-to': {'metric': ['pair_exposure']}})
-    weekend_start: int = Field(default=4, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})  # weekends: first day (Monday=0) and length, as consecutive weekends
-    weekend_days: int = Field(default=2, ge=1, le=3, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
+    weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})  # weekends: first day (Monday=0) and length, as consecutive weekends
+    weekend_days: int = Field(default=WEEKEND_DAYS_DEFAULT, ge=1, le=3, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
     # Calendar periods are evaluated separately; rolling windows end at the exclusive rota end.
     period: Literal['rota', 'rolling', 'month', 'quarter', 'year', 'block', 'custom', 'since', 'all_history'] = Field(
         default=DEFAULT_FAIR_SHARE_WINDOW['period'], json_schema_extra={'x-default-window': DEFAULT_FAIR_SHARE_WINDOW})
@@ -4160,8 +4170,8 @@ class WeekendShape(Schema):
     """complete: work every day of a weekend or none of it. identical_types: the same duty types on each weekend day worked."""
     kind: Literal['weekend_shape']
     shape: Literal['complete', 'identical_types'] = 'complete'
-    weekend_start: int = Field(default=4, ge=0, le=6, strict=True)
-    weekend_days: int = Field(default=2, ge=2, le=3, strict=True)
+    weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, strict=True)
+    weekend_days: int = Field(default=WEEKEND_DAYS_DEFAULT, ge=2, le=3, strict=True)
 
 
 class ShiftSuccession(Schema):
@@ -6998,9 +7008,12 @@ class ExceptionBatch(Schema):
     reason: Reason
 
 
+SHIFT_COPY_LIMIT = 100
+
+
 class ShiftCopy(Schema):
     workspace_id: ID
-    shift_ids: list[ID] = Field(min_length=1, max_length=100)
+    shift_ids: list[ID] = Field(min_length=1, max_length=SHIFT_COPY_LIMIT)
     offset_days: int = Field(ge=-92, le=92)
     reason: Reason
 
@@ -8486,7 +8499,8 @@ class IdentityPersonLink(Schema):
 
 
 Username = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{1,62}$")]
-Password = Annotated[str, StringConstraints(min_length=12, max_length=256, strip_whitespace=False)]
+PASSWORD_LIMITS = {'min': 12, 'max': 256}
+Password = Annotated[str, StringConstraints(min_length=PASSWORD_LIMITS['min'], max_length=PASSWORD_LIMITS['max'], strip_whitespace=False)]
 
 
 class AccountInvite(Schema):
@@ -8498,6 +8512,90 @@ class AccountInvite(Schema):
     person_id: ID | None = None
     roles: list[RoleName] = Field(default_factory=list, max_length=len(ROLE_NAMES))
     reason: Reason
+
+
+def check_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Unknown IANA timezone')
+    return value
+
+
+PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'events': 100}
+
+
+class PlatformFirstAdmin(Schema):
+    display_name: Name
+    username: Username
+    email: Email
+
+
+class PlatformOrganisationCreate(Schema):
+    """A new organisation with its first department and administrator. The caller chooses the id, so a repeated
+    request finds the organisation it already made."""
+    id: ID
+    name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(check_timezone)]
+    week_start: int = Field(ge=0, le=6, strict=True)
+    department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    first_admin: PlatformFirstAdmin
+    reason: Reason
+
+
+class PlatformOrganisationAdmin(Schema):
+    """The administrator invited when the organisation was created: the only person the platform page names."""
+    display_name: str
+    username: str
+    accepted_at: AwareDatetime | None
+    invite_expires_at: AwareDatetime | None
+
+
+class PlatformOrganisation(Schema):
+    id: ID
+    name: str
+    timezone: str
+    week_start: int
+    created_at: AwareDatetime
+    paused_at: AwareDatetime | None
+    paused_reason: str | None
+    departments: int
+    sign_ins: int
+    last_sign_in_at: AwareDatetime | None
+    # The organisation this operator is signed in to: it cannot be paused from here.
+    own: bool
+    first_admin: PlatformOrganisationAdmin | None
+
+
+class PlatformOrganisationList(Schema):
+    organisations: list[PlatformOrganisation]
+    total: int
+
+
+class PlatformOrganisationEvent(Schema):
+    id: ID
+    action: str
+    actor: str
+    reason: str
+    created_at: AwareDatetime
+
+
+class PlatformDepartmentAdmin(Schema):
+    id: ID
+    display_name: str
+
+
+class PlatformOrganisationDetail(Schema):
+    organisation: PlatformOrganisation
+    events: list[PlatformOrganisationEvent]
+    # Who may be the first administrator of a department added here (department.create). None: none can be added here.
+    department_admins: list[PlatformDepartmentAdmin] | None
+
+
+class PlatformOrganisationChanged(Schema):
+    organisation: PlatformOrganisation
+    # Returned once and never stored. A repeated request gets none: reissue the invitation instead.
+    one_time_link: str | None = None
 
 
 class AccountTestClassification(Schema):
@@ -9389,10 +9487,13 @@ class AiCallRecord(Schema):
     completed_at: datetime | None = None
 
 
+CSV_IMPORT_LIMITS = {'characters': 1_000_000, 'rows': 1000}
+
+
 class ImportPreview(Schema):
     workspace_id: ID
     source_name: Name
-    csv_text: str = Field(min_length=1, max_length=1_000_000)
+    csv_text: str = Field(min_length=1, max_length=CSV_IMPORT_LIMITS['characters'])
 
 
 class ReferenceRotationFile(Schema):
@@ -9457,7 +9558,7 @@ class ImportApply(Schema):
 class StaffImportPreview(Schema):
     """A staff spreadsheet (CSV): people, rank, clinics, skills and programme, one person per row."""
     source_name: Name
-    csv_text: str = Field(min_length=1, max_length=1_000_000)
+    csv_text: str = Field(min_length=1, max_length=CSV_IMPORT_LIMITS['characters'])
 
 
 class StaffImportReview(Schema):
@@ -10645,6 +10746,8 @@ class BrandingStatus(Schema):
     branding: BrandingPublic
     settings: BrandingSettings
     can_edit: bool
+    # Whom to ask when can_edit is false.
+    editor_role: RoleName
     can_undo: bool
 
 
@@ -12594,7 +12697,7 @@ class StaffWishInput(Schema):
             raise ValueError('Choose a duty type for a duty-type preference (and only then)')
         if (self.kind in PATTERN_WISH_KINDS - {'whole_weekends'}) != (self.limit is not None):
             raise ValueError('Choose a limit for days in a row, days off together or weekends in a row (and only then)')
-        if self.kind not in {'max_weekends_in_row', 'whole_weekends'} and any(
+        if self.kind not in WEEKEND_WISH_KINDS and any(
                 value is not None for value in (self.weekend_start, self.weekend_days)):
             raise ValueError('Weekend settings are only for a weekend pattern wish')
         if self.kind == 'whole_weekends' and self.weekend_days == 1:
@@ -14041,6 +14144,8 @@ class ScheduleWindow(ReadProjection):
 
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"
 SCHEDULE_EXPORT_MAX_SHIFTS = 2000
+SCHEDULE_EXPORT_MAX_ROWS = 25_000
+FAIRNESS_SESSIONS_LIMIT = 500  # Sessions listed behind one fairness number.
 ScheduleExportGrouping = Literal["day", "person", "service"]
 
 

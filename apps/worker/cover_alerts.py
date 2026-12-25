@@ -30,7 +30,7 @@ def due_checks(db, now, limit):
     checks = []
     D, O, S = m.Department, m.Organisation, m.Shift
     departments = db.execute(select(D.id, D.cover_alert_lead_hours, O.timezone)
-        .join(O, O.id == D.organisation_id).order_by(D.id)).all()
+        .join(O, O.id == D.organisation_id).where(O.paused_at.is_(None)).order_by(D.id)).all()
     for department_id, lead_hours, zone in departments:
         tz = ZoneInfo(zone)
         first = now.astimezone(tz).date()

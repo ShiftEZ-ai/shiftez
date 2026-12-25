@@ -31,7 +31,7 @@ export const SETTINGS={
     organisation_name:{label:'Organisation name',group:'Names',words:'rename company trust title'},
     timezone:{label:'Scheduling timezone',group:'Time and week',words:'time zone clock city local time'},
     week_start:{label:'First day of week',group:'Time and week',words:'week starts monday sunday saturday calendar',fallback:String(START.week_start)},
-    weekend_days:{label:'Weekend days',group:'Time and week',line:'Shaded on calendars only.',more:'Calendars shade these days. Rules keep their own weekend.',words:'friday saturday sunday shaded',fallback:START.weekend_days.map(String)},
+    weekend_days:{label:'Weekend days',group:'Time and week',line:'Shaded on calendars, and set in new weekend rules.',more:'Saved rules keep their own weekend.',words:'friday saturday sunday shaded',fallback:START.weekend_days.map(String)},
     operating_calendar_id:{label:'Working days for prorated targets',group:'Time and week',words:'prorate part period rotation minimum target opening hours',
       line:'For rotas that cover part of a period.',more:'When only part of a rule’s period is in a rota, its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away are not working days for them.'},
     leave_reason_display:{label:'Leave on planning issues',group:'Who sees what',words:'privacy absence reason sick hide leave type note',fallback:START.leave_reason_display,

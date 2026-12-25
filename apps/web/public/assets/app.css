@@ -3397,8 +3397,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .planner-bar.tight .health-pill{padding:0 calc(var(--space-2-5) - var(--space-px))}
 .planner-bar.tighter>.actions .button:not(.primary,.keep-label):has(>.icon)>.label,.planner-bar.tighter .resolve-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .planner-bar.tighter>.actions .button:not(.primary,.keep-label):has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}
-.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon)>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}
+.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon)>.label,.planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon),.planner-bar.tightest>.auto-button{padding:0 calc(var(--space-2-5) - var(--space-px))}
 /* SW3-B-10: the reviewer's decision keeps its words on a phone (it was a bare ✓ beside a labelled Return). */
 .page-actions.tight .button:not(.primary):has(>.icon)>.label,.page-actions.tighter .button:has(>.icon)>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .page-actions.tight .button:not(.primary):has(>.icon),.page-actions.tighter .button:has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}
@@ -3953,6 +3953,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-mark{display:inline-grid;place-items:center;width:15px;height:15px;flex:none;border-radius:var(--radius-xs);color:var(--violet-ink);background:var(--violet-bg);vertical-align:-2px}
 .rk-mark .icon{width:10px;height:10px;stroke-width:2.4}
 .wk-day>.rk-mark,.wk-rowhead>.rk-mark,.pg-name>.rk-mark{position:absolute;right:30px;top:7px}
+.person-group>.pg-name:has(>.rk-mark){padding-inline-end:calc(var(--space-7) + var(--space-4-5))}  /* the mark never covers a name or its code */
 .wk-group-head>.rk-mark{margin:0 var(--space-1)}
 .pchip>.rk-mark,.pg-chip>.rk-mark{width:12px;height:12px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);margin-left:var(--space-px)}
 .pchip>.rk-mark .icon,.pg-chip>.rk-mark .icon{width:8px;height:8px}

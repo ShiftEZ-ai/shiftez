@@ -73,3 +73,10 @@ export function sameIssues(issues:readonly Issue[],lineOf:(id:string)=>RuleLine|
   for(const x of issues){const said=x.line_ids.map(id=>{const l=lineOf(id);return l?sayKey(l):id;}),k=x.kind==='both'||x.kind==='duplicate'?JSON.stringify([x.kind,said]):x.id;m.set(k,[...(m.get(k)||[]),x]);}
   return [...m.values()];}
 export const linkButton=(label:string,run:()=>void,attrs:Record<string,unknown>={})=>button(label,run,'',{class:'link-button',...attrs});
+/** Lines of one rule that the server says apply together, each sentence once with its lines. A pair that is one of the
+ *  rule's findings is left out: it is settled, or was accepted, there. */
+export function ownClashes(list:RuleList,e:Entry):{sentence:string;lines:{id:string;n:number}[]}[]{
+  const own=list.conflicts(e).filter(c=>!c.others.length);if(!own.length||list.changes(e))return [];
+  const pair=(ids:string[])=>[...ids].sort().join(),told=new Set(list.data.attention.filter(x=>x.catalogue_id===e.id&&(x.kind==='both'||x.kind==='duplicate')).map(x=>pair(x.line_ids))),said=new Map<string,Map<string,number>>();
+  for(const c of own)if(!told.has(pair(c.lines.map(l=>l.id)))){const ls=said.get(c.sentence)||new Map<string,number>();for(const l of c.lines)ls.set(l.id,l.n);said.set(c.sentence,ls);}
+  return [...said].map(([sentence,ls])=>({sentence,lines:[...ls].map(([id,n])=>({id,n})).sort((a,b)=>a.n-b.n)}));}

@@ -131,3 +131,17 @@ console.log(JSON.stringify(out));process.exit(0);""")
     out = json.loads(done.stdout)
     assert out['before'] == 60 and out['after'] == 70
     assert out['first'] == 21 and out['all'] == [f'Issue {i}' for i in range(70)]
+
+
+def test_everyone_who_cannot_work_a_session_can_be_shown(client_modules):
+    """The list opens on 60 with their reasons; Show all adds the rest in place and puts the keyboard on a person."""
+    out = run(client_modules, f"const w=await import({json.dumps((client_modules / 'planner_week.js').as_uri())});" + """
+const list=document.createElement('div'),search=document.createElement('input');document.body.append(search,list);
+const candidates=Array.from({length:75},(_,i)=>({person_id:'p'+i,display_name:'Person '+i,status:'blocked',override_allowed:false,
+  findings:[{kind:'NOT ELIGIBLE',code:'NOT_ELIGIBLE',message:'Not eligible for this clinic'}]}));
+w.candidateList({result:{candidates},list,search,code:id=>id,replace:false,assign(){}});
+const names=()=>list.querySelectorAll('li').map(li=>li.querySelector('strong').textContent);
+out.first=names().length;press(list,'Show all 75').click();out.all=names();out.more=!!press(list,'Show all 75');
+out.focus=document.activeElement.querySelector('strong')?.textContent;""")
+    assert out['first'] == 60 and out['all'] == [f'Person {i}' for i in range(75)]
+    assert out['more'] is False and out['focus'] == 'Person 60'

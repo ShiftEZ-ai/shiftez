@@ -240,7 +240,7 @@ TABLES = {
     "swap_events": Table(via("swap_id", "swap_requests"), "detail"),
     "swap_offer_audience": Table(via("swap_id", "swap_requests")),
     "swap_requests": Table(DEPARTMENT),
-    "table_view_defaults": Table(DEPARTMENT),
+    "table_view_defaults": Table(DEPARTMENT, "tabs"),
     "table_views": Table(DEPARTMENT, "definition"),
     "tag_members": Table(DEPARTMENT),
     "tags": Table(DEPARTMENT, "labels"),

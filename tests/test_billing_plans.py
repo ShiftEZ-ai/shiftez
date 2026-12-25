@@ -1,5 +1,6 @@
 """Plans, trials and limits: chosen with consent, kept to one organisation, and never in the way of existing work."""
 from datetime import date, timedelta
+import json
 
 import pytest
 from sqlalchemy import select, text
@@ -9,9 +10,10 @@ from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
 from apps.api.services.billing import period, status
 from packages.contracts import schemas as s
+from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_department_create import name_test_administrators, payload as department_payload, token
-from .test_organisation_isolation import OTHER, tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
+from .test_organisation_isolation import OTHER, create_sibling_department, tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 REASON = "Synthetic billing change"
@@ -110,9 +112,9 @@ def person_values(row):
     return {key: row[key] for key in ("display_name", "active")}
 
 
-def save_person(h, row, status=200, **changes):
+def save_person(h, row, status=200, role="admin", **changes):
     value = {key: row[key] for key in ("display_name", "active", "inactive_from")} | changes
-    reply = h.command("admin", "catalogue.update", {"catalogue": "people", "value": value, "reason": REASON}, row["id"],
+    reply = h.command(role, "catalogue.update", {"catalogue": "people", "value": value, "reason": REASON}, row["id"],
                       row["revision"], status)
     return reply["record"] if status == 200 else reply["error"]["code"]
 
@@ -153,6 +155,36 @@ def test_after_the_trial_a_slip_can_be_put_back_but_nobody_is_added(h):
     former = save_person(h, former, inactive_from=str(today_of(h)))
     assert save_person(h, former, 409, active=True) == "PLAN_ENDED"
     assert people(h) == used
+
+
+def test_a_slip_is_read_from_the_history_of_every_department_the_person_belongs_to(h, monkeypatch):
+    sibling = create_sibling_department(h)["id"]
+    identity(h, "home_admin", ["admin"])  # a sign-in of one department, so that signing in again asks for none
+    identity(h, "sibling_admin", ["admin"], department=sibling)
+    choose(h, save_plan(h), trial=True)
+    person = add_person(h, "Fictional shared colleague")["record"]
+    with transaction(h.app.state.engine, write=True) as db:
+        rank = m.Category(department_id=sibling, name="Synthetic sibling rank", starts_on=date(2020, 1, 1))
+        db.add(rank); db.flush()
+        db.add(m.Membership(department_id=sibling, person_id=person["id"], category_id=rank.id, starts_on=date(2020, 1, 1)))
+    shift_dates(h, 14)
+    # The other department's slip is put back at once, although only this one saved the person before.
+    off = save_person(h, person, role="sibling_admin", active=False)
+    back = save_person(h, off, role="sibling_admin", active=True)
+    # Someone it switched off weeks ago is not a slip here, although this department last saw them active.
+    off = save_person(h, back, role="sibling_admin", active=False)
+    freeze_clock(monkeypatch, m.now() + timedelta(days=40))
+    h.clients.clear()
+    assert save_person(h, off, 409, role="home_admin", active=True) == "PLAN_ENDED"
+
+
+def test_an_admin_sees_in_the_audit_log_that_a_plan_was_chosen_but_not_its_price(h):
+    plan = save_plan(h, price_minor=1234567)
+    choose(h, plan)
+    listed = h.get("admin", "/api/audit?group=organisation")
+    assert "billing.plan.choose" in json.dumps(listed) and "billing.plan.save" not in json.dumps(listed)
+    for group in ("", "?group=system", "?group=organisation"):
+        assert "1234567" not in json.dumps(h.get("admin", "/api/audit" + group))
 
 
 def test_the_departments_limit_stops_another_department(h):
@@ -316,3 +348,13 @@ def test_status_follows_the_dates():
     assert status(row, day) == "active"
     row.ends_on = day + timedelta(1)
     assert status(row, day) == "active" and status(row, day + timedelta(1)) == "ended"
+
+def test_an_installation_admin_of_another_organisation_cannot_appoint_a_billing_manager_here(tenants):  # noqa: F811
+    h, owner, other, _ = tenants
+    h.client("coordinator")  # signed in here before holding a role in both organisations
+    grant = {"identity_id": h.seed["identities"]["staff"], "role": s.BILLING_ROLE, "starts_on": "2020-01-01", "reason": REASON}
+    for department, status in ((other["department_id"], 403), (h.seed["department_id"], 200)):
+        with transaction(owner, write=True) as db:
+            db.add(m.RoleBinding(identity_id=h.seed["identities"]["coordinator"], department_id=department,
+                                 role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+        h.command("coordinator", "role.grant", grant, status=status)

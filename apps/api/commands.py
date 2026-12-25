@@ -288,7 +288,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return catalogue.update_relationship_dates(db, actor, command)
     if command.kind == 'email.settings':
         from .services import email_settings
-        return email_settings.save(db, actor, command)
+        return email_settings.save(db, actor, command, settings)
     if command.kind in {'email.microsoft.connect', 'email.microsoft.disconnect'}:
         from .services import mailboxes
         s.Decision.model_validate(command.payload)
@@ -403,6 +403,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return availability_patterns.end(db, actor, command)
     if kind == "table_view.set_default":
         return table_views.set_default(db, actor, command)
+    if kind == "table_view.set_tabs":
+        return table_views.set_tabs(db, actor, command)
     if kind in {"table_view.create", "table_view.update", "table_view.delete"}:
         return table_views.view_command(db, actor, command)
     if kind == "agent_grant.revoke":
@@ -1209,6 +1211,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         db.info.pop("self_approved", None)  # a retried attempt starts clean
         db.info.pop("entered_on_behalf_by", None)
         db.info.pop("one_time_link", None)
+        db.info.pop("audit_changes", None)
         db.info["correlation_id"] = correlation_id
         db.info['_assignment_reply'] = assignment_reply
         if assignment_reply and command.kind == 'shift.update':
@@ -1305,7 +1308,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                for kind in [command.kind, *authorization_kinds]):
             from .services import mailboxes
             db.flush()
-            mailboxes.prune(db, settings)
+            mailboxes.prune_organisation(db, actor, settings)
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
         changes = (None if conditional_cancel_missed else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
@@ -1449,6 +1452,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if command.kind == 'date_set.copy_next_year' else {}),
                                                        **({"leave_balance_overdrawn": True} if result.get("leave_balance_overdrawn") else {}),
                                                        **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                                                       **({"changes": changes} if (changes := db.info.pop("audit_changes", None)) else {}),
                                                        **({"sign_in_store_synced": synced}
                                                           if (synced := db.info.pop("sign_in_store_synced", None)) is not None
                                                           else {}),

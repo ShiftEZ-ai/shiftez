@@ -315,7 +315,8 @@ def board(db, actor, start, end, programme_id=None):
                        for p in sorted(people.values(), key=lambda p: (p.display_name.casefold(), p.id))],
             "memberships": [record(x) for x in memberships], "rotations": [record(r) for r in rotations],
             "leave": sorted(leave, key=lambda x: (x["starts_on"], x["person_id"])), "changes": changes,
-            "can_plan": actor.permits("admin", "coordinator", "programme_lead"), "can_note": actor.permits("programme_lead"),
+            "can_plan": actor.permits("admin", "coordinator", "programme_lead"),
+            "can_enrol": actor.permits("admin", "coordinator"), "can_note": actor.permits("programme_lead"),
             "note_person_ids": sorted(note_person_ids), "reference_leave_conflicts": reference_conflicts}
 
 

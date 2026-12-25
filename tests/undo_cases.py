@@ -709,6 +709,12 @@ def _(h, kind):
     return Change('staff', view_value('Synthetic renamed view', 'table') if kind.endswith('update') else {}, view(h))
 
 
+@case('table_view.create')
+def _(h, kind):
+    # Only a view saved in a built-in one's place has an Undo: it gives the place back.
+    return Change('staff', {'table_key': 'planner', 'name': 'Synthetic week', 'definition': {'planner': {'mode': 'week'}, 'look': {'replaces': 'week'}}})
+
+
 @case('table_view.set_default')
 def _(h, kind):
     first, second = view(h), view(h, 'Synthetic second view')

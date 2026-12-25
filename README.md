@@ -135,6 +135,7 @@ python scripts/manage.py init-institution \
 ```
 
 - `ROTA_IDENTITY_USERS_FILE` must be the absolute path of an existing, writable users file. A new one holds `{"users": {}}`.
+- `ROTA_SMTP_SENDER_ALLOWLIST` (optional) lists the addresses or domains, separated by commas, that departments may send as through the installation's own mail account or a private relay. Empty allows any.
 - `--output` must be a new file in an existing directory that only the user running the command can access. The setup link is written there, not emailed, and is valid for 72 hours.
 - `--timezone` (IANA name) and `--week-start` (`0` Monday to `6` Sunday, default `6`) are optional.
 - The command applies pending migrations first, so it then needs the database role that owns the schema. It refuses an installation that already has an organisation.

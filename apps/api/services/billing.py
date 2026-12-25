@@ -209,15 +209,17 @@ def _added_people(db, before, day):
 
 
 def _left_today(db, actor, people, day):
-    """Those of these people whose saved history shows them counted until a change made today."""
+    """Those of these people whose saved history shows them counted until a change made today, in any department of the
+    organisation. Without the version just before that change (a person never saved here) there is no proof, so: not them."""
     midnight = datetime.combine(day, time(), ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone))
-    versions = db.scalars(select(m.DefinitionHistory).where(
-        m.DefinitionHistory.department_id == actor.department_id, m.DefinitionHistory.kind == 'people',
+    versions = db.scalars(select(m.DefinitionHistory).join(m.Department, m.Department.id == m.DefinitionHistory.department_id).where(
+        m.Department.organisation_id == actor.organisation_id, m.DefinitionHistory.kind == 'people',
         m.DefinitionHistory.object_id.in_(people)).order_by(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision))
     found = set()
     for earlier, later in pairwise(versions):
         left = earlier.snapshot.get('inactive_from')
-        if (earlier.object_id == later.object_id and aware(later.created_at) >= midnight
+        if ((later.object_id, later.object_revision) == (earlier.object_id, earlier.object_revision + 1)
+                and aware(later.created_at) >= midnight
                 and person_active_on(earlier.snapshot['active'], date.fromisoformat(left) if left else None, day)):
             found.add(later.object_id)
     return found

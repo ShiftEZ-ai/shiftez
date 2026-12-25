@@ -1,4 +1,4 @@
-import {formButton,probeValidity,el,icon,button,popover,menuItem,multiPick,field,plural,labelOf,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
+import {formButton,shownName,probeValidity,el,icon,button,popover,menuItem,multiPick,field,plural,labelOf,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
 import {command,request} from './api.js';
 import {clashDialog,clashText,timingProblems,unsaved} from './double_booking.js';
 import {WEEKDAY_SHORT_LABELS as DAY,type SeriesOverlapBatchPreview} from './generated.js';
@@ -201,9 +201,11 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     const head=el('tr',{},el('th',{scope:'col',class:'sw-slot-col'},'Time slot'),...dayOrder.map(w=>el('th',{scope:'col',class:WEEKEND_DAYS.includes(w)?'weekend':'',abbr:WEEKDAYS[w]},DAY[w])));
     const entry=(g:SeriesGroup,s:Row,list:{g:SeriesGroup;s:Row}[])=>{
       const ids=(s.definition?.default_person_ids||[]) as string[],tag=g.state==='Active'?'':g.state==='Upcoming'?`From ${formatDate(g.starts_on)}`:g.state==='Ended'?`Ended ${formatDate(lastIncludedDate(g.ends_on!))}`:'Off';
+      const chips=ids.length?ids.map(chip):[el('span',{class:'sw-assign'},'Assign in the draft')],switches=switchesOf([s]);
       const b=el('button',{type:'button',class:'sw-entry'+(g.state==='Active'?'':' sw-'+g.state.toLowerCase().replace(' ','-'))+(ids.length?'':' sw-open'),
-        'aria-label':`${g.clinic}, ${g.typeName} ${g.times}: ${ids.length?ids.map(id=>fullNameOf(person(id))).join(', '):'assign in the draft'}${switchesOf([s]).map(x=>', '+x.long.toLowerCase()).join('')}${tag?', '+tag:''}${list.length>1?`, one of ${list.length} sessions`:''}. Edit`},
-        ...(ids.length?ids.map(chip):[el('span',{class:'sw-assign'},'Assign in the draft')]),...switchChips([s],true),tag?el('span',{class:'sw-tag'},tag):null);
+        'aria-label':shownName([...chips.map(c=>c.textContent),...switches.map(x=>x.short),tag],
+        [`${g.clinic}, ${g.typeName} ${g.times}`,...ids.map(id=>fullNameOf(person(id))),...switches.map(x=>x.long.toLowerCase()),...(list.length>1?[`one of ${list.length} sessions`]:[])].join(', ')+'. Edit')},
+        ...[...chips,...switchChips([s],true),...(tag?[el('span',{class:'sw-tag'},tag)]:[])].flatMap(n=>[n,' ']));
       b.addEventListener('click',()=>editSeries(s));return b;};
     // Several clinics in one grid (grouped by duty type or person): each slot names its clinic first.
     const clinics=new Set(rows.map(g=>g.clinic)).size>1;

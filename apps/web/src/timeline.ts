@@ -1,4 +1,4 @@
-import {el,icon,groupToggle,check,select,hoverCard,opens,opensForm,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
+import {opens,opensForm,shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
 import {spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
 import {segment} from './view_settings.js';
@@ -229,8 +229,8 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
   const lineBar=(p:Placed,first:boolean)=>{const b=p.bar;
     // No dot or icon on the line: the words and the mark's form say what it is (View settings › Show is the key).
     const words=p.mode==='thin'||p.mode==='quiet'?null:p.mode==='in'?b.label:b.code||b.short||b.label;
-    // A short form ("Emer · GM") is said too, after the full words it stands for.
-    const aria=words&&!b.aria.includes(words)?`${b.aria}, shown as ${words}`:b.aria;
+    // A short form ("Emer · GM") is said first, then the full words it stands for.
+    const aria=words&&!b.aria.includes(words)?shownName([words],b.aria):b.aria;
     const n=el('button',{type:'button',class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.draft?' draft':''}${b.external?' ext':''}${p.joined?' joined':''}${p.mode==='thin'||p.mode==='bare'?' '+p.mode:''}`,'data-bar':b.id,
       'aria-label':aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);if(b.card&&!b.open&&!canHover())opens(n,'dialog');
     place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
@@ -240,9 +240,11 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     else if(b.open)n.addEventListener('click',b.open);
     return n;};
   const rowNode=(r:TimelineRow,lay:Layout)=>{
-    const who=el(r.open?'button':'div',{class:'tl-who',...(r.open?{type:'button','aria-label':`${spokenName(r.label||r.name,r.name)}${typeof r.sub==='string'&&r.sub?', '+r.sub:''}: open`}:{})},
+    const said=r.label||r.name,tags=r.tags||[];
+    const who=el(r.open?'button':'div',{class:'tl-who',...(r.open?{type:'button','aria-label':shownName([said,typeof r.sub==='string'?r.sub:'',...tags.map(t=>t.text)],
+      [spokenName(said,r.name)===said?'':r.name,...tags.map(t=>t.tip),'open'].filter(Boolean).join(', '))}:{})},
       // No initials disc (DESIGN: a name says who; audit C19 keeps one avatar, for accounts and candidates).
-      el('span',{class:'tl-nm'},el('b',{'data-tip':r.label&&r.label!==r.name?r.name:undefined,'data-ctip':!r.label||r.label===r.name?r.name:undefined},r.label||r.name,!r.open&&spokenName(r.label||r.name,r.name)!==(r.label||r.name)?el('span',{class:'sr-only'},', '+r.name):''),r.sub?el('small',{},r.sub):null),...(r.tags||[]).map(t=>{const n=el('abbr',{class:t.class||'wk-tag ext','data-tip':t.tip,'aria-label':t.tip},t.icon?icon(t.icon):null,t.text);stamp(n,t.key&&[t.key]);return n;}),
+      el('span',{class:'tl-nm'},el('b',{'data-tip':r.label&&r.label!==r.name?r.name:undefined,'data-ctip':!r.label||r.label===r.name?r.name:undefined},r.label||r.name,!r.open&&spokenName(r.label||r.name,r.name)!==(r.label||r.name)?el('span',{class:'sr-only'},', '+r.name):''),r.sub?' ':null,r.sub?el('small',{},r.sub):null),...tags.flatMap(t=>{const n=el('abbr',{class:t.class||'wk-tag ext','data-tip':t.tip,'aria-label':t.tip},t.icon?icon(t.icon):null,t.text);stamp(n,t.key&&[t.key]);return [' ',n];}),
       r.flag?(m=>(m&&stamp(m,[ZONE_KEYS.error]),m))(issueMarker([{severity:'error',words:r.flag}],{title:r.name})):null);  // its key: the row's conflict
     if(r.open)who.addEventListener('click',r.open);
     const lane=el('div',{class:'tl-lane','data-main':String(lay.main)});
@@ -252,10 +254,12 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       // Initials only for rotation-like blocks ("UC"); other words keep their start and end in an ellipsis.
       const dates=spec.barLabel==='dates'&&b.style!=='plan',meta=(!spec.barLabel||spec.barLabel==='name_length')&&b.meta;
       const text=dates?(p.mode==='short'?shortDay(b.start):spanWords(b.start,b.end)):p.mode==='short'&&(b.short||b.style==='block'||b.style==='outline')?b.short||shortName(b.label):b.label;
+      const lbl=!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?text:'',more=meta&&p.px>=110?String(meta):'';
+      const aria=b.aria.includes([lbl,more].filter(Boolean).join(' '))?b.aria:shownName([lbl,more],b.aria);
       const n=el(b.open?'button':'span',{class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.external?' ext':''}${tiny?' tiny':''}`,'data-bar':b.id,
-        ...(b.open?{type:'button','aria-label':b.aria}:{role:'img','aria-label':b.aria})},
-        p.px>=(away?0:34)?mark:null,!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?el('span',{class:'tl-lbl'},text):null,
-        meta&&p.px>=110?el('span',{class:'tl-meta'},meta):null,...(b.marks||[]).map(icon));
+        ...(b.open?{type:'button','aria-label':aria}:{role:'img','aria-label':aria})},
+        p.px>=(away?0:34)?mark:null,lbl?el('span',{class:'tl-lbl'},lbl):null,
+        more?' ':null,more?el('span',{class:'tl-meta'},more):null,...(b.marks||[]).map(icon));
       place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
       if(spec.drag?.movable(b.id,r.id)){n.dataset.start=b.start;n.dataset.end=b.end;n.classList.add('movable');
         n.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft Alt+ArrowRight Control+D');}

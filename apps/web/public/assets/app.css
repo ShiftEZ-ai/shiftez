@@ -4513,6 +4513,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .person-panel .page-tabs.fade-end::after{right:calc(-1 * var(--space-0-5));margin-left:calc(-1 * (var(--fade) + var(--space-0-5)));background:linear-gradient(to left,var(--sub),transparent)}
 /* Eight short tabs fit one row at the 1024 panel width (557px): a little less padding than the shared tab row. */
 .person-panel .page-tabs [role=tab]{padding-inline:calc(var(--space-2) - var(--space-px))}
+/* Nine tabs (a developer also has Access) stay on one row beside a 1024px page. */
+.person-panel .page-tabs:has([role=tab]:nth-of-type(9)) [role=tab]{padding-inline:calc(var(--space-1) + var(--space-px))}
 .person-panel .rule-facts a{color:var(--accent-text)}
 .person-panel .which-rule .form-grid{grid-template-columns:minmax(0,1fr)}
 .ph{display:flex;flex-direction:column;gap:var(--space-4);min-width:0;container:ph/inline-size}

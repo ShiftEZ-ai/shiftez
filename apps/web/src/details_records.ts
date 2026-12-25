@@ -22,7 +22,7 @@ export type DetailsHost={
   ctx:()=>Context;
   /** The published sessions of these days, for a page that shows none itself (a rule, People). */read:(from:string,to:string)=>Promise<DetailsSource>;
   /** This reader may look rules up, and the department keeps them in the catalogue. */rules:()=>boolean;
-  /** The Schedule filtered to this record; null where it cannot be. */filter:(kind:DetailsKind,id:string)=>(()=>unknown)|null;
+  /** The Schedule filtered to this record, or to `people` (who belongs to it) for a group of people; null where it cannot be. */filter:(kind:DetailsKind,id:string,people:string[])=>(()=>unknown)|null;
   /** Its own form or page, for whoever may change it. */edit:(kind:DetailsKind,id:string)=>{label:string;run:()=>unknown}|null;
   /** Opens a day on the Schedule. */day:(day:string)=>unknown};
 
@@ -249,7 +249,7 @@ function recordBody(host:DetailsHost,src:DetailsSource,kind:RecordKind,id:string
     {key:'people',label:'People',count:people.length,build:()=>el('div',{class:'det'},peopleList(people,['session','sessions']))},
     ...(found?[{key:'rules',label:'Rules',count:lines,build:()=>ruleList(ctx,found)}]:[]),
   ];
-  const filter=host.filter(kind,id),edit=host.edit(kind,id);
+  const filter=host.filter(kind,id,tiedPeople(host.ctx(),kind,id,shownDay(detailsSource()))),edit=host.edit(kind,id);
   return {tabs,foot:[filter&&button('Show on Schedule',()=>filter(),'secondary small'),edit&&button(edit.label,()=>edit.run(),'secondary small')]};
 }
 

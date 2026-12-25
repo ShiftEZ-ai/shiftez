@@ -294,6 +294,30 @@ def test_a_draft_says_who_is_away_too(h):
     assert (list(people.values()), coverage) == (["Absent"], NEEDS_COVER)
 
 
+@pytest.mark.parametrize("part", ["one session", "one day"])
+def test_part_of_a_draft_says_a_double_booking_with_a_session_left_out(h, part):
+    """The night runs into the next day, where the other session is."""
+    me = h.seed["people"][0]
+    night = h.shift(h.workspace("Synthetic nights"), "2026-10-04T20:00:00+02:00", "2026-10-05T02:00:00+02:00", people=[me])
+    early = h.shift(night["workspace"], "2026-10-05T01:00:00+02:00", "2026-10-05T05:00:00+02:00", people=[me], service=1, location=1)
+    source = draft_source(h.lifecycle(early["workspace"], "validate")["workspace"])
+    asked = {"shift_ids": [night["shift_id"]]} if part == "one session" else {"range": {"start": "2026-10-04", "end": "2026-10-05"}}
+    whole, chosen = statuses(h, source), statuses(h, source, **asked)
+    assert chosen == {night["shift_id"]: whole[night["shift_id"]]}
+    people, coverage = chosen[night["shift_id"]]
+    assert (list(people.values()), coverage) == (["Double-booked"], "Double-booked")
+
+
+def test_a_file_about_one_person_does_not_say_that_a_colleague_is_absent(h, rota):
+    source, both, _ = rota
+    me, peer = h.seed["people"][:2]
+    report(h, source, both)
+    assert statuses(h, source, person_id=me)[both][1] == NEEDS_COVER
+    people, coverage = statuses(h, source, person_id=peer)[both]
+    assert (list(people.values()), coverage) == (["Scheduled"], "Needs cover")
+    assert "bsent" not in download(h, "coordinator", source, person_id=peer).text
+
+
 def test_the_file_reads_no_more_often_for_more_sessions(h):
     draft = h.shift(h.workspace("Synthetic fuller rota"), people=[h.seed["people"][0]])
     engine, reads, ids = h.app.state.engine, [], [draft["shift_id"]]

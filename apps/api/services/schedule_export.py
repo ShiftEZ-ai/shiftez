@@ -122,9 +122,13 @@ def _draft_shifts(db, workspace, window, selected, *, include_coverage=False):
     # Draft recurrence checks annotate absence and conflicts. Only the saved cancellation closes a draft session.
     shifts = project_draft_type_labels(db, workspace, shifts)
     if include_coverage:
-        # With its double bookings and absences, as the draft's own screen reads them.
+        # With its double bookings and absences, as the draft's own screen reads them: also with a session left out here.
         from apps.api.snapshots import project_series_shifts
-        by_id = {row["id"]: row for row in project_series_shifts(db, workspace, shifts, window=window)}
+        lo, hi = min(aware(row["start"]) for row in shifts), max(aware(row["end"]) for row in shifts)
+        beside = set(db.scalars(select(m.Shift.id).where(
+            m.Shift.workspace_id == workspace.id, m.Shift.start < hi, m.Shift.end > lo))) - ids
+        peers = workspace_shifts(db, workspace.id, shift_ids=beside) if beside else []
+        by_id = {row["id"]: row for row in project_series_shifts(db, workspace, shifts + peers, window=window)}
         missing = [row["id"] for row in shifts if row["id"] not in by_id]
         require(not missing, "EXPORT_PROJECTION_INCOMPLETE",
                 "Could not project session coverage for every selected session.", 500)

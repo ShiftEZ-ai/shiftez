@@ -211,8 +211,9 @@ def coverage_index(validation):
                          global_unresolved)
 
 
-def _coverage_value(shift, validation, *, include_coverage=True):
-    """Project only authorized, source-pinned coverage evidence into export-safe labels."""
+def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
+    """Project only authorized, source-pinned coverage evidence into export-safe labels. `person_id`: the one person a file is
+    about. It is often passed on to them, so it does not say that a colleague is absent."""
     if not include_coverage:
         return ""
     if shift.get("cancelled") or shift.get("closed"):
@@ -220,8 +221,8 @@ def _coverage_value(shift, validation, *, include_coverage=True):
     # Who is there now comes before what the check once found, in the List's order (planner_tools.ts scheduleView).
     if double_booked_people(shift):
         return SESSION_STATE_LABELS["double_booked"]
-    if absent_people(shift):
-        return SESSION_STATE_LABELS["absent"]
+    if away := absent_people(shift):
+        return SESSION_STATE_LABELS["absent" if person_id is None or person_id in away else "needs_cover"]
     validation = coverage_index(validation)
     if validation is None:
         return "Unknown"
@@ -287,7 +288,7 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
         participants = shift["participants"] if not inactive(shift) else []
         status = ("Cancelled" if shift.get("cancelled") else "Closed" if shift.get("closed")
                   else "Scheduled" if participants else "Unassigned")
-        coverage = _coverage_value(shift, validation, include_coverage=include_coverage)
+        coverage = _coverage_value(shift, validation, include_coverage=include_coverage, person_id=person_id)
         sup_scope = participants if person_id is None else own_and_paired(participants, person_id)
         sup = session_supervision_summary(sup_scope)
         sup_counts = (sup["supervisor_count"], sup["trainee_count"], sup["pairing_credit"])

@@ -13358,7 +13358,7 @@ TEAM_PROBLEM_WORDS = {
 # What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
 # Someone who cannot come, beside their name: every screen and file.
 ABSENT_WORD = 'absent'
-SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover', 'needs_cover': 'Needs cover'}
 
 
 FINDING_MESSAGES = {

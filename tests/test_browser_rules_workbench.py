@@ -423,3 +423,20 @@ def test_a_message_above_the_page_leaves_the_columns_the_rest_of_the_window(brow
         assert heading['y'] > columns['y'] and columns['y'] + columns['height'] < 900
     finally:
         context.close()
+
+
+def test_a_rule_on_the_week_opens_its_details_beside_it(browser, live_server, h):
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        view(page, 'Week map')
+        page.locator('.wr-week-side').get_by_role('button', name=re.compile('^Workload limit')).click()
+        details = page.locator('.dock-panel')
+        expect(details.get_by_text('Workload limit').first).to_be_visible()
+        expect(page.locator('.wr-week')).to_be_visible()
+        details.get_by_role('button', name='Change in Rules').click()
+        expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+        assert errors == []
+    finally:
+        context.close()

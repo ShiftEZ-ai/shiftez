@@ -657,6 +657,35 @@ process.exit(0);
         assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}
 
 
+CALL = re.compile(r"\b(?:request|fetch)\s*(?:<[^()]*>\s*)?\(")
+# Questions about the rota, sent as POST for their size: they write nothing.
+QUESTIONS = ('/lead-context`', '/adjustment-effect`')
+
+
+def rota_writes(text):
+    """The calls in client source that send something other than a GET to a rota's address. A call is read to its own
+    closing bracket: the address and the reply's type hold brackets of their own."""
+    found = []
+    for call in CALL.finditer(text):
+        depth, end = 1, call.end()
+        while depth and end < len(text):
+            depth += {'(': 1, ')': -1}.get(text[end], 0)
+            end += 1
+        sent = text[call.start():end]
+        if '/api/workspaces/' in sent and re.search(r"method\s*:\s*['\"`](?!GET)", sent, re.I) and not any(q in sent for q in QUESTIONS):
+            found.append(sent)
+    return found
+
+
+@pytest.mark.parametrize('write', [
+    "request(`/api/workspaces/${encodeURIComponent(id)}/x`,{method:'POST'})",
+    "request<T>(`/api/workspaces/${id}/x`,{method:'POST'})",
+    "request<{rows:Row[];n:number}>(\n  `/api/workspaces/${encodeURIComponent(String(w.id))}/x`,\n  {body:JSON.stringify(f(x)),method: \"DELETE\"})",
+    "fetch('/api/workspaces/A/x', {method: 'put'})"])
+def test_a_rota_write_is_found_however_it_is_written(write):
+    assert rota_writes('const a=(b);' + write + ';get(`/api/workspaces/${id}/y`);') == [write]
+
+
 def test_rota_writing_workspace_requests_use_counted_path():
     """The closure reconciliation is the sole non-command rota write and must stay behind api.ts tracking."""
     from pathlib import Path
@@ -668,7 +697,7 @@ def test_rota_writing_workspace_requests_use_counted_path():
         text = source.read_text(encoding='utf-8')
         if source.name == 'api.ts':
             continue
-        assert not re.search(r"(?:request|fetch)\s*\([^)]*?/api/workspaces/[^)]*(?:POST|PUT|PATCH|DELETE)", text, re.S | re.I), source
+        assert not rota_writes(text), source
 
 
 def test_reconcile_closures_direct_request_is_a_save_hold(client_modules):

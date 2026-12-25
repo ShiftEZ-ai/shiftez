@@ -10589,6 +10589,46 @@ class BrandingImage(Schema):
     sha256: str
 
 
+class SettingChange(Schema):
+    """One setting in one save. `known` is false where the values were not kept: it changed, and no value is given.
+    A known side left out means the setting followed its default."""
+    section: str
+    field: str
+    known: bool
+    was: Any = None
+    now: Any = None
+    about: str | None = None
+
+
+class SettingsUndo(Schema):
+    """The restore this setting already has. `latest`: it undoes the latest save; otherwise that save's values come back."""
+    kind: str
+    target_id: ID | None
+    expected_revision: int
+    payload: dict[str, str]
+    latest: bool
+
+
+class SettingsHistoryEntry(Schema):
+    id: ID
+    at: datetime
+    actor: str
+    reason: str
+    changes: list[SettingChange]
+    # The first save that was kept: its result is known, not what it changed.
+    first: bool = False
+    # A shared setting saved from another department of the organisation: its name.
+    department: str | None = None
+    undo: SettingsUndo | None = None
+
+
+class SettingsHistory(Schema):
+    # The sections this person may read, whichever one was asked for.
+    sections: list[str]
+    entries: list[SettingsHistoryEntry]
+    next_cursor: ID | None
+
+
 # PWA transport bounds are protocol/security constraints; operator settings are versioned rows.
 PWA_DETAIL_LEVELS = ('generic', 'event', 'event_date')
 PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator(

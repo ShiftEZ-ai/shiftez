@@ -153,16 +153,17 @@ def test_score_settings_history_restores_an_earlier_version(browser, live_server
         navigate(page, 'configuration/auto_schedule')
         page.get_by_role('tab', name='Main choices').click()
         page.get_by_role('button', name='History', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Score settings history')
-        versions = h.get('admin', '/api/score-settings?history=true')['versions']
-        expect(dialog.get_by_role('row')).to_have_count(len(versions) + 1)  # header + every version, newest first
-        expect(dialog.get_by_role('row').nth(1)).to_contain_text('tiers 1 / 4 / 12 / 30')
-        expect(dialog.get_by_role('row').nth(1).get_by_role('button', name=re.compile('^Restore'))).to_have_count(0)  # current
-        dialog.get_by_role('button', name=f"Restore version {current['settings']['revision']}").click()
-        confirm = page.get_by_role('dialog', name=f"Restore version {current['settings']['revision']}")
+        saved = page.get_by_role('region', name='Settings history').locator('.sh-item').first
+        expect(saved).to_contain_text('Calibrate tiers')
+        saved.locator('.sh-row').click()
+        for number in ('4', '12'):
+            expect(saved.locator('.sh-list .sh-now').filter(has_text=re.compile(f'^{number}$'))).to_have_count(1)
+        saved.get_by_role('button', name='Undo this change', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Undo this change')
+        expect(confirm).to_contain_text('Scores of existing rotas are recalculated.')
         confirm.get_by_label('Reason', exact=True).fill('Back to the agreed tiers')
-        confirm.get_by_role('button', name='Restore', exact=True).click()
-        expect(page.locator('.toast').filter(has_text='Score settings restored.')).to_be_visible()
+        confirm.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='Change undone.')).to_be_visible()
         assert h.get('admin', '/api/score-settings')['definition'] == current['definition']
     finally:
         context.close()

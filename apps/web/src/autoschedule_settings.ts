@@ -2,7 +2,7 @@
  *  decides, each with what it leads to in plain words: what matters most, what a run may change, how long it may take.
  *  The numbers behind them are on Fine tuning. Words are in settings_defs.ts, rows in settings_rows.ts; one run's own
  *  choices are the run card's (generation_options.ts holds what both use). */
-import {armed,button,confirmAction,duration,el,field,formatDate,historyDialog,icon,notify,probeValidity,tabs,whenPageMounts,type Choice} from './dom.js';
+import {armed,button,duration,el,field,icon,probeValidity,tabs,whenPageMounts,type Choice} from './dom.js';
 import {command,get} from './api.js';
 import {GENERATION_CONTROL_DEFAULTS,GENERATION_FILL_FIELDS,GENERATION_STOP_FIELDS,GENERATION_TIME_FIELDS,MAX_SCORE_INPUT,MAX_WISH_POINTS,SCORE_WEIGHT_HELP,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WISH_PRIORITY_FIELDS,type GenerationOptions} from './generated.js';
 import {CONFLICT_COST,DEFAULT_PRESET,GENERATION_CHOICES,PRESETS,animationFields,animationSettings,type TimeKey,type Weights} from './generation_options.js';
@@ -133,18 +133,6 @@ function entries(v:Values,factory:Values,parts:{search:(c:ReturnType<typeof dura
   return rows.map(([k,c])=>[k,c,{fallback:factory[k],shown:k==='scoring.weights'}]);  // Recommended is the first of its cards
 }
 
-/** "Weights 35 / 25 / 40 / 10 / 5 · tiers 1 / 3 / 10 / 30" in the contract's order (SCORE_WEIGHT_LABELS, STRENGTH_LABELS). */
-const versionWords=(v:Row)=>`${PARTS.map(([k])=>v.weights?.[k]??'–').join(' / ')} · tiers ${Object.keys(STRENGTH_LABELS).map(k=>v.strengths?.[k]??'–').join(' / ')}`;
-/** The score's weights and tiers are versioned (score_settings_versions): who, when and why, with Restore (an older
- *  version comes back as a new one, audited, with its own Undo). */
-function scoreHistory(host:SettingsHost,department:string,zone:string){let latest:Row|null=null;
-  historyDialog('Score settings history','Weights · tiers',async offset=>{
-    const r=await get<{versions:Row[];has_more:boolean}>(`/api/score-settings?history=true&limit=100&offset=${offset}`);if(!offset)latest=r.versions[0]||null;
-    return {more:r.has_more,versions:r.versions.map(v=>({version:Number(v.revision),saved:formatDate(String(v.effective_from||v.created_at),zone),actor_id:v.actor_id||undefined,reason:String(v.reason||''),
-      value:versionWords(v.definition||{}),restore:v.id===latest?.id?undefined:(close:()=>void)=>confirmAction(`Restore version ${v.revision}`,'Scores of existing rotas are recalculated with these weights and tiers.',async reason=>{
-        const reply=await command<Row>('score.settings.rollback',{version_id:v.id,reason},department,Number(latest!.revision));close();notify('Score settings restored.');await host.saved(reply);},'Restore')}))};},
-  'Each saved change of the score’s part weights and tier values.');}
-
 /** The tab last shown: a save or Discard draws the page again on the same one. Timing's settings are now a decision. */
 let shownTab='decides';
 const tabOf=(asked:string)=>asked==='timing'?'decides':asked;
@@ -179,7 +167,7 @@ export async function autoscheduleSection(target:HTMLElement,host:AutoscheduleHo
     extra:{changes:()=>[...wishEdits(),...motionEdits()],valid:()=>{const wrong=wishes.panel.querySelector<HTMLInputElement>('input:invalid');
       if(wrong){show('preferences');return wrong.reportValidity();}
       if(motion.root.querySelector('input:invalid'))show('animation');return motion.valid();}},
-    actions:(rows,paint)=>{touched=paint;return [armed(button('Reset to recommended',()=>{rows.reset();paint();},'ghost small'),'Reset all?'),button('History',()=>scoreHistory(host,base.dept.id,host.zone),'ghost small')];},
+    actions:(rows,paint)=>{touched=paint;return [armed(button('Reset to recommended',()=>{rows.reset();paint();},'ghost small'),'Reset all?')];},
     layout:rows=>{
       if(host.asked)shownTab=tabOf(host.asked);
       const panel=(tab:string,...after:Node[])=>()=>{const node=rows.panel(tab);node.append(...after);return node;};

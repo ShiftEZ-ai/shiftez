@@ -1,4 +1,5 @@
 import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
+import {SWAP_KIND_WORDS} from './settings_defs.js';
 import {couldntLoad,formButton} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
@@ -434,7 +435,7 @@ function assignmentCard(ctx:Context,title:string,a:Row|null,turnaround?:DutyTurn
 }
 
 /** Keyed by the contract's SWAP_KINDS, so a new kind fails the build here. */
-export const SWAP_KIND_WORDS:Record<typeof SWAP_KINDS[number],string>={exchange:'Exchange',give:'Give away'};
+export {SWAP_KIND_WORDS};
 /** `allowed_kinds`: the kinds the department allows now (sent by newer servers, maintenance); else the department record says. */
 export type SwapOptions={assignments:Row[];recipients:Row[];assignments_partial:boolean;recipients_partial:boolean;allowed_kinds?:string[];no_eligible_recipients_reason?:string|null};
 /** Your own future published duties and the colleagues you may offer one to. */

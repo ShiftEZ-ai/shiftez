@@ -1,0 +1,453 @@
+"""One history of the settings: who changed what, from what to what, when and why, newest first.
+
+It only reads what each save already keeps. Three rules hold for every row:
+- Who may read a section's history is who may save that section now: the same roles the command bus asks (`writers`).
+- Only listed fields leave the server. A stored record can hold more than its settings page shows; what is not listed
+  here (email settings, a secret, a key) is never compared or named.
+- Only this department's changes, and for a setting its organisation's departments share (name and logo, sign-in, the
+  organisation's own) the changes made from any of them, each named. Never one made in another organisation.
+Where the value before was not kept, the row says the setting changed and gives no value."""
+from heapq import merge
+from types import SimpleNamespace
+
+from sqlalchemy import func, or_, select, tuple_
+
+from apps.api import models as m
+from apps.api.errors import require
+from packages.contracts import schemas as s
+from .access import can_edit_organisation_settings
+from .display_settings import STORED_BEFORE_DEFAULTS
+
+# The command that saves each section. Sign-in is saved outside the command bus, by its own permission.
+COMMANDS = {
+    **dict.fromkeys(('auto_schedule', 'swaps', 'changes', 'reminders', 'department', 'ai'), 'department.settings'),
+    **dict.fromkeys(('names', 'times_of_day', 'display'), 'department.display'),
+    'sign_in_sessions': 'department.sessions', 'scheduling_groups': 'planning.settings',
+    'notifications': 'notification.policy.update', 'branding': 'branding.update',
+    'ai_provider': 'ai_provider.enabled', 'integrations': 'integration.github.connect',
+}
+SIGN_IN_PERMISSION = 'access.installation_admin'
+
+_DISPLAY, _BULK = 'display_settings', 'bulk_settings'
+_DISPLAY_FIELDS = {
+    'names': ('names_default', 'person_labels_enabled', 'person_label', 'properties', 'honorifics', 'name_particles',
+              'ignore_al_prefix', 'avoid_duplicate_codes', 'tags'),
+    'times_of_day': ('times_of_day',),
+    'display': ('rule_catalogue',),
+}
+# Section -> field -> where a department snapshot holds it. A mapping found there is one field per leaf.
+DEPARTMENT_FIELDS = {
+    'department': {'department_name': ('name',), 'weekend_days': ('weekend_days',),
+                   'operating_calendar_id': ('operating_calendar_id',),
+                   'leave_reason_display': ('leave_reason_display',),
+                   'print_min_scale': (_DISPLAY, 'print_min_scale'),
+                   'offline_duties_ttl_hours': (_DISPLAY, 'offline_duties_ttl_hours')},
+    'swaps': {key: (key,) for key in ('swap_kinds_allowed', 'swap_open_offers', 'swap_offer_window_days',
+                                      'swap_open_offer_cap', 'swap_review_route_id', 'swap_auto_prepare',
+                                      'swap_auto_publish')},
+    'changes': {'policy_retire_approvals_required': ('policy_retire_approvals_required',),
+                **{key: (_BULK, key) for key in s.BulkSettings.model_fields}},
+    'reminders': {key: (key,) for key in ('announcement_send_time', 'announcement_auto_reminder_days',
+                                          'announcement_reminder_interval_hours', 'event_horizon_days',
+                                          'event_receipt_window_days', 'cover_alert_lead_hours')},
+    'ai': {key: (key,) for key in ('agent_access_enabled', 'score_check_enabled')},
+    'sign_in_sessions': {'idle_minutes': ('session_idle_minutes',), 'idle_unlimited': ('session_idle_unlimited',),
+                         'max_hours': ('session_max_hours',), 'max_unlimited': ('session_max_unlimited',),
+                         'agent_idle_days': ('agent_idle_days',), 'agent_max_days': ('agent_max_days',)},
+    **{section: {key: (_DISPLAY, key) for key in fields} for section, fields in _DISPLAY_FIELDS.items()},
+    'auto_schedule': {**{key: ('generation_defaults', key) for key in s.GenerationOptions.model_fields},
+                      'extension_minutes': (_DISPLAY, 'generation_controls', 'extension_minutes'),
+                      'wishes': ('wish_settings', 'types'), 'animation': (_DISPLAY, 'autoschedule_animation')},
+}
+DEPARTMENT_FIELDS['display'] |= {key: (_DISPLAY, 'whereabouts', key) for key in s.WhereaboutsSettings.model_fields}
+ORGANISATION_FIELDS = {'organisation_name': 'name', 'timezone': 'timezone', 'week_start': 'week_start',
+                       'share_people_between_departments': 'share_people_between_departments'}
+# Kinds whose snapshot is the whole department, on one counter; a save made through one of them can touch only these.
+DEPARTMENT_KINDS = {
+    'department_settings': ('department', 'swaps', 'changes', 'reminders', 'ai', 'auto_schedule'),
+    'department_bulk_settings': ('changes',), 'department_display': tuple(_DISPLAY_FIELDS),
+    'department_sessions': ('sign_in_sessions',), 'department_agent_sessions': ('sign_in_sessions',),
+}
+BRANDING_FIELDS = ('app_name', 'short_name', 'institution_name', 'emblem_alt', 'wordmark_alt', 'icon_background')
+AI_FIELDS = {'ai_provider.enabled': 'ai_enabled', 'ai_provider.save': 'provider', 'ai_provider.key': 'api_key',
+             'ai_provider.delete': 'provider_deleted', 'ai_provider.restore': 'provider_restored'}
+GITHUB_FIELDS = {'integration.github.connect': 'github_connected', 'integration.github.disconnect': 'github_disconnected'}
+SIGN_IN_ACTIONS = ('auth.config.update', 'auth.config.undo', 'auth.config.reset')
+# Saved from any department of the organisation, for all of them: history kinds and audited actions.
+SHARED_KINDS = ('organisation_settings', 'application_branding', *SIGN_IN_ACTIONS)
+SECTIONS = ('auto_schedule', 'scheduling_groups', 'swaps', 'changes', 'names', 'times_of_day', 'notifications', 'reminders',
+            'department', 'branding', 'display', 'sign_in', 'sign_in_sessions', 'integrations', 'ai', 'ai_provider')
+# One request looks at this many saves at most; the cursor goes on from there, so a long history stays quick.
+SCAN, BATCH = 300, 50
+_ABSENT = object()
+
+
+def writers(section):
+    """The roles that may save this section now, from the rule its own save is checked by."""
+    if section == 'sign_in':
+        return s.PERMISSIONS[SIGN_IN_PERMISSION]
+    from ..commands import command_roles
+    return command_roles(SimpleNamespace(kind=COMMANDS[section], payload={}))
+
+
+def readable(actor):
+    # A connected agent changes no setting, so it reads no settings history either.
+    return [] if actor.agent_grant_id else [section for section in SECTIONS if actor.permits(*writers(section))]
+
+
+def _at(value, path):
+    for key in path:
+        if not isinstance(value, dict) or key not in value:
+            return _ABSENT
+        value = value[key]
+    return value
+
+
+def _leaves(key, value):
+    if isinstance(value, dict):
+        return {name: leaf for part, inner in value.items() for name, leaf in _leaves(f'{key}.{part}', inner).items()}
+    return {key: value}
+
+
+def _defaults():
+    """What a field that was never saved means. Bulk limits are left out: theirs is the deployment's."""
+    whereabouts = s.WhereaboutsSettings().model_dump(mode='json')
+    display = {key: field.get_default(call_default_factory=True) for key, field in s.DisplaySettingsInput.model_fields.items()
+               if not field.is_required()}
+    return {'generation_defaults': s.GenerationOptions().model_dump(mode='json'),
+            'wish_settings': s.WishSettings().model_dump(mode='json'),
+            _DISPLAY: {**display, **STORED_BEFORE_DEFAULTS, 'whereabouts': whereabouts,
+                       'times_of_day': list(s.TIMES_OF_DAY_DEFAULTS), 'print_min_scale': s.PRINT_MIN_SCALE_DEFAULT,
+                       'offline_duties_ttl_hours': s.OFFLINE_DUTIES_TTL_HOURS_DEFAULT,
+                       'generation_controls': s.GenerationControls().model_dump(mode='json'),
+                       'autoschedule_animation': s.AutoscheduleAnimationSettings().model_dump(mode='json')}}
+
+
+def _changes(section, before, after, defaults=None):
+    """Fields that differ, in the listed order. An absent value was the default: it is left out of the change, and a
+    default that was only written down is no change."""
+    found = []
+    for key in dict.fromkeys([*before, *after]):
+        was, now, usual = (side.get(key, _ABSENT) for side in (before, after, defaults or {}))
+        if was == now or (was is _ABSENT and now == usual) or (now is _ABSENT and was == usual):
+            continue
+        found.append({'section': section, 'field': key, 'known': True, **({} if was is _ABSENT else {'was': was}),
+                      **({} if now is _ABSENT else {'now': now})})
+    return found
+
+
+def _department_changes(older, newer, sections, defaults):
+    found = []
+    for section in SECTIONS:
+        if section in sections and (fields := DEPARTMENT_FIELDS.get(section)):
+            sides = [{name: leaf for key, path in fields.items() if (value := _at(record, path)) is not _ABSENT
+                      for name, leaf in _leaves(key, value).items()} for record in (older, newer, defaults)]
+            found += _changes(section, *sides)
+    return found
+
+
+def _changed(section, *fields):
+    return [{'section': section, 'field': field, 'known': False} for field in fields]
+
+
+def _entry(row, changes, **more):
+    return {'id': row.id, 'at': row.created_at, 'actor_id': row.actor_id, 'reason': row.reason, 'changes': changes, **more}
+
+
+def _spot(model):
+    """A saved row's place in the order: when, then its revision (the audit log has its insertion order instead), then id.
+    Two saves in one instant so stay in the order they were made."""
+    place = (func.coalesce(model.seq, 0) if model is m.AuditEvent else model.object_revision if model is m.DefinitionHistory
+             else model.revision)
+    return model.created_at, place, model.id
+
+
+def _older_first_pairs(db, model, clauses, cursor):
+    """(its spot, row, the row saved before it) newest first, read in batches; nothing is before the first kept one."""
+    spot = _spot(model)
+    query = select(model, spot[1]).where(*clauses).order_by(*(column.desc() for column in spot))
+    held, after = None, cursor
+    while True:
+        rows = db.execute((query.where(tuple_(*spot) < after) if after else query).limit(BATCH)).all()
+        for row, place in rows:
+            if held is not None:
+                yield *held, row
+            held = (row.created_at, place, row.id), row
+        if len(rows) < BATCH:
+            break
+        after = held[0]
+    if held is not None:
+        yield *held, None
+
+
+class _Versions:
+    """The versions a department's snapshots were saved with, read by revision as the page goes back: a version is saved
+    in the same transaction, just before the snapshot and under the department's lock, so both are in one order."""
+
+    def __init__(self, db, model, department_id):
+        self.db, self.of = db, model.department_id == department_id
+        self.key, self.created = model.revision, model.created_at
+        self.query = select(model.id, model.previous_id, model.revision, model.created_at).where(self.of)
+        self.held = self._below(None)
+        self.latest = self.held[0] if self.held else None
+
+    def _below(self, revision):
+        query = self.query if revision is None else self.query.where(self.key < revision)
+        return self.db.execute(query.order_by(self.key.desc()).limit(BATCH)).all()
+
+    def at(self, moment):
+        """The version in force at a save. Asked newest first, so what is newer than the save is not needed again."""
+        if self.held and self.held[-1].created_at > moment:
+            newer = self.held[-1].revision
+            self.held = self._below(newer)
+            if self.held and self.held[-1].created_at > moment:  # a cursor far back: go there, not through all between
+                self.held = self._below(self._first_after(moment, self.held[-1].revision))
+        while self.held and self.held[0].created_at > moment:
+            self.held = self.held[1:]
+        return self.held[0] if self.held else None
+
+    def _first_after(self, moment, revision):
+        """The oldest revision newer than a save, by halving: few one-row reads on the revision's index, however many
+        versions a cursor skips."""
+        low, high = 0, revision
+        while high - low > 1:
+            middle = (low + high) // 2
+            created = self.db.scalar(select(self.created).where(self.of, self.key <= middle).order_by(self.key.desc()).limit(1))
+            low, high = (low, middle) if created is not None and created > moment else (middle, high)
+        return high
+
+
+def _current(db, model, department_id):
+    return db.scalar(select(model).where(model.department_id == department_id).order_by(model.revision.desc()).limit(1))
+
+
+def _restore(kind, version, latest, expected_revision, *, target_id=None, **payload):
+    """The restore this setting already has: the latest save goes back to the one before, an older one comes back."""
+    source = version.previous_id if version.id == latest.id else version.id
+    return {'kind': kind, 'latest': version.id == latest.id, 'expected_revision': expected_revision,
+            'payload': {'version_id': source, **payload}, 'target_id': target_id} if source else None
+
+
+def _department(db, actor, sections, cursor):
+    asked = set(sections) & set(DEPARTMENT_FIELDS)
+    if not asked:
+        return
+    kinds = [kind for kind, touches in DEPARTMENT_KINDS.items() if asked & set(touches)]
+    h, department, defaults = m.DefinitionHistory, db.get(m.Department, actor.department_id), _defaults()
+
+    versions = {}
+
+    def version_at(model, row):
+        """(the version this save made, the latest one)."""
+        if model not in versions:
+            versions[model] = _Versions(db, model, actor.department_id)
+        return versions[model].at(row.created_at), versions[model].latest
+
+    # Every kind shares the department's counter, so the save before may be of another kind: all are read.
+    for spot, row, older in _older_first_pairs(db, h, (h.department_id == actor.department_id, h.object_id == actor.department_id,
+                                                       h.kind.in_(DEPARTMENT_KINDS)), cursor):
+        if row.kind not in kinds:
+            yield spot, None
+            continue
+        touched = asked & set(DEPARTMENT_KINDS[row.kind])
+        display, latest = (version_at(m.DisplaySettingsVersion, row) if row.kind == 'department_display' else (None, None))
+        before = older.snapshot if older else None
+        if before is None and display and display.previous_id:
+            before = {_DISPLAY: db.get(m.DisplaySettingsVersion, display.previous_id).definition}  # its own versions go further back
+        if before is None:
+            # Only the result of the first kept save is known, not what it changed. A department's own creation is one.
+            yield spot, _entry(row, [], first=True)
+            continue
+        changes = _department_changes(before, row.snapshot, touched, defaults)
+        entry = _entry(row, changes)
+        if display and changes:
+            entry['undo'] = _restore('department.display.restore', display, latest, department.revision, target_id=department.id)
+        elif any(change['field'].startswith(('scoring.weights', 'scoring.strengths')) for change in changes):
+            score, latest = version_at(m.ScoreSettingsVersion, row)
+            if score:
+                entry['undo'] = _restore('score.settings.rollback', score, latest, latest.revision, target_id=department.id)
+        yield spot, entry
+
+
+def _here(model, actor):
+    """Rows of this organisation, whichever department saved them: a setting they share may come from any of them."""
+    return model.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id))
+
+
+def _elsewhere(actor, row):
+    """The other department a shared setting was saved from, named with the page (_name_references)."""
+    return None if row.department_id == actor.department_id else row.department_id
+
+
+def _organisation(db, actor, sections, cursor):
+    if 'department' not in sections or not can_edit_organisation_settings(db, actor):
+        return
+    h = m.DefinitionHistory
+    for spot, row, older in _older_first_pairs(db, h, (_here(h, actor), h.kind == 'organisation_settings',
+                                                       h.object_id == actor.organisation_id), cursor):
+        if older is None or older.object_revision != row.object_revision - 1:
+            # The save before was not kept: what this one changed is not known.
+            changes = _changed('department', 'organisation')
+        else:
+            changes = _changes('department', *({key: source.snapshot[name] for key, name in ORGANISATION_FIELDS.items()
+                                                if name in source.snapshot} for source in (older, row)))
+        yield spot, _entry(row, changes, department=_elsewhere(actor, row))
+
+
+def _versions(db, actor, model, cursor, build):
+    for spot, row, older in _older_first_pairs(db, model, (model.department_id == actor.department_id,), cursor):
+        yield spot, build(row, older)
+
+
+def _notifications(db, actor, sections, cursor):
+    if 'notifications' not in sections:
+        return
+    from . import pwa
+    model, latest = m.NotificationPolicyVersion, _current(db, m.NotificationPolicyVersion, actor.department_id)
+    fields = ('push_enabled', 'lock_screen_detail', 'duty_reminder_range', 'event_defaults')
+
+    def side(row):
+        # What the page itself shows: the policy's own defaults filled in, and no reminder setting before its release.
+        value = pwa.public_policy(s.NotificationPolicy.model_validate(row.definition).model_dump(mode='json'), row.revision)
+        value['event_defaults'] = {key: {name: channel for name, channel in event.items() if name in {'push', 'email', 'urgency'}}
+                                   for key, event in (value.get('event_defaults') or {}).items() if key in value['events']}
+        return {name: leaf for key in fields if key in value for name, leaf in _leaves(key, value[key]).items()}
+
+    def build(row, older):
+        return _entry(row, _changes('notifications', side(older), side(row)), undo=_restore(
+            'notification.policy.undo', row, latest, latest.revision, department_id=actor.department_id)) if older else None
+    yield from _versions(db, actor, model, cursor, build)
+
+
+def _planning(db, actor, sections, cursor):
+    if 'scheduling_groups' not in sections:
+        return
+    model, latest = m.PlanningSettingsVersion, _current(db, m.PlanningSettingsVersion, actor.department_id)
+
+    def build(row, older):
+        before, after = (s.PlanningSettingsDefinition.model_validate(source.definition if source else {}).model_dump(mode='json')
+                         for source in (older, row))
+        return _entry(row, _changes('scheduling_groups', before, after),
+                      undo=_restore('planning.settings.rollback', row, latest, latest.revision))
+    yield from _versions(db, actor, model, cursor, build)
+
+
+def _branding(db, actor, sections, cursor):
+    if 'branding' not in sections:
+        return
+    h, live = m.DefinitionHistory, db.get(m.ApplicationBranding, 'application')
+    # Each snapshot keeps the values before it too, so another organisation's save in between is never needed or named.
+    for spot, row, _ in _older_first_pairs(db, h, (_here(h, actor), h.kind == 'application_branding',
+                                                   h.object_id == 'application'), cursor):
+        after, before = row.snapshot.get('data') or {}, row.snapshot.get('previous')
+        if before is None:
+            yield spot, None
+            continue
+        changes = _changes('branding', *({key: side[key] for key in BRANDING_FIELDS if key in side} for side in (before, after)))
+        changes += _changed('branding', *(name for name in ('emblem', 'wordmark')
+                                          if before.get(f'{name}_image_id') != after.get(f'{name}_image_id')))
+        last = live is not None and live.previous is not None and live.revision == row.object_revision
+        yield spot, _entry(row, changes, department=_elsewhere(actor, row), undo={
+            'kind': 'branding.undo', 'latest': True, 'expected_revision': live.revision, 'payload': {}, 'target_id': None} if last else None)
+
+
+def _audited(db, actor, cursor, actions, targets, build, *, shared=False):
+    """Saves that kept no values: the audit log holds who, when, why and which command. `targets` keeps the read on
+    its index however long the log is."""
+    event = m.AuditEvent
+    for spot, row, _ in _older_first_pairs(db, event, (_here(event, actor) if shared else event.department_id == actor.department_id,
+                                                       event.action.in_(actions), targets(event.target_id)), cursor):
+        yield spot, build(row)
+
+
+def _sign_in(db, actor, sections, cursor):
+    if 'sign_in' not in sections:
+        return
+
+    def build(row):
+        detail = row.detail or {}
+        fields = [key for key in s.AuthSettings.model_fields if key in (detail.get('changed_fields') or [])]
+        return _entry(row, _changed('sign_in', *fields, *(['client_secret'] if detail.get('client_secret_changed') else [])),
+                      department=_elsewhere(actor, row))
+    yield from _audited(db, actor, cursor, SIGN_IN_ACTIONS, lambda target: target == 'environment', build, shared=True)
+
+
+def _ai_provider(db, actor, sections, cursor):
+    if 'ai_provider' not in sections:
+        return
+    names = dict(db.execute(select(m.AiProviderProfile.id, m.AiProviderProfile.name).where(
+        m.AiProviderProfile.department_id == actor.department_id)).all())
+
+    def build(row):
+        about = names.get(row.target_id)
+        return _entry(row, [{**change, **({'about': about} if about else {})} for change in _changed('ai_provider', AI_FIELDS[row.action])])
+    yield from _audited(db, actor, cursor, tuple(AI_FIELDS),
+                        lambda target: or_(target.in_([*names, actor.department_id]), target.is_(None)), build)
+
+
+def _integrations(db, actor, sections, cursor):
+    if 'integrations' in sections:
+        yield from _audited(db, actor, cursor, tuple(GITHUB_FIELDS), lambda target: target.is_(None),
+                            lambda row: _entry(row, _changed('integrations', GITHUB_FIELDS[row.action])))
+
+
+SOURCES = (_department, _organisation, _notifications, _planning, _branding, _sign_in, _ai_provider, _integrations)
+
+
+def _name_references(db, actor, entries):
+    """A calendar, a review route or a person is said by name, looked up only in this department; another department
+    only where a saved row of this page came from it."""
+    kinds = {'operating_calendar_id': m.OperatingCalendar, 'swap_review_route_id': m.ReviewRoute}
+    changes = [change for entry in entries for change in entry['changes'] if change['known']]
+    for field, model in kinds.items():
+        held = {change[side] for change in changes if change['field'] == field for side in ('was', 'now') if change.get(side)}
+        names = dict(db.execute(select(model.id, model.name).where(model.department_id == actor.department_id, model.id.in_(held))).all()) if held else {}
+        for change in changes:
+            if change['field'] == field:
+                change.update({side: names.get(change[side], 'No longer available') for side in ('was', 'now') if change.get(side)})
+    lists = [change for change in changes if change['field'] == 'coordinator_identity_ids']
+    people = {entry['actor_id'] for entry in entries} | {ident for change in lists for side in ('was', 'now') for ident in change.get(side) or []}
+    names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(people - {None}))).all())
+    for change in lists:
+        change.update({side: [names.get(ident, 'No longer available') for ident in change[side]] for side in ('was', 'now') if side in change})
+    away = {entry['department'] for entry in entries if entry.get('department')}
+    places = dict(db.execute(select(m.Department.id, m.Department.name).where(
+        m.Department.organisation_id == actor.organisation_id, m.Department.id.in_(away))).all()) if away else {}
+    for entry in entries:
+        if 'department' in entry:
+            entry['department'] = places[entry['department']]
+        entry['actor'] = names.get(entry.pop('actor_id')) or 'Someone no longer listed'
+
+
+def _after(db, actor, cursor):
+    """The spot a cursor names: a row of this department, or a shared setting's row of its organisation. Anything else is
+    no place at all."""
+    if cursor is None:
+        return None
+    for model in (m.DefinitionHistory, m.AuditEvent, m.NotificationPolicyVersion, m.PlanningSettingsVersion):
+        spot = _spot(model)
+        row, place = db.execute(select(model, spot[1]).where(model.id == cursor)).one_or_none() or (None, None)
+        if row is None:
+            continue
+        shared = getattr(row, 'kind', getattr(row, 'action', None)) in SHARED_KINDS
+        if row.department_id == actor.department_id or shared and db.scalar(select(model.id).where(model.id == cursor, _here(model, actor))):
+            return row.created_at, place, row.id
+    require(False, 'INVALID_CURSOR', 'Open the history again')
+
+
+def read(db, actor, section=None, *, cursor=None, limit=30):
+    allowed = readable(actor)
+    require(bool(allowed) if section is None else section in allowed, 'FORBIDDEN', 'Your current role does not permit this action', 403)
+    sections, after = allowed if section is None else [section], _after(db, actor, cursor)
+    rows = merge(*(source(db, actor, sections, after) for source in SOURCES),
+                 key=lambda pair: pair[0], reverse=True)
+    entries, last, more = [], None, False
+    for scanned, (spot, entry) in enumerate(rows):
+        if len(entries) == limit or scanned == SCAN:
+            more = True
+            break
+        last = spot[2]
+        if entry and (entry['changes'] or entry.get('first')):
+            entries.append({key: value for key, value in entry.items() if value is not None})
+    _name_references(db, actor, entries)
+    return {'sections': allowed, 'entries': entries, 'next_cursor': last if more else None}

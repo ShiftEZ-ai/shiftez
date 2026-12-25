@@ -422,6 +422,8 @@ and a desktop window narrowed below it gets the same rule at once.
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
   all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
+  search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
   that match, each with where it is and its line; Enter or a click opens the section at that setting, scrolled to,
   tinted for a moment and focused, on this page without redrawing it, so unsaved edits stay. The same settings are in the
@@ -504,8 +506,19 @@ and a desktop window narrowed below it gets the same rule at once.
   Score review lists every soft rule line of a draft (the shared collection table) with its tier, weight and points
   lost (the number and its share, never a coloured bar), sorted by points lost; a tier or a Fair share weight changes
   through the governed rule proposal; Must lines last, not editable. The score's parts that lost points sit beside it;
-  the plain explanation is its "?". Coordinators see this tab only. Reset to recommended and History (with Restore) sit
-  beside the page's title.
+  the plain explanation is its "?". Coordinators see this tab only. Reset to recommended and History sit beside the
+  page's title.
+- Settings history (`settings_history.ts`, `GET /api/settings/history`): one history for every setting, behind History
+  beside each settings page's title, in the docked side panel, so the setting stays in view. It opens at that page's changes; "All settings" shows every change this person may
+  see. One row a save, newest first, under its day: the setting, from → to in a chip (two at most, then "+3"; the new
+  value is never the one cut short), the reason, who and when. Opened, a row lists every change and the reason in full,
+  each said once. A value that was never kept says "changed", and a secret only ever says that. Undo and Restore are at
+  the end of a row only where the setting has them, ask for a reason, say what goes back together, and wait while the
+  page holds unsaved edits; the list then reads again. Who reads a change is who may make it (`settings_history.SECTIONS`, `writers`). A setting the
+  organisation's departments share (name and logo, sign-in, organisation) lists the saves of all of them, each naming its
+  department when it is another one. A new
+  setting is added to that list and to `settings_defs.ts`. A record's own history (a duty type, a planning group) stays
+  with the record.
 - Auto-schedule run card (the approved run card mockup): one card, no steps. Setup is one line (dates,
   clinics, people, keep existing) with Change, which opens those fields under it; anything that changes what happens
   (nothing to fill, what the basic scheduler does not weigh, a choice kept on this device) stays above them. Then the

@@ -2,6 +2,7 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
+import {WISH_KIND_WORDS} from './settings_defs.js';
 import {keptListFailed,withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
@@ -23,10 +24,7 @@ export type WishList={wishes:Row[];budget_points:number;period:'week'|'month'|'q
 type WishKind=typeof WISH_KINDS[number];
 /** Words per kind: its name, a short chip and the planner's words ({limit} filled in, as score.py's WISH_WORDS).
  *  Keyed by the contract's WISH_KINDS, so a new kind fails the build here instead of showing "undefined". */
-export const WISH_KIND_WORDS:Record<WishKind,[string,string,string]>={prefer_off:['Day off','Off','day off'],prefer_on:['Day on duty','On','on duty'],
-  prefer_shift_type:['A particular duty','Duty','wants'],avoid_shift_type:['Not a particular duty','Not','not'],
-  max_days_in_row:['Most days in a row','Run','at most {limit} days in a row'],min_days_off_together:['Fewest days off together','Off run','at least {limit} days off together'],
-  max_weekends_in_row:['Most weekends in a row','Weekends','at most {limit} weekends in a row'],whole_weekends:['Whole weekends','Weekends','whole weekends']};
+export {WISH_KIND_WORDS};
 const isPattern=(kind:string)=>(PATTERN_WISH_KINDS as readonly string[]).includes(kind);
 /** The kinds the one-off editor adds (dated; pattern kinds have no form yet). */
 const DATED_KINDS=WISH_KINDS.filter(k=>!isPattern(k));

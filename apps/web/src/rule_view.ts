@@ -3,7 +3,8 @@
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
 import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
+import {RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
+import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import {quotaUnits} from './quotas.js';
 import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary} from './conditions.js';
 import type {Row} from './types.js';

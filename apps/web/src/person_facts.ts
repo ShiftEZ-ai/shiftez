@@ -5,7 +5,8 @@ import {formButton,el,button,confirmAction,field,formDialog,area,notify,select,m
 import {previewBulk} from './bulk_change.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {get,command,WITHDRAWN} from './api.js';
-import {QUOTA_AMOUNT_MAX,RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleCatalogueEntry,type RuleLine} from './generated.js';
+import {QUOTA_AMOUNT_MAX,type RuleCatalogueEntry,type RuleLine} from './generated.js';
+import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import {namer,treeText,daysText,hasConvertedLimits,convertedLimitNotice,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,quotaAdjustmentIssues,wire,countingEndText,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
 import {conditionBuilder,SESSION_FIELDS} from './conditions.js';
 import {ruleConditionFields,catalogueEntryOf} from './forms.js';

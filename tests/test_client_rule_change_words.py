@@ -69,7 +69,7 @@ def test_saved_fair_share_never_borrows_the_new_rule_metric(client_modules):
 def test_a_commitment_that_counts_overtime_only_says_so_beside_its_number(client_modules):
     script = (
         f"const m=await import({json.dumps((client_modules/'rule_catalogue.js').as_uri())});"
-        f"const g=await import({json.dumps((client_modules/'generated.js').as_uri())});"
+        f"const g=await import({json.dumps((client_modules/'generated_tables.js').as_uri())});"
         "const e=g.RULE_CATALOGUE_V2.find(x=>x.id==='workload_limit'),only={block_quota:{overtime:'only'}},counted={block_quota:{overtime:'include'}};"
         "const line={id:'l1',numbers:{max:{value:4,level:'mandatory'}},measure:'duties',period:{kind:'calendar_month'}};"
         "console.log(JSON.stringify([m.unitText(e,line,{}),m.unitText(e,{...line,settings:only},{}),m.unitText(e,line,only),m.unitText(e,{...line,settings:counted},only)]));")

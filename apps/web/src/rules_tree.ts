@@ -5,8 +5,9 @@
  *  person. */
 import {mayDecide} from './independence.js';
 import {CAPABILITY,collator,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
-import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
+import {type Conditions} from './generated.js';
 import {ApiError,command,holdUndo,maybeSavedKind,sessionKey,sessionChanged,type Undone} from './api.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {savingMark,failedMark,conflict} from './loading.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';

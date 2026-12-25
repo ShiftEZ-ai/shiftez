@@ -2,8 +2,8 @@ import {shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
-import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
 import {background,command,requireSession,sessionChanged,sessionKey,applyUndone,onSessionReset,readOutcome,outcomeData,type ReadOutcome,type Undone} from './api.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {bulkSelection,canChange,recentlyChanged,forgetChanged,lastUndo,actOn,bulkContext,type BulkAction} from './bulk.js';
 import {openChange,stagedNotice} from './bulk_change.js';
 import {showTheir} from './bulk_children.js';

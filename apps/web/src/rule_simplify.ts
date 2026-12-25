@@ -8,7 +8,8 @@ import {get,command,sessionChanged,WITHDRAWN,awaitJob,keptRead,type KeptReadOpti
 import {skeleton} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {dataTable} from './table_view.js';
-import {RULE_CATALOGUE,RULE_CATALOGUE_V2,RULE_FAMILIES} from './generated.js';
+import {RULE_FAMILIES} from './generated.js';
+import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import {catalogueVersion,type Options} from './rule_catalogue.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';

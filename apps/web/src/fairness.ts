@@ -14,7 +14,8 @@ import {levelWords} from './rule_view.js';
 import {dockPanel} from './side_panel.js';
 import {goalDates,goalPeriodWords,METRIC_WORDS,UNIT_ONE} from './balance_goal.js';
 import {periodNav} from './planner_week.js';
-import {FAIRNESS_SESSIONS_LIMIT,RULE_CATALOGUE_V2,type Conditions,type FairnessViewSettings} from './generated.js';
+import {FAIRNESS_SESSIONS_LIMIT,type Conditions,type FairnessViewSettings} from './generated.js';
+import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Row} from './types.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {LONG_LIST} from './picker.js';

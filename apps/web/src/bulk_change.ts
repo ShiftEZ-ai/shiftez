@@ -10,7 +10,8 @@ import {CONDITION_FIELD_DEFINITIONS} from './generated.js';
 import {registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
 import {recordText,isStructured} from './record_text.js';
 import {countingWindowEditor,settingWords} from './rule_catalogue.js';
-import {BULK_DEFAULTS,BULK_COLLECTIONS,REASON_LIMITS} from './generated.js';
+import {BULK_DEFAULTS,REASON_LIMITS} from './generated.js';
+import {BULK_COLLECTIONS} from './generated_tables.js';
 import {DEFAULT_LEGACY_CONTACT_LABELS,legacyContactLabel} from './contacts.js';
 import {stepper} from './dom.js';  // the one step rail (UX › controls S7)
 

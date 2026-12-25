@@ -5,7 +5,8 @@ import {conditionBuilder} from './conditions.js';
 import {bulkContext} from './bulk.js';
 import {runBulk} from './bulk_change.js';
 import {changesOf,type Entry as RuleEntry} from './rule_catalogue.js';
-import {CONDITION_FIELD_DEFINITIONS,RULE_CATALOGUE_V2,type Conditions,type RuleCatalogueEntry} from './generated.js';
+import {CONDITION_FIELD_DEFINITIONS,type Conditions,type RuleCatalogueEntry} from './generated.js';
+import {RULE_CATALOGUE_V2} from './generated_tables.js';
 
 type Entry=RuleCatalogueEntry&{rule:{id:string;revision:number}|null};
 const NUMBER_WORDS:Record<string,string>={min:'Minimum',max:'Maximum',target:'Target'};

@@ -3,7 +3,7 @@ import {request,onSessionReset,sessionChanged} from './api.js';
 import {selectionBar} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {conditionBuilder,isTyped,type ConditionField} from './conditions.js';
-import {BULK_COLLECTIONS} from './generated.js';
+import {BULK_COLLECTIONS} from './generated_tables.js';
 import type {Conditions} from './generated.js';
 import type {ContactTypeLabelSource} from './contacts.js';
 

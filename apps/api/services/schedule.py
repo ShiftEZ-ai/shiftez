@@ -348,6 +348,21 @@ def require_free_days(db, actor, workspace):
     raise Problem(409, "ARCHIVED_ROTA_KEEPS_DAYS", f"{held}. {way}", {"archived": rows})
 
 
+def archived_taken(db, workspace):
+    """What publishing this rota takes from archived ones for good, said before the press: each with the days that Restore
+    could still bring back afterwards, `left` None when there are none (`free_archived_days`, `takes_over`)."""
+    from .common import neutral_rota_name
+    start, end = window(db, workspace)
+    rows = []
+    for pub, kept in _kept(db, workspace.department_id, start, end):
+        first = max(start, pub.starts_on)
+        if kept > first and not takes_over(db, workspace, pub):
+            continue  # Refused instead: archived_holds.
+        rows.append({"id": pub.id, "name": neutral_rota_name(db.get(m.Workspace, pub.workspace_id).name),
+                     "left": None if first == pub.starts_on else {"starts_on": pub.starts_on.isoformat(), "ends_on": first.isoformat()}})
+    return rows
+
+
 def free_archived_days(db, workspace):
     """At publish: the archived rotas on this one's days end where it begins, or are no longer current. Returns them.
 

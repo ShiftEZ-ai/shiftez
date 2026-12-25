@@ -197,6 +197,9 @@ export function archivedHolds(rows:readonly Row[],restored:(w:Row)=>unknown):HTM
     helpButton(`Why ${r.name} keeps these days`,why),
     ...(r.can_restore?[r.free_from?changeHeld(r):null,restoreHeld(r,restored)]:[]))));
 }
+/** What publishing takes from archived rotas for good (GET /api/schedule/overlaps `takes`), for the Publish dialog. */
+export const archivedTaken=(rows:readonly Row[])=>rows.map(r=>note(`${r.left?`After this, “${r.name}” can only be restored for ${dayRange(r.left.starts_on,lastIncludedDate(r.left.ends_on))}.`
+  :`After this, “${r.name}” cannot be restored.`} It stays readable in Published versions.`,'info'));
 /** Opens the archived rota as a draft, from wherever its days are in the way. */
 const changeHeld=(r:Row)=>button('Change this rota first',async()=>{
   const open=document.activeElement?.closest('dialog'),draft=await changeFirst({name:r.name,publication_id:r.id,...r.change});

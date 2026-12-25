@@ -218,3 +218,24 @@ def test_a_rota_archived_before_the_update_frees_its_days_the_same_way_and_each_
         days = sorted(d.isoformat() for d in db.scalars(select(m.FairnessLedger.bucket).where(
             m.FairnessLedger.person_id == person, m.FairnessLedger.metric_key == 'duties')))
     assert days == ['2026-10-01', '2026-10-05']
+
+
+def test_what_a_publication_takes_for_good_is_said_before_it_and_the_archived_rota_stays_readable(rotas):  # noqa: F811
+    h = rotas
+    old = running(h)
+    archived = archive(h, old['workspace'])
+    takes = lambda w: h.get('coordinator', f"/api/schedule/overlaps?workspace_id={w['id']}")['takes']
+    new = following(h)
+    assert takes(new) == [{'id': old['publication_id'], 'name': 'Running rota', 'left': {'starts_on': '2026-09-28', 'ends_on': '2026-10-04'}}]
+    # Over worked days it is refused, so nothing would be taken.
+    assert h.get('coordinator', '/api/schedule/overlaps?starts_on=2026-10-03&ends_on=2026-10-14')['takes'] == []
+    first = h.command('coordinator', 'workspace.create', {'name': 'Running rota', 'starts_on': '2026-09-28', 'ends_on': '2026-10-14',
+                      'replaces_publication_id': old['publication_id']})['workspace']
+    assert takes(first) == [{'id': old['publication_id'], 'name': 'Running rota', 'left': None}]
+    say(h, archived, False)
+    whole = h.shift(h.workspace('From the start', '2026-09-28', '2026-10-14'), *day(4, '14:00', '18:00'))['workspace']
+    assert takes(whole) == [{'id': old['publication_id'], 'name': 'Running rota', 'left': None}]
+    h.publish(whole)
+    listed = {p['id']: p for p in h.get('coordinator', '/api/publications')['publications']}
+    assert old['publication_id'] in listed
+    assert len(h.get('coordinator', '/api/publications/' + old['publication_id'])['snapshot']['shifts']) == 2

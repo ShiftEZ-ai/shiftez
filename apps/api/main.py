@@ -1306,7 +1306,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 target = schedule.candidate(actor.department_id, starts_on, ends_on, base_publication_id, replaces_publication_id)
             from packages.domain.rota_summary import suggested_rota_name
             return {**schedule.overlaps(db, actor.department_id, target),
-                    'archived': schedule.archived_holds(db, actor, target),
+                    'archived': schedule.archived_holds(db, actor, target), 'takes': schedule.archived_taken(db, target),
                     'suggested_name': suggested_rota_name(target.starts_on, target.ends_on)}
 
     @app.get("/api/schedule/days")

@@ -237,3 +237,14 @@ def test_restore_says_with_its_dates_what_a_newer_rota_has_taken(client_modules)
     got = _run_node(client_modules, RESTORE, effect)
     assert got['failures'] == [] and got['open'] and not got['off'] and got['sent'] == []
     assert 'Only 28 Sep 2026 – 3 Oct 2026 comes back. “New rota” has the days from 4 Oct 2026.' in got['text']
+
+
+def test_publish_says_what_can_no_longer_be_restored(client_modules):
+    got = _run_node(client_modules, r"""
+console.log(JSON.stringify({said: mod.archivedTaken(JSON.parse(process.argv[1])).map(n => n.textContent), failures}));
+process.exit(0);
+""", [{'name': 'Running rota', 'left': {'starts_on': '2026-09-28', 'ends_on': '2026-10-04'}}, {'name': 'Test rota', 'left': None}])
+    assert got['failures'] == []
+    partly, wholly = got['said']
+    assert 'After this, “Running rota” can only be restored for 28 Sep 2026 – 3 Oct 2026. It stays readable in Published versions.' in partly
+    assert 'After this, “Test rota” cannot be restored. It stays readable in Published versions.' in wholly

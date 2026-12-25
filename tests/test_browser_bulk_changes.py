@@ -2057,7 +2057,7 @@ def test_show_their_rule_lines_open_on_the_collections_own_statuses(browser, liv
         # A line of a rule in force (the seeded Fair share rule) is there too: Active is one of the first statuses.
         expect(main.locator('tbody tr', has_text='Active').first).to_be_visible()
         # Its two first statuses are the list's own filter: counted as the view's, without the accent (X-01, F-C2).
-        own = main.locator('.dt-toolbar').get_by_role('button', name='Filter (2 from the view)', exact=True)
+        own = main.locator('.dt-toolbar').get_by_role('button', name='Filter, 2 from the view', exact=True)
         expect(own).to_be_visible()
         expect(own).not_to_have_class(re.compile(r'\bon\b'))
         assert 'Current' not in main.locator('tbody').inner_text()

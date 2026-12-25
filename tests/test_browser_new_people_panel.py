@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, live_server, route_fetch, sign_in  # noqa: F401
 from .test_browser_workbench_schedule import show
 
 pytestmark = pytest.mark.browser
@@ -49,7 +49,7 @@ def test_several_warnings_and_a_short_break_are_seen_before_choosing(browser, li
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
 
     def facts(route):
-        response = route.fetch()
+        response = route_fetch(route)
         body = response.json()
         rows = (body.get('candidates') or [])[:3]
         if len(rows) < 3:

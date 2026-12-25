@@ -2815,6 +2815,21 @@ function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement,w?:Row|null){
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));holdBehind();
 }
+/** A click on a draft answers at once, before anything is read: its name in the heading, the skeleton in the grid's place.
+ *  The draft left goes with its buttons and footer, so nothing of it is changed under the new name. An open View settings
+ *  (its Layers choose drafts too) stays open for the new toolbar; call the returned function once the page is asked for. */
+function showOpening(name:string){
+  const held=awaitAdoptionPrefix('schedule:');
+  const bar=document.querySelector<HTMLElement>('.topbar .planner-bar'),switcher=bar?.querySelector<HTMLElement>('.rota-switcher');
+  if(bar&&switcher){switcher.querySelector('h1')!.textContent=name;switcher.setAttribute('aria-label',(workspaceId?'Switch draft · ':'Choose a draft · ')+name);
+    for(const n of [...bar.children])if(n!==switcher)n.remove();}
+  const body=document.querySelector<HTMLElement>('#main .planner-body');if(!body)return held;
+  document.querySelector('#main')!.removeAttribute('data-loaded-view');document.querySelector('.app-footer .page-status')?.replaceChildren();
+  const wait=skeleton(scheduleSkeleton(schedView),`Loading ${name}…`,{fill:true});wait.classList.remove('sk-wait');
+  body.replaceChildren(el('planner-scroll-box',{class:'planner-main',inert:''},wait));return held;
+}
+/** Runs `run` once the browser has shown what was just changed; a hidden tab shows nothing and does not wait for it. */
+function afterPaint(run:()=>void){let ran=false;const once=()=>{if(!ran){ran=true;run();}};requestAnimationFrame(()=>setTimeout(once));setTimeout(once,100);}
 /** Quiet live-update renders that may still yield to an open popover/dialog/save defer top-bar swaps until commit and
  *  never replace the live planner body with a skeleton while reading. */
 let quietRenderSerial=0,heldRenderSerial=0,deferredPlannerBar:{serial:number;apply:()=>void}|null=null;
@@ -2944,7 +2959,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   // while the next one is opened, the Fix list (SW3-A-23), and any page read again at its own address, as after a save
   // made on it. Never one held from before a change of role or rota (`earlier`).
   const sameShown=!earlier&&shownBefore.length>0&&location.hash===renderedHash;
-  const previous=changedPage||homeNow||!(view==='configuration'||view==='schedule'&&schedSubPage()||!waited||sameShown)?[]:[...document.querySelector('#main')?.childNodes||[]];
+  const previous=changedPage||homeNow||view==='schedule'&&draftIn(renderedHash)!==draftIn(location.hash)||!(view==='configuration'||view==='schedule'&&schedSubPage()||!waited||sameShown)?[]:[...document.querySelector('#main')?.childNodes||[]];
   // A live update's redraw reads while that page stays usable, so someone may open a filter or a dialog on it meanwhile.
   // What the frame shows for it (title, actions, footer status) is kept, so the redraw can give way at the swap (below).
   const frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
@@ -5238,7 +5253,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
 
   // ---- Top bar: the editable draft (or the page title), its status and its actions ----
   const switcher=el('button',{type:'button',class:'rota-switcher',...popup('dialog'),'aria-label':w?'Switch draft · '+w.name:'Choose a draft · Schedule'},el('h1',{},w?w.name:'Schedule'),icon('chevronDown'));
-  const chooseDraft=(id:string)=>{draftWhy='';workspaceId=id;sourcePublication='';draftNone=!id;draftsShown=!!id;selected.clear();jumpToDraft=true;if(compareId===id)compareId='';if(!id)layerMode='edit';renderPage();};
+  const chooseDraft=(id:string,name=String(drafts.find(r=>r.id===id)?.name||'Schedule'))=>{draftWhy='';workspaceId=id;sourcePublication='';draftNone=!id;draftsShown=!!id;selected.clear();jumpToDraft=true;if(compareId===id)compareId='';if(!id)layerMode='edit';
+    if(String(plannerRota?.id||'')===id&&document.getElementById('schedule-view')){void renderPage();return;}
+    // The serial moves on at once: an older draw still reading never puts the draft left back. The newest choice is drawn.
+    const held=showOpening(name);plannerRota=null;const mine=++renderSerial;afterPaint(()=>{if(mine===renderSerial)void renderPage();held();});};
   // The shared picker (picker.ts): search, keyboard and placement as every dropdown; the drafts' actions sit under the list.
   const NO_DRAFT='published-only';
   const openDrafts=()=>{
@@ -5249,7 +5267,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const act=(label:string,glyph:IconName,run:()=>void)=>menuItem(label,glyph,()=>{close();run();},{role:'button'});
     const foot=el('div',{class:'popover-foot','data-drafts':''},
       // maintenance: a private copy of the rota shown, opened at once (no dialog).
-      w&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id)),reportError);},{role:'button'},'Copy of '+w.name):null,
+      w&&w.id===workspaceId&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id),String(x.name)),reportError);},{role:'button'},'Copy of '+w.name):null,
       permits(CAPABILITY.COORDINATOR)?act('New rota','plus',()=>workspaceForm(ctx(),undefined,w?undefined:inView())):null,
       permits(CAPABILITY.COORDINATOR)?act('Archived rotas','history',()=>void archivedRotas(me!.identity_id,restoredRota).catch(reportError)):null,
       permits(CAPABILITY.COORDINATOR)&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
@@ -5259,9 +5277,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Grouped by what you can do with them (SR-01): drafts are edited; rotas in review are read; published days need neither.
     // An amendment says what it amends (SR-02); the rota the page chose by itself says why (SR-03).
     const why=(r:Row)=>[r.base_publication_id?'Amends the published rota':'',r.id===w?.id&&draftWhy?'Opened: '+draftWhy:''];
-    close=openPlannerDrafts(switcher,{multiple:false,recentKey:'drafts',selected:new Set([w?.id||NO_DRAFT]),extra:foot,
-      choices:[...sorted.map(r=>rotaChoice(r,why(r))),{value:NO_DRAFT,label:'Published only',group:'Published',hint:'No draft on the schedule'}],
-      lookup:rotaLookup,onPick:id=>chooseDraft(id===NO_DRAFT?'':id)});
+    const list=draftsListed(sorted,why);
+    close=openPlannerDrafts(switcher,{multiple:false,recentKey:'drafts',selected:new Set([workspaceId||NO_DRAFT]),extra:foot,
+      choices:[...list.choices,{value:NO_DRAFT,label:'Published only',group:'Published',hint:'No draft on the schedule'}],
+      meta:list.meta,lookup:list.lookup,onPick:id=>{if(id===NO_DRAFT)chooseDraft('');else chooseDraft(id,list.name(id));}});
   };
   switcher.addEventListener('click',()=>{if(switcher.getAttribute('aria-expanded')!=='true')openDrafts();});
   const workflow=el('div',{class:'actions rota-decisions'});
@@ -7698,11 +7717,21 @@ window.addEventListener('keydown',e=>{
   e.preventDefault();routeShift='';routeQuery.delete('shift');routeQuery.delete('panel');writeRoute();});
 const stageName=(x:string)=>x==='submitted'?statusLabel('submitted'):x.charAt(0).toUpperCase()+x.slice(1);
 /** A rota in the Drafts picker (the schedule's switcher and the Fix list's): grouped by what you can do with it (SR-01). */
-const rotaChoice=(r:Row,more:string[]=[]):Choice=>({value:String(r.id),label:String(r.name),group:draftGroup(r,me!.identity_id),glyph:draftGlyph(r,me!.identity_id),
-  hint:[`${formatDate(r.starts_on,zone())} – ${formatDate(lastIncludedDate(r.ends_on),zone())}`,r.status==='draft'?draftHint(r,me!.identity_id):stageName(r.status),...more].filter(Boolean).join(' · ')});
+const rotaChoice=(r:Row,more:string[]=[]):Choice=>({value:String(r.id),label:String(r.name),group:draftGroup(r,me!.identity_id),
+  hint:[`${formatDate(r.starts_on,zone())} – ${formatDate(lastIncludedDate(r.ends_on),zone())}`,...more].filter(Boolean).join(' · '),
+  keywords:stageName(r.status)+' '+draftHint(r,me!.identity_id)});
+/** Beside its name and dates: whose it is, where that needs saying, and its state. */
+function draftMarks(r:Row){const whose=draftHint(r,me!.identity_id),glyph=draftGlyph(r,me!.identity_id);
+  return el('span',{class:'draft-marks'},whose?el('span',{class:'draft-whose'},glyph?icon(glyph):'',whose):'',statusBadge(r.status,stageName(r.status)));}
 /** Typed words find rotas among every live one (the server's search, before it pages), not only a page already loaded. */
-const rotaLookup=(q:string)=>get<{workspaces:Row[];has_more:boolean}>(`/api/workspaces?${new URLSearchParams({limit:'50',offset:'0',q})}`).then(r=>({more:r.has_more,
-  choices:r.workspaces.filter(x=>LIVE.includes(x.status)&&!x.archived_at).map(x=>rotaChoice(x))}));
+const rotasFound=(q:string)=>get<{workspaces:Row[];has_more:boolean}>(`/api/workspaces?${new URLSearchParams({limit:'50',offset:'0',q})}`).then(r=>({more:r.has_more,
+  rows:r.workspaces.filter(x=>LIVE.includes(x.status)&&!x.archived_at)}));
+/** What a Drafts list shows of these rotas, and of those its search finds. */
+function draftsListed(rows:Row[],why:(r:Row)=>string[]=()=>[]){
+  const byId=new Map<string,Row>(),choice=(r:Row)=>{byId.set(String(r.id),r);return rotaChoice(r,why(r));};
+  return {choices:rows.map(choice),name:(id:string)=>String(byId.get(id)?.name||''),meta:(c:Choice)=>{const r=byId.get(c.value);return r?draftMarks(r):null;},
+    lookup:(q:string)=>rotasFound(q).then(({rows,more})=>({more,choices:rows.map(choice)}))};
+}
 /** A rota's stage, with the whole way to staff in its tip. */
 function rotaStatusPill(w:Row,outdated=false){
   const stages=['draft','submitted','approved','published'];
@@ -7722,13 +7751,14 @@ function fixBar(data:WorkspaceData,openAuto?:(button:HTMLButtonElement)=>void){
   const toRota=()=>{workspaceId=w.id;draftNone=false;navigate(routeHash('schedule',[schedView,planDay],{edit:w.id}).slice(1));};
   const back=el('button',{type:'button',class:'rota-switcher',...popup('dialog'),'aria-label':'Switch draft · '+w.name},el('h1',{},w.name),icon('chevronDown'));
   back.addEventListener('click',async()=>{if(back.getAttribute('aria-expanded')==='true'||back.getAttribute('aria-busy'))return;
-    back.setAttribute('aria-busy','true');let live:Choice[];
-    try{live=(await rotaLookup('')).choices;}catch(e){reportError(e);return;}finally{back.removeAttribute('aria-busy');}
+    back.setAttribute('aria-busy','true');let live:Row[];
+    try{live=(await rotasFound('')).rows;}catch(e){reportError(e);return;}finally{back.removeAttribute('aria-busy');}
     if(!back.isConnected)return;
     let close=()=>{};
+    const list=draftsListed(live.some(r=>r.id===w.id)?live:[w,...live]);
     const foot=el('div',{class:'popover-foot'},menuItem('Open its schedule','calendar',()=>{close();toRota();},{role:'button'}));
     close=openPlannerDrafts(back,{multiple:false,recentKey:'drafts',selected:new Set([w.id]),extra:foot,
-      choices:live.some(c=>c.value===w.id)?live:[rotaChoice(w),...live],lookup:rotaLookup,onPick:id=>navigate(routeHash('schedule',['issues'],{draft:id}).slice(1))});});
+      choices:list.choices,meta:list.meta,lookup:list.lookup,onPick:id=>navigate(routeHash('schedule',['issues'],{draft:id}).slice(1))});});
   // ME-15: on the Fix list the panel opens beside it, in place; elsewhere the schedule opens with its panel.
   const auto:HTMLButtonElement|null=steps?compact(button('Auto-schedule',()=>{const s={...(schedulingByRota.get(w.id)||{...freshScheduling(w.id),...ownSetup(w.id)}),open:true};
     schedulingByRota.set(w.id,s);schedulingSettings=s;if(openAuto)openAuto(auto!);else toRota();},'secondary auto-button',{'aria-controls':'auto-panel','aria-expanded':'false'}),'sparkle'):null;

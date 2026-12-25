@@ -611,7 +611,7 @@ export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
   accepted:r.prepare_refusal?`Could not be prepared automatically (${r.prepare_refusal.message}); a coordinator prepares it`:'Both agreed; a coordinator prepares the rota change',
   reviewing:r.publish_refusal?`Approved, but not published automatically (${r.publish_refusal.message}); a coordinator publishes it`:'The rota change is waiting for independent approval',
-  published:'Published in the rota',expired:'Nobody acted before it expired',stale:'The rota changed since this was offered',
+  published:'Published in the rota',expired:r.confirmed_at?'Not approved before the first duty began; the published rota counts':'Nobody acted before it expired',stale:'The rota changed since this was offered',
   access_revoked:'One person no longer has access',withdrawn:'Withdrawn before it was published',rejected:'Closed by a coordinator or approver',
 } as Record<string,string>)[r.effective_status]||'');};
 /** The next steps on a swap for this person: a button for what waits on them, the rest in the row menu. Both people must

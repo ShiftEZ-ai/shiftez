@@ -370,7 +370,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         add(45, "patterns", count(AP, AP.status == "proposed", availability.decision_scope(db, actor, AP)))
         S = m.SwapRequest
         from . import swaps
-        agreed = (S.status.in_(swaps.AGREED_STATES), S.expires_at > now,
+        agreed = (S.status.in_(swaps.AGREED_STATES), swaps.live_until_clause() > now,
                   S.publication_id.in_(schedule.current_ids(db, dept)))
         if review_workspace_id:
             # The review row opens its first amendment. Other swaps still need their own entry.

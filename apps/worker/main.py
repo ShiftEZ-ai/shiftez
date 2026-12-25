@@ -226,7 +226,21 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             return (f"{'Your' if own else 'A'} {'give-away' if row.kind == 'give' else 'swap'} ended",
                     notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
                         f" {event.payload['reason']} The published rota counts, nothing was swapped. "
-                        'Open Schedule for the current duties. The duty can be offered again.'))
+                        'Open Schedule for the current duties.'
+                        + (' The duty can be offered again.' if event.payload.get('duty_start') else '')))
+        if event.payload['notice'] in {'approval_due', 'still_waits'}:
+            row = db.get(m.SwapRequest, event.payload['swap_id'])
+            zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
+            if event.payload['notice'] == 'still_waits':
+                return (f"This agreed {'give-away' if row.kind == 'give' else 'swap'} still waits for approval",
+                        notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
+                            ' Both people agreed and nothing has changed since. It can be approved until the first duty begins. '
+                            'Until then either person can withdraw it in Requests.'))
+            return (f"{'Give-away' if row.kind == 'give' else 'Swap'} still waits for "
+                    f"{'approval' if event.payload['for_approver'] else 'a coordinator'}",
+                    notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
+                        ' Both people agreed. If it is not approved and published before the first duty begins, it ends '
+                        'and the published rota counts. Open Requests to decide.'))
         return 'Your swap offer needs a new duty', 'The offered duty changed in the published rota. Open Requests to choose a current duty.'
     if event.kind == "swap":
         from apps.api.services.notification_names import swap_step, swap_text
@@ -395,6 +409,16 @@ def recipients_of(db, event, publication, roles, identities=None):
                           if event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
         return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by,
                                     person_changes=person_changes, event=event).identities
+    elif event.kind == "swap" and event.payload.get("notice") == "approval_due":
+        # The one who has the next step, never one of the two people.
+        row = db.get(m.SwapRequest, event.payload["swap_id"])
+        steps = ({"approver", *(["programme_lead"] if event.payload["review_route"] else [])}
+                 if event.payload["for_approver"] else {"coordinator"})
+        if identities is None:
+            identities = {i.id: i for i in db.scalars(select(m.Identity).where(m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
+        return {iid for iid, identity in identities.items()
+                if roles[iid] & steps and (identity.person_id is None
+                                           or identity.person_id not in {row.proposer_person_id, row.recipient_person_id})}
     elif event.kind == "swap":
         people = set(event.payload.get("person_ids", []))
     else:
@@ -494,6 +518,17 @@ def dispatch_pending(engine):
     return retry_write(engine, dispatch_batch)
 
 
+def swap_notice_outdated(db, event):
+    """The end of a swap is no news once its duty has begun, and a reminder none once the swap has moved on."""
+    notice, start = event.payload.get('notice'), event.payload.get('duty_start')
+    if notice not in {'ended', 'approval_due', 'still_waits'} or start is None:
+        return False
+    if aware(start) <= m.now():
+        return True
+    from apps.api.services.swaps import AGREED_STATES, effective_status
+    return notice != 'ended' and effective_status(db, db.get(m.SwapRequest, event.payload['swap_id'])) not in AGREED_STATES
+
+
 def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     """One bounded transaction, retaining per-event savepoints and retry evidence."""
     if limit is None:
@@ -534,8 +569,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
                     or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
-                    or (event.kind == 'swap' and event.payload.get('notice') == 'ended'
-                        and aware(event.payload['duty_start']) <= m.now())):
+                    or (event.kind == 'swap' and swap_notice_outdated(db, event))):
                 event.state, event.last_error = 'superseded', None
                 event.revision += 1
                 continue
@@ -2436,6 +2470,50 @@ def resume_refused_offers(engine, limit=25):
     return resumed
 
 
+AGREED_SWAP_SECONDS = 60
+_agreed_swaps_watched = WeakKeyDictionary()
+
+
+def watch_agreed_swaps(engine):
+    """Once a minute: an agreed swap that nobody has decided gets one reminder, and ends when its first duty begins. The
+    first rounds after the update also look at the swaps agreed before it (swaps.renewable).
+
+    Which organisations have any is one read. Each is then asked in a transaction that names it, and each swap is written
+    in its own, so one that fails holds up no other."""
+    from apps.api.services import swaps
+
+    started = time.monotonic()
+    if started - _agreed_swaps_watched.get(engine, -3600.0) < AGREED_SWAP_SECONDS:
+        return 0
+    with transaction(engine) as db:
+        organisations = swaps.organisations_with_agreed(db)
+    changed = 0
+    for organisation_id in organisations:
+        with transaction(engine) as db:
+            bind_organisation(db, organisation_id)
+            waiting = swaps.agreed_to_watch(db, organisation_id)
+        for swap_id in waiting:
+            def watch(db):
+                require_current_schema(db)
+                bind_organisation(db, organisation_id)
+                step = swaps.watch_agreed(db, swap_id)
+                if step in {"end", "renew"}:
+                    department_id = db.get(m.SwapRequest, swap_id).department_id
+                    live.signal(db, department_id, scope="swaps")
+                    live.signal(db, department_id, scope="requests")
+                return step is not None
+            try:
+                changed += retry_write(engine, watch)
+            except (DatabaseWriteDeferred, DatabaseWriteTimeout):
+                raise  # a busy writer is no fault of the swap: the next pass looks again
+            except Exception as exc:
+                if is_transient_database_error(exc):
+                    raise
+                log.warning("agreed_swap_watch_failed", extra={"error_code": failure_code(exc)})
+    _agreed_swaps_watched[engine] = started
+    return changed
+
+
 _generation_pruned = WeakKeyDictionary()
 
 
@@ -2755,6 +2833,12 @@ def housekeeping(engine, settings):
         raise
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("refused_offer_resume_failed", extra={"error_code": type(exc).__name__})
+    try:
+        watch_agreed_swaps(engine)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:  # housekeeping must never stop the work itself
+        log.warning("agreed_swap_watch_failed", extra={"error_code": type(exc).__name__})
     try:
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself

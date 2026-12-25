@@ -53,6 +53,8 @@ DUTY_UNAVAILABLE = "A duty in it is closed or locked."
 PERSON_UNAVAILABLE = "One of the two people can no longer take part in swaps."
 ONE_NOT_FREE = "One of the two people is not free at that time."
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
+NOT_DECIDED = "It was not approved and published before its first duty began."
+STILL_WAITS = "Both people agreed. It waits for approval until its first duty begins."
 NOT_CHECKED = "The agreed swap could not be checked against the new version of the rota."
 AUDIENCE_FAILED_TITLE = "Your open offer reached no colleagues"
 AUDIENCE_FAILED_MESSAGE = ("Nobody can take it as it is. Open Requests to withdraw it, then offer the duty again or ask your "
@@ -267,10 +269,49 @@ def in_force(db, publication, row, zone=None):
     return not publication.effective_until or bool(in_force_shifts(publication, [row], zone or zone_of(db, publication.department_id)))
 
 
+def first_start(db, row, cache=None):
+    return min(aware((cache[m.Assignment][a] if cache is not None else db.get(m.Assignment, a)).start)
+               for a in (row.first_assignment_id, row.second_assignment_id) if a)
+
+
+def first_start_clause():
+    S, A = m.SwapRequest, m.Assignment
+    return select(func.min(A.start)).where(or_(A.id == S.first_assignment_id, A.id == S.second_assignment_id)
+                                           ).correlate(S).scalar_subquery()
+
+
+def waits_clause():
+    """Agreed swaps that wait for their approval past the offer's deadline. The agreement records it, so that one which had
+    already expired when this began does not come back to life unseen (renew)."""
+    S, E = m.SwapRequest, m.SwapEvent
+    return and_(S.status.in_(AGREED_STATES), select(E.id).where(
+        E.swap_id == S.id, E.detail["waits_for_approval"].as_boolean().is_(True)).correlate(S).exists())
+
+
+def waits(db, row, cache=None):
+    if row.status not in AGREED_STATES:
+        return False
+    if cache is not None:
+        return row.id in cache["waiting"]
+    return db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.id == row.id, waits_clause())) is not None
+
+
+def live_until(db, row, cache=None):
+    """When a swap under way ends by time: the offer's own deadline is for the answers; once both people have agreed, it
+    waits for its approval until the first of its duties begins."""
+    return first_start(db, row, cache) if waits(db, row, cache) else aware(row.expires_at)
+
+
+def live_until_clause():
+    """live_until() for a query over swap requests."""
+    return case((waits_clause(), first_start_clause()), else_=m.SwapRequest.expires_at)
+
+
 def effective_status(db, row, cache=None):
     if row.status not in OPEN_STATES:
         return row.status
-    if aware(row.expires_at) <= m.now():
+    # The deadline is never after a duty's start: before it, nothing else needs to be read.
+    if aware(row.expires_at) <= m.now() and live_until(db, row, cache) <= m.now():
         return "expired"
     pub = cache[m.Publication][row.publication_id] if cache is not None else db.get(m.Publication, row.publication_id)
     if not is_current(db, pub):
@@ -303,7 +344,7 @@ def require_unique_offer(db, department_id, assignment_id, recipient_person_id, 
     query = select(m.SwapRequest).where(
         m.SwapRequest.department_id == department_id, m.SwapRequest.first_assignment_id == assignment_id,
         m.SwapRequest.recipient_person_id == recipient_person_id,
-        m.SwapRequest.status.in_(OPEN_STATES), m.SwapRequest.expires_at > m.now())
+        m.SwapRequest.status.in_(OPEN_STATES), live_until_clause() > m.now())
     if exclude_id:
         query = query.where(m.SwapRequest.id != exclude_id)
     require(not any(effective_status(db, row) in OPEN_STATES for row in db.scalars(query)),
@@ -313,7 +354,7 @@ def require_unique_offer(db, department_id, assignment_id, recipient_person_id, 
 def require_offer_capacity(db, department_id, proposer_id):
     query = select(func.count()).select_from(m.SwapRequest).where(
         m.SwapRequest.department_id == department_id, m.SwapRequest.proposer_id == proposer_id,
-        m.SwapRequest.status.in_(OPEN_STATES), m.SwapRequest.expires_at > m.now())
+        m.SwapRequest.status.in_(OPEN_STATES), live_until_clause() > m.now())
     require(db.scalar(query) < db.get(m.Department, department_id).swap_open_offer_cap,
             "SWAP_LIMIT", "Close existing invitations before opening more", 409)
 
@@ -516,6 +557,7 @@ def list_cache(db, actor, rows, summaries=True):
     cache["zone"] = db.get(m.Organisation, actor.organisation_id).timezone
     cache["roles"] = department_roles(db, actor.department_id)
     cache["today"] = _local_today(db, actor.department_id)
+    cache["waiting"] = set(db.scalars(select(m.SwapRequest.id).where(m.SwapRequest.id.in_([r.id for r in rows]), waits_clause())))
     cache["prepare_refusals"] = {event.swap_id: event for event in db.scalars(select(m.SwapEvent).where(
         m.SwapEvent.swap_id.in_([r.id for r in rows if r.status == "accepted" and r.workspace_id is None]),
         m.SwapEvent.action == "prepare_refused").order_by(m.SwapEvent.created_at, m.SwapEvent.seq))}
@@ -829,7 +871,7 @@ def open_stamp(db, department_id):
     notice = select(O.revision).where(O.event_key == key).scalar_subquery()
     version = cast(S.revision, Text) + '|' + func.coalesce(cast(notice, Text), '')
     return row_revision_stamp(db, select(S.id, version.label('revision')).where(
-        S.department_id == department_id, S.status.in_(OPEN_STATES), S.expires_at > m.now()))
+        S.department_id == department_id, S.status.in_(OPEN_STATES), live_until_clause() > m.now()))
 
 
 def continued_offers(db, row):
@@ -989,6 +1031,126 @@ def ending(db, row, reason):
     review = change_before_archive(db, prepared)["review_snapshot"] if prepared else None
     return {**({"notice": "ended", "reason": reason} if reason else {}), "review_route": bool(review and review["route_id"]),
             "duties": [{key: duty[key] for key in ("type", "location", "start", "end")} for duty in duties]}
+
+
+UNDECIDED_DAY = timedelta(days=1)  # an agreed swap whose duty began longer ago ended before this was watched: untouched
+
+
+def undecided():
+    """Agreed swaps whose first duty has just begun, each until its end is recorded."""
+    S, now = m.SwapRequest, m.now()
+    return and_(waits_clause(), first_start_clause() <= now, first_start_clause() > now - UNDECIDED_DAY,
+                ~select(m.SwapEvent.id).where(m.SwapEvent.swap_id == S.id, m.SwapEvent.action == "expired").exists())
+
+
+def end_undecided(db, row):
+    """An agreed swap that nobody approved in time: its rota change is archived, and both people and whoever decides swaps
+    hear it once. Its state is "expired" by the clock already."""
+    archive_amendment(db, row, "Automatic archive: the swap this rota change carried was not approved before its first duty began")
+    db.flush()
+    event(db, system_actor(db, row.department_id), row, "expired", NOT_DECIDED, extra=ending(db, row, NOT_DECIDED))
+
+
+def _agreed_ahead(db):
+    """Agreed swaps on a current rota whose first duty has just begun, is near enough for a reminder, or which do not yet
+    record that they wait for their approval."""
+    S, P, W, now = m.SwapRequest, m.Publication, m.Workspace, m.now()
+    reach = timedelta(hours=s.COVER_ALERT_LEAD_TIMES["max_hours"])
+    return (select(S).join(P, P.id == S.publication_id).join(W, W.id == P.workspace_id).join(
+                m.Department, m.Department.id == S.department_id)
+            .where(P.current.is_(True), W.archived_at.is_(None), or_(undecided(), and_(
+                S.status.in_(AGREED_STATES), first_start_clause() > now,
+                or_(first_start_clause() <= now + reach, ~waits_clause())))))
+
+
+def organisations_with_agreed(db):
+    D = m.Department
+    return list(db.scalars(_agreed_ahead(db).with_only_columns(D.organisation_id, maintain_column_froms=True).distinct()
+                           .order_by(D.organisation_id)))
+
+
+def agreed_to_watch(db, organisation_id):
+    """One organisation's agreed swaps that need something now: their reminder, or their end."""
+    return [row.id for row in db.scalars(_agreed_ahead(db).where(m.Department.organisation_id == organisation_id)
+                                         .order_by(m.SwapRequest.created_at, m.SwapRequest.seq)) if watched_step(db, row)]
+
+
+def renewable(db, row, begins, lead):
+    """Whether a swap agreed before the update, whose offer deadline has passed since, may wait for its approval again.
+    Nobody was told that it had ended, so each of these must still hold: both people may take part, both duties stand as
+    they were agreed, no other swap touches one of them since, a change in review is still exactly this swap, and there is
+    time left to decide."""
+    if begins <= m.now() + lead:
+        return False
+    if not (staff_identity(db, row.proposer_id, row.proposer_person_id, row.department_id)
+            and staff_identity(db, row.recipient_id, row.recipient_person_id, row.department_id)):
+        return False
+    publication = db.get(m.Publication, row.publication_id)
+    duties = [a for a in (row.first_assignment_id, row.second_assignment_id) if a]
+    try:
+        for duty, person in zip(duties, (row.proposer_person_id, row.recipient_person_id)):
+            assignment(db, publication, duty, person)
+    except Problem:
+        return False
+    S = m.SwapRequest
+    if db.scalar(select(S.id).where(S.department_id == row.department_id, S.id != row.id,
+            or_(S.first_assignment_id.in_(duties), S.second_assignment_id.in_(duties)),
+            or_(S.created_at > row.confirmed_at, S.confirmed_at > row.confirmed_at, and_(S.status.in_(OPEN_STATES), or_(
+                S.status.in_(AGREED_STATES), S.expires_at > m.now())))).limit(1)):
+        return False
+    if row.workspace_id is None:
+        return True
+    workspace = db.get(m.Workspace, row.workspace_id)
+    return (workspace.archived_at is None and workspace.status in {"draft", "submitted", "approved"}
+            and row.expected_content_hash == expected_content(db, publication, row)
+            == semantic_content(workspace_shifts(db, workspace.id)))
+
+
+def watched_step(db, row):
+    begins, now = first_start(db, row), m.now()
+    if not all(in_force(db, db.get(m.Publication, row.publication_id), db.get(m.Assignment, a))
+               for a in (row.first_assignment_id, row.second_assignment_id) if a):
+        return None
+    if begins <= now:
+        return "end"
+    # The department's lead times for a duty that needs somebody's action.
+    leads = [timedelta(hours=hours) for hours in db.get(m.Department, row.department_id).cover_alert_lead_hours]
+    if not waits(db, row):
+        return "record" if aware(row.expires_at) > now else "renew" if renewable(db, row, begins, max(leads)) else None
+    # One reminder, at the longest lead time the agreement was in time for.
+    lead = max((lead for lead in leads if aware(row.confirmed_at) + lead < begins), default=None)
+    if lead is None or begins > now + lead or effective_status(db, row) not in AGREED_STATES:
+        return None
+    keys = [f"swap:{ident}:{said}" for ident in (row.id, *(earlier.id for earlier in continued_offers(db, row)))
+            for said in ("approval_due", "still_waits")]
+    return None if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.in_(keys)).limit(1)) else "remind"
+
+
+def watch_agreed(db, swap_id):
+    """Remind whoever has the next step of an agreed swap once, or end it when its first duty has begun. One agreed under
+    the earlier release is recorded as waiting: quietly while its offer still runs, else with one notice to all (renew)."""
+    row = bound_swap(db, swap_id)
+    if row is None or row.status not in AGREED_STATES or not is_current(db, db.get(m.Publication, row.publication_id)):
+        return None
+    step = watched_step(db, row)
+    if step == "end":
+        if db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.id == row.id, undecided())) is None:
+            return None
+        end_undecided(db, row)
+    elif step in {"record", "renew"}:
+        actor = system_actor(db, row.department_id)
+        db.add(m.SwapEvent(swap_id=row.id, actor_id=actor.identity_id, action="still_waits", pair_hash=pair_hash(row),
+                           reason=STILL_WAITS, detail={"waits_for_approval": True}))
+        if step == "renew":
+            outbox(db, actor, f"swap:{row.id}:still_waits", "swap", {**ending(db, row, None), "swap_id": row.id,
+                "person_ids": [row.proposer_person_id, row.recipient_person_id], "notice": "still_waits",
+                "duty_start": first_start(db, row).isoformat()})
+    elif step == "remind":
+        workspace = db.get(m.Workspace, row.workspace_id) if row.workspace_id else None
+        outbox(db, system_actor(db, row.department_id), f"swap:{row.id}:approval_due", "swap",
+               {"swap_id": row.id, "person_ids": [], "notice": "approval_due", "duty_start": live_until(db, row).isoformat(),
+                "for_approver": workspace is not None and workspace.status == "submitted", **ending(db, row, None)})
+    return step
 
 
 def last_prepared(db, row):
@@ -1299,6 +1461,8 @@ def pair_hash(row):
 
 def event(db, actor, row, action, reason, detail=None, *, notify=True, extra=None):
     db.flush()
+    if action in {"confirm", "reopened"} and row.status == "accepted":
+        detail = {**(detail or {}), "waits_for_approval": True}
     event_id = m.uid()
     db.add(m.SwapEvent(id=event_id, swap_id=row.id, actor_id=actor.identity_id, action=action,
                        pair_hash=pair_hash(row), reason=reason, detail=detail))
@@ -1635,7 +1799,7 @@ def undo(db, actor, row, reason):
     earlier stage, carrying exactly the consent that was valid then and linked to this one. Nothing is moved backwards
     (the 0005 guard). Only before the swap was prepared into a rota change, and only while it could still go ahead."""
     last = db.scalar(select(m.SwapEvent).where(m.SwapEvent.swap_id == row.id)
-                     .where(m.SwapEvent.action != "prepare_refused")
+                     .where(m.SwapEvent.action.not_in(("prepare_refused", "still_waits")))
                      .order_by(m.SwapEvent.created_at.desc(), m.SwapEvent.seq.desc()).limit(1))
     require(last is not None and last.action in UNDOABLE and last.actor_id == actor.identity_id, "SWAP_UNDO_UNAVAILABLE",
             "Only your own latest step on this swap can be undone", 409)

@@ -576,13 +576,14 @@ def test_system_actor_creation_recovers_from_a_raced_unique_insert(request, data
 @pytest.mark.parametrize("action", ["submit", "approve", "publish"])
 def test_expired_swap_can_be_checked_but_cannot_advance(h, monkeypatch, action):
     settings(h, swap_auto_prepare=False, swap_auto_publish=False)
-    result, _ = agree(h)
+    result, source = agree(h)
     w = transition(h, result["swap"], "prepare", "coordinator")["workspace"]
     if action in {"approve", "publish"}:
         w = h.lifecycle(w, "submit")["workspace"]
     if action == "publish":
         w = h.lifecycle(w, "approve", "approver")["workspace"]
-    expired = m.now() + timedelta(days=1, seconds=1)
+    expired = min(aware(shift["start"]) for shift in source["shifts"]) + timedelta(seconds=1)
+    assert expired > aware(result["swap"]["expires_at"])
     freeze_clock(monkeypatch, lambda: expired)
     checked = h.lifecycle(w, "validate")["validation"]
     assert checked["valid"] and "score" not in checked and checked["scope"] == "published_changes"

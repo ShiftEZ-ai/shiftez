@@ -548,7 +548,7 @@ def test_consent_is_rechecked_before_preparation_without_saving_half_amendment(h
     elif state == "access_revoked":
         h.command("admin", "identity.disable", {"reason": "Recipient access revoked"}, h.seed["identities"]["staff_two"], 1)
     else:
-        expired_now = m.now() + timedelta(days=1, seconds=5)
+        expired_now = min(aware(shift["start"]) for shift in source["shifts"]) + timedelta(seconds=5)
         freeze_clock(monkeypatch, lambda: expired_now)
     count = len(h.get("coordinator", "/api/workspaces")["workspaces"])
     assert h.get("coordinator", "/api/swaps/" + row["id"])["swap"]["effective_status"] == state

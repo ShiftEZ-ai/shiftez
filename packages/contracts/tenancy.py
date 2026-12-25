@@ -378,7 +378,7 @@ CACHES = {
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
-             "_refused_offers_resumed _refused_offers_waiting _supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
+             "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
     **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END _REFUSED_OFFER_RETRIES", platform("Worker retry times by job id")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),

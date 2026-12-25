@@ -1241,7 +1241,9 @@ def continue_swaps(db, actor, previous, publication):
     S = m.SwapRequest
     on_previous = select(S).where(S.department_id == publication.department_id,
                                   S.publication_id == previous.id).order_by(S.created_at, S.seq)
-    rows = list(db.scalars(on_previous.where(S.status.in_(swaps.OPEN_STATES), S.expires_at > m.now())))
+    for row in list(db.scalars(on_previous.where(swaps.undecided()))):
+        swaps.end_undecided(db, row)  # its first duty began since the worker last looked
+    rows = list(db.scalars(on_previous.where(S.status.in_(swaps.OPEN_STATES), swaps.live_until_clause() > m.now())))
     duties = {row.id: [a for a in (row.first_assignment_id, row.second_assignment_id) if a] for row in rows}
     if previous.current:
         # A still-in-force earlier slice needs no replacement.

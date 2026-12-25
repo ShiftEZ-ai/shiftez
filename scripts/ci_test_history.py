@@ -228,7 +228,8 @@ def pytest_runtest_logreport(report):
 
 def web_source(name):
     """The repository file behind a built web asset, so a web change selects the browser tests that load it."""
-    asset = re.sub(r"^assets/[0-9a-f]{64}/", "", name.removeprefix(WEB_BUILD)).removesuffix(".gz")
+    asset = re.sub(r"^assets/[0-9a-f]{64}/", "", name.removeprefix(WEB_BUILD)).removesuffix(".gz").removesuffix(".br")
+    asset = re.sub(r"-[0-9A-Z]{8}\.js$", ".js", asset)  # The bundler's name for the file behind an import().
     for candidate in (f"apps/web/src/{asset.removesuffix('.js')}.ts", f"apps/web/public/assets/{asset}",
                       f"apps/web/public/{asset}"):
         if (ROOT / candidate).is_file():

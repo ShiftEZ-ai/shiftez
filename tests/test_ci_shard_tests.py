@@ -570,6 +570,14 @@ def test_merging_drops_cache_files_from_the_history_and_from_old_records(tmp_pat
     assert merged["sources"] == {"apps/api/new.py": ["tests/test_a.py"], "apps/api/old.py": ["tests/test_b.py"]}
 
 
+def test_a_bundled_web_file_counts_as_its_source():
+    bundle = "apps/web/dist/assets/" + "a" * 64 + "/"
+    sources = {"app.js.br": "apps/web/src/app.ts", "dom.js": "apps/web/src/dom.ts",
+               "autoschedule_live-0A1B2C3D.js.gz": "apps/web/src/autoschedule_live.ts",
+               "app.css.br": "apps/web/public/assets/app.css", "chunk-0A1B2C3D.js": None}
+    assert {name: ci_test_history.web_source(bundle + name) for name in sources} == sources
+
+
 def test_one_slow_run_moves_an_unchanged_test_only_half_way(tmp_path):
     row = ["time", "tests/test_a.py", "test_x", 18, "", False, True]
     (tmp_path / "1.jsonl").write_text(json.dumps(row), encoding="utf-8")

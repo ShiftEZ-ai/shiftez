@@ -4,6 +4,10 @@ import re
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parents[1] / 'apps/web/dist'
+# What tsc made of each source file, before bundling (scripts/build_web.py), relative to the checkout.
+COMPILED = '.run/web-build/modules'
+# Encodings with a file compressed at build time beside the original, the smallest first.
+PRECOMPRESSED = {'br': '.br', 'gzip': '.gz'}
 
 
 def bundle_directory(web=WEB):
@@ -40,7 +44,8 @@ def versioned_asset(path):
 
 def bundle_version(assets):
     digest = hashlib.sha256()
-    for path in sorted(p for p in assets.rglob('*') if p.is_file()):
+    # The compressed copies hold the same bytes and depend on the compressor's version, so they do not count.
+    for path in sorted(p for p in assets.rglob('*') if p.is_file() and p.suffix not in PRECOMPRESSED.values()):
         if path.is_symlink():
             raise ValueError('Public build assets must be regular files')
         digest.update(path.relative_to(assets).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')

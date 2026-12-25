@@ -6,7 +6,9 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, bundle_file  # noqa: F401
+from packages.web_assets import WEB
+from scripts.preload_web import module_names
+from .test_browser import browser, live_server, bundle_file, route_fetch  # noqa: F401
 from .test_browser_rule_catalogue import shot
 
 pytestmark = pytest.mark.browser
@@ -26,7 +28,7 @@ def test_failed_import_offers_keyboard_reload_and_recovers(browser, live_server,
         storage_state={"cookies": [], "origins": [{"origin": live_server,
             "localStorage": [{"name": "rota.prefs", "value": json.dumps({"theme": saved_theme})}]}]})
     page = context.new_page()
-    module = bundle_file("person_label.js")
+    module = bundle_file(module_names(WEB)[0])  # a file app.js imports
 
     def unavailable(route):
         route.fulfill(status=502, content_type="text/plain", body="Bad Gateway")
@@ -104,6 +106,7 @@ def test_theme_failure_keeps_system_styling_and_keyboard_recovery(browser, live_
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    theme = bundle_file(module_names(WEB)[0])  # the bundled code, the theme module's included
 
     def unavailable(route):
         route.fulfill(status=502, content_type="text/plain", body="Bad Gateway")
@@ -118,7 +121,7 @@ def test_theme_failure_keeps_system_styling_and_keyboard_recovery(browser, live_
         # Even the app entry point can fail: recovery must remain a classic script, independent of theme imports.
         page.route(bundle_file("app.js"), unavailable)
         if fault != "invalid-preferences":
-            page.route(bundle_file("theme.js"), broken_theme)
+            page.route(theme, broken_theme)
         # The stored theme is applied by the start-up script itself, before the first paint (LIVE-15), so a broken
         # theme module no longer matters; unreadable preferences leave the system theme.
         page.goto(live_server)
@@ -134,7 +137,7 @@ def test_theme_failure_keeps_system_styling_and_keyboard_recovery(browser, live_
         shot(page, f"startup-theme-fallback-{fault}")
         page.unroute(bundle_file("app.js"), unavailable)
         if fault != "invalid-preferences":
-            page.unroute(bundle_file("theme.js"), broken_theme)
+            page.unroute(theme, broken_theme)
         reload.press("Enter")
         expect(page.get_by_label("Username or email", exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="Continue", exact=True)).to_be_visible()
@@ -201,6 +204,42 @@ def test_service_worker_starts_the_whole_versioned_shell_offline(browser, live_s
         assert not errors, errors
         kept = page.evaluate('''async () => (await (await caches.open((await caches.keys())[0])).keys()).map(r=>new URL(r.url).pathname)''')
         assert kept and all(p == '/' or re.match(r'/assets/[0-9a-f]{64}/', p) for p in kept)
+    finally:
+        context.close()
+
+
+def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
+    """A release that changes no web file keeps the worker and its cache, so each visit must refresh the kept page."""
+    context = browser.new_context(service_workers='allow')
+    page = context.new_page()
+    try:
+        page.goto(live_server)
+        page.evaluate('''async () => {
+            await navigator.serviceWorker.ready;
+            if(!navigator.serviceWorker.controller)await new Promise(ok=>navigator.serviceWorker.addEventListener('controllerchange',ok,{once:true}));
+        }''')
+
+        def released(route):
+            reply = route_fetch(route)
+            route.fulfill(response=reply, body=reply.text().replace('name="rota-web-commit" content="', 'name="rota-web-commit" content="abcdef1'))
+        context.route(live_server + '/', released)
+        page.reload()
+        expect(page.locator('meta[name="rota-web-commit"][content^="abcdef1"]')).to_have_count(1)
+        kept = page.evaluate('''async () => {const cache = await caches.open((await caches.keys())[0]);
+            for(let i = 0; i < 100; i++){const text = await (await cache.match('/')).text(); if(text.includes('content="abcdef1'))return true; await new Promise(r=>setTimeout(r,50));}
+            return false;}''')
+        assert kept
+        # The page of a release with other files stays out: offline, this worker could not serve the files it names.
+        text = "async () => (await (await (await caches.open((await caches.keys())[0])).match('/')).text())"
+        before = page.evaluate(text)
+        context.unroute(live_server + '/')
+
+        def other_files(route):
+            reply = route_fetch(route)
+            route.fulfill(response=reply, body=re.sub(r'/assets/[0-9a-f]{64}/', '/assets/' + 'b' * 64 + '/', reply.text()))
+        context.route(live_server + '/', other_files)
+        page.evaluate("async () => {await (await fetch('/')).text(); await new Promise(r=>setTimeout(r,500));}")
+        assert page.evaluate(text) == before
     finally:
         context.close()
 

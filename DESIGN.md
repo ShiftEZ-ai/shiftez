@@ -781,7 +781,7 @@ and a desktop window narrowed below it gets the same rule at once.
   call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, one logo (72 px high: the organisation's wordmark
   when it has one, else its emblem) with the app's name under it and one thin accent line (`skeleton('boot')`, the top
   bar's indeterminate movement) stand exactly where the sign-in card draws them, so nothing jumps up to the form.
-  `startup.ts` asks for the branding before the styles and the app's code, and the module preloads give way to the logo.
+  `startup.ts` asks for the branding before the styles and the app's code, and the code preloads give way to the logo.
   Its place stays empty until it is here; after 3 s, or when it fails, the bundled emblem stands in, never before the
   organisation's own. For the first 300 ms only the logo shows (a quick start never flashes the words; a timer, no fade), then the
   words follow and the logo breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it

@@ -24,7 +24,14 @@ self.addEventListener('fetch', event => {
   // Answer with the network response at once; the cache copy is written in the background, so a slow cache write
   // never holds a page (or the next navigation) behind it.
   const network = () => fetch(event.request).then(response => {
-    if (response.ok) event.waitUntil(caches.open(SHELL).then(cache => cache.put(event.request, response.clone())).catch(() => {}));
+    if (response.ok) {
+      const copy = response.clone();  // now: once the page reads the response, it can no longer be cloned
+      event.waitUntil(caches.open(SHELL).then(async cache => {
+        // The page of a newer release names files this cache lacks: that release's own worker keeps it.
+        if (url.pathname === '/' && !(await copy.clone().text()).includes('/assets/__BUNDLE_VERSION__/')) return;
+        await cache.put(event.request, copy);
+      }).catch(() => {}));
+    }
     return response;
   });
   // Versioned files are immutable. HTML revalidates; offline misses never masquerade as HTML modules.

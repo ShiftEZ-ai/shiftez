@@ -2,7 +2,7 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
-import {keptListFailed,withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
+import {helpHeading,keptListFailed,withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -16,7 +16,7 @@ import {isWeekend} from './planner_logic.js';
 
 export type WishList={wishes:Row[];budget_points:number;period:'week'|'month'|'quarter';week_start:number;max_points:number;
   usage:{start:string;end:string;used:number}[];multipliers:Record<string,number>;duty_types:{id:string;name:string}[];
-  /** Per kind: whether staff may ask for it and its default points (Configuration › Department settings). */
+  /** Per kind: whether staff may ask for it and its default points (Configuration › Auto-schedule & scoring). */
   type_settings:Record<string,WishTypeSettings>;
   /** The settled rotas over the days read (ends_on exclusive), by name: their days take no wish. */
   settled?:{name:string;starts_on:string;ends_on:string}[]};
@@ -119,7 +119,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
       rowButtons:r=>changeable(r)?[button('Change',()=>open(r.first_day,r),'ghost small')]:[],
       rowActions:r=>editable(r)?[{label:'Withdraw wish',icon:'close',run:()=>withdraw(r)}]:[]});
     section.replaceChildren(
-      personId?'':el('div',{class:'section-head'},el('div',{},el('h2',{},'Wishes'),el('p',{class:'muted'},canAdd?'Days off, on duty or a particular duty. Not guaranteed; change them until the rota for those days is submitted.':'Days off, on duty or particular duties staff asked for.')),
+      personId?'':el('div',{class:'section-head'},el('div',{},helpHeading(el('h2',{},'Wishes'),'Days off, days on duty or a particular duty.'),canAdd?el('p',{class:'muted'},'Not guaranteed. Change them until the rota for those days is submitted.'):''),
         // Secondary: the page's one primary action is in the top bar (Submit a request / Record leave).
         el('div',{class:'actions'},canAdd?withIcon(button('Add a wish',()=>open(focus),'secondary'),'plus'):'')),
       el('div',{class:'wish-bar'},nav(-1,'Previous month'),el('strong',{class:'wish-month'},new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(month+'T12:00:00Z'))),nav(1,'Next month'),

@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import form_submit, browser, live_server, sign_in, navigate, save_dialog, fill_catalogue, planner_tool
+from .test_browser import config_section, form_submit, browser, live_server, sign_in, navigate, save_dialog, fill_catalogue, planner_tool
 from .test_series_reconciliation import template, materialise, amend_template
 
 pytestmark=pytest.mark.browser
@@ -29,7 +29,7 @@ def test_multiple_patterns_share_one_review_and_save_in_planner(browser,live_ser
             option.check()
         page.keyboard.press('Escape')  # closes the list only
         form.get_by_role('button',name='Calculate draft impact',exact=True).click()
-        expect(form.get_by_text('Not saved yet: review what this changes',exact=False)).to_be_visible()
+        expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
         assert h.detail(w)['shifts'] == []
         form.get_by_role('button',name='Add sessions',exact=True).click()
         expect(form).not_to_be_visible()
@@ -42,7 +42,7 @@ def test_weekly_recurring_pattern_can_be_created_without_monthly_ordinal(browser
     context,page=sign_in(browser,live_server,'admin')
     try:
         navigate(page,'configuration')
-        page.get_by_role('button',name='Recurring sessions',exact=True).click()
+        config_section(page, 'Recurring sessions').click()
         page.get_by_role('button',name='New recurring session',exact=True).click()
         form=fill_catalogue(page,'Weekly pattern without monthly restriction')
         form.get_by_label('Effective until (included)',exact=True).fill('2026-10-31')
@@ -72,7 +72,7 @@ def test_opening_calendar_resource_and_exact_configuration_impact_in_real_ui(bro
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     try:
         navigate(page,'configuration')
-        page.get_by_role('button',name='Opening hours',exact=True).click()
+        config_section(page, 'Opening hours').click()
         page.get_by_role('button',name='Set opening hours',exact=True).click()
         form=fill_catalogue(page,'Reviewed clinic opening')
         form.get_by_role('button',name='Add Sunday window',exact=True).click()
@@ -82,7 +82,7 @@ def test_opening_calendar_resource_and_exact_configuration_impact_in_real_ui(bro
         form.get_by_label('Override date',exact=True).fill('2026-10-11')
         form.get_by_label('Override label',exact=True).fill('Explicit fictional closed holiday')
         save_dialog(form)
-        page.get_by_role('button',name='Resource pools',exact=True).click()
+        config_section(page, 'Resource pools').click()
         page.get_by_role('button',name='New resource pool',exact=True).click()
         form=fill_catalogue(page,'Shared examination kits')
         form.get_by_label('Pool capacity · units',exact=True).fill('2')
@@ -115,7 +115,7 @@ def test_following_occurrence_preview_and_apply_in_real_ui(browser,live_server,h
         form.get_by_label('Change reason',exact=True).fill('Reviewed same-series future timing')
         # The optional preview shows the impact and saves nothing.
         form.get_by_role('button',name='Calculate draft impact',exact=True).click()
-        expect(form.get_by_text('Not saved yet: review what this changes',exact=False)).to_be_visible()
+        expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
         assert h.detail(w)['shifts']==before
         # D-077: values changed after the preview still save on ONE press; Save never runs or waits for a preview.
         form.get_by_label('Change reason',exact=True).fill('Reviewed same-series future timing, confirmed')

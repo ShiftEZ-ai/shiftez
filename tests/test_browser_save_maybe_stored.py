@@ -314,14 +314,16 @@ def test_a_dialog_opened_again_after_a_save_without_an_answer_stores_nothing_by_
         w, dialog, save, kind, _ = open_exchange(page, h)
         before = chosen(dialog)
         lines = re.compile(r'/api/(events|pulse|workspaces/)')
-        back = []
+        back, cut = [], []
         if not updates:
-            page.route(lines, lambda route: route.continue_() if back else route.abort('failed'))
+            page.route(lines, lambda route: route.continue_() if back else (cut.append(route), route.abort('failed')))
         save_without_an_answer(page, dialog, save, kind)
         once = stored(h, w)
         with rota_as_before(page, w) if updates else nullcontext():
             close_exchange(page, dialog)
             fill_exchange(page, dialog)
+        if not updates:
+            wait_held(page, cut)  # nothing new reached the page until here
         back.append(True)
         assert chosen(dialog) == before
         press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
@@ -361,7 +363,7 @@ def test_the_same_exchange_open_in_a_second_tab_is_not_swapped_back(browser, liv
         show(other, f"schedule/week/2026-10-14?edit={w['id']}")
         twin = other.get_by_role('dialog', name='Exchange two assignments')
         fill_exchange(other, twin)
-        impact = twin.get_by_role('columnheader', name='Changed fields', exact=True)
+        impact = twin.locator('.fx-changes')
         expect(impact).to_be_visible()  # its own check, made while both tabs show the same rota
         save.click()
         expect(dialog).to_have_count(0)

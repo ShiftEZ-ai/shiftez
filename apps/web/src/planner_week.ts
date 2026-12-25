@@ -300,7 +300,10 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   const covRows=o.checks!==false&&o.validation?((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id):[];
   const sessionFindings=o.checks!==false&&o.validation?((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
-    box.append(note(coverageText(coverageProjection(covRows,sessionFindings,o.fresh!==false)),'info'));
+    // A cover state nobody knows is said in words; after a change to the rota, Checks below says it is out of date.
+    const cover=coverageProjection(covRows,sessionFindings,o.fresh!==false);
+    if(cover.known)box.append(note(coverageText(cover),'info'));
+    else if(o.fresh!==false)box.append(note('The last check does not say if this session has enough people.','info'));
   }
   const supCount=Math.max(Number(shift.supervisor_count)||0,...covRows.map(r=>Number(r.supervisor_count)||0));
   const trnCount=Math.max(Number(shift.trainee_count)||0,...covRows.map(r=>Number(r.trainee_count)||0));

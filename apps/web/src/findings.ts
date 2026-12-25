@@ -415,3 +415,10 @@ export function openPlaceIssue(p:Row,who:(id:string)=>string,title:string,sessio
     // The people listed by name are not counted again ("3 people unavailable"): only those ruled out by eligibility.
     more:Object.entries((p.unusable||{}) as Record<string,number>).filter(([why])=>!people.length||!/^(unavailable|away on rotation|restricted by)/.test(why)).map(([why,n])=>`${plural(n,'person','people')} ${why}`),actions};
 }
+/** One place of a replacement plan (apps/api/services/issues.py best_replacements): what the stand-in takes over beside the duty, and what `left` says nobody free can. */
+export type Taken={team_lead?:boolean;trainee_ids?:readonly string[];left?:readonly string[]};
+/** What the one away does on this duty that nobody free can take over: it stays to be chosen after the change is saved. */
+export const leftToChoose=(r:Taken):string[]=>(r.left||[]).map(k=>k==='team_lead'?'the team lead':'the supervisor');
+/** The same place in words, for a plan about to be saved: "leads the team · nobody free can be the supervisor". */
+export const takesOver=(r:Taken):string=>{const left=leftToChoose(r);
+  return [r.team_lead?'leads the team':'',r.trainee_ids?.length?`supervises ${plural(r.trainee_ids.length,'trainee')}`:'',left.length?`nobody free can be ${left.join(' or ')}`:''].filter(Boolean).join(' · ');};

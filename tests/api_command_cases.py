@@ -714,6 +714,12 @@ def _(h, kind):
     return Change('staff', {**choice, 'view_id': second['id']}, saved)
 
 
+@case('table_view.set_tabs')
+def _(h, kind):
+    # The order is the sender's own list of names: one that is no view of theirs is shown to nobody and refused to nobody.
+    return Change('staff', {'table_key': 'people', 'tabs': {'order': ['week', 'month'], 'style': 'icon'}})
+
+
 # ---- Rules: proposals, activation, retirement and the catalogue ----
 
 def proposal(h, hours=12, role='coordinator'):
@@ -1710,7 +1716,8 @@ def _(h, kind):
     if kind.endswith('rotations'):
         return Change('programme_lead', {'catalogue': 'rotations', 'value': r.value, 'reason': REASON}, allowed=PROGRAMME_RECORDS)
     value = {'person_id': h.seed['people'][2], 'programme_id': r.programme['id'], 'starts_on': '2026-11-01', 'ends_on': '2027-11-01'}
-    return Change('programme_lead', {'catalogue': 'programme_memberships', 'value': value, 'reason': REASON}, allowed=PROGRAMME_RECORDS)
+    # A lead changes the members they have; a coordinator or admin adds somebody new.
+    return Change('coordinator', {'catalogue': 'programme_memberships', 'value': value, 'reason': REASON}, allowed=DEPARTMENT_RECORDS)
 
 
 @case('job.create:feasibility')

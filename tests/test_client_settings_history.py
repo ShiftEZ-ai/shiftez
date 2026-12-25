@@ -1,0 +1,91 @@
+"""The settings history in words: what one save changed, as its settings page says it, and never a guess.
+1. A value reads as on its page: a choice by its name, a unit, an empty value by its meaning.
+2. A weight, a strength, an alert or a time of day says which one, and only what moved.
+3. Where the old value was not kept, the row says so.
+4. Every field the server can name has a name here.
+"""
+import json
+import subprocess
+
+import pytest
+
+from apps.api.services import settings_history as server
+from tests.test_client_settings_footer import FOOTER_DOM
+
+
+def words(client_modules, changes):
+    script = FOOTER_DOM + f"""
+const {{changesInWords}} = await import({json.dumps((client_modules / 'settings_history.js').as_uri())});
+console.log(JSON.stringify(changesInWords({json.dumps(changes)})));process.exit(0);
+"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    return json.loads(run.stdout.strip().splitlines()[-1])
+
+
+def change(section, field, was, now):
+    return {'section': section, 'field': field, 'known': True, 'was': was, 'now': now, 'about': None}
+
+
+@pytest.mark.parametrize('section,field,was,now,said', [
+    ('swaps', 'swap_kinds_allowed', ['exchange', 'give'], ['exchange'], ('Exchange, Give away', 'Exchange')),
+    ('swaps', 'swap_kinds_allowed', ['exchange'], [], ('Exchange', 'No new swaps')),
+    ('swaps', 'swap_open_offers', False, True, ('Off', 'On')),
+    ('swaps', 'swap_offer_window_days', 7, 5, ('7 days', '5 days')),
+    ('reminders', 'announcement_auto_reminder_days', None, 3, ('No reminders', '3 days')),
+    ('reminders', 'cover_alert_lead_hours', [48], [48, 24], None),
+    ('department', 'week_start', 0, 6, ('Monday', 'Sunday')),
+    ('sign_in_sessions', 'max_hours', None, 12, ('Server default', '12 hours')),
+    ('notifications', 'lock_screen_detail', 'event', 'generic', ('Event', 'Generic')),
+])
+def test_a_value_reads_as_on_its_page(client_modules, section, field, was, now, said):
+    [row] = words(client_modules, [change(section, field, was, now)])
+    assert row['was'] != row['now']
+    if said:
+        assert (row['was'], row['now']) == said
+
+
+def test_a_part_of_a_setting_is_named_and_only_what_moved_is_said(client_modules):
+    weight, alert, start, gone = words(client_modules, [
+        change('auto_schedule', 'scoring.weights.coverage', 35, 45),
+        change('notifications', 'event_defaults.review.push', 'on', 'off'),
+        change('times_of_day', 'times_of_day',
+               [{'name': 'Morning', 'code': 'M', 'start': '08:00', 'colour': 'sky'}, {'name': 'Night', 'code': 'N', 'start': '20:00', 'colour': 'violet'}],
+               [{'name': 'Morning', 'code': 'M', 'start': '08:30', 'colour': 'sky'}])])
+    assert (weight['part'], weight['was'], weight['now']) == ('Coverage', '35', '45')
+    assert (alert['setting'], alert['part'], alert['was'], alert['now']) == ('Rota review', 'alert', 'On', 'Off')
+    assert (start['part'], start['was'], start['now']) == ('Morning', '08:00', '08:30')
+    assert (gone['part'], gone['now']) == ('Night', 'Removed')
+
+
+def test_a_value_that_was_not_kept_is_never_guessed(client_modules):
+    unknown = {'known': False, 'was': None, 'now': None, 'about': None}
+    said = words(client_modules, [{**unknown, 'section': 'sign_in', 'field': 'client_secret'},
+                                  {**unknown, 'section': 'ai_provider', 'field': 'api_key', 'about': 'Synthetic AI'}])
+    assert [row.get('said') for row in said] == ['changed', 'changed']
+    assert said[1]['setting'] == 'API key Synthetic AI' and not any('was' in row or 'now' in row for row in said)
+
+
+def test_every_setting_the_server_names_has_its_pages_words(client_modules):
+    # The server names a stored group by its parts.
+    part = {'scoring': 'scoring.weights.coverage', 'wishes': 'wishes.prefer_off.allowed', 'animation': 'animation.style'}
+    fields = [(section, part.get(field, field)) for section, names in server.DEPARTMENT_FIELDS.items() for field in names] + [
+        ('department', field) for field in server.ORGANISATION_FIELDS]
+    out = words(client_modules, [{'section': section, 'field': field, 'known': False} for section, field in fields])
+    # Names that are the field's own words on the page too; the contract never sends the retired objective_order.
+    same = {'department_name', 'organisation_name', 'weekend_days', 'swap_kinds_allowed', 'person_label', 'times_of_day', 'stop_by', 'objective_order'}
+    unnamed = {field for (_, field), row in zip(fields, out, strict=True)
+               if row['setting'] == field.replace('_', ' ').capitalize() and '_' in field}
+    assert unnamed - same == set()
+
+
+def test_a_save_made_in_another_department_names_it(client_modules):
+    script = FOOTER_DOM + f"""
+const {{placeWords}} = await import({json.dumps((client_modules / 'settings_history.js').as_uri())});
+const own={{changes:[{{section:'swaps'}},{{section:'swaps'}},{{section:'reminders'}}]}},near={{changes:[{{section:'branding'}}],department:'Synthetic sibling'}};
+console.log(JSON.stringify([placeWords(own,false),placeWords(own,true),placeWords(near,false),placeWords(near,true)]));process.exit(0);
+"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert json.loads(run.stdout.strip().splitlines()[-1]) == [
+        '', 'Swaps · Reminders & alerts', 'from Synthetic sibling', 'from Synthetic sibling · Name and logo']

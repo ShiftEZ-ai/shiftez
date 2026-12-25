@@ -1824,6 +1824,7 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
              **value.model_dump(mode='json', exclude={'workspace_id', 'shift_id', 'override_reason'}),
              'id': existing.id if existing else command_id(db), 'cancelled': False, 'locked': False,
              'type_revision': typ.revision, 'type_snapshot': known['snapshot', typ.id]}
+    known['override_shift'] = shift
     from packages.domain.candidate_evidence import candidate_evidence
     evidence = {pid: candidate_evidence(data, pid, shift)['exclusions'] for pid in moved}
     known['override_findings'] = [
@@ -1924,6 +1925,40 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
             assignment_reason_allowed(data, finding)
             for finding in known['override_findings'] if finding['person_id'] == pid)}
     return blocked
+
+
+def rules_broken_by_placement(db, workspace, person_id, known):
+    """Every mandatory rule this person's place on the session breaks, for the record of a reasoned decision only.
+
+    The admission above stops at the first kind of block it meets (leave hides a zero limit), and stays as it is:
+    this runs once the decision is admitted and only names rules. Leave and rotations are named by the admission."""
+    from packages.domain.proposal_reconciliation import comparison as compare_checks
+    data, shift = known['assignment_inputs'], known['override_shift']
+    seats = [{**p, 'id': p.get('id') or f'placement-{index}', 'shift_id': shift['id'],
+              **({'override_reason': None} if p['person_id'] == person_id else {})}
+             for index, p in enumerate(shift['participants'])]
+    if known.get('own_shifts') is None:
+        known['own_shifts'] = workspace_shifts(db, workspace.id)
+    others = [row for row in [*known['own_shifts'], *(r for r in data['shifts'] if r.get('workspace_id') != workspace.id)]
+              if row['id'] != shift['id']]
+    own = {row['id'] for row in known['own_shifts']} | {shift['id']}
+
+    def trial(participants):
+        return {**data, '_active_policies': data['policies'], 'shifts': [*others, {**shift, 'participants': participants}],
+                'focus_ids': sorted(own), 'quota_subjects': {person_id},
+                '_partial': {'shifts': {shift['id']}, 'people': {person_id}},
+                **({'_check_budget': check} if (check := db.info.get('_check_budget')) else {})}
+    before, after = trial([p for p in seats if p['person_id'] != person_id]), trial(seats)
+
+    def compute():
+        checks = [{'valid': not any(f['severity'] == 'error' for f in rows), 'findings': rows}
+                  for rows in (evaluate(t, explain_findings=False)['person_findings'] for t in (before, after))]
+        found = [(f['code'], f.get('rule_id')) for f in compare_checks(*checks)['new_or_worse_findings']
+                 if f.get('severity') == 'error' and f.get('person_id') == person_id
+                 and f['code'] not in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}]
+        return [{'code': code, 'person_id': person_id, **({'rule_id': rule_id} if rule_id else {})}
+                for code, rule_id in dict.fromkeys(found)]
+    return command_compute(db, 'override_record', after, compute, options=['override_record', shift['id'], person_id])
 
 
 def zero_limit_blocked(checked):
@@ -2077,6 +2112,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             elif finding.get('rule_id'):
                 blocker['rule_id'] = finding['rule_id']
             blockers.append(blocker)
+        for person_id in sorted(needs_reason):
+            blockers += [rule for rule in rules_broken_by_placement(db, workspace, person_id, known) if rule not in blockers]
         db.info.setdefault('_assignment_override_blockers', []).extend(blockers)
     if existing:
         row = existing
@@ -2333,6 +2370,8 @@ def create_workspace(db, actor, command, settings):
         require(base.current, "SUPERSEDED_BASE", "Start an amendment from the current publication", 409)
         require(value.starts_on == base.starts_on and value.ends_on == base.ends_on,
                 "AMENDMENT_SCOPE", "A change to a published rota keeps that rota's dates")
+    if value.replaces_publication_id:
+        scoped(db, m.Publication, value.replaces_publication_id, actor)
     workspace = m.Workspace(created_at=command_time(db), department_id=actor.department_id, created_by=actor.identity_id,
                             last_edited_by=actor.identity_id, **value.model_dump(exclude={
                                 'source_workspace_id', 'source_revision', 'copy_people', 'copy_alignment', 'series_ids', 'generate_assignments',
@@ -3505,7 +3544,8 @@ def swap(db, actor, command):
     one, two = db.get(m.Assignment, value.first_assignment_id), db.get(m.Assignment, value.second_assignment_id)
     require(one is not None and two is not None, "NOT_FOUND", "Assignments not found", 404)
     a, b = db.get(m.Shift, one.shift_id), db.get(m.Shift, two.shift_id)
-    require(a.workspace_id == workspace.id and b.workspace_id == workspace.id and a.id != b.id,
+    require(a.workspace_id == workspace.id and b.workspace_id == workspace.id, "NOT_FOUND", "Assignments not found", 404)
+    require(a.id != b.id,
             "INVALID_SWAP", "Select two different sessions in the same draft")
     require(not a.locked and not b.locked, "ASSIGNMENT_LOCKED", "Both sessions must be unlocked", 409)
     require(one.person_id != two.person_id, "INVALID_SWAP", "Select two different people")
@@ -3553,7 +3593,8 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     assignment = db.get(m.Assignment, assignment_id)
     require(assignment is not None, 'NOT_FOUND', 'Assignment not found', 404)
     source, target = db.get(m.Shift, assignment.shift_id), db.get(m.Shift, target_shift_id)
-    require(source is not None and target is not None and source.workspace_id == workspace.id
+    require(source is not None and source.workspace_id == workspace.id, 'NOT_FOUND', 'Assignment not found', 404)
+    require(target is not None
             and target.workspace_id == workspace.id and source.id != target.id,
             'INVALID_MOVE', 'Choose two different sessions in the same draft')
     require(not source.locked and not target.locked, 'ASSIGNMENT_LOCKED', 'Both sessions must be unlocked', 409)
@@ -4102,6 +4143,20 @@ def expand_series(db, actor, command):
     return result
 
 
+def replaced_sessions_words(rows, records, shown=5):
+    """Which sessions an update of their series would replace, and why each one asks first."""
+    def why(row):
+        people = len(records[row.id]["participants"])
+        return ', '.join(filter(None, (
+            'closed' if row.cancelled else 'changed by hand' if row.series_modified else '',
+            f"{people} {'person' if people == 1 else 'people'}" if people else '')))
+    rows = sorted(rows, key=lambda row: row.occurrence_on)
+    named = [f"{row.occurrence_on:%a} {row.occurrence_on.day} {row.occurrence_on:%b} ({why(row)})" for row in rows[:shown]]
+    more = f" and {len(rows) - shown} more" if len(rows) > shown else ''
+    return (f"This would replace {len(rows)} session{'s' if len(rows) != 1 else ''}: {'; '.join(named)}{more}. "
+            "Tick the box to replace them, or choose a later date.")
+
+
 def reconcile_series(db, actor, command):
     """Replace a bounded future logical-date slice, atomically, on explicit review.
 
@@ -4126,7 +4181,7 @@ def reconcile_series(db, actor, command):
     old_records = {r["id"]: r for r in before["shifts"]}
     touched = [r for r in selected.values() if r.series_modified or r.cancelled or old_records[r.id]["participants"]]
     require(not touched or value.replace_modified, "SERIES_MODIFIED",
-            "This slice contains manual changes, cancellations or assigned people. Explicitly acknowledge replacement before applying.", 409)
+            replaced_sessions_words(touched, old_records), 409)
     definition = stored_series_definition(series.definition)
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
     template_data = snapshots.take_precondition(db, workspace).get('data') or domain_snapshot(db, workspace)

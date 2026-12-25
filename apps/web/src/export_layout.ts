@@ -136,10 +136,10 @@ export function layoutTitle(l:Layout):string{
 }
 
 // ---- The layout drawn ----
-export interface Person{id:string;name:string;full:string;marks:('lead'|'ot'|'ext'|'sup'|'tr')[];tags:{name:string;colour:string}[];depth:number;state:''|'absent'|'leaving'|'proposed'}
+export interface Person{id:string;name:string;full:string;marks:('lead'|'ot'|'ext'|'sup'|'tr')[];tags:{name:string;colour:string}[];depth:number;state:''|'absent'|'leaving'|'proposed';/** What is wrong with who supervises them; `open`: a place nobody fills. */problem?:{words:string;open:boolean}}
 /** One thing drawn in a cell: a session (its people inside) or one person's duty on it. */
 export interface Item{id:string;state:'duty'|'open'|'none'|'closed';context:boolean;hue:string;colourKey:string;colourName:string;colourCode:string;/** Its coverage inside a bar: its code as the app writes it, and two letters where that has no room. */letter:string;short:string;code:string;typeName:string;
-  start:string;end:string;hours:number;date:string;facts:{key:FieldKey|'date';text:string}[];people:Person[]|null;others:number;self:Person|null;lead:string;open:number;fields:FieldKey[];
+  start:string;end:string;hours:number;date:string;facts:{key:FieldKey|'date';text:string}[];people:Person[]|null;others:number;self:Person|null;lead:string;open:number;/** Those of `open` its people say in words (Needs supervisor). */said:number;fields:FieldKey[];
   /** All a sheet shows or could show of it but its day: days join into one only where this is the same. */same:string}
 export interface Column{key:string;head:string;sub:string;label:string;weekend:boolean;
   /** Its short name beside a cell of its own (a phone's list). */brief?:string;
@@ -214,7 +214,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
     const marks:Person['marks']=[];
     if(!s.context){if(p.team_lead&&has('lead'))marks.push('lead');if(p.overtime&&has('overtime'))marks.push('ot');if(p.external)marks.push('ext');
       if(has('supervisor')&&p.participation==='supervisor')marks.push('sup');if(has('supervisor')&&p.participation==='trainee')marks.push('tr');}
-    return {id:p.person_id,name:names.get(p.person_id)!,full:data.people[p.person_id]?.display_name||names.get(p.person_id)!,marks,tags:has('tags')?(data.people[p.person_id]?.tags||[]).map(t=>({name:t.name,colour:t.colour})):[],depth,state};};
+    return {id:p.person_id,name:names.get(p.person_id)!,full:data.people[p.person_id]?.display_name||names.get(p.person_id)!,marks,tags:has('tags')?(data.people[p.person_id]?.tags||[]).map(t=>({name:t.name,colour:t.colour})):[],depth,state,...(p.team_problem&&!s.context&&has('supervisor')?{problem:p.team_problem}:{})};};
   const people=(s:PrintSession,only:PrintParticipant[]|null):Person[]=>{
     const list=only||s.participants,out=has('supervisor')?teamGroups(list).flatMap(team=>team.map(e=>person(s,e.p,team.length>1?Math.min(1,e.depth):0))):list.map(p=>person(s,p));
     return [...out,...(only?[]:(s.proposed_additions||[]).map(a=>person(s,{id:'',person_id:a.person_id,start:s.start,end:s.end},0,'proposed')))];};
@@ -258,9 +258,10 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
       else if(k==='hours'&&!own)facts.push({key:k,text:hoursWords(hours)});
       else if(k==='places'&&data.tallies&&data.checked&&s.cover&&!s.closed&&!s.context)facts.push({key:k,text:`${s.cover.available}/${s.cover.required} places`});}
     const sup=p?.supervisor_person_id&&has('supervisor')?names.get(p.supervisor_person_id)||'':'',lead=sup&&p?.supervisor_absent?`${sup} (${STATE_WORDS.absent})`:sup;
-    const alike=JSON.stringify([typeId(s),s.service_ids,s.location_id,timeWords(start,end,zone),hours,facts.filter(f=>f.key!=='date'),openOf(s),!!p?.team_lead,!!p?.overtime,!!p?.external,p?.participation,p?.supervisor_person_id,!!p?.supervisor_absent]);
+    const alike=JSON.stringify([typeId(s),s.service_ids,s.location_id,timeWords(start,end,zone),hours,facts.filter(f=>f.key!=='date'),openOf(s),!!p?.team_lead,!!p?.overtime,!!p?.external,p?.participation,p?.supervisor_person_id,!!p?.supervisor_absent,p?.team_problem?.words]);
+    const on=!personItems&&l.kind!=='bars'&&u.state!=='closed'&&has('people')?people(s,only):null;
     return {id:s.id,same:alike,state:u.state,context:!!s.context&&status,hue:s.closed?'slate':hueOf.get(colourId(s))||s.hues?.[by]||s.colour,...colourOf(s),letter:!long&&colourCode(s)||letterOf.get(colourId(s))||'',short:letterOf.get(colourId(s))||'',code:codeOf(s),typeName:s.type_name,start,end,hours,date:s.day,facts,fields,
-      people:!personItems&&l.kind!=='bars'&&u.state!=='closed'&&has('people')?people(s,only):null,others:!p&&has('people')?s.hidden_count||0:0,
+      people:on,said:on?.some(x=>x.problem?.open)?s.open_said||0:0,others:!p&&has('people')?s.hidden_count||0:0,
       self:p?person(s,p,0,p.absent?'absent':p.proposed_remove?'leaving':p.id?'':'proposed'):null,lead,open:showOpen&&u.state!=='closed'&&(u.state==='open'||!byPerson)?openOf(s):0};};
 
   // A session, or one person's duty on it when any axis is a person's; its open places and a session no one is on stay in
@@ -404,15 +405,20 @@ export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:'abs
 /** A session of which nothing chosen is known here: it is still counted, and its name stays out. */
 export const UNSAID='Session';
 export const openWords=(n:number)=>`${n} open ${n===1?'place':'places'}`;
-export const personWords=(p:Person,mark:(k:Person['marks'][number])=>string)=>[p.name,...p.tags.map(t=>'#'+t.name)].join(' ')+([...p.marks.map(mark),...(p.state?[STATE_WORDS[p.state]]:[])].filter(Boolean).length?` (${[...p.marks.map(mark),...(p.state?[STATE_WORDS[p.state]]:[])].filter(Boolean).join(', ')})`:'');
+/** What is said of a person here after their name and marks: a state, a missing supervisor. */
+export const saidOf=(p:Person):string[]=>[p.state?STATE_WORDS[p.state]:'',p.problem?.words||''].filter(Boolean);
+export const personWords=(p:Person,mark:(k:Person['marks'][number])=>string)=>{const said=[...p.marks.map(mark),...saidOf(p)].filter(Boolean);
+  return [p.name,...p.tags.map(t=>'#'+t.name)].join(' ')+(said.length?` (${said.join(', ')})`:'');};
+/** The open places a card still has to say: one its people say in words is not said twice. */
+export const openLeft=(i:Item):number=>Math.max(0,i.open-i.said);
 /** An item in one line: its facts, its people, what is open, and any state, in the fields' order. */
 export function itemWords(i:Item,mark:(k:Person['marks'][number])=>string,none:string=PSEUDO.none[1]):string{
   const parts:string[]=i.facts.map(f=>f.text);
   if(i.people?.length)parts.push(i.people.map(p=>personWords(p,mark)).join(', '));
   if(i.others)parts.push(`+${plural(i.others,'other')}`);
-  if(i.self){const own=[...i.self.marks.map(mark),i.self.state&&STATE_WORDS[i.self.state]].filter(Boolean);if(own.length)parts.push(own.join(', '));}
+  if(i.self){const own=[...i.self.marks.map(mark),...saidOf(i.self)].filter(Boolean);if(own.length)parts.push(own.join(', '));}
   if(i.lead)parts.push('with '+i.lead);
-  if(i.open)parts.push(openWords(i.open));else if(i.state==='none')parts.push(none);
+  if(openLeft(i))parts.push(openWords(openLeft(i)));else if(i.state==='none')parts.push(none);
   if(i.state==='closed')parts.push('Closed');
   if(i.context)parts.push('published');
   return parts.join(' · ')||UNSAID;
@@ -441,7 +447,7 @@ export function layoutRows(m:LayoutModel,mark:(k:Person['marks'][number])=>strin
     out.push([...(grouped?[m.groupHead]:[]),...(people?['Person']:[]),...colour,...(timed?['Start date','Start','End date','End']:['Date']),...facts.map(fieldName),...(!people&&m.fields.includes('people')?['People']:[]),...(people?['Marks']:[]),...(m.fields.includes('open')?['Open places']:[]),...(m.status?['Status']:covered?['Places filled / needed']:[])]);
     for(const g of m.groups)for(const {line,i} of g.lines.flatMap(line=>[...line.bars.map(b=>b.item),...[...line.cells.values()].flat()].map(i=>({line,i})))){
       const a=toLocal(i.start,m.zone),b=toLocal(i.end,m.zone),said=new Map(i.facts.map(f=>[f.key,f.text]));
-      const away=i.self?.state?STATE_WORDS[i.self.state]:'',own=i.self?[...i.self.marks.map(mark),i.lead&&'with '+i.lead,!m.status&&away].filter(Boolean).join(', '):'';  // who is absent is always said
+      const away=i.self?.state?STATE_WORDS[i.self.state]:'',own=i.self?[...i.self.marks.map(mark),i.lead&&'with '+i.lead,i.self.problem?.words,!m.status&&away].filter(Boolean).join(', '):'';  // who is absent is always said
       out.push([...(grouped?[g.name]:[]),...(people?[i.self?i.self.name:line.name||(i.state==='open'?'Open places':i.state==='closed'?'Closed':m.none)]:[]),...(colour.length?[i.colourName]:[]),
         ...(timed?[a.slice(0,10),a.slice(11),b.slice(0,10),b.slice(11)]:[i.date]),...facts.map(k=>said.get(k)||''),
         ...(!people&&m.fields.includes('people')?[[...(i.people||[]).map(p=>personWords(p,mark)),...(!m.status&&i.state==='none'?[m.none]:[]),...(i.others?[`+${plural(i.others,'other')}`]:[])].join('; ')]:[]),...(people?[own]:[]),

@@ -4,7 +4,8 @@
  *  link, no request). */
 import {bidi,el,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
 import {PRINT_DIMENSIONS} from './generated.js';
-import {axisName,barColumns,countWords,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lineTotal,openWords,dayWords,timeWords,STATE_WORDS,UNSAID,
+import {PROBLEM_KEY} from './team_view.js';
+import {axisName,barColumns,countWords,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
   type Bar,type Column,type Cover,type FieldKey,type Group,type Item,type LayoutModel,type Line,type Person} from './export_layout.js';
 
 const EXTERNAL:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
@@ -88,6 +89,9 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const code=(i:Item)=>codeMark(chip(i.code,i.state==='closed'||i.context||l.colour_by!=='type'?'slate':i.hue),i);
   const mark=(k:Person['marks'][number])=>{const x=markItem(k);if(!x||x.on===false)return null;return key.mark(markOf(x,'letters'),'mark:'+x.key,markOf(x,'letters'),x.label,LEGEND_ORDER.mark);};
   const state=(p:Person)=>p.state?el('em',{class:'xl-state'},STATE_WORDS[p.state]):null;
+  // Who is missing says so in words, in the dashed box of an open place, so black and white loses nothing.
+  const need=(p:Person)=>{if(!p.problem)return null;const shape=p.problem.open?'xl-open':'xl-state',words=p.problem.words;
+    return key.mark(el('span',{class:shape},words),'need',el('span',{class:shape+' lg-mark','aria-hidden':'true'},words),PROBLEM_KEY,LEGEND_ORDER.state);};
   // A label without a name (codes, numbers) is named in the key.
   const parts=l.label?.parts,nameless=!!parts&&!parts.some(p=>p==='short'||p==='full'||p==='first');
   const named=<T extends Element>(n:T,p:{id:string;name:string;full:string}):T=>nameless&&p.name!==p.full?key.mark(n,entry('p',p.id),el('b',{},p.name),p.full,LEGEND_ORDER.layer):n;
@@ -98,7 +102,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
 
   const personNode=(p:Person,tag:'li'|'span'='span'):HTMLElement=>named(el(tag,{class:'xl-person'+(l.compact&&p.name.length<=16?' xl-keep':'')+(p.depth?' xl-under':'')+(p.state?' xl-'+p.state:'')},
     p.depth?key.mark(el('span',{class:'xl-branch','aria-hidden':'true'},'└'),'team',el('span',{class:'xl-branch lg-mark','aria-hidden':'true'},'└'),'Supervised by the person above',LEGEND_ORDER.code):null,
-    words(p.name),...p.marks.map(mark).flatMap(n=>n?[' ',n]:[]),...p.tags.flatMap(t=>[' ',el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name)]),p.state?' ':null,state(p)),p);
+    words(p.name),...p.marks.map(mark).flatMap(n=>n?[' ',n]:[]),...p.tags.flatMap(t=>[' ',el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name)]),p.state?' ':null,state(p),p.problem?' ':null,need(p)),p);
 
   /** What an item says, in the fields' order: its short facts on one line that wraps, its people beneath each other. */
   const itemNodes=(i:Item,coded=false):Child[]=>{
@@ -112,9 +116,9 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
         if(i.others)say(key.mark(el('span',{class:'xl-muted'},'+'+plural(i.others,'other')),'others',el('span',{class:'xl-muted lg-mark','aria-hidden':'true'},'+2 others'),'Others on the session, not shown by the search',LEGEND_ORDER.state));continue;}
       const text=facts.get(k as FieldKey);if(text===undefined||coded&&k==='code'||k==='time'&&timeKeyed(i))continue;
       say(k==='code'?code(i):el('span',{class:k==='time'?'xl-time':k==='duty'?'xl-duty':'xl-fact'},k==='time'||k==='hours'||k==='places'?text:words(text)));}
-    if(i.self){for(const n of i.self.marks.map(mark))if(n)say(n);const s=state(i.self);if(s)say(s);for(const t of i.self.tags)say(el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));}
+    if(i.self){for(const n of i.self.marks.map(mark))if(n)say(n);const s=state(i.self),missing=need(i.self);if(s)say(s);if(missing)say(missing);for(const t of i.self.tags)say(el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));}
     if(i.lead)say(el('span',{class:'xl-fact'},'with ',words(i.lead)));
-    if(i.open)say(open(dense&&bars||l.compact&&!bars?el('span',{class:'xl-open','aria-label':openWords(i.open)},String(i.open)):el('span',{class:'xl-open'},bars?`${i.open} open`:openWords(i.open))));
+    const left=openLeft(i);if(left)say(open(dense&&bars||l.compact&&!bars?el('span',{class:'xl-open','aria-label':openWords(left)},String(left)):el('span',{class:'xl-open'},bars?`${left} open`:openWords(left))));
     else if(i.state==='none'&&(!m.personRows||list))say(el('span',{class:'xl-muted'},m.none));
     if(i.state==='closed')say(closed(el('span',{class:'xl-closed'},'Closed')));
     // Never an empty block of colour: with every field off it still says what it is.
@@ -149,14 +153,14 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const letterOf=(i:Item)=>without.codes?i.short:i.letter,covers=(i:Item)=>grouped||!without.key?i.colourName:letterOf(i);
   /** What a bar stands for, a line for each different duty. */
   const tip=(items:readonly Item[],days:readonly string[]):string=>{
-    const said=new Map<string,string[]>();for(const i of items){const own=i.self?[...i.self.marks.map(k=>markItem(k)?.label||''),i.self.state?STATE_WORDS[i.self.state]:'',...i.self.tags.map(t=>'#'+t.name)].filter(Boolean):[];
+    const said=new Map<string,string[]>();for(const i of items){const own=i.self?[...i.self.marks.map(k=>markItem(k)?.label||''),...saidOf(i.self),...i.self.tags.map(t=>'#'+t.name)].filter(Boolean):[];
       const facts=i.facts.filter(f=>f.key!=='date').map(f=>f.text);
       const k=[...new Set([covers(i),...facts,i.state==='closed'?'Closed':i.context?'Published':i.open?openWords(i.open):i.state==='none'?m.none:''])].filter(Boolean).concat(own,i.lead?'with '+i.lead:[]).join(' · ');said.set(k,[...(said.get(k)||[]),i.date]);}
     return said.size===1?`${[...said.keys()][0]} · ${spanWords(days)}`:[...said].map(([k,on])=>`${on.map(dayWords).join(', ')}: ${k}`).join('\n');};
   const barNode=(items:Item[],days:string[],at:{from:number;span:number;lane:number;share:number},overnight:boolean):HTMLElement=>{
     const i=items[0],off=i.state==='closed'||i.context,all=<T>(f:(x:Item)=>T|undefined|'')=>{const v=f(i);return v&&items.every(x=>f(x)===v)?v:undefined;},words=tip(items,days);
     for(const x of items)drawn.add(x.id);
-    const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'?' xl-gap':i.state==='none'?' xl-none':''}${overnight&&l.overnight&&!off&&i.state==='duty'?' xl-night':''}${i.self?.state?' xl-'+i.self.state:''}`,
+    const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'?' xl-gap':i.state==='none'?' xl-none':''}${overnight&&l.overnight&&!off&&i.state==='duty'?' xl-night':''}${i.self?.state?' xl-'+i.self.state:''}${i.self?.problem?' xl-alone':''}`,
       'data-shift':items.map(x=>x.id).join(' '),role:'img',title:words,'aria-label':words},el('i',{class:'xl-strut'}));
     n.style.setProperty('--from',String(Math.round(at.from*1e4)/1e4));n.style.setProperty('--span',String(Math.round(at.span*1e4)/1e4));n.style.setProperty('--lane',String(at.lane));n.style.setProperty('--share',String(at.share));
     const say=(x:Child|undefined)=>{if(x)n.append(x as Node);};
@@ -167,6 +171,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     const open_=items.reduce((a,x)=>a+x.open,0)/days.length;
     if(i.state==='open'||open_>0){key.mark(n,'gap',el('span',{class:'xl-bar xl-gap lg-mark','aria-hidden':'true'}),'Open places',LEGEND_ORDER.state);if(open_>1)say(el('b',{},String(open_)));}
     if(i.self?.state)say(el('em',{},STATE_WORDS[i.self.state]));
+    if(i.self?.problem){key.mark(n,'alone',el('span',{class:'xl-bar xl-alone lg-mark','aria-hidden':'true'}),PROBLEM_KEY,LEGEND_ORDER.state);say(el('em',{},i.self.problem.words));}
     if(days.length>1)say(key.mark(el('span',{class:'xl-run'},'×'+days.length),'times',el('b',{class:'xl-times lg-mark','aria-hidden':'true'},'×3'),'Days in a row',LEGEND_ORDER.state));
     if(overnight&&l.overnight&&!off&&i.state==='duty')key.mark(n,'night',el('span',{class:`xl-bar xl-night duty-${i.hue} lg-mark`,'aria-hidden':'true'}),'Overnight',LEGEND_ORDER.state);
     for(const k of m.fields){

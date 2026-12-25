@@ -14,7 +14,7 @@ import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShow
 import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
 import {propertiesOf,sessionCode,sessionPlace} from './schedule_item.js';
 import type {SortKey} from './table_view.js';
-import {BOX_CODES,statesShortfall,teamProblem,type TeamLayout} from './team_view.js';
+import {BOX_CODES,PROBLEM_KEY,problemSaid,statesShortfall,teamProblem,type TeamLayout} from './team_view.js';
 import {timeOfDayAt,timesOfDay} from './times_of_day.js';
 import type {Row,WorkspaceData} from './types.js';
 
@@ -45,6 +45,9 @@ export interface PrintParticipant{
   supervisor_person_id?:string|null;
   /** Their supervisor is absent on this session, so nothing says they work with them. */
   supervisor_absent?:boolean;
+  /** What the screen's marker says of the team this person heads, a trainee without a supervisor above all (team_view.ts
+   *  teamProblem). `open`: a place nobody fills, which the session's own open places leave to these words. */
+  team_problem?:{words:string;open:boolean};
   team_lead?:boolean;
   overtime?:boolean;
   external?:boolean;
@@ -93,6 +96,8 @@ export interface PrintSession{
   cover?:{required:number;available:number;open:number}|null;
   /** Open places as the check says, whether or not the view on screen shows them. */
   open_known?:number;
+  /** Those of `open_known` that are a missing supervisor's, for a card that says so in words (team_problem). */
+  open_said?:number;
   /** Its colour and short code by each thing an export may colour by, and the time of day it starts in. */
   hues?:Record<PrintColourBy,string>;
   codes?:Record<PrintColourBy,string>;
@@ -337,9 +342,12 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     }
     const groups=showPairs?teamGroups(s.participants):s.participants.map(p=>[{p,depth:0,missing:false,trainees:0}]);
     for(const team of groups){
-      if(showPairs&&team.length>1){
-        const [sup,...kids]=team;
-        const supChip=personChip(s,sup.p,true,true);
+      const problem=showPairs&&!s.context?team[0]?.p.team_problem:undefined;
+      if(showPairs&&(team.length>1||problem)){
+        // With no supervisor here, what is missing stands in their place, over the trainee.
+        const sup=team.length>1?team[0]:null,kids=sup?team.slice(1):team;
+        const shape=problem?.open?'pchip gap sp-need':'sp-need',note=problem?key.mark(el('span',{class:shape},el('span',{class:'pchip-text'},problem.words)),'need',
+          el('span',{class:shape+' lg-mark','aria-hidden':'true'},problem.words),PROBLEM_KEY,LEGEND_ORDER.state):null;
         const rows=kids.map((k,idx)=>el('div',{class:'tm-row tm-tr sp-tree-row'},
           el('span',{class:'sp-branch','aria-hidden':'true'},idx===kids.length-1?'└':'├'),
           personChip(s,k.p,false,true)));
@@ -347,8 +355,8 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
           class:`team-box ${data.team_layout||'tree'} sp-team${s.context?'':' duty-'+s.colour}`,
           role:'group',
           'data-shift':s.id,
-          'aria-label':`${fullName(sup.p.person_id)} supervising ${kids.map(k=>fullName(k.p.person_id)).join(', ')}`,
-        },el('div',{class:'tm-row tm-sup'},supChip),el('div',{class:'tm-kids sp-tree-kids'},...rows));
+          'aria-label':(problem?problem.words+': ':'')+(sup?fullName(sup.p.person_id)+' supervising ':'')+kids.map(k=>fullName(k.p.person_id)).join(', '),
+        },el('div',{class:'tm-row tm-sup'},sup?personChip(s,sup.p,true,true):null,note),el('div',{class:'tm-kids sp-tree-kids'},...rows));
         stampTree(box);
         out.push(box);
       }else{
@@ -690,10 +698,12 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const drawn=drawnPeople(s),removed=new Set((o.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
     const adds=(o.proposal?.additions||[]).filter(a=>a.shift_id===s.id);
     const absent=absentFrom(s,data.workspace.status,byShift.get(s.id)||[]);
+    const problemIn=(t:Parameters<typeof teamProblem>[0])=>teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[]);
     const teams=showPairs?teamGroups(s.participants as Row[]):[];
-    const boxShortfall=teams.some(t=>statesShortfall(teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[])));
+    const problems=new Map((s.context?[]:teamGroups(drawn.shown,s.participants as Row[])).flatMap(t=>{const p=problemIn(t);return p?[[t[0].p,{words:problemSaid(p),open:statesShortfall(p)}] as const]:[];}));
+    const boxShortfall=teams.some(t=>statesShortfall(problemIn(t)));
     const errs=errsByShift.get(s.id)||[];
-    const boxTells=showPairs&&errs.length>0&&errs.every(f=>BOX_CODES.has(String(f.code)))&&teams.some(t=>!!teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[]));
+    const boxTells=showPairs&&errs.length>0&&errs.every(f=>BOX_CODES.has(String(f.code)))&&teams.some(t=>!!problemIn(t));
     const open=openProp?.on?Math.max(0,openBeside(c,boxShortfall)-adds.length+removed.size):0;
     const rg=openProp?.on&&!open&&!adds.length&&!boxTells?(roleGap(data,s.id,c)||null):null;
     const h=(Date.parse(s.end)-Date.parse(s.start))/36e5;
@@ -731,6 +741,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           participation:p.participation?String(p.participation):undefined,
           supervisor_person_id:p.supervisor_person_id?String(p.supervisor_person_id):null,
           supervisor_absent:!!p.supervisor_person_id&&absent.has(String(p.supervisor_person_id)),
+          team_problem:problems.get(p),
           team_lead:!!p.team_lead,
           overtime:!!p.overtime,
           external:!!p.external,
@@ -754,6 +765,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       available:c&&Number.isFinite(c.available)?c.available:0,
       cover:c?{required:c.required,available:c.available,open:c.open}:null,
       open_known:Math.max(0,openBeside(c,false)-adds.length+removed.size),
+      open_said:[...problems.values()].some(p=>p.open)?openBeside(c,false)-openBeside(c,true):0,
       hues:{type:dutyColour(s),service:first?colourOf(first,first.id):'slate',location:locations.has(s.location_id)?colourOf(locations.get(s.location_id),String(s.location_id)):'slate',time_of_day:time.colour},
       codes:{type:sessionCode(ctx,s),service:sIds.map(id=>placeCode(services.get(id))).join('+'),location:placeCode(locations.get(s.location_id)),time_of_day:time.code},
       part:{key:time.code,name:time.name,start:time.start},

@@ -6376,6 +6376,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-bar.xl-gap{border:1px dashed var(--err);background-color:var(--surface);color:var(--err-text)}
 .xl-bar.xl-none{border-style:dashed;background-color:var(--surface)}
 .xl-bar:is(.xl-off,.xl-context){background-color:var(--sub);border-color:var(--control-line);color:var(--muted)}
+.xl-bar.xl-alone{border:2px dashed var(--ink)}
 .xl-bar.xl-off::after{content:"";position:absolute;inset-inline:0;top:50%;border-top:1px solid var(--control-line)}
 .xl-bar:is(.xl-absent,.xl-leaving){background-color:var(--surface);border-style:dashed;color:var(--ink-2);text-decoration:line-through}.xl-bar.xl-proposed{border-style:dashed}
 .view-legend .xl-bar.lg-mark{position:relative;display:inline-block;top:auto;left:auto;width:18px;height:9px;padding:0;vertical-align:-1px}
@@ -6483,6 +6484,7 @@ button.tl-ag-item{cursor:pointer}
 .sp-date-mark{font-size:calc(var(--text-xl) / 2);font-weight:600;color:var(--duty-ink,var(--ink-2))}
 .sp-team.tree>.tm-kids{margin-inline-start:0;padding-inline-start:0;border-inline-start:0}
 .sp-tree-row{display:flex;align-items:baseline;gap:var(--space-0-5)}
+.sp-need{min-width:0;color:var(--ink-2);font-size:var(--pill-fs);font-style:italic}.sp-need.pchip.gap{height:auto;min-height:0;color:var(--warn-text);font-style:normal;overflow:visible}.sp-need>.pchip-text{white-space:normal}
 .sp-branch{flex:none;font-family:var(--mono);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);line-height:1;color:var(--control-line);user-select:none}
 .export-body .sp-pchip{display:block;flex:0 1 auto;max-width:100%;height:auto;min-height:0;padding:0 calc(var(--space-1) - var(--space-px));border:0;font-size:var(--pill-fs);line-height:1.25;white-space:normal;overflow:visible;cursor:default}
 .export-body .sp-pchip .pchip-name{display:inline;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}

@@ -3,6 +3,9 @@ duty's supervisor on a line of its own, whole and never cut, at desktop and phon
 switch; the Service image continues a row taller than a page on the next pages at whole sessions, teams or trainees,
 never shrunk and never past its paper (Week and Month, Tree and Box); a staff reader's image holds only the pairs their
 own schedule shows; a group image keeps the People image's line."""
+import csv
+import io
+from pathlib import Path
 import re
 import zipfile
 from dataclasses import replace
@@ -16,6 +19,7 @@ from apps.api.main import create_app
 from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, show_names, route_fetch  # noqa: F401
 from .test_browser_qa_planner import settled
 from .test_browser_schedule_cards import paired
+from .test_browser_export_display import format_as
 from .test_browser_schedule_export import open_export
 from .test_browser_team_box import supervision_layout
 
@@ -560,4 +564,32 @@ def test_a_group_image_draws_no_line_when_the_reply_carries_no_pairing(browser, 
         dialog.get_by_role('button', name='Cancel', exact=True).click()
     finally:
         page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_paper_and_data_say_which_trainee_has_no_supervisor(browser, live_server, h):
+    """The screen marks a team's problem with an icon and a tip; Week and Month on paper and the List's CSV say it in words,
+    a missing supervisor in the dashed box of an open place, whole and inside its day."""
+    from .test_browser_team_box import T5, fixture, open_view
+    w, _ = fixture(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        for view in ('Week', 'Month'):
+            open_view(page, w, view, open_first=False)
+            dialog, preview = open_export(page)
+            said = preview.locator('.export-body .sp-need')
+            expect(said).to_have_text(['3 · limit 2', 'Needs supervisor', 'Unpaired', 'Supervisor not on this session'])
+            expect(preview.locator('.export-body .team-box', has_text='Needs supervisor')).to_contain_text(T5)
+            assert said.evaluate_all("""ns => ns.filter(n => n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().right > n.closest('.wk-cell').getBoundingClientRect().right + 1
+                || n.classList.contains('gap') && getComputedStyle(n).borderTopStyle !== 'dashed').map(n => n.textContent)""") == [], view
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        open_view(page, w, 'List', open_first=False)
+        dialog, _ = open_export(page)
+        format_as(dialog, 'Data (CSV)')
+        with page.expect_download() as got:
+            dialog.get_by_role('button', name='Save CSV', exact=True).click()
+        people = [r['People'] for r in csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'), newline=''))]
+        assert [p for p in people if 'Needs supervisor' in p] == [p for p in people if T5 in p] != [], people
+    finally:
         context.close()

@@ -1397,7 +1397,9 @@ and a desktop window narrowed below it gets the same rule at once.
   picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). What a switch leaves out
   (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed
   sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
-  none that is open. A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+  none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
+  every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
+  again. A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
   stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.

@@ -184,6 +184,9 @@ def test_beside_a_minimum_or_a_target_the_maximum_counts_calendar_days_and_the_p
     [issue] = told(policy)
     assert (issue['facts'], [f['kind'] for f in issue['fixes']]) == ({'max': 8, 'metric': 'scheduled_hours'}, ['own_line', 'acknowledge'])
     assert issue['fixes'][0]['ops'] == [{'line_id': uid('line'), 'split': True}] and not any(f['recommended'] for f in issue['fixes'])
+    # A maximum of 0 is broken by any work on any day, so nothing is asked; nor of "no maximum".
+    assert not told(beside({**other, 'max': 0} if 'min' in other else {'target': 0, 'max': 0}, version)) and not told(beside({**other, 'max': None}, version))
+    assert found(data, beside({'min': 0, 'max': 0}, version))
     # Nothing to tell of a maximum alone, a longer period or advice.
     advice = copy.deepcopy(policy)
     advice['definition']['rule']['lines'][0]['numbers']['max']['level'] = 'high'

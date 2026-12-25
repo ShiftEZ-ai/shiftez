@@ -2630,7 +2630,8 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
                 out.append(issue('counting_ends', [n], {key: counting_ends[n][key] for key in ('counting_end', 'validity_end')},
                                  fixes=[_fix('acknowledge', True)]))
             block, most = _settings(rule, line).get('block_quota', {}), (line.get('numbers') or {}).get('max') or {}
-            if (active[n] and most.get('value') and most.get('level', 'mandatory') in (None, 'mandatory') and _kinds(rule, line) == ['block_quota']
+            # Not of a maximum of 0: any work breaks it, however its day is counted, so there is nothing to ask.
+            if (active[n] and most.get('value') not in (None, 0) and most.get('level', 'mandatory') in (None, 'mandatory') and _kinds(rule, line) == ['block_quota']
                     and block.get('window_days') == 1 and block.get('window_alignment', 'rolling') == 'rolling' and block.get('metric') in ('duties', 'scheduled_hours')):
                 out.append(issue('calendar_day', [n], {'max': most['value'], 'metric': block['metric']}, fixes=[
                     _fix('own_line', False, [{'line_id': ids[n], 'split': True}], line_id=ids[n]), _fix('acknowledge')]))

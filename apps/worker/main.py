@@ -219,6 +219,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         if event.payload['notice'] == 'audience_failed':
             from apps.api.services.swaps import AUDIENCE_FAILED_MESSAGE, AUDIENCE_FAILED_TITLE
             return AUDIENCE_FAILED_TITLE, AUDIENCE_FAILED_MESSAGE
+        if event.payload['notice'] == 'ended':
+            row = db.get(m.SwapRequest, event.payload['swap_id'])
+            zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
+            own = identity.person_id is not None and identity.person_id in event.payload['person_ids']
+            return (f"{'Your' if own else 'A'} {'give-away' if row.kind == 'give' else 'swap'} ended",
+                    notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
+                        f" {event.payload['reason']} The published rota counts, nothing was swapped. "
+                        'Open Schedule for the current duties. The duty can be offered again.'))
         return 'Your swap offer needs a new duty', 'The offered duty changed in the published rota. Open Requests to choose a current duty.'
     if event.kind == "swap":
         from apps.api.services.notification_names import swap_step, swap_text
@@ -408,7 +416,7 @@ def recipients_of(db, event, publication, roles, identities=None):
                        "today": _local_today(db, department.id),
                        m.Person: {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people)))}}
     return {iid for iid, identity in identities.items() if roles[iid] & {"coordinator", "approver"}
-            or (event.kind == "review" and "programme_lead" in roles[iid])
+            or ((event.kind == "review" or event.payload.get("review_route")) and "programme_lead" in roles[iid])
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or
                 staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))}
@@ -525,7 +533,9 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             if isinstance(cover_duty, Exception):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
-                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))):
+                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
+                    or (event.kind == 'swap' and event.payload.get('notice') == 'ended'
+                        and aware(event.payload['duty_start']) <= m.now())):
                 event.state, event.last_error = 'superseded', None
                 event.revision += 1
                 continue

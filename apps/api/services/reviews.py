@@ -52,7 +52,14 @@ def contributors(db, workspace):
         identities.update({swap.proposer_id, swap.recipient_id})
     identities.discard(None)
     people = dict(db.execute(select(m.Identity.id, m.Identity.person_id).where(m.Identity.id.in_(identities))).all())
-    return {'person:' + people[i] if people.get(i) else 'identity:' + i for i in identities}
+    keys = {'person:' + people[i] if people.get(i) else 'identity:' + i for i in identities}
+    if swap:
+        # Carried on by a publication, the change is prepared again: whoever prepared or sent it before still did.
+        from .swaps import continued_offers
+        earlier = next((row.workspace_id for row in continued_offers(db, swap) if row.workspace_id), None)
+        if earlier:
+            keys |= contributors(db, db.get(m.Workspace, earlier))
+    return keys
 
 
 def contributed(db, workspace, identity_id):

@@ -1062,7 +1062,7 @@ def on_published(db, actor, workspace, publication, row, reason):
         hidden.archived_at, hidden.archived_by = m.now(), actor.identity_id
         hidden.archive_reason = reason
         hidden.revision += 1
-    continue_open_offers(db, actor, workspace.base_publication_id, publication)
+    continue_swaps(db, actor, db.get(m.Publication, workspace.base_publication_id), publication)
     return person_changes
 
 
@@ -1214,36 +1214,57 @@ def absence_attention(db, actor):
         for rid, pid, name, start, end, status, sid, aid, pub, _ in sample]} if count else None
 
 
-def continue_open_offers(db, actor, previous_id, publication):
-    previous = db.get(m.Publication, previous_id)
-    matching = {}
-    for a, b in pairs(previous.snapshot['shifts'], publication.snapshot['shifts']):
-        if a and b and swaps.semantic_content([a]) == swaps.semantic_content([b]):
-            for p in a['participants']:
-                candidates = [q for q in b['participants'] if q['person_id'] == p['person_id']
-                              and aware(q['start']) == aware(p['start']) and aware(q['end']) == aware(p['end'])]
-                if len(candidates) == 1:
-                    matching[p['id']] = candidates[0]['id']
-    offers = list(db.scalars(select(m.SwapRequest).where(m.SwapRequest.publication_id == previous_id,
-        m.SwapRequest.open_offer.is_(True), m.SwapRequest.recipient_person_id.is_(None),
-        m.SwapRequest.status == 'offered', m.SwapRequest.expires_at > m.now())))
-    for offer in offers:
-        # A still-in-force earlier slice needs no replacement offer.
-        assignment = db.get(m.Assignment, offer.first_assignment_id)
-        if previous.current and swaps.in_force(db, previous, assignment):
+def followed_duties(previous, publication, wanted):
+    """Where each wanted assignment of the previous version stands in the new one: (the same duty's assignment there,
+    why the others have none).
+
+    A duty is the same while its session and this person's own part in it are unchanged. Who else works in that session may
+    change: the swap is checked again before it is published."""
+    same, ended = {}, dict.fromkeys(wanted, swaps.DUTY_CLOSED)
+    for old, new in pairs(previous.snapshot['shifts'], publication.snapshot['shifts']):
+        for part in old['participants'] if old else ():
+            if part['id'] not in ended or new is None or new['cancelled'] or new.get('closed'):
+                continue
+            own = [p for p in new['participants'] if p['person_id'] == part['person_id']]
+            content = swaps.semantic_content([{**old, 'participants': [part]}])
+            matches = [p['id'] for p in own if swaps.semantic_content([{**new, 'participants': [p]}]) == content]
+            if len(matches) == 1:
+                same[part['id']] = matches[0]
+                del ended[part['id']]
+            else:
+                ended[part['id']] = swaps.DUTY_CHANGED if own else swaps.DUTY_REASSIGNED
+    return same, ended
+
+
+def continue_swaps(db, actor, previous, publication):
+    """Every swap still under way on the previous version goes on where it was, or ends and says why."""
+    S = m.SwapRequest
+    on_previous = select(S).where(S.department_id == publication.department_id,
+                                  S.publication_id == previous.id).order_by(S.created_at, S.seq)
+    rows = list(db.scalars(on_previous.where(or_(S.status.in_(swaps.AGREED_STATES), swaps.unclaimed_open()), S.expires_at > m.now())))
+    duties = {row.id: [a for a in (row.first_assignment_id, row.second_assignment_id) if a] for row in rows}
+    if previous.current:
+        # A still-in-force earlier slice needs no replacement.
+        rows = [row for row in rows if not all(swaps.in_force(db, previous, db.get(m.Assignment, a)) for a in duties[row.id])]
+    if not rows:
+        return
+    same, ended = followed_duties(previous, publication, {a for row in rows for a in duties[row.id]})
+    for row in rows:
+        reason = next((ended[a] for a in duties[row.id] if a in ended), None)
+        if previous.current and any(swaps.in_force(db, previous, db.get(m.Assignment, a)) for a in duties[row.id]):
+            reason = swaps.DUTIES_APART
+        if not (row.open_offer and row.recipient_person_id is None):
+            swaps.carry_on(db, row, publication, same, reason)
             continue
-        offer.status, offer.revision = 'withdrawn', offer.revision + 1
-        if offer.first_assignment_id in matching:
-            replacement = m.SwapRequest(department_id=offer.department_id, publication_id=publication.id,
-                proposer_id=offer.proposer_id, proposer_person_id=offer.proposer_person_id, kind=offer.kind,
-                open_offer=True, first_assignment_id=matching[offer.first_assignment_id], expires_at=offer.expires_at,
-                status='offered', reason=offer.reason, reopened_from_id=offer.id)
+        row.status, row.revision = 'withdrawn', row.revision + 1
+        if reason is None:
+            replacement = swaps.successor(row, publication, same)
             db.add(replacement)
             db.flush()
             swaps.event(db, actor, replacement, 'reopened', 'Unchanged offered duty continued on the successor publication')
         else:
-            outbox(db, actor, f'swap:{offer.id}:{offer.revision}:rota_changed', 'swap',
-                {'swap_id': offer.id, 'person_ids': [offer.proposer_person_id], 'notice': 'rota_changed'})
+            outbox(db, actor, f'swap:{row.id}:{row.revision}:rota_changed', 'swap',
+                {'swap_id': row.id, 'person_ids': [row.proposer_person_id], 'notice': 'rota_changed'})
 
 
 def report_settings(db, actor):

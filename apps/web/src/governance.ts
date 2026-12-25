@@ -570,7 +570,7 @@ function prepareForm(ctx:Context,row:Row){
   },'Prepare draft amendment');
 }
 
-export type SwapHistoryEvent={action:string;actor?:string|null;actor_person_id?:string|null};
+export type SwapHistoryEvent={action:string;reason?:string|null;actor?:string|null;actor_person_id?:string|null};
 /** Who declined a swap when the invited colleague closed it instead of the proposer withdrawing it.
  *  Checks server-projected fields when present, else the swap's own history from GET /api/requests/all?id=
  *  where the closing swap.withdraw actor differs from the swap.offered actor. Null on self-withdrawal. */
@@ -592,6 +592,8 @@ export function swapDeclinedBy(r:Row,history?:readonly SwapHistoryEvent[]):strin
 export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
   const declined=swapDeclinedBy(r,history);
   if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
+  const ended=r.effective_status==='withdrawn'&&history?.find(e=>e.action==='swap.ended');
+  if(ended&&ended.reason)return ended.reason;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';
     // F12: the server found nobody to tell; never "waiting" for a colleague who cannot exist.

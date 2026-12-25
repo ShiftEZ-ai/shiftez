@@ -7,6 +7,7 @@ from datetime import date
 import pytest
 
 from apps.api import models as m
+from apps.api.db import transaction
 from apps.api.services import rule_catalogue
 from packages.domain import rule_lines as R
 from packages.domain import rule_map
@@ -182,3 +183,29 @@ def test_saved_lines_are_found_by_id_once(monkeypatch):
     assert len(calls) == 1
     assert [line.get('starts_on') for line in dated] == [
         rule_catalogue._dated_lines(current, 'duties_per_month', {}, [line], 1, today, today)[0][0].get('starts_on') for line in lines]
+
+
+def test_impact_of_a_rule_in_force_uses_the_rotas_current_check(h, monkeypatch):
+    from apps.api.services import policies
+    draft = h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')['workspace']
+    with transaction(h.app.state.engine) as db:
+        findings = db.get(m.Workspace, draft['id']).validation['findings']
+        rule = next(row.id for row in db.query(m.Policy).filter_by(status='active', department_id=h.seed['department_id'])
+                    if not any(found.get('rule_id') == row.id for found in findings))
+    checks, evaluate = [], policies.evaluate
+    monkeypatch.setattr(policies, 'evaluate', lambda *args, **kwargs: checks.append(1) or evaluate(*args, **kwargs))
+    assert h.get('approver', f'/api/policies/{rule}/impact') == {'impact': []}
+    assert checks == []
+    with transaction(h.app.state.engine, write=True) as db:  # a check of other inputs is no proof
+        row = db.get(m.Workspace, draft['id'])
+        row.validation = {**row.validation, 'fingerprint': 'stale'}
+    assert h.get('approver', f'/api/policies/{rule}/impact') == {'impact': []}
+    assert checks == [1]
+
+
+def test_impact_is_worked_out_when_the_check_names_the_rule():
+    from apps.api.services.policies import _checked_without
+    grouped = {'findings': [{'rule_id': 'a', 'detail': {'derived_findings': [{'rule_id': 'b', 'shift_id': 's', 'person_id': None}]}}]}
+    assert _checked_without(grouped, {'c'})
+    assert not _checked_without(grouped, {'a'}) and not _checked_without(grouped, {'b'})
+    assert not _checked_without(None, {'c'}) and not _checked_without({}, {'c'})

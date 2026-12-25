@@ -98,6 +98,34 @@ def test_without_a_clear_answer_nothing_more_is_sent(browser, live_server, h):
         context.close()
 
 
+def test_proposing_again_after_a_stop_sends_only_what_is_left(browser, live_server, h):
+    two_rules(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        set_both(page)
+        dialog, sent = open_proposal(page, 3), []
+
+        def second_waits(route):
+            if (route.request.post_data_json or {}).get('kind') != 'rule.propose':
+                return route.continue_()
+            sent.append(route.request.post_data_json['payload']['catalogue_id'])
+            if len(sent) == 2:  # not about this rule: nobody's change is taken now
+                return route.fulfill(status=429, json={'error': {'code': 'RATE_LIMITED', 'message': 'Too many requests.'}})
+            route.continue_()
+        page.route('**/api/commands', second_waits)
+        propose = dialog.get_by_role('button', name='Propose', exact=True)
+        propose.click()
+        expect(dialog).to_contain_text('1 of 2 proposed. Stopped at')
+        propose.click()
+        expect(toast(page, 'Proposed 2 rules')).to_be_visible()
+        expect(toast(page, 'Not sent')).to_have_count(0)
+        assert len(sent) == 3 and sent[1] == sent[2] != sent[0]
+        assert entry(h, 'duties_per_week')['proposed'] and entry(h, 'duties_per_month')['proposed']
+    finally:
+        context.close()
+
+
 def test_undo_of_a_batch_says_its_changes_are_unsent_again(browser, live_server, h):
     two_rules(h)
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -170,6 +198,12 @@ def test_shift_click_ticks_every_line_between(browser, live_server, h):
         expect(selection(page)).to_contain_text('1 rule · 3 lines')
         lines.nth(2).click(modifiers=['Shift'])  # the range takes the state of the box clicked
         assert [lines.nth(n).is_checked() for n in range(5)] == [False, True, False, False, False]
+        # From an open rule's own box to one of its lines: only the lines up to it.
+        page.keyboard.press('Escape')
+        own = page.get_by_label('Select Duties per week', exact=True)
+        own.click()
+        lines.nth(1).click(modifiers=['Shift'])
+        assert [lines.nth(n).is_checked() for n in range(5)] == [False, False, True, True, True]
         # From rule to rule: whole rules.
         page.keyboard.press('Escape')
         expect(selection(page)).to_have_count(0)

@@ -311,6 +311,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   if(!captured&&all.some(e=>ruleProposing(ruleKey(e))))redrawWhenSettled(target,refresh);
   // A search or filter hides a tick without losing it: what it hides is neither counted nor changed until it shows again.
   let visible=new Set<string>();
+  const leavesOf=(groups:RuleGroup[])=>new Set(groups.flatMap(g=>g.rows.flatMap(shownLeaves)));
   const isPicked=(k:string)=>selected.has(k)&&visible.has(k);
   const lines=(e:Entry)=>ruleView(e).lines;
   const leaves=(e:Entry)=>{const l=lines(e);return l.length?l.map(x=>'l:'+x.id):['r:'+e.id];};
@@ -549,14 +550,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const rowOfBox=(b:HTMLElement)=>{const line=b.closest<HTMLElement>('[data-line]'),rule=b.closest<HTMLElement>('[data-rule]');
     return line?'l:'+line.dataset.line:rule?'r:'+rule.dataset.rule:'';};
   /** Shift-click: every line between the last box ticked and this one takes this one's state. A closed rule in between
-   *  counts whole, an open one by its own lines; a box that cannot be ticked is passed over. */
+   *  counts whole, an open one by its own lines (also from its own box to one of them); a box that cannot be ticked is passed over. */
   function tickRange(to:HTMLInputElement){
     const all=[...body.querySelectorAll<HTMLInputElement>('input.bulk-check')],a=all.findIndex(b=>!!lastTicked&&rowOfBox(b)===lastTicked),z=all.indexOf(to);
     if(a<0||z<0)return;
-    const keysOf=new Map(boxes),ends=[all[a],to];
+    const keysOf=new Map(boxes),ends=[all[a],to],within=(b:HTMLElement)=>ends.every(x=>b.closest('[data-rule]')!.contains(x));
     for(const b of all.slice(Math.min(a,z),Math.max(a,z)+1)){
       const row=rowOfBox(b);
-      if(b.disabled||!row||row.startsWith('r:')&&!ends.includes(b)&&b.closest('[data-rule]')!.querySelector('[data-line]'))continue;
+      if(b.disabled||!row||row.startsWith('r:')&&(!ends.includes(b)||within(b))&&b.closest('[data-rule]')!.querySelector('[data-line]'))continue;
       for(const k of keysOf.get(b)||[])to.checked?selected.add(k):selected.delete(k);
     }
   }
@@ -584,7 +585,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const old=body.querySelector<HTMLElement>(`li.rt-item[data-rule="${CSS.escape(id)}"]`);
     const rows=shown(),x=rows.find(r=>r.e.id===id);
     if(!old||!x||s.mode!=='rules'){draw();return;}
-    visible=new Set(rows.flatMap(shownLeaves));
+    visible=leavesOf(groupsOf(rows));
     const focused=document.activeElement as HTMLElement|null,key=focused&&old.contains(focused)?focused.dataset.key||focused.getAttribute('aria-label'):null;
     const next=ruleItem(x,rows);old.replaceWith(next);
     body.querySelector('.rt-lhead')?.replaceWith(header(rows));
@@ -765,8 +766,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function drawRules(){
     boxes=[];picks=[];
-    const rows=shown();visible=new Set(rows.flatMap(shownLeaves));
-    const groups=groupsOf(rows);
+    const rows=shown();
+    const groups=groupsOf(rows);visible=leavesOf(groups);
     // A conflict shows once, under the first of its two rules drawn (CONTRACT §6): the server's sentence and line numbers.
     const told=new Set<string>();
     const sections=groups.map(g=>{
@@ -1010,23 +1011,26 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const total=totalChanges();
     const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
       (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e))];}));
+    // Kept across a retry in the same dialog: what was sent is never sent, or called unsent, again.
+    let n=0,proposedId='';const sent=new Set<string>();
     confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{
-      let n=0,proposedId='';const refused:string[]=[];
+      const refused:string[]=[];
       // One Undo for all that was sent, however slow one of them is.
       await holdUndo(async()=>{for(const e of rules){
-        try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);n++;}
+        if(sent.has(e.id))continue;
+        try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);sent.add(e.id);n++;}
         catch(err){
           if(sessionChanged(err))throw err;
           const why=`${e.name}: ${(err as Error).message}`;
           // A refusal is about this rule alone: its change stays unsent and the others are still sent. Without a clear
-          // answer (the connection, a server fault) nothing more is sent.
-          if(err instanceof ApiError&&err.status>=400&&err.status<500&&!maybeSavedKind(err)){refused.push(why);continue;}
+          // answer (the connection, a server fault), or when nobody's would be taken (signed out, too many), nothing more is sent.
+          if(err instanceof ApiError&&[400,404,409,422].includes(err.status)&&!maybeSavedKind(err)){refused.push(why);continue;}
           await orHeld(refresh());
           throw new Error([`${n} of ${rules.length} proposed.`,...(refused.length?[`Not sent: ${refused.join(' ')}`]:[]),`Stopped at ${why}`].join(' '));
         }
       }});
       if(!n){await orHeld(refresh());throw new Error(`Nothing was proposed. ${refused.join(' ')}`);}
-      applied.clear();o.setLeave?.(null);
+      if(!refused.length)applied.clear();o.setLeave?.(null);  // a kept change keeps its fixes staged
       if(refused.length)notify(`${n} of ${rules.length} proposed. Not sent, and kept as unsent changes: ${refused.join(' ')}`,'warning',undefined,undefined,undefined,{undoOnWarning:true,stay:true});
       else notify(n===1?`Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
         'success',undefined,undefined,n===1&&proposedId?{label:'Open proposal',run:()=>go(ruleNotice(proposedId,()=>rules[0],rules[0].name).hash)}:undefined);

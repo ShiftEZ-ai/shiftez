@@ -13428,7 +13428,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       acts.push({label:a.invite_open?'Resend invitation':'New invitation link',icon:'send',run:link('account.resend','Invitation link','New invitation link')});
       if(a.invite_open)acts.push({label:'Revoke invitation',icon:'close',danger:true,armed:true,run:async()=>{await command('account.revoke_invite',{reason:'Invitation revoked'},i.id);await refresh();notify('Invitation revoked. The link no longer works.');}});}
     if(a&&!i.disabled&&a.accepted_at)acts.push({label:'Password reset link',icon:'lock',run:link('account.reset_link','Password reset link','Password reset link')});
-    if(!i.disabled&&(!a||a.accepted_at))acts.push({label:'End all sessions',icon:'logout',danger:true,armed:true,run:async()=>{const r=await command('account.end_sessions',{reason:'Ended all sessions'},i.id);notify((r.ended?`${who} was signed out everywhere (${plural(r.ended,'session')}).`:`${who} had no open sessions.`)+(r.calendar_links_ended?' Their calendar link stopped too.':''));}});
+    if(!i.disabled&&(!a||a.accepted_at))acts.push({label:'End all sessions and calendar link',icon:'logout',danger:true,armed:true,run:async()=>{const r=await command('account.end_sessions',{reason:'Ended all sessions'},i.id);notify((r.ended?`${who} was signed out everywhere (${plural(r.ended,'session')}).`:`${who} had no open sessions.`)+(r.calendar_links_ended?' Their calendar link stopped too.':''));}});
     return acts;};
   const orderedIdentities=orderSignInIdentities(identities,accounts);
   const people=()=>dataTable<Row>({id:'access',noun:['person','people'],rows:orderedIdentities,rowId:i=>i.id,searchLabel:'Search people with access',searchPlaceholder:admin?'Name or sign-in':'Name',

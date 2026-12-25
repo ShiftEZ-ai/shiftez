@@ -399,7 +399,7 @@ class Settings:
     worker_supersession_retry_max_seconds: int = 600
     worker_heartbeat_max_age_seconds: int = 180
     smtp_private_host_allowlist: str = ""
-    smtp_sender_allowlist: str = ""  # addresses or @domains the deployment's own mail account may send as; empty: any
+    smtp_sender_allowlist: str = ""  # addresses or domains the deployment's mail account and private relays may send as; empty: any
     worker_poll_seconds: int = 2
     worker_claim_max_defer_seconds: int = 20
     worker_interactive_slots: int = 2

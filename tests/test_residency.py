@@ -1613,3 +1613,35 @@ def test_a_lead_never_starts_their_own_authority_over_a_person(r):
     # Their own trainee's dates and further programmes stay theirs to manage.
     h.configure("programme_memberships", {**value, "ends_on": "2028-08-01"}, mine["id"], mine["revision"], role="programme_lead")
     h.configure("programme_memberships", {"person_id": people[0], "programme_id": own["id"], **dates}, role="programme_lead")
+
+
+def test_a_lead_keeps_what_a_coordinator_planned_and_undoes_only_their_own_change(r):
+    h, p, c, types, people, blocks = r
+    pid = h.configure("people", {"display_name": "Fictional future trainee"})["record"]["id"]
+    value = {"person_id": pid, "programme_id": p["id"], "starts_on": "2090-01-01", "ends_on": "2091-01-01"}
+    row = h.configure("programme_memberships", value, role="coordinator")["record"]
+    def save(changes, status=200, role="programme_lead"):
+        nonlocal row
+        saved = h.configure("programme_memberships", {**value, **changes}, row["id"], row["revision"], role=role, status=status)
+        row = saved["record"] if status == 200 else row
+    def step(action, status=200, role="programme_lead"):
+        nonlocal row
+        saved = h.command(role, "programme_membership." + action, {"reason": REASON}, row["id"], row["revision"], status=status)
+        row = saved["record"] if status == 200 else row
+    save({"starts_on": "2026-01-01"}, status=403)
+    save({"starts_on": "2090-02-01"})
+    save({})  # their own postponement, undone
+    step("withdraw")
+    step("restore")
+    step("withdraw", role="coordinator")
+    step("restore", status=403)
+    h.get("programme_lead", f"/api/people/{pid}/trainee-notes", status=403)
+    # A trainee ended by mistake comes back through Undo, but not once a coordinator has ended them.
+    mine = next(x for x in h.get("programme_lead", "/api/catalogues")["programme_memberships"] if x["person_id"] == people[0])
+    value, row = {key: mine[key] for key in ("person_id", "programme_id", "starts_on", "ends_on")}, mine
+    save({"ends_on": "2026-07-02"})
+    save({"ends_on": "2028-08-01"}, status=403)
+    save({})
+    h.get("programme_lead", f"/api/people/{people[0]}/trainee-notes")
+    save({"ends_on": "2026-07-02"}, role="coordinator")
+    save({}, status=403)

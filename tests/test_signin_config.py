@@ -910,12 +910,15 @@ def test_api_institutional_callback_retains_remember_and_existing_identity(h, mo
 @pytest.mark.parametrize("changes, status", [
     ({"institutional_bindings": []}, 401), ({"mode": "password_only", "institutional_enabled": False}, 401),
     ({"mode": "institutional_only"}, 200)])
-def test_a_removed_link_or_provider_ends_the_sessions_made_through_it(h, changes, status):
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_removed_link_or_provider_ends_the_sessions_made_through_it(h, changes, status, recorded):
     installation, staff = h.client(s.INSTALLATION_ADMIN_ROLE), h.client("staff")
     assert installation.put(PATH, json=provider(h)).status_code == 200
     with transaction(h.app.state.engine, write=True) as db:
         for session in db.scalars(select(m.Session).where(m.Session.identity_id == h.seed["identities"]["staff"])):
-            session.auth_method = "oidc"
+            session.auth_method = "oidc" if recorded else None
+        if not recorded:  # a session from before the method was kept, of an identity the provider issued
+            db.get(m.Identity, h.seed["identities"]["staff"]).issuer = "https://idp.test"
     assert staff.get("/api/me").status_code == 200
     saved = installation.put(PATH, json=provider(h, **{"expected_revision": 1, **changes}))
     assert saved.status_code == 200, saved.text

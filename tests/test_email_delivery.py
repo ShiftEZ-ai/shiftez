@@ -913,11 +913,11 @@ def test_legacy_pending_event_child_without_occurrence_pin_keeps_strict_master_r
         else [('sent', None, 'sent', 1)])
 
 
-@pytest.mark.parametrize('allowlist, sent', [('', True), ('@example.test', True), ('Invites@Example.test', True),
+@pytest.mark.parametrize('allowlist, sent', [('', True), ('@example.test', True), ('Invites@Example.test', True), ('example.test', True),
                                              ('other@example.test, @elsewhere.test', False)])
 def test_the_deployment_decides_which_addresses_its_mail_account_sends_as(h, monkeypatch, allowlist, sent):
     from types import SimpleNamespace
-    config = SimpleNamespace(sender_address='invites@example.test', smtp_username='synthetic-sender', timeout_seconds=5)
+    config = SimpleNamespace(sender_address='invites@example.test', smtp_username='synthetic-sender', smtp_host='', timeout_seconds=5)
     monkeypatch.setenv('ROTA_SMTP_HOST', 'approved-relay.example.test')
     monkeypatch.setenv('ROTA_SMTP_PASSWORD', 'synthetic-private-password')
     reached = []
@@ -936,5 +936,12 @@ def test_the_deployment_decides_which_addresses_its_mail_account_sends_as(h, mon
     else:
         with pytest.raises(email.DeliveryError) as refused:
             email.send_smtp(None, delivery, None, config, settings)
-        assert refused.value.draft
+        assert refused.value.draft and refused.value.code == 'SMTP_SENDER_NOT_ALLOWED'
     assert bool(reached) is sent
+    # A private relay trusts this installation's address, so it follows the same list; a department's own server does not.
+    from apps.api.services.email_settings import sender_allowed
+    settings = replace(settings, smtp_private_host_allowlist='relay.internal.test')
+    config.smtp_username, config.smtp_host = '', 'Relay.internal.test'
+    assert sender_allowed(config, settings) is sent
+    config.smtp_host = 'mail.example.test'
+    assert sender_allowed(config, settings)

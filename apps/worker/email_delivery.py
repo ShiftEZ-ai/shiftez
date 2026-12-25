@@ -306,7 +306,7 @@ def send_smtp(db, delivery, message, config, settings):
         if config.smtp_username and not password:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
         if not sender_allowed(config, settings):
-            raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
+            raise DeliveryError("SMTP_SENDER_NOT_ALLOWED", draft=True)
         # Deployment credentials must never follow an administrator's relay destination.
         host = env_alias("SMTP_HOST", "") if password else config.smtp_host
         port = int_env_alias("SMTP_PORT", 587) if password else config.smtp_port

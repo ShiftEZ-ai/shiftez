@@ -144,16 +144,28 @@ def programme_write_access(db, actor, kind, value):
         require(value.person_id != actor.person_id, "FORBIDDEN", "A different coordinator must change your own programme membership", 403)
 
 
-def enrolment_access(db, actor, value):
-    """Membership gives a lead authority over a person's notes and leave, so a lead never starts it themselves."""
+def enrolment_access(db, actor, value, row=None):
+    """Membership gives a lead authority over a person's notes and leave, so a lead never starts it themselves.
+    On a stored `row` they may also keep or shorten what a coordinator planned, and undo their own latest change."""
     if actor.permits("admin", "coordinator"):
         return
     from .training import lead_programmes
-    M = m.ProgrammeMembership
-    led = db.scalar(select(M.id).where(M.department_id == actor.department_id, M.withdrawn.is_(False),
-        M.person_id == value.person_id, M.ends_on > independence.today(db, actor.department_id),
-        M.programme_id.in_(lead_programmes(db, actor))).limit(1))
-    require(led is not None, "FORBIDDEN",
+    M, H, today = m.ProgrammeMembership, m.DefinitionHistory, independence.today(db, actor.department_id)
+    allowed = db.scalar(select(M.id).where(M.department_id == actor.department_id, M.withdrawn.is_(False),
+        M.person_id == value.person_id, M.starts_on <= today, M.ends_on > today,
+        M.programme_id.in_(lead_programmes(db, actor))).limit(1)) is not None
+    if not allowed and row is not None:
+        allowed = (not row.withdrawn and row.person_id == value.person_id and row.ends_on > today
+                   and value.starts_on >= row.starts_on)
+    if not allowed and row is not None:
+        versions = {version.object_revision: version for version in db.scalars(select(H).where(
+            H.department_id == actor.department_id, H.object_id == row.id, H.object_revision.in_((row.revision, row.revision - 1)),
+            H.kind.in_(("programme_memberships", "programme_membership.withdraw", "programme_membership.restore"))))}
+        latest, before = versions.get(row.revision), versions.get(row.revision - 1)
+        allowed = (latest is not None and before is not None and latest.actor_id == actor.identity_id
+                   and all(before.snapshot.get(key) == json_value(getattr(value, key))
+                           for key in ("person_id", "programme_id", "starts_on", "ends_on")))
+    require(allowed, "FORBIDDEN",
             "Ask a coordinator to add this person: you can change only people who are already in your programmes", 403)
 
 
@@ -436,7 +448,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         if kind != "programmes" or row:
             programme_write_access(db, actor, kind, row if kind == "programmes" else value)
         if kind == "programme_memberships":
-            enrolment_access(db, actor, value)
+            enrolment_access(db, actor, value, row)
     # A save that leaves the short code out keeps the stored one (forms and imports that predate the field).
     if kind in {'categories', 'assignment_types', 'services', 'locations'} and row and 'short_code' not in payload.value:
         value = value.model_copy(update={'short_code': row.short_code or ''})
@@ -1637,6 +1649,7 @@ def withdraw_relationship(db, actor, command):
     if restoring:
         require(row.withdrawn, 'RELATIONSHIP_NOT_WITHDRAWN', 'This record is already present; reload its current revision', 409)
         if cls is m.ProgrammeMembership:
+            enrolment_access(db, actor, row, row)
             validate_references(db, actor, 'programme_memberships', schema.model_validate(values), row.id)
         else:
             _relationship_value(db, actor, family, values, row.id, value.reason)

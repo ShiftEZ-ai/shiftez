@@ -57,6 +57,14 @@ def open_links(db, identity_id, purpose=None):
     return [link for link in db.scalars(query) if aware(link.expires_at) > m.now()]
 
 
+def revoke_links_on_grant(db, identity_id, department_id, role):
+    """Another department's admin may no longer reset this sign-in (managed), nor by a link made before the grant."""
+    lock_link_account(db, identity_id)
+    for link in open_links(db, identity_id):
+        if role in s.EXPLICIT_ROLES or link.purpose == "reset" and link.department_id != department_id:
+            link.revoked_at, link.revision = m.now(), link.revision + 1
+
+
 def lock_link_account(db, identity_id):
     # Link writers and acceptance share this row lock, including liveness writes.
     return db.scalar(select(m.Account).where(m.Account.identity_id == identity_id).with_for_update()
@@ -95,7 +103,9 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None,
     if keep:
         scope.append(m.Session.id != keep)
     if method:
-        scope.append(m.Session.auth_method == method)
+        # Sessions from before the method was recorded: an identity the provider issued signs in only through it.
+        issued = select(m.Identity.id).where(m.Identity.id == identity_id, m.Identity.issuer != LOCAL_ISSUER).exists()
+        scope.append((m.Session.auth_method == method) | (m.Session.auth_method.is_(None) & issued))
     # Count and audit live sessions as before. Fence every targeted credential against in-flight activity.
     live = set(db.scalars(select(m.Session.id).where(*scope, live_session_clause(moment, db=db))))
     ended = list(db.scalars(update(m.Session).where(*scope)

@@ -8,10 +8,14 @@ from .common import expected
 
 
 def sender_allowed(config, settings):
-    """Departments share the deployment's mail account, so the deployment decides the addresses it may send as."""
-    allowed = {item.strip().casefold() for item in settings.smtp_sender_allowlist.split(',') if item.strip()}
+    """Departments share the deployment's mail account and private relays, so it decides the addresses they send as."""
+    def items(text):
+        return {item.strip().rstrip('.').casefold() for item in text.split(',') if item.strip()}
+    allowed = items(settings.smtp_sender_allowlist)
+    shared = config.smtp_username or config.smtp_host.rstrip('.').casefold() in items(settings.smtp_private_host_allowlist)
     address = (config.sender_address or '').casefold()
-    return not config.smtp_username or not allowed or address in allowed or '@' + address.rpartition('@')[2] in allowed
+    domain = address.rpartition('@')[2]
+    return not shared or not allowed or bool({address, domain, '@' + domain} & allowed)
 
 
 def status(db, actor, settings):

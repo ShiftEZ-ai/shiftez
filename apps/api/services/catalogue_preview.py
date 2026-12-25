@@ -208,7 +208,7 @@ def _preview_source(db, actor, command):
             proposed = CATALOGUE_SCHEMAS[payload.catalogue].model_validate(payload.value)
             programme_write_access(db, actor, payload.catalogue, proposed)
             if payload.catalogue == "programme_memberships":
-                enrolment_access(db, actor, proposed)
+                enrolment_access(db, actor, proposed, source)
     before = record(source) if source is not None else None
     if before is not None and payload.catalogue == "people":
         # Match the record write_catalogue returns, so a contact-only change still compares equal.

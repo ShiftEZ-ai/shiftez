@@ -40,10 +40,16 @@ def test_other_marks_keep_their_words_and_tones(client_modules):
 
 def test_a_covered_line_is_said_in_the_servers_words_and_names_the_tighter_one(client_modules):
     warning = {'kind': 'no_effect', 'line': 1, 'line_id': 'b', 'other': 0, 'other_id': 'a', 'numbers': ['max'], 'message': 'Covered by line 1: at most 2 is always reached first'}
-    mark, other, words = run(client_modules, '[m.issueMark(i.w.kind),m.otherLineOf(i.w,"b"),m.checkWords(i.entry,()=>[{id:"a",numbers:{}},{id:"b",numbers:{}}],names).warn(i.w)]',
+    mark, other, words = run(client_modules, '[m.issueMark(i.w.kind,"≤ 2"),m.otherLineOf(i.w,"b"),m.checkWords(i.entry,()=>[{id:"a",numbers:{}},{id:"b",numbers:{}}],names).warn(i.w)]',
                              {'w': warning, 'entry': ENTRY})
-    assert (mark, other) == ({'text': '⚠ Covered', 'tone': 'warn'}, 'a')
+    assert (mark, other) == ({'text': '⚠ Covered by ≤ 2', 'tone': 'warn'}, 'a')
     assert words == warning['message']
+
+
+def test_a_covered_line_always_names_what_covers_it(client_modules):
+    """"Covered" alone is the Schedule's word for a session that has all its people."""
+    assert run(client_modules, "[m.issueMark('no_effect','≤ 4 and ≥ 1').text,m.issueMark('no_effect').text]", {}) == [
+        '⚠ Covered by ≤ 4 and ≥ 1', '⚠ Covered by another line']
 
 
 def test_a_split_placement_order_is_a_warning_in_the_servers_words(client_modules):

@@ -6941,13 +6941,14 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pc-links{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-5);padding:var(--space-2-5) 0;border-top:1px solid var(--line)}
 .pc-links .link-button{min-height:24px;padding-block:0;font-size:var(--text-sm)}
 .pc-num{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);padding:0;border:0;background:none;color:inherit;font:inherit}
-.pc-num>b{font-size:26px;font-weight:650;line-height:30px;font-variant-numeric:tabular-nums}
+.pc-num>b{font-size:var(--text-4xl);font-weight:650;line-height:30px;font-variant-numeric:tabular-nums}
 .pc-num.small>b{font-size:var(--text-xl);line-height:var(--space-6)}
 .pc-num>.pr-bar{flex:1;min-width:60px}
 .pc-num.over>b,.pc-over{color:var(--err-text)}
 .pc-over{display:inline-flex;align-items:center;gap:var(--space-0-5);font-weight:600}
 .pc-over>.icon{width:14px;height:14px}
-.pc-open{justify-self:start!important;cursor:pointer;border-radius:var(--r-sm)}
+.pc-body>.pc-open{justify-self:start}
+.pc-open{cursor:pointer;border-radius:var(--r-sm)}
 .pc-open>span{color:var(--accent-text);text-decoration:underline;text-underline-offset:3px}
 .pc-duty{display:flex;flex-direction:column;gap:var(--space-2);min-width:0;padding:var(--space-1-5) var(--space-2-5);border-radius:var(--r);background:var(--accent-soft)}
 .pc-when{margin:0;overflow-wrap:anywhere}

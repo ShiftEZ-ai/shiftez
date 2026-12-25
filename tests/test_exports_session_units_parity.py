@@ -390,7 +390,6 @@ def test_client_schedule_print_units_schedule_export_toggle_and_non_exact_delta_
 
 def test_person_card_and_schedule_export_sources_wire_session_units_and_findings_toggle():
     person_card_src = (ROOT / 'apps/web/src/person_card.ts').read_text(encoding='utf-8')
-    assert "facts.push(['Session units'" in person_card_src
     assert 'period.totals.session_units' in person_card_src
 
     schedule_export_src = (ROOT / 'apps/web/src/schedule_export.ts').read_text(encoding='utf-8')

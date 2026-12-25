@@ -292,7 +292,8 @@ def test_150_people_changes_with_current_rotas_and_rule_history(people_measureme
     assert changed['count'] == 150 and undone['count'] == 150
     assert metrics[f'{action}_preview_150_selects'] <= 400, metrics
     assert all(metrics[f'{action}_{phase}_150_selects'] <= 800 for phase in ('apply', 'undo')), metrics
-    assert [metrics[f'{action}_{phase}_150_flushes'] for phase in ('preview', 'apply', 'undo')] == [1, 2, 1], metrics
+    # A plain catalogue or tag batch is written and checked once, without a separate trial.
+    assert [metrics[f'{action}_{phase}_150_flushes'] for phase in ('preview', 'apply', 'undo')] == [1, 1, 1], metrics
     assert all(active and not tags for active, tags in restored)
 
 

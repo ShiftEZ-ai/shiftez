@@ -591,6 +591,16 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
             if value is not None:
                 limits.append(f'{direction} {value:g} {_singular("team leads", value)}')
         return ' and '.join(limits) or 'the team-lead requirement applies'
+    if kind in {'run_length', 'days_off_run'}:
+        # This copy's own bounds: a line's other number can belong to another rule kind and level.
+        unit, low, high = _KIND_LABELS[kind][0], rule.get('minimum'), rule.get('maximum')
+        if low is not None and high is not None:
+            return (f'exactly {low:g} {_singular(unit, low)}' if low == high
+                    else f'between {low:g} and {high:g} {_singular(unit, high)}')
+        if low is not None:
+            return f'at least {low:g} {_singular(unit, low)}'
+        if high is not None:
+            return f'at most {high:g} {_singular(unit, high)}'
     number = rule_number(rule) or {}
     value = number.get('value')
     if complete and kind in {'balance_goal', 'allocation_preference'}:
@@ -716,6 +726,7 @@ def _singular(unit, value):
         return unit
     return {'duties': 'duty', 'people': 'person', 'hours': 'hour', 'minutes': 'minute', 'trainees': 'trainee',
             'team leads': 'team lead', 'days in a row': 'day in a row',
+            'working days in a row': 'working day in a row',
             'weekends in a row': 'weekend in a row', 'session units': 'session unit'}.get(unit, unit)
 
 
@@ -749,7 +760,8 @@ def _text(copy, who, where, when, number, *, audience='', condition='', level='m
 
 def _summary_short(sentence):
     """Keep the rule's core wording while dropping dates and preference qualifiers."""
-    core = sentence['text'].removesuffix('.').rsplit(' (', 1)[0]
+    # Cut at the dates themselves: the condition after them can hold brackets of its own.
+    core = sentence['text'].removesuffix('.').rsplit(f" ({sentence['when']}", 1)[0]
     core = re.sub(r'\s+\(preference, [^)]+\)', '', core).replace('(', '').replace(')', '')
     number, cell = sentence.get('number'), sentence.get('cell')
     if number and cell and number in cell:

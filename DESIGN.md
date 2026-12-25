@@ -1391,7 +1391,8 @@ and a desktop window narrowed below it gets the same rule at once.
   Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
 - Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
 - **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and
-  no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". A view drawn as on
+  no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". For a CSV
+  *Include* offers only what changes it: *Title* and *Period* name the file, *Status* is a layout's or a ZIP's; Excel has none. A view drawn as on
   screen (Year) goes into a file without its tips. One mark cannot be switched off: *Draft, not published* is on every page,
   picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). What a switch leaves out
   (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed

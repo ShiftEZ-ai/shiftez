@@ -1506,6 +1506,8 @@ export function exportDialog(host:ExportHost){
       f.input.addEventListener('change',()=>change({[key]:f.input.value} as Partial<Print>));return f.wrap;};
     const seg=<K extends keyof Print>(label:string,key:K,options:[string,string][])=>segment(label,options,String(s[key]),k=>change({[key]:k} as Partial<Print>));
     const section=(title:string,...children:(HTMLElement|HTMLElement[]|'')[])=>el('section',{class:'export-group','aria-label':title},el('h3',{class:'export-group-title'},title),...children.flat());
+    /** Status in a CSV: a layout's rows and a bundle's contents say it, the table as on screen does not. */
+    let statusBox:HTMLElement|null=null;
     // A control that redraws the form does so once its own event has reached the dialog: the dialog's unsaved-changes
     // guard would find it gone from these settings ([data-lookup]) and take it for an edit ("Close anyway?" on Escape).
     const rebuild=()=>setTimeout(()=>{if(!closed&&!bundling)build();});
@@ -1595,10 +1597,10 @@ export function exportDialog(host:ExportHost){
       const pct=field('Zoom (%)','number',s.scale_percent??100,{min:25,max:200,step:5});pct.wrap.hidden=s.scale!=='custom';
       pct.input.addEventListener('change',()=>{if(pct.input.reportValidity())change({scale_percent:Number(pct.input.value)});});
       const scale=sel('Scale','scale',SCALES);scale.querySelector('select')!.addEventListener('change',()=>{pct.wrap.hidden=s.scale!=='custom';});
-      // Data has a name and rows, but no page: only what those can say.
-      const data=exportFormat==='csv';
+      // Data has a name and rows, but no page: only what those can say. Title and period name the file.
+      const data=exportFormat==='csv';statusBox=null;
       const includes=INCLUDES.filter(([k])=>data?['title','period','status'].includes(k):k!=='page_numbers'||exportFormat!=='html').map(([k,label])=>{const c=check(label,s.include.includes(k));
-        c.input.addEventListener('change',()=>change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)}));return c.wrap;});
+        c.input.addEventListener('change',()=>change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)}));if(data&&k==='status')statusBox=c.wrap;return c.wrap;});
       const repeat=check('Repeat column headers on every page',s.repeat_headers);repeat.input.addEventListener('change',()=>change({repeat_headers:repeat.input.checked}));
       const people=host.people,each=grouped();
       const imagesFor=groupable()?segment('Images for',[['view','This view'],['groups','Each group']],each?'groups':'view',k=>setGroups(k==='groups'?keptGroups:null)):[];
@@ -1778,6 +1780,7 @@ export function exportDialog(host:ExportHost){
         return;
       }
       const many=sets.length>1,short=phoneQuery.matches,each=grouped();
+      if(statusBox)statusBox.hidden=!s.layout&&!many;
       if(!saving)go.lastChild!.textContent=each?(failed?'Save again':'Save images'):s.format==='print'?'Print…':many?(short?'Save (.zip)':s.format==='png'?'Save images (.zip)':s.format==='html'?'Save HTML (.zip)':'Save CSV (.zip)'):s.format==='png'?'Save PNG':s.format==='html'?'Save HTML':s.format==='text'?'Save TXT':'Save CSV';
       kept.last={id:presetId,print:s};
       // Several sets: every page of every set is saved (no Page to save); the sets, how they are made, the paper and pixels.

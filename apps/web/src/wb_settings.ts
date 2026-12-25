@@ -13,7 +13,7 @@ import {RANGE_NAMES,type SchedRange} from './schedule.js';
 import {TIME_AXES} from './schedule_dimensions.js';
 import type {Row} from './types.js';
 import {isWbIcon,wbIcon,type WbIcon} from './wb_icons.js';
-import {chipChoice,chipToggle,colourPicker,dragList,eyeButton,groupHead,iconPicker,segmentRow,selectRow,settingsRow,sliderRow,tiles,toggleRow,valueMark,wbButton,wbIconButton} from './wb_controls.js';
+import {attempt,chipChoice,chipToggle,colourPicker,dragList,eyeButton,groupHead,iconPicker,segmentRow,selectRow,settingsRow,sliderRow,tiles,toggleRow,valueMark,wbButton,wbIconButton} from './wb_controls.js';
 import {STATUS_FILTERS,takenBy,WB_DIMS,wbDim,type Dims} from './wb_dims.js';
 import {canonical,setAxis,setLayout,setRange,swapAxes,type Density,type Hue,type RulesView,type ScheduleView,type SortField,type WbDim,type WbView} from './wb_view.js';
 import type {ViewStore} from './wb_store.js';
@@ -271,7 +271,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
 
   // ---- drawing
   function foots(){const m=store.meta;body.querySelector('.wb-result')?.replaceWith(result());foot.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbButton('Undo changes',null,()=>store.discard())]),el('span',{class:'grow'}),wbButton('Save as new',null,()=>saveAs(store)),...(m.canEdit&&!m.changed&&!m.locked?[wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'})]:[])]
-    :[wbIconButton('Copy link to this view','link',()=>copyLink(store)),wbIconButton('Duplicate view','copy',()=>void store.duplicate()),wbIconButton('Back to how it came','history',()=>store.restore()),el('span',{class:'grow'}),el('small',{class:'wb-saved'},wbIcon('check',14),'Saved')]));}
+    :[wbIconButton('Copy link to this view','link',()=>copyLink(store)),wbIconButton('Duplicate view','copy',()=>store.duplicate()),wbIconButton('Back to how it came','history',()=>store.restore()),el('span',{class:'grow'}),el('small',{class:'wb-saved'},wbIcon('check',14),'Saved')]));}
   function draw(){const page=panel.page;root.hidden=!page;if(!page){shown='';return;}
     const known=PAGES[page]?page:'main',m=store.meta,top=known===shown?body.scrollTop:0,fresh=shown===''||known!==shown,had=root.contains(document.activeElement);shown=known;
     keepFocus(root,()=>{
@@ -289,9 +289,9 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     if(had&&!fresh&&!root.contains(document.activeElement))root.focus({preventScroll:true});
     if(fresh&&!root.contains(document.activeElement))(body.querySelector<HTMLElement>('button:not([aria-disabled]),select,input')||root).focus({preventScroll:true});}
   function nameRow(){const m=store.meta,name=el('input',{type:'text',value:m.name,maxlength:160,'aria-label':'View name',disabled:!m.builtin&&!m.canEdit||!!m.gone,'data-focus-key':'wb:name'}) as HTMLInputElement;
-    name.addEventListener('change',()=>{if(name.value.trim())void store.rename(name.value);else name.value=m.name;});
+    name.addEventListener('change',()=>{if(name.value.trim())attempt(()=>store.rename(name.value));else name.value=m.name;});
     const row=el('div',{class:'wb-name'},wbIconButton('Change icon',isWbIcon(m.icon)?m.icon:'layout-grid',()=>{picking=picking==='view'?'':'view';draw();},{cls:'boxed',size:18,attrs:{'aria-expanded':String(picking==='view')}}),name);
-    return picking==='view'?el('div',{},row,iconPicker('Icon',m.icon,i=>{picking='';store.setIcon(i);})):row;}
+    return picking==='view'?el('div',{},row,iconPicker('Icon',m.icon,i=>{picking='';attempt(()=>store.setIcon(i));})):row;}
   function close(){const to=opener;go('');to?.isConnected&&to.focus();}
   root.append(head,body,foot);
   root.addEventListener('keydown',e=>{if(e.key!=='Escape'||e.defaultPrevented)return;e.stopPropagation();if(panel.page!=='main'&&panel.page)go(UP[panel.page]||'main');else close();});

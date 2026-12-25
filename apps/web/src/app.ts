@@ -5804,7 +5804,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const canLock=picked.some(s=>!s.locked&&!s.cancelled),canUnlock=picked.some(s=>s.locked),outdated=picked.some(s=>types.has(s.assignment_type_id)&&types.get(s.assignment_type_id)!==s.type_revision);
     const folded=[canLock,canUnlock,outdated].filter(Boolean).length>1;
     sel.show({count:selected.size,noun:['session','sessions'],key:JSON.stringify([data.workspace.id,...picked.map(s=>s.id).sort()]),detail:[closed?`${closed} closed`:'',locked?`${locked} locked`:'',away?`${away} in other weeks`:''].filter(Boolean).join(' · ')||undefined,
-      clear:()=>{selected.clear();void redraw();},actions:[
+      // The ticks in the grid are taken out where they are; a list of its own rows (no such boxes) is drawn again.
+      clear:()=>{selected.clear();const boxes=target.querySelectorAll<HTMLInputElement>('input.wk-check');if(!boxes.length){void redraw();return;}
+        for(const b of boxes)b.checked=false;updateSelectionBar();returnFocus(null);},actions:[
       ...(toResolve.length?[{label:'Resolve these',icon:'target' as IconName,run:()=>{startResolve(data.workspace.id,selected);schedulingSettings.open=schedulingSettings.editing=false;toCalendar(toResolve[0].shift);void redraw();},tip:plural(toResolve.length,'step')}]:[]),
       ...(picked.some(s=>!s.cancelled)?[{label:'Close sessions',icon:'close' as IconName,run:bulkRun('cancel'),...heldAct(onlyRotaCoordinator('close'),'Kept on the rota, marked closed')}]:[]),
       ...(picked.some(s=>s.cancelled)?[{label:'Reopen',icon:'play' as IconName,run:bulkRun('reopen'),...heldAct(onlyRotaCoordinator('close'))}]:[]),

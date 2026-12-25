@@ -838,7 +838,7 @@ def command(db, actor, command, settings):
                     'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
                     'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
                     'participation': 'staff', 'overtime': False, 'fixed': False, 'supervisor_person_id': None,
-                    'team_lead': False, 'segments': [], **planning.assignment_source(actor, 'manual')})
+                    'team_lead': False, 'segments': []})
     elif value.kind == 'move':
         moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
                  'end': changed[1]['end'], 'segments': [], 'team_lead': False}
@@ -851,7 +851,12 @@ def command(db, actor, command, settings):
         replacements = {selected['id']: other['person_id'], other['id']: selected['person_id']}
         for sh in changed:
             sh['participants'] = replaced_participants(sh['participants'], replacements)
+    # A typed reason and its author belong to one person on one duty: whoever comes to a duty starts without them.
+    stays = {p['id']: p['person_id'] for sh in kept for p in sh['participants']}
     for sh in changed:
+        for p in sh['participants']:
+            if stays.get(p['id']) != p['person_id']:
+                p.update(planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual'))
         sh['series_modified'] = bool(sh.get('series_id')) or sh.get('series_modified', False)
         if value.kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
             sh['series_snapshot'] = {**sh['series_snapshot'], 'definition': {**sh['series_snapshot']['definition'], 'close_when_all_usual_unavailable': False}}
@@ -966,9 +971,29 @@ def submit(db, actor, row, workspace, command):
             'changes': public_changes(row, candidate.validation, db=db, actor=actor)}
 
 
+def drop_carried_reasons(db, workspace):
+    """A change stored before reasons stayed with their person: only who held the duty with it, or got it here, keeps it."""
+    row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
+    if row is None or workspace.id not in change_list_owners(row):
+        return False
+    issued = schedule.in_force_snapshot(db, db.get(m.Publication, workspace.base_publication_id))['shifts']
+    dropped = False
+    held = {(sh.get('lineage_id') or sh['id'], p['person_id'], p.get('override_reason')) for sh in issued for p in sh['participants']}
+    for shift, seat in db.execute(select(m.Shift, m.Assignment).join(m.Assignment, m.Assignment.shift_id == m.Shift.id)
+                                  .where(m.Shift.workspace_id == workspace.id, m.Assignment.override_reason.is_not(None))).all():
+        typed_here = seat.source_at is not None and aware(seat.source_at) >= aware(workspace.created_at)
+        if not typed_here and (shift.lineage_id or shift.id, seat.person_id, seat.override_reason) not in held:
+            seat.override_reason = None
+            seat.revision += 1
+            workspace.validation, dropped = None, True  # the reason is no part of the check's fingerprint
+    return dropped
+
+
 def on_reviewed(db, actor, workspace, reason):
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
     if row and any(c['workspace_id'] == workspace.id for c in row.changes):
+        if workspace.status == 'draft':
+            drop_carried_reasons(db, workspace)
         note = workspace.return_note if workspace.status == 'draft' else None
         row.changes = [{**c, 'status': workspace.status,
                         'return_note': note}

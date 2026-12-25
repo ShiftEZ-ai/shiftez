@@ -4182,6 +4182,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         has_session = db.scalar(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id).limit(1)) is not None
         if prerequisite := submission_prerequisite(int(has_session)):
             require(False, prerequisite['code'], prerequisite['message'], 422, prerequisite)
+        from .published_changes import drop_carried_reasons, on_reviewed
+        if drop_carried_reasons(db, workspace):
+            validation = None
         result, data = review_gate_check(db, workspace, reuse=True) if validation is None else validation
         require_verified_rounds(data, result)
         acknowledged_gaps.submit(db, actor, workspace, result, value.acknowledgements, value.reason,
@@ -4200,7 +4203,6 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
         workspace.return_note = None
-        from .published_changes import on_reviewed
         on_reviewed(db, actor, workspace, value.reason)
         # Submission can change preference reservations. Preserve the checked inputs when there are none.
         if data['wishes']:

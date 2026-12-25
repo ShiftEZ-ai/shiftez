@@ -66,6 +66,14 @@ def change(h, publication_id, duty, kind, *, person=None, target=None, after=Non
                      revision=after['workspace']['revision'] if after else None)
 
 
+def place(h, draft, duty, person_id, reason):
+    """One person on this duty of a draft, with a typed reason."""
+    return h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'],
+        **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},
+        'participants': [{'person_id': person_id, 'start': duty['start'], 'end': duty['end']}],
+        'override_reason': reason}, revision=draft['revision'])['workspace']
+
+
 def undo(h, publication_id, reply, last):
     return h.command('coordinator', 'publication.change.undo', {'change_id': reply['change']['id'],
         'reason': 'Restore the published duty'}, target=publication_id, revision=last['workspace']['revision'])
@@ -189,7 +197,9 @@ def test_a_person_taken_out_and_put_in_again_needs_a_new_reason_and_undo_returns
     first = h.seed['people'][0]
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': first}, exception=True)
     w = fast_shift(h, fast_workspace(h), *FIRST)['workspace']
-    w = fast_shift(h, w, *SECOND)['workspace']  # the second duty this week: held with a reason
+    w = fast_shift(h, w, *SECOND, people=[])['workspace']
+    empty = next(row for row in h.detail(w)['shifts'] if not row['participants'])
+    w = place(h, w, empty, first, 'Agreed to a second duty this week')
     publication_id, _, duty = issued(h, fast_publish(h, w)['publication_id'])
     before, seat = seats(h, duty), (aware(SECOND[0]), first)
     assert before[seat][0]
@@ -201,17 +211,84 @@ def test_a_person_taken_out_and_put_in_again_needs_a_new_reason_and_undo_returns
     assert seats(h, undo(h, publication_id, out, again)['workspace']) == before
 
 
-def test_an_unsent_change_from_before_the_update_does_not_bring_a_carried_reason_through(rota):
+def carry(h, workspace, person_id, giver):
+    """Store the change as it was stored before: the new person has the first person's reason, author and time."""
+    with transaction(h.app.state.engine, write=True) as db:
+        seat = db.scalar(select(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
+            m.Shift.workspace_id == workspace['id'], m.Assignment.person_id == person_id))
+        for key in ('override_reason', 'source', 'source_actor_id'):
+            setattr(seat, key, giver[key])
+        seat.source_at = aware(giver['source_at'])
+
+
+@pytest.mark.parametrize('stage', ['unsent', 'sent', 'approved', 'reopened'])
+def test_a_change_from_before_the_update_does_not_bring_a_carried_reason_through(rota, stage):
     h = rota
     publication_id, one, _ = published(h)
-    new = h.seed['people'][2]
+    new, giver = h.seed['people'][2], one['participants'][0]
     changed = change(h, publication_id, one, 'replace', person=2)
-    with transaction(h.app.state.engine, write=True) as db:  # as the change was stored before
-        seat = db.scalar(select(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
-            m.Shift.workspace_id == changed['workspace']['id'], m.Assignment.person_id == new))
-        seat.override_reason = one['participants'][0]['override_reason']
+    if stage == 'unsent':
+        carry(h, changed['workspace'], new, giver)
+        leave(h, new)
+        assert 'UNAVAILABLE' in errors(send(h, publication_id, changed, status=422), new)
+        return
+    candidate = send(h, publication_id, changed)['workspace']
+    if stage == 'approved':
+        candidate = h.lifecycle(candidate, 'approve', 'approver')['workspace']
+    if stage == 'reopened':
+        candidate = h.lifecycle(candidate, 'reopen')['workspace']
+    carry(h, candidate, new, giver)
     leave(h, new)
-    assert 'UNAVAILABLE' in errors(send(h, publication_id, changed, status=422), new)
+    if stage != 'reopened':
+        candidate = h.lifecycle(candidate, 'reopen')['workspace']
+    candidate = h.lifecycle(candidate, 'validate')['workspace']  # a stored check must not stand in for the one at sending
+    assert 'UNAVAILABLE' in errors(h.lifecycle(candidate, 'submit', status=422), new)
+
+
+def test_a_reason_typed_in_a_reopened_change_stays(rota):
+    h = rota
+    publication_id, one, _ = published(h)
+    other = h.seed['people'][1]
+    candidate = send(h, publication_id, change(h, publication_id, one, 'replace', person=2))['workspace']
+    candidate = h.lifecycle(candidate, 'reopen')['workspace']
+    leave(h, other)
+    duty = next(row for row in h.detail(candidate)['shifts'] if aware(row['start']) == aware(FIRST[0]))
+    candidate = place(h, candidate, duty, other, 'Agreed with this person')
+    sent = h.lifecycle(candidate, 'submit')['workspace']
+    assert seats(h, sent)[aware(FIRST[0]), other][0] == 'Agreed with this person'
+
+
+@pytest.mark.parametrize('listed', [False, True], ids=['no change list', 'beside a change list'])
+def test_an_ordinary_draft_keeps_every_typed_reason(rota, listed):
+    """A draft that starts from a published rota, its copy, Undo, Redo, a check, sending, reopening and sending again."""
+    h = rota
+    publication_id, one, two = published(h)
+    first, holder, _ = h.seed['people']
+    if listed:
+        change(h, publication_id, two, 'replace', person=2)
+    draft = h.workspace(base=publication_id)
+    day = aware(FIRST[0])
+    given = one['participants'][0]['override_reason']
+    assert seats(h, draft)[day, first][0] == given
+    leave(h, holder, *FIRST)
+    duty = next(row for row in h.detail(draft)['shifts'] if aware(row['start']) == day)
+    draft = place(h, draft, duty, holder, 'Agreed with this person')
+    typed = seats(h, draft)
+    assert typed[day, holder][0] == 'Agreed with this person' and (day, first) not in typed
+
+    def step(kind):
+        nonlocal draft
+        draft = h.command('coordinator', kind, {'reason': 'Synthetic step'}, draft['id'], draft['revision'])['workspace']
+        return seats(h, draft)
+
+    assert step('workspace.undo')[day, first][0] == given
+    assert step('workspace.redo') == typed
+    copied = h.command('coordinator', 'workspace.create', {'name': 'Copy of the draft', 'starts_on': draft['starts_on'],
+        'ends_on': draft['ends_on'], 'source_workspace_id': draft['id'], 'source_revision': draft['revision'],
+        'copy_people': True, 'purpose': 'sandbox'})['workspace']
+    assert seats(h, copied) == typed
+    for kind in ('workspace.validate', 'workspace.submit', 'workspace.reopen', 'workspace.submit'):
+        assert step(kind) == typed
 
 
 @pytest.mark.parametrize('kind', ['give', 'exchange'])

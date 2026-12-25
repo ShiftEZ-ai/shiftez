@@ -33,9 +33,23 @@ def test_the_second_editor_sees_the_other_changes_and_saves_both(browser, live_s
         words.fill('My own words')
         first = elsewhere(h, row, name='Clinic of theirs', mode='virtual')
         save = dialog.get_by_role('button', name='Save version')
+        # While the save is on its way the fields only show (dom.ts holdWhileSent). The refusal lets them go before the
+        # comparison is drawn, so that its first question can take the focus.
+        dialog.locator('form').evaluate("""form => {const slot = form.querySelector('.two-editors');
+            new MutationObserver((_, seen) => {if (slot.hidden) return; seen.disconnect();
+                window.heldWhenDrawn = form.querySelectorAll('[data-sent],[inert]').length;}).observe(slot, {attributes: true, childList: true});}""")
+        sent = []
+        page.route('**/api/commands', lambda route: sent.append(route))
         save.click()
+        expect(name).to_have_js_property('readOnly', True)
+        for route in sent:  # released first: unroute would release them too
+            route.continue_()
+        page.unroute('**/api/commands')
 
         shown = dialog.get_by_role('group', name='Changed by someone else')
+        expect(shown).to_be_visible()
+        assert page.evaluate('() => window.heldWhenDrawn') == 0
+        expect(name).to_have_js_property('readOnly', False)
         expect(shown).to_contain_text('Choose where you both changed something')
         expect(shown.get_by_role('radio').first).to_be_focused()  # the first open question, in view on a short window
         expect(shown.get_by_role('radio').first).to_be_in_viewport()

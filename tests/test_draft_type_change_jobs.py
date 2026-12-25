@@ -103,13 +103,15 @@ def test_auto_schedule_runs_in_a_draft_whose_duty_type_was_changed(store, engine
         if after != before:
             clinic.change(duties[name], **after)
     changed = {name for name, rota in older.items() if store.snapshot(rota).get('_draft_type_safety')}
-    assert changed == CHANGES.keys() - {'nothing'} and len(store.snapshot(both)['_draft_type_safety']) == 2
+    # A lowered minimum adds nothing: the draft keeps its own.
+    assert changed == CHANGES.keys() - {'nothing', 'minimum lowered'} and len(store.snapshot(both)['_draft_type_safety']) == 2
     result = {name: clinic.scheduled(rota) for name, rota in older.items()}
     new = {name: clinic.scheduled(clinic.rota('New rota, ' + name, clinic.duty('New ' + name, **holds)))
            for name, (_, _, holds) in CHANGES.items()}
     assert result == new
     assert all(row[0] == 'succeeded' for row in result.values())
-    assert clinic.scheduled(both) == ('succeeded', None, result['nothing'][2], [3, 2])
+    alone = [result[name][3][0] for name in ('minimum raised', 'supervision added')]
+    assert clinic.scheduled(both) == ('succeeded', None, result['nothing'][2], alone)
 
 
 def test_a_stopped_run_in_such_a_draft_continues_from_its_saved_model(store, monkeypatch):
@@ -155,7 +157,7 @@ def test_the_other_jobs_run_in_such_a_draft(store):
     while worker.process_one(store.app.state.engine, settings=store.settings):
         pass
     assert {kind: clinic.finished(job)[:2] for kind, job in jobs.items()} == dict.fromkeys(jobs, ('succeeded', None))
-    assert {row['status'] for row in options.json()['candidates'] if row['person_id'] != clinic.lead} == {'eligible'}
+    assert {row['status'] for row in options.json()['candidates'] if row['person_id'] != clinic.lead} == {'ok'}
 
 
 def unstorable(value, path=''):
@@ -178,12 +180,12 @@ def test_every_part_of_such_a_draft_is_stored_as_it_is(h):
     rota = clinic.rota('Older rota', *duties)
     for duty, (before, after, _) in zip(duties, CHANGES.values()):
         clinic.change(duty, **after)
-    h.policy({'kind': 'min_rest', 'minutes': 600})
+    h.policy({'kind': 'min_rest', 'hours': 10})
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Location, h.seed['locations'][0]).name = 'Another name'
         db.get(m.Service, h.seed['services'][0]).active = False
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     data = h.snapshot(rota)
-    assert len(data['_draft_type_safety']) == 4
+    assert len(data['_draft_type_safety']) == 3
     assert sorted(set(unstorable(data))) == []
     assert json.loads(json.dumps(data)) == data

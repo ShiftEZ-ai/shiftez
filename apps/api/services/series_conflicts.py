@@ -101,6 +101,34 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     return result
 
 
+def neighbour_duties(db, actor, findings, trial=None):
+    """Names the duty of another rota that a rest or overlap finding is about: its rota and times. The stored finding
+    holds only ids, and a planner has to know where to go. Other departments' rotas stay unnamed. Returns the lookup for
+    one finding. `trial`: as in `cancel_actions`; its sessions are not stored."""
+    def pair(row):
+        detail = row.get('detail') or {}
+        return [sid for sid in (detail.get('previous_shift_id'), detail.get('next_shift_id'),
+                                (detail.get('overlap') or {}).get('other_shift_id')) if sid and sid != row.get('shift_id')]
+
+    ids = {sid for row in findings for sid in pair(row)}
+    if not ids:
+        return lambda row: None
+    S, W = m.Shift, m.Workspace
+    ids |= {row['shift_id'] for row in findings if row.get('shift_id') and pair(row)}
+    rows = {row.id: row for batch in range(0, len(ids), 500) for row in db.execute(
+        select(S.id, S.workspace_id, W.name, S.start, S.end).join(W, W.id == S.workspace_id).where(
+            W.department_id == actor.department_id, S.id.in_(sorted(ids)[batch:batch + 500])))}
+    rota = {**{sid: row.workspace_id for sid, row in rows.items()},
+            **({row['id']: trial[0] for row in trial[1]} if trial is not None else {})}
+
+    def other(row):
+        mine = rota.get(row.get('shift_id'))
+        found = next((rows[sid] for sid in pair(row) if mine and sid in rows and rota[sid] != mine), None)
+        return found and {'rota': found.name, 'workspace_id': found.workspace_id,
+                          'start': aware(found.start).isoformat(), 'end': aware(found.end).isoformat()}
+    return other
+
+
 def finding_actions(db, actor, validation, *, trial=None):
     if not validation:
         return validation
@@ -117,10 +145,13 @@ def finding_actions(db, actor, validation, *, trial=None):
     for row in findings:
         collect(row)
     decorated = iter(cancel_actions(db, actor, conflicts, trial=trial))
+    neighbour = neighbour_duties(db, actor, findings, trial)
 
     def project(row):
         detail = row.get('detail') or {}
         updates = {'overlap': next(decorated)} if detail.get('overlap') else {}
+        if other := neighbour(row):
+            updates['other_duty'] = other
         if detail.get('derived_findings'):
             updates['derived_findings'] = [project(child) for child in detail['derived_findings']]
         return {**row, 'detail': {**detail, **updates}} if updates else row

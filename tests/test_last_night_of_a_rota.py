@@ -92,6 +92,11 @@ def test_rest_and_overlap_hold_over_the_boundary_whichever_rota_comes_first(h, f
             b = h.shift(b, *duty, people=[own], seed_restricted=True)['workspace']
             assert codes(h, b, own) & {'MIN_REST', 'TIME_OVERLAP'} >= ({code} if code else set())
             assert code or not codes(h, b, own) & {'MIN_REST', 'TIME_OVERLAP'}
+            # The finding names the night of the other rota: its rota, day and times.
+            named = [f['detail'].get('other_duty') for f in h.detail(b)['workspace']['validation']['findings']
+                     if f['code'] == code and f.get('person_id') == own]
+            assert all(o and (o['rota'], o['workspace_id'], o['start'][:16], o['end'][:16])
+                       == ('Rota A', a['id'], '2026-10-10T18:00', '2026-10-11T06:00') for o in named) and bool(named) is bool(code)
         return
     b = h.shift(h.workspace('Rota B', *B), *morning['MIN_REST'], people=[own])['workspace']
     h.publish(b)

@@ -220,7 +220,7 @@ def tell(db, actor, workspace, publication):
         or_(O.event_key.startswith(withdrawn_key(publication.id)), O.event_key.startswith(back_key)))
         .order_by(O.created_at.desc(), O.seq.desc()).with_for_update().execution_options(populate_existing=True)))
     for event in said:
-        if event.state in ('queued', 'retry'):
+        if event.state in ('queued', 'retry', 'failed'):  # A failed one could still be sent by hand.
             event.state = 'superseded'
     # What counts is the last thing they were sent, not what was written: a "back" the worker dropped told nobody.
     last = next((event for event in said if event.state == 'available_in_app'), None)
@@ -241,5 +241,6 @@ def tell(db, actor, workspace, publication):
     if not back:
         return False
     # Only the people named here are told, not everybody on the rota.
-    outbox(db, actor, f'{back_key}{workspace.revision}', 'publication', {**payload, 'supersedes_id': publication.id, 'person_changes': back})
+    outbox(db, actor, f'{back_key}{workspace.revision}', 'publication', {**payload, 'supersedes_id': publication.id,
+        'person_changes': back, 'back': True})
     return True

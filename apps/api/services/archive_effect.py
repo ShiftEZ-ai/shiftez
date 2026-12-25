@@ -58,13 +58,27 @@ def extent(db, workspace):
 
 
 def final_at(workspace):
-    """The archive is final from here on. Before this moment an Undo brings the rota back with everything that hangs on it
-    as it was, and nobody has heard of the archive. From it on people are told, and what cannot outlive the rota ends."""
+    """When the withdrawal is due to be sent, so the earliest moment at which the archive is final (`is_final`)."""
     return aware(workspace.archived_at) + timedelta(seconds=UNDO_GRACE_SECONDS)
 
 
-def is_final(workspace):
-    return m.now() >= final_at(workspace)
+def is_final(db, workspace):
+    """Whether the archive is final: the worker has sent the withdrawal, which every archive of a published rota has, also
+    where nobody is on it. Until then, however long the worker stands still, a Restore finds everything that hangs on the
+    rota as it was and nobody hears of it."""
+    if workspace.archived_at is None:
+        return False
+    published = db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+    sent = published and db.scalar(select(m.Outbox.state).where(m.Outbox.department_id == workspace.department_id,
+        m.Outbox.event_key.startswith(withdrawn_key(published))).order_by(m.Outbox.created_at.desc(), m.Outbox.seq.desc()).limit(1))
+    # An archive of an earlier release has no such notice: there the time decides.
+    return m.now() >= final_at(workspace) if sent is None else sent == 'available_in_app'
+
+
+def on_final(db, event):
+    """What ends together with an archived rota ends here. The worker calls this once per archive, in the savepoint in which
+    it delivers the withdrawal (`event`): either both are stored or neither, and a failure is tried again with both.
+    Nothing ends here yet."""
 
 
 def withdrawn_key(publication_id):
@@ -72,8 +86,9 @@ def withdrawn_key(publication_id):
 
 
 def tell_withdrawn(db, actor, workspace):
-    """The people whose duties to come are withdrawn hear it once, as for any change of their published duties, when the
-    archive is final (`final_at`): an Undo before that tells nobody."""
+    """The people whose duties to come are withdrawn hear it once, as for any change of their published duties, and nobody
+    else does. An Undo before that tells nobody. Written also where nobody has a duty to come: sending it is what makes
+    the archive final (`is_final`)."""
     from .published_changes import personal_shift_changes
     publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
     if publication is None:
@@ -82,8 +97,6 @@ def tell_withdrawn(db, actor, workspace):
     snapshot = schedule.in_force_snapshot(db, publication)
     coming = [row for row in snapshot['shifts'] if aware(row['start']) >= moment]
     changes = personal_shift_changes(coming, [], snapshot, snapshot)
-    if not changes:
-        return False
     return outbox(db, actor, withdrawn_key(publication.id) + str(workspace.revision), 'publication', {
         'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
         # Only the people named here are told, not everybody on the rota.

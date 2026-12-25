@@ -26,7 +26,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
-from apps.api.services.archive_effect import withheld
+from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
@@ -383,6 +383,10 @@ def recipients_of(db, event, publication, roles, identities=None):
         from apps.api.services.notification_audience import publication_audience
         person_changes = (set(event.payload['person_changes'])
                           if event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
+        if event.payload.get('withdrawn') or event.payload.get('back'):
+            # An archived rota, or one that is back: only the people whose duties these are, whoever published it.
+            named = {iid: i for iid, i in identities.items() if i.person_id in person_changes}
+            return publication_audience(db, publication, roles, named, person_changes=person_changes, event=event).identities
         return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by,
                                     person_changes=person_changes, event=event).identities
     elif event.kind == "swap":
@@ -592,6 +596,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                         recipients[event.department_id] = (roles, identities)
                     roles, identities = recipients[event.department_id]
                     deliver_notifications(db, event, roles=roles, identities=identities, cover_duty=cover_duty)
+                    if event.payload.get('withdrawn'):
+                        on_final(db, event)
                 from apps.api.services import pwa
                 with db.begin_nested():
                     pwa.queue_for_event(db, event)

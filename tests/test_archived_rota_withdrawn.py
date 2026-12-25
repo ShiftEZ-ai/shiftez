@@ -1,10 +1,15 @@
 """What archiving a published rota does to its people (issue 4840): they hear once that their duties to come are withdrawn,
 never that an archived rota was published, and a coordinator can say that a rota was not worked, so it counts nowhere."""
+from datetime import timedelta
+
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import archive_effect
+from apps.api.services.common import UNDO_GRACE_SECONDS
 from apps.worker.main import dispatch_batch
+from packages.domain.time import aware
 from .test_archived_rota_counts import archive, archived_at, rest, rota, rotas, short_rests  # noqa: F401
 from .governance_support import identity
 
@@ -77,7 +82,6 @@ def test_an_archive_undone_at_once_tells_nobody_and_the_first_notice_still_goes_
 
 def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hear_it(rotas, monkeypatch):  # noqa: F811
     """The withdrawal goes out seconds after the archive. Whoever read it must not stay at home (issue 4840)."""
-    from datetime import timedelta
     from .clock_support import freeze_clock
     h = rotas
     a, b, w = two_people(h)
@@ -105,7 +109,6 @@ def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hea
 
 
 def test_back_before_the_worker_sent_anything_nobody_hears_of_it_however_late(rotas):  # noqa: F811
-    from datetime import timedelta
     h = rotas
     _, _, w = two_people(h)
     deliver(h)
@@ -180,11 +183,17 @@ def test_home_does_not_ask_about_a_rota_that_nothing_open_reads(rotas):  # noqa:
     assert [i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'archived_worked'] == []
 
 
-def test_the_archive_is_final_when_its_undo_ends_and_until_then_nothing_on_the_rota_changes(rotas):  # noqa: F811
-    from datetime import timedelta
-    from apps.api.services import archive_effect
-    from apps.api.services.common import UNDO_GRACE_SECONDS
-    from packages.domain.time import aware
+def final(h, workspace):
+    with transaction(h.app.state.engine) as db:
+        return archive_effect.is_final(db, db.get(m.Workspace, workspace['id']))
+
+
+def withdrawal(db, publication_id):
+    return db.scalar(select(m.Outbox).where(m.Outbox.event_key.startswith(archive_effect.withdrawn_key(publication_id)))
+                     .order_by(m.Outbox.seq.desc()).limit(1))
+
+
+def test_the_archive_is_final_once_the_worker_sent_the_withdrawal_however_long_it_stands_still(rotas):  # noqa: F811
     h = rotas
     _, b, w = two_people(h)
     pid = publication_of(h, w)
@@ -195,18 +204,99 @@ def test_the_archive_is_final_when_its_undo_ends_and_until_then_nothing_on_the_r
     before = waiting()
     assert len(before) == 1
     archived = archive(h, w)
-    with transaction(h.app.state.engine) as db:
+    with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, w['id'])
-        final = archive_effect.final_at(row)
-        assert final == aware(row.archived_at) + timedelta(seconds=UNDO_GRACE_SECONDS)
-        assert not archive_effect.is_final(row)
-        row.archived_at -= timedelta(seconds=UNDO_GRACE_SECONDS)
-        assert archive_effect.is_final(row)
-        db.rollback()
-        notice = db.scalar(select(m.Outbox).where(m.Outbox.event_key.startswith(archive_effect.withdrawn_key(pid))))
-        assert aware(notice.next_attempt_at) == final  # people are told at that moment, not before
+        due = archive_effect.final_at(row)
+        assert due == aware(row.archived_at) + timedelta(seconds=UNDO_GRACE_SECONDS)
+        assert aware(withdrawal(db, pid).next_attempt_at) == due
+        row.archived_at = m.now() - timedelta(hours=1)  # an hour ago, while the worker stood still
+    assert not final(h, w)
+    restored = h.lifecycle(archived, 'restore')['workspace']
+    assert waiting() == before and not final(h, w)
+    archive(h, restored)
+    assert not final(h, w)
+    deliver(h)
+    assert final(h, w)
+
+
+def test_an_archive_with_nobody_to_tell_becomes_final_too_and_nobody_hears_of_it(rotas):  # noqa: F811
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-03', '10-10', (3, '08:00', '08:30')))['workspace']  # over at 09:00
+    deliver(h)
+    known = {role: inbox(h, role) for role in ('staff', 'approver', 'admin')}
+    archived = archive(h, w)
+    assert not final(h, w)
+    deliver(h)
+    assert final(h, w)
     h.lifecycle(archived, 'restore')
-    assert waiting() == before
+    deliver(h)
+    assert {role: inbox(h, role) for role in known} == known
+
+
+def test_an_archive_of_an_earlier_release_is_final_when_its_time_is_over(rotas):  # noqa: F811
+    h = rotas
+    _, _, w = two_people(h)
+    archive(h, w)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.delete(withdrawal(db, publication_of(h, w)))
+    assert not final(h, w)
+    archived_at(h, w, '2026-10-03T06:00:00+00:00')
+    assert final(h, w)
+
+
+def test_what_ends_with_the_archive_and_the_withdrawal_happen_both_or_neither(rotas, monkeypatch):  # noqa: F811
+    from apps.worker import main as worker
+    h = rotas
+    _, _, w = two_people(h)
+    deliver(h)
+    pid, known, calls = publication_of(h, w), len(inbox(h)), []
+    archive(h, w)
+
+    def ends(db, event, fails=True):
+        calls.append(event.payload['publication_id'])
+        db.get(m.Workspace, w['id']).archive_reason = 'Ended with it'
+        db.flush()
+        if fails:
+            raise RuntimeError('cannot end it')
+
+    def reason():
+        with transaction(h.app.state.engine) as db:
+            return db.get(m.Workspace, w['id']).archive_reason, withdrawal(db, pid).state
+    monkeypatch.setattr(worker, 'on_final', ends)
+    before = reason()[0]
+    deliver(h)
+    assert reason() == (before, 'retry') and before != 'Ended with it'
+    assert len(inbox(h)) == known and not final(h, w)
+    monkeypatch.setattr(worker, 'on_final', lambda db, event: ends(db, event, fails=False))
+    with transaction(h.app.state.engine, write=True) as db:
+        withdrawal(db, pid).next_attempt_at = m.now()
+    deliver(h)
+    deliver(h)
+    assert reason() == ('Ended with it', 'available_in_app') and calls == [pid, pid]
+    assert len(inbox(h)) == known + 1 and final(h, w)
+
+
+def test_only_the_people_named_hear_of_an_archive_and_a_failed_withdrawal_dies_with_the_restore(rotas):  # noqa: F811
+    """Coordinators and approvers get every publication notice: this one would tell them that the rota was published."""
+    h = rotas
+    _, _, w = two_people(h)
+    deliver(h)
+    known = {role: inbox(h, role) for role in ('approver', 'admin')}
+    archived = archive(h, w)
+    deliver(h)
+    restored = h.lifecycle(archived, 'restore')['workspace']
+    deliver(h)
+    assert {role: inbox(h, role) for role in known} == known
+    heard = len(inbox(h))
+    again = archive(h, restored)
+    with transaction(h.app.state.engine, write=True) as db:
+        withdrawal(db, publication_of(h, w)).state = 'failed'
+    assert not final(h, w)
+    h.lifecycle(again, 'restore')
+    with transaction(h.app.state.engine) as db:
+        assert withdrawal(db, publication_of(h, w)).state == 'superseded'  # an operator can no longer send it
+    deliver(h)
+    assert len(inbox(h)) == heard
 
 
 def test_a_back_notice_lost_to_a_second_archive_is_made_up_for(rotas, monkeypatch):  # noqa: F811

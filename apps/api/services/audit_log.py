@@ -809,7 +809,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
         system_role_grant_source(e).label('actor_source'),
         (masked_reason(e) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
-        case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None),
+        case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None), e.detail['changes'].as_string().is_not(None),
                   e.action.in_(RULE_SUBJECT_ACTIONS)), e.id), else_='').label('separate_event')).subquery()
     order = (source.c.created_at.desc(), source.c.seq.desc())
     signature = [source.c[key] for key in ('action', 'actor_id', 'actor_source', 'reason', 'catalogue', 'day', 'separate_event')]
@@ -1344,6 +1344,12 @@ def change_list(changes):
     rows = [{'field': field, 'before': json_value(before), 'after': json_value(after)}
             for field, (before, after) in changes.items()]
     return [row for row in rows if row['before'] != row['after']]
+
+
+def values_text(detail):
+    """An event's stored values in one CSV cell: `enabled: false -> true; seat_limit: null -> 25`."""
+    return '; '.join(f"{row['field']}: {json.dumps(row['before'], ensure_ascii=False)} -> "
+                     f"{json.dumps(row['after'], ensure_ascii=False)}" for row in (detail or {}).get('changes') or ())
 
 
 def note_changes(db, changes):

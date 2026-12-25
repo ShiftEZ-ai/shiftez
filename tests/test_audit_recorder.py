@@ -34,6 +34,7 @@ def test_an_event_keeps_only_what_changed_in_the_callers_transaction(h):
     shown = h.get('auditor', '/api/audit?group=organisation')['events'][0]
     assert shown['summary'] == 'changed a feature flag: pilot' and shown['actor_id'] == h.seed['identities']['admin']
     assert shown['detail']['changes'] == [{'field': 'enabled', 'before': False, 'after': True}]
+    assert 'enabled: false -> true' in h.client('auditor').get('/api/audit.csv?group=organisation').text
 
 
 def test_an_unregistered_action_or_a_secret_value_is_never_recorded(h):

@@ -1,6 +1,6 @@
 """Public audit wording and filter groups, shared by the API and generated client contracts."""
 AUDIT_GROUPS = {'rotas': 'Rotas & sessions', 'config': 'Configuration', 'rules': 'Rules',
-    'people': 'Requests & swaps', 'access': 'Access', 'organisation': 'Organisation', 'system': 'System'}
+    'people': 'Requests & swaps', 'access': 'Access', 'organisation': 'Organisation-wide', 'system': 'System'}
 # Events of this group change the whole organisation, whichever department they were made from: every audit reader in
 # the organisation finds them (GET /api/audit?group=organisation). Every other event stays in its own department.
 ORGANISATION_AUDIT_GROUP = 'organisation'

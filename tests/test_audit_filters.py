@@ -993,7 +993,7 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     disposition = response.headers['content-disposition']
     assert 'decision-history-' in disposition and '2026-01-01-to-2099-12-31.csv' in disposition
     rows = csv_rows(response)
-    assert rows[0] == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference']
+    assert rows[0] == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference', 'values']
     submit = next(r for r in rows[1:] if r[2] == 'workspace.submit')
     api = next(e for e in events(h, 'action=workspace') if e['action'] == 'workspace.submit')
     # SW3-D-22: what_changed is the sentence the screen shows, not an internal id.

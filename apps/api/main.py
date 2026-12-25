@@ -5356,8 +5356,8 @@ def create_app(settings: Settings | None = None, engine=None):
             writer = CsvWriter()
             if total > cap:
                 writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
-            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
-            from .services.audit_log import subjects
+            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference", "values"])
+            from .services.audit_log import subjects, values_text
             for start in range(0, len(selected), AUDIT_EXPORT_BATCH):
                 ids = selected[start:start + AUDIT_EXPORT_BATCH]
                 position = {ident: index for index, ident in enumerate(ids)}
@@ -5372,7 +5372,8 @@ def create_app(settings: Settings | None = None, engine=None):
                              'action': e.action, 'detail': dict(e.detail or {}), 'target_id': e.target_id}
                             for e, name, _, _ in batch])):
                         writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), event['actor_display_name'] or "Account not available",
-                                    e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id))
+                                    e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id,
+                                    values_text(event['detail'])))
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
                 yield writer.take()

@@ -90,7 +90,7 @@ def test_audit_export_csv_matches_actor_action_dates_and_permitted_history(brows
         text = Path(downloaded.path()).read_text(encoding='utf-8-sig')
         parsed = list(csv.DictReader(io.StringIO(text)))
         assert len(parsed) == 105  # the export includes the five matching records beyond the visible page
-        assert list(parsed[0]) == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference']
+        assert list(parsed[0]) == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference', 'values']
         wanted = []
         for event in expected:
             at = datetime.fromisoformat(event['created_at'].replace('Z', '+00:00'))

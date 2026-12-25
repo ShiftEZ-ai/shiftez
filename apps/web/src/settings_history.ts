@@ -125,7 +125,7 @@ function dayWords(day:string):string{
   return day===today?'Today':day===addDays(today,-1)?'Yesterday':formatDay(day,undefined,day.slice(0,4)!==today.slice(0,4));
 }
 /** From → to, as two values with an arrow; read aloud as "from … to …". */
-const step=(c:Said)=>el('span',{class:'sh-step'},c.part?el('span',{class:'sh-part'},c.part+' '):null,
+export const changeStep=(c:Said)=>el('span',{class:'sh-step'},c.part?el('span',{class:'sh-part'},c.part+' '):null,
   c.said?el('span',{class:'sh-said'},c.said):[el('span',{class:'sr-only'},'from '),el('span',{class:'sh-was'},c.was),el('span',{class:'sh-arrow','aria-hidden':'true'},' → '),el('span',{class:'sr-only'},' to '),el('b',{class:'sh-now'},c.now)]);
 /** Value chips a closed row shows. */
 const CHIPS=2;
@@ -139,10 +139,10 @@ function saveRow(e:SettingsHistoryEntry,all:boolean,undo:Node|null):HTMLElement{
   const said=changesInWords(e.changes),zone=departmentTimeZone(),time=formatTime(e.at,zone),first=said[0]?.setting,shown=said.filter(c=>c.setting===first).slice(0,CHIPS),rest=said.length-shown.length;
   const place=placeWords(e,all);
   const more=el('div',{class:'sh-more',hidden:true},
-    said.length?el('dl',{class:'sh-list'},...said.flatMap((c,i)=>[el('dt',{},c.setting===said[i-1]?.setting?'':c.setting),el('dd',{},step(c))])):null,
+    said.length?el('dl',{class:'sh-list'},...said.flatMap((c,i)=>[el('dt',{},c.setting===said[i-1]?.setting?'':c.setting),el('dd',{},changeStep(c))])):null,
     el('p',{class:'sh-why'},e.reason));
   const head=el('button',{type:'button',class:'sh-row','aria-expanded':'false'},
-    el('span',{class:'sh-what'},el('b',{class:'sh-name'},first||'Settings saved'),said.length?el('b',{class:'sh-count'},plural(said.length,'change')):null,' ',...(first?shown.flatMap(c=>[step(c),' ']):[el('span',{class:'sh-said'},'earlier values were not kept')]),
+    el('span',{class:'sh-what'},el('b',{class:'sh-name'},first||'Settings saved'),said.length?el('b',{class:'sh-count'},plural(said.length,'change')):null,' ',...(first?shown.flatMap(c=>[changeStep(c),' ']):[el('span',{class:'sh-said'},'earlier values were not kept')]),
       rest>0?el('span',{class:'sh-rest'},`+${rest}`,el('span',{class:'sr-only'},' more')):null),
     el('span',{class:'sh-time'},time),el('span',{class:'sh-meta'},avatar(e.actor,'small'),el('span',{class:'sh-who'},e.actor),' ',el('span',{class:'sh-reason'},e.reason),place?el('span',{class:'sh-place'},' ',place):null));
   head.addEventListener('click',()=>{more.hidden=!more.hidden;head.setAttribute('aria-expanded',String(!more.hidden));});

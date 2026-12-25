@@ -4,7 +4,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, sign_in, wait_until  # noqa: F401
+from .test_browser_score_review import DRAWN
 
 pytestmark = pytest.mark.browser
 
@@ -53,9 +54,14 @@ def test_the_draft_under_the_pointer_is_boxed_and_the_open_one_is_not(browser, l
         # Its dates and its state are in the row.
         expect(row(picker, 'Gamma draft').locator('.picker-hint')).to_contain_text('–')
         expect(row(picker, 'Gamma draft').locator('.draft-marks')).to_contain_text('Draft')
-        picker.get_by_role('combobox', name='Search Drafts').press('ArrowUp')
-        expect(row(picker, 'Beta draft')).to_have_class(re.compile(r'\bactive\b'))
-        expect(picker.locator('.picker-row.active')).to_have_count(1)
+        # The arrow keys go on from the row under the pointer, here the middle one of the three.
+        search, options, on = picker.get_by_role('combobox', name='Search Drafts'), picker.get_by_role('option'), re.compile(r'\bactive\b')
+        expect(options.nth(1)).to_contain_text('Beta draft')
+        options.nth(1).hover()
+        for key, at in (('ArrowDown', 2), ('ArrowUp', 1), ('ArrowUp', 0)):
+            search.press(key)
+            expect(options.nth(at)).to_have_class(on)
+            expect(picker.locator('.picker-row.active')).to_have_count(1)
     finally:
         context.close()
 
@@ -77,13 +83,22 @@ def test_a_click_answers_before_the_server_and_the_second_choice_wins(browser, l
             expect(page.locator('#main .planner-main .loading')).to_be_visible()
             expect(view).to_have_count(0)
             expect(bar.get_by_role('button')).to_have_count(1)
+            wait_until(page, lambda: held[reads_of(beta)], 'Beta was never asked for')
             picker = open_list(page)
             expect(row(picker, 'Beta draft')).to_have_attribute('aria-selected', 'true')
             expect(picker.get_by_role('button', name=re.compile('^New private draft'))).to_have_count(0)
             row(picker, 'Gamma draft').click()
             expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
-            held.release(reads_of(beta))  # the first choice answers first, and is not drawn
-            page.wait_for_timeout(500)
+            # The first choice answers first, to the last of its own reads: it is not drawn, nor does it ask for more.
+            more, part = [], f"/api/workspaces/{beta['id']}/parts?part="
+            page.on('request', lambda r: more.append(r.url) if '/api/schedule/sessions' in r.url else None)
+            with page.expect_response(lambda r: part + 'shifts' in r.url) as sessions, \
+                    page.expect_response(lambda r: part + 'validation' in r.url) as findings:
+                held.release(reads_of(beta))
+            sessions.value.finished()
+            findings.value.finished()
+            page.evaluate(DRAWN)
+            assert more == []
             expect(view).to_have_count(0)
             expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
             held.release(reads_of(gamma))

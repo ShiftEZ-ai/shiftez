@@ -76,6 +76,10 @@ import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar} from './selection_bar.js';
+import {openDetails,parseDetails,provideDetails,refreshDetails,setDetailsSource,detailsSource,type DetailsKind,type DetailsOptions} from './details.js';
+import {peopleGroupWords,setPeopleGroup} from './people_group.js';
+import {registerDetailsRules} from './details_rules.js';
+import {registerDetailsRecords,personTeam,shownDay,tiedPeople} from './details_records.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
@@ -170,7 +174,7 @@ import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,holdsChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRuleCatalogue,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
+import {readsRules,maySeeImpact,WHO_EDITS_RULES,ruleInForce,inForcePath,ruleCataloguePage,readRuleCatalogue,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -1018,6 +1022,30 @@ const peopleDirectory=()=>!holdsLists(catalogues)||phoneLite('people')&&!may('sc
 onPersonOpen((id,label)=>{const row=(holdsLists(catalogues)?rows('people'):directoryRows||[]).find(p=>p.id===id);
   if(row&&allowed('people')){navigate('people?'+new URLSearchParams({open:id}));return;}
   personDetails(row||{id,display_name:label} as Row);});
+// The details panel (details.ts): what each kind opens beyond the records it draws itself.
+const DETAILS_FILTER:Partial<Record<DetailsKind,[field:string,param:string]>>={clinic:['service_ids','service'],place:['location_ids','location'],duty:['assignment_type_ids','type'],rank:['category_ids',''],programme:['programme_ids','']};
+const DETAILS_LIST:Partial<Record<DetailsKind,string>>={clinic:'services',place:'locations',duty:'assignment_types',rank:'categories',programme:'programmes',cohort:'cohorts',rotation:'rotation_types',skill:'capabilities',tag:'tags'};
+/** ↑ ↓ through the screen's list for a kind with a panel of its own. */
+const detailsPosition=(kind:DetailsKind,id:string,noun:string,o:DetailsOptions):PanelPosition|undefined=>{const list=o.siblings||[],index=list.indexOf(id);
+  return index>=0&&list.length>1?{index,total:list.length,noun,go:i=>openDetails({kind,id:list[i]},{siblings:list})}:undefined;};
+registerDetailsRecords({ctx:()=>ctx(),rules:()=>canLookupRules()&&ruleCatalogueOn(),
+  read:async(from,to)=>{const win=await get<ScheduleWindow>(`/api/schedule/sessions?start=${from}&end=${addDays(to,1)}`),c=ctx();
+    return {ctx:{...c,catalogues:{...catalogues,people:merged(rows('people'),win.people) as PersonRow[],locations:merged(rows('locations'),win.locations),services:merged(rows('services'),win.services)}},
+      shifts:win.shifts as unknown as Row[],from,to,checks:may('publications.read_team')?win:null,revisions:win};},
+  filter:(kind,id)=>{const f=DETAILS_FILTER[kind];if(!allowed('schedule')||view!=='schedule'&&!f?.[1])return null;
+    // A cohort, rotation type, skill or tag of people is no filter field: the Schedule keeps its people.
+    if(!f){const people=tiedPeople(ctx(),kind as Parameters<typeof tiedPeople>[1],id,shownDay(detailsSource())),row=find(DETAILS_LIST[kind]!,id);
+      return people.length?()=>{setPeopleGroup(people,`${kind==='tag'?'#':''}${labelOf(row)}, ${plural(people.length,'person','people')}`);schedFilters={person_ids:people};schedConditions=null;void redraw();}:null;}
+    return ()=>{if(view!=='schedule'){navigate(routeHash('schedule',[],{[f[1]]:id}).slice(1));return;}schedFilters={[f[0]]:[id]};schedConditions=null;void redraw();};},
+  edit:(kind,id)=>{const list=DETAILS_LIST[kind],row=list?find(list,id):undefined;if(!list||!row)return null;
+    if(kind==='tag')return {label:permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?'Edit':'Open tag',run:()=>openTag(row)};
+    return catalogueEditable(list)?{label:'Edit',run:()=>catalogueForm(ctx(),list,row)}:null;},
+  day:day=>navigate(routeHash('schedule',['day',day],workspaceId?{edit:workspaceId}:{}).slice(1))});
+provideDetails('person',{open:({id,tab},o)=>personDetails((holdsLists(catalogues)?rows('people'):directoryRows||[]).find(p=>p.id===id)||detailsSource()?.ctx.catalogues.people.find(p=>p.id===id)||{id,revision:0,display_name:personName(id)} as Row,detailsPosition('person',id,'person',o),tab)});
+provideDetails('session',{open:({id})=>{const s=view==='schedule'?detailsSource()?.shifts.find(x=>String(x.id)===id):undefined;
+  if(s){if(!openSession(s))readOnlySession(s);}else navigate(routeHash('schedule',[],{shift:id,panel:'session'}).slice(1));}});
+registerDetailsRules({ctx:()=>ctx(),rules:()=>canLookupRules()&&ruleCatalogueOn(),open:(rule,line)=>navigate('rules/'+[rule,line].filter((x):x is string=>!!x).map(encodeURIComponent).join('/')),
+  exceptions:policy=>{const count=rows('exceptions').filter(r=>r.policy_id===policy).length;return count?{count,build:()=>exceptionsTable(refresh,undefined,undefined,policy)}:null;}});
 /** Configuration › Tags with this tag's editor open (from a tag chip anywhere). */
 const openTag=(tag:Row)=>tagEditor(ctx(),tag,permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR));
 const zone=()=>me!.organisation.timezone;
@@ -3116,7 +3144,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
         staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},openSheet:p=>{void openRuleSource(p.id,{sheet:true}).catch(reportError);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
-        openLine:openRuleRow,openNotice,inDraft:draftHealth,ahead:rulesRead,
+        openLine:openRuleRow,openNotice,inDraft:draftHealth,impact:previewImpact,ahead:rulesRead,
         source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else{if(routeQuery.get('status')==='waiting'){rulesView.status='proposed';rulesSavedId='';rulesPreset='';}await rulesPage(t);}
       // Needs you › Rule exception links the record itself (home.py: ?source=<rule>&exception=<id>).
       if(routeQuery.has('exception'))exceptionsPanel(routeQuery.get('exception')!);
@@ -3198,6 +3226,11 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
         const section=main.querySelector<HTMLElement>('.config-pane')?.dataset.kind||'';if(section!==sectionOnScreen&&!changedPage)window.scrollTo(0,0);sectionOnScreen=section;
         syncAreas(main);revealAsked(main);resumeFinding(main);}
       main.querySelectorAll<HTMLElement>('.page-tabs').forEach(revealSelectedTab);
+      if(view!=='schedule')setDetailsSource(null);
+      refreshDetails();
+      const linked=parseDetails(routeQuery.get('details'));
+      if(routeQuery.has('details')){routeQuery.delete('details');writeAddress(location.hash.replace(/([?&])details=[^&]*(&|$)/,(_,a,b)=>b?a:''));}  // opened once: a reload of the page alone starts clean
+      if(linked)openDetails(linked);
       if(view==='home')seeNotices(homeNow||content);
       if(view==='schedule')drawCauseFocus(main);
       if(view==='schedule'&&!schedSubPage()&&!causeFocus&&routeShifts.length)drawShortFocus(main);
@@ -5290,6 +5323,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   showsDraft=!!draftData||!!meta;publishedOnScreen=source?source.publication.current?[String(source.publication.id)]:[]:(layer?.sources||[]).filter(x=>x.kind!=='draft').map(x=>String(x.id));
   const publishedChecks=source?may('publications.read_team'):team;
   if(!draftData&&!publishedChecks)shown.participantsFiltered=true;
+  // What the details panel counts and lists (details.ts): the sessions of the days on screen.
+  setDetailsSource(schedView==='year'?null:{ctx:sctx(),from:first,to:period.days.at(-1)!,shifts:shown.shifts.filter(s=>{const d=toLocal(s.start,zoneNow).slice(0,10);return d>=first&&d<=period.days.at(-1)!;}),
+    checks:draftData?draftData.workspace.validation as Row|undefined:publishedChecks?(liveCheck||shown.workspace.validation) as Row|undefined:null,revisions:shown,
+    whole:draftData?()=>Promise.resolve(whole||readDraft(w!.id,false)).then(d=>({shifts:d.shifts,from:d.workspace.starts_on,to:addDays(d.workspace.ends_on,-1),checks:d.workspace.validation as Row|undefined})):null});
   // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
   // SW-15: only roles the server lets read it (publications.read_team, else a staff member's own duties), never a 403.
   // A team reader without publications.read_team (a programme lead who is also staff) would get the staff answer, without
@@ -6047,6 +6084,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const filter:ToolbarSpec['filter']=schedView==='year'||!planner?undefined:conditionFilter({
     fields:()=>fields.map(f=>({key:f.key,label:f.label,choices:f.choices})),
     get:()=>({filters:schedFilters,conditions:schedConditions}),set:next=>{schedFilters=next.filters;schedConditions=next.conditions;refilter();},
+    group:peopleGroupWords,
     label:k=>fields.find(f=>f.key===k)?.label||k,valueLabel:(k,v)=>fields.find(f=>f.key===k)?.choices.find(c=>c.value===v)?.label||'Unavailable',
     before:(panel,changed)=>{if(w)for(const [label,key] of onlys){const c=check(label,weekView[key]);c.input.addEventListener('change',()=>{weekView[key]=c.input.checked;changed();refilter();});panel.append(c.wrap);}
       // Filtered by person: show them alone, with their recorded team, or everyone on their duties (as the search's Show).
@@ -9489,6 +9527,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       const own=rows('exceptions').some(r=>r.person_id===p.id);
       return el('div',{class:'ph'},whichRuleLookup(p.id,false),own?profileSection('Exceptions','',exceptionsTable(refresh,p.id)):'');
     }:undefined,
+    team:()=>personTeam(p.id),
     feed:events=>auditFeed(events),
   });
   let shown=tab,panelHead:((title:string,sub:string)=>void)|null=null,panelTab:((key:string)=>void)|null=null;
@@ -9697,7 +9736,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
       const noteText=revisionMismatch
         ?`This finding came from revision ${opts.revision}, while revision ${policy.revision} is now active.`
         :'The referenced line is no longer in the live revision of this rule.';
-      ruleSheet(policy,`${labelOf(policy)} · ${noteText}`,{notices:opts.notices});
+      ruleSheet(policy,`${labelOf(policy)} · ${noteText}`,{notices:opts.notices,lineId:opts.lineId});
       return true;
     }
     if(opts.line!=null&&!revisionMismatch&&lines[opts.line]?.id){
@@ -9716,7 +9755,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
   const waiting=policy;
   const review=waiting.status==='proposed'&&may('policy.activate')?()=>ruleReview(waiting,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),mayDecide(me!,'rule.activate',waiting.created_by===me!.identity_id),
     refresh,name,zone(),false,[],labelOf(waiting),'',ctx()):undefined;
-  ruleSheet(policy,labelOf(policy),{review,notices:opts.notices});
+  ruleSheet(policy,labelOf(policy),{review,notices:opts.notices,lineId:opts.lineId});
   return true;
 }
 const ruleDetailView=new Map<string,string>();
@@ -9878,15 +9917,22 @@ function draftHealth(policy:Row):HTMLElement{
 }
 /** A stored strict order this version cannot write: shown with what it blocks and the way out, never offered for a change. */
 const rankedReadOnly=(policy:Row)=>policy.definition.rule.aim===RANKED_TURNS&&!me?.candidate_tier_writes;
-function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,position,notices}:{inForce?:Set<string>;review?:()=>unknown;position?:PanelPosition;/** What the page it was opened from already says about its dates. */notices?:RuleNotice[]}={}){
+/** What a rule changes in the rotas being planned (a retired one: what restoring it would): the sheet's and the rule page's
+ *  one dialog. */
+async function previewImpact(policy:Row){const result=await get<{impact:Row[];restoration?:{active:boolean;retiring:string[]}}>('/api/policies/'+policy.id+'/impact');const after=result.restoration;showDialog('What this rule changes',after?'Rotas being planned that restoring this rule would change. Published rotas keep the rules they were approved under.':'Rotas being planned that this rule would affect. Published rotas keep the rules they were approved under.',b=>{if(after)b.append(note([applies({active:after.active,definition:policy.definition})?'Restored, it applies again as it was approved.':'Restored, it comes back without applying to rotas, as it was before it was retired.',after.retiring.length?`The ${after.retiring.length===1?'version':plural(after.retiring.length,'version')} in force now ${after.retiring.length===1?'is':'are'} retired again, as shown.`:''].filter(Boolean).join(' ')));if(!result.impact.length)b.append(note(after?'Restoring it changes nothing in the rotas being planned.':'It changes nothing in the rotas being planned.'));for(const i of result.impact)b.append(el('h3',{},i.workspace_name+' · '+i.status),...(after?[note([`Restoring it adds ${plural(i.findings.length,'issue')} and clears ${plural((i.cleared||[]).length,'issue')}.`,'The full check below is the rota after the restore.'].join(' ')),...(i.findings.length?[el('h4',{},'Added'),findingsTable(i.findings)]:[]),...((i.cleared||[]).length?[el('h4',{},'Cleared'),findingsTable(i.cleared)]:[])]
+    :[note(`${plural(i.findings.length,'issue')} from this rule. The full check below also lists open places and the rota's other issues.`)]),findingsBlock(i.evaluation,{rota:i.workspace_name}));});}
+function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,position,notices,lineId}:{/** The line a finding named, for the way to it in the rule in force. */lineId?:string|null;inForce?:Set<string>;review?:()=>unknown;position?:PanelPosition;/** What the page it was opened from already says about its dates. */notices?:RuleNotice[]}={}){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
   const catalogueEntry=rule.kind==='catalogue'?catalogueEntryOf(rule):undefined;
   const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry&&!rankedReadOnly(policy);
+  // A catalogue rule is edited on its own page, never here: this window always leads there (issue 4640).
+  const live=ruleCatalogueOn()&&readsRules(ctx())?ruleInForce(rows('policies'),policy,lineId):undefined;
   rulePanel([policy],title,labelOf(policy),position,({body,close})=>{
     const change=()=>ruleChangeForm(ctx(),policy);
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
     const buildDetails=()=>{
     const panel=el('div',{class:'rule-detail-content rl-sheet-body'});
+    if(live&&live.id!==policy.id)panel.append(note('An earlier version of this rule. Changes are made to the version in force.'));
     // A date compared with the duty itself: what the rule does now, in the server's words (read only where one is stored
     // and the page it was opened from does not know it: the Rules pages leave out an ended rule and one of a single rota).
     if(policy.status!=='retired'&&(notices?.some(damagedRule)||/"token":"(?:duty_|days_\w+_duty")/.test(JSON.stringify(definition)))){const said=el('div');panel.append(said);
@@ -9957,9 +10003,10 @@ function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,posit
     // A retired rule's preview is what restoring it would leave (the server's restoration: whether it applies, as
     // approved and switched on or off, and without the versions the restore retires again): each rota it changes,
     // compared before and after, with the issues it adds and those it clears.
-    if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))foot.append(compact(button('Preview impact',async()=>{const result=await get<{impact:Row[];restoration?:{active:boolean;retiring:string[]}}>('/api/policies/'+policy.id+'/impact');const after=result.restoration;showDialog('What this rule changes',after?'Rotas being planned that restoring this rule would change. Published rotas keep the rules they were approved under.':'Rotas being planned that this rule would affect. Published rotas keep the rules they were approved under.',b=>{if(after)b.append(note([applies({active:after.active,definition:policy.definition})?'Restored, it applies again as it was approved.':'Restored, it comes back without applying to rotas, as it was before it was retired.',after.retiring.length?`The ${after.retiring.length===1?'version':plural(after.retiring.length,'version')} in force now ${after.retiring.length===1?'is':'are'} retired again, as shown.`:''].filter(Boolean).join(' ')));if(!result.impact.length)b.append(note(after?'Restoring it changes nothing in the rotas being planned.':'It changes nothing in the rotas being planned.'));for(const i of result.impact)b.append(el('h3',{},i.workspace_name+' · '+i.status),...(after?[note([`Restoring it adds ${plural(i.findings.length,'issue')} and clears ${plural((i.cleared||[]).length,'issue')}.`,'The full check below is the rota after the restore.'].join(' ')),...(i.findings.length?[el('h4',{},'Added'),findingsTable(i.findings)]:[]),...((i.cleared||[]).length?[el('h4',{},'Cleared'),findingsTable(i.cleared)]:[])]
-      :[note(`${plural(i.findings.length,'issue')} from this rule. The full check below also lists open places and the rota's other issues.`)]),findingsBlock(i.evaluation,{rota:i.workspace_name}));});},'secondary'),'chart'));
+    if(maySeeImpact(ctx()))foot.append(compact(formButton('Preview impact',()=>previewImpact(policy),'secondary'),'chart'));
     if(review)foot.prepend(button('Review…',review,'primary'));
+    if(live)foot.prepend(button(live.id===policy.id?'Open rule':'Open the rule in force',()=>{close();navigate(inForcePath(live,lineId));},'primary'));
+    if((live||policy.status==='active')&&!may('rule.propose'))foot.append(el('span',{class:'hint'},WHO_EDITS_RULES));
     if(canEdit)foot.append(compact(button('Change…',change,'ghost'),'edit'));
     foot.append(el('span',{class:'grow'}));
     // Each version a retire brings back, or a restore retires again, by what it asks (as Version history lists them).
@@ -10387,9 +10434,9 @@ function showOnPlanner(family:Row[],labelled=false){
   return labelled?compact(button('Show on schedule',go,'ghost small'),'calendar'):iconButton('Show on the schedule','calendar',go,{class:'bare rule-on-planner','data-tip':'Show on the schedule'});
 }
 /** The same dated exception list in legacy Rules and the catalogue's on-demand panel. */
-function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,linked?:string):HTMLElement{
+function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,linked?:string,/** One rule's only (its details). */policyId?:string):HTMLElement{
   const excStage=(st:string):[string,Tone]=>[({proposed:statusLabel('proposed'),active:'Approved',approved:'Approved',retired:'Ended',ended:'Ended',withdrawn:'Withdrawn'} as Record<string,string>)[st]||st,statusTone(st)];
-  const list=rows('exceptions').filter(r=>!personId||r.person_id===personId),rule=(r:Row)=>labelOf(referencePolicy(r.policy_id));
+  const list=rows('exceptions').filter(r=>(!personId||r.person_id===personId)&&(!policyId||r.policy_id===policyId)),rule=(r:Row)=>labelOf(referencePolicy(r.policy_id));
   const table=dataTable<Row>({id:personId?'person-exceptions':'exceptions',noun:['exception','exceptions'],rows:list,rowId:r=>r.id,
     // A person's few exceptions are a plain list in their hub; the Rules panel keeps the full collection.
     searchLabel:'Search exceptions',searchPlaceholder:'Rule, person or reason',resultScope:()=>personId||'',toolbar:personId?false:undefined,

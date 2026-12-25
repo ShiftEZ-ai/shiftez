@@ -36,6 +36,9 @@ import {wishWords} from './wishes.js';
 import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
 import {guard,panelSearch} from './dom.js';
 import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
+import {otherDays,sessionChanges} from './session_tabs.js';
+import {CAPABILITY} from './dom.js';
+import {canOpenDetails,detailsChip,type DetailsRef} from './details.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {announce} from './dom.js';
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -167,7 +170,7 @@ type Cover={required:number;scheduled:number;available:number;gap:boolean;open:n
 export type FillIssue={key:string;title:string;detail?:string;rule_id?:string;severity?:string};
 type Panel={workspace:string;kind:'session'|'fill'|'person'|'help';shift?:string;assignment?:string;replace?:string;flash?:string;more?:boolean;q?:string;issue?:FillIssue;
   /** The session panel's tab (Session, Why or Rules) and what the Why tab looks at. */
-  tab?:'session'|'why'|'rules';why?:WhyState;
+  tab?:'session'|'why'|'rules'|'days'|'changes';why?:WhyState;
   /** The fill search's first focus is handled: the panel took it, or a linked replacement keeps it on the grid. */
   searched?:boolean;
   /** The revision this panel's own edit saved (its reply's): its result stays drawn until a newer revision is held, and
@@ -297,6 +300,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   const box=el('div',{class:'wk-session'}),zone=ctx.me.organisation.timezone;
   const marks=[isClosed(shift)?statusChip('Closed'):'',shift.locked?statusChip('Locked'):''].filter(Boolean);
   if(marks.length)box.append(el('div',{class:'tag-row'},...marks));
+  const links=sessionLinks(ctx,shift);if(links)box.append(links);
   for(const f of shift.type_snapshot.definition.fields||[])if(shift.attributes?.[f.key]!==undefined&&shift.attributes[f.key]!=='')
     box.append(el('p',{class:'wk-fact'},el('span',{class:'muted'},f.label+' '),Array.isArray(shift.attributes[f.key])?shift.attributes[f.key].join(', '):String(shift.attributes[f.key])));
   if(shift.cancelled){
@@ -307,7 +311,10 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   const covRows=o.checks!==false&&o.validation?((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id):[];
   const sessionFindings=o.checks!==false&&o.validation?((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
-    box.append(note(coverageText(coverageProjection(covRows,sessionFindings,o.fresh!==false)),'info'));
+    // A cover state nobody knows is said in words; after a change to the rota, Checks below says it is out of date.
+    const cover=coverageProjection(covRows,sessionFindings,o.fresh!==false);
+    if(cover.known)box.append(note(coverageText(cover),'info'));
+    else if(o.fresh!==false)box.append(note('The last check does not say if this session has enough people.','info'));
   }
   const supCount=Math.max(Number(shift.supervisor_count)||0,...covRows.map(r=>Number(r.supervisor_count)||0));
   const trnCount=Math.max(Number(shift.trainee_count)||0,...covRows.map(r=>Number(r.trainee_count)||0));
@@ -373,6 +380,16 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   return box;
 }
 const statusChip=(text:string)=>el('span',{class:'tag'},text);
+/** What a session belongs to, each opening its details (details.ts): its day, duty type, clinics and location. */
+function sessionLinks(ctx:Context,s:Row):HTMLElement|null{
+  const day=toLocal(s.start,ctx.me.organisation.timezone).slice(0,10),named=(list:string,id:string)=>((ctx.catalogues[list]||[]) as Row[]).find(r=>r.id===id);
+  const place=named('locations',String(s.location_id)),type=String(s.assignment_type_id);
+  const links:[DetailsRef,string,string?][]=[[{kind:'day',id:day},formatDay(day,'UTC')],[{kind:'duty',id:type},String(s.type_snapshot?.name||'Session'),dutyColour(s)],
+    ...((s.service_ids||[]) as string[]).flatMap(id=>{const r=named('services',id);return r?[[{kind:'clinic',id},labelOf(r),colourOf(r,id)] as [DetailsRef,string,string]]:[];}),
+    ...(place?[[{kind:'place',id:place.id},labelOf(place)] as [DetailsRef,string]]:[])];
+  const chips=links.filter(([ref])=>canOpenDetails(ref)).map(([ref,label,hue])=>detailsChip(ref,label,{hue}));
+  return chips.length?el('div',{class:'det-chips'},...chips):null;
+}
 /** A session's people in team order (planner_teams.ts): each team in one box (team_view.ts), the rest one row each. */
 function teamList(ctx:Context,shift:Row,people:Row[],name:(id:string)=>string,errors:(pid:string)=>Row[],key:Legend,item:(p:Row,boxed:boolean)=>(Node|string)[]):HTMLElement{
   const day=toLocal(shift.start,ctx.me.organisation.timezone).slice(0,10);
@@ -2128,7 +2145,9 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     chooseSupervisor:(s:Row)=>info.open({kind:'fill',shift:s.id}),
     remove:(s:Row,r:Row)=>removeFromPanel(hooks,w,s,r.assignment_id)};
   panelBody.append(tabs('Session panel',[['session','Session',()=>body],['why','Why',()=>whyTab(ctx,data,shift,info.range,state.why||(state.why={}),whyHooks)],
-    ['rules','Rules',()=>{drawRules();return rulesPane;}]],state.tab||'session',k=>{const was=state.tab||'session';state.tab=k as Panel['tab'];
+    ['rules','Rules',()=>{drawRules();return rulesPane;}],
+    ['days','Other days',()=>otherDays(ctx,data.shifts,shift,{name:id=>fullNameOf(people.get(id))||'Someone',open:s=>info.open({kind:'session',shift:s.id,tab:'session'})})],
+    ...(ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)?[['changes','Changes',()=>sessionChanges(ctx,w.id,shift.id)] as [string,string,()=>Node]]:[])],state.tab||'session',k=>{const was=state.tab||'session';state.tab=k as Panel['tab'];
       // Why › A person rings that person's duties instead of the session: the schedule follows the tab.
       // The Session tab is built only when shown (it checks everyone for a fill): opening it later draws it.
       // Only the Session tab may need drawing; the ring just moves (SI-40).

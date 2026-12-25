@@ -162,7 +162,7 @@ function topicEl(t:Topic,lines:DayLine[],o:DayOptions,hits:DayLine[]):HTMLElemen
     const node=el('button',{type:'button',class:'pd-words'+(marked?' pd-marked':'')},text);press(node,own.slice(0,1).map(l=>({...l,label:()=>text})),o);return node;});
   // A finding's own number is never behind the press.
   const large=t.holds.filter(s=>t.most.includes(s)||mine.some(l=>s.lines.includes(l))),others=t.holds.filter(s=>!large.includes(s));
-  const more=others.length?button(`+${others.length} also hold`,()=>{const nodes=others.map(s=>numberEl(s,o,false,hit));more!.replaceWith(...nodes);nodes[0].focus();},'link-button'):null;
+  const more=others.length?button(`+${others.length} also hold`,()=>{const all=t.holds.map(s=>numberEl(s,o,false,hit));more!.parentElement!.replaceChildren(...all);all[t.holds.indexOf(others[0])].focus();},'link-button'):null;  // all in their order
   return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title,t.unit?el('small',{},t.unit):'',mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
     el('div',{},el('div',{class:'pd-nums'},...large.map(s=>numberEl(s,o,false,hit)),more||'',...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
       !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):''),small('Replaced',t.replaced),small(TERMS.covered,t.idle)),

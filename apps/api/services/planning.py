@@ -3101,7 +3101,7 @@ def prepare_assignment_edit(db, actor, command):
     if draft_inputs[0] is None:
         return None  # an older draft's first capture moves no revision
     stamp = snapshots.preparation_stamp(db, workspace)
-    shifts = workspace_content(db, workspace)['shifts']
+    shifts = snapshots.full_shifts(db, workspace.id, shared=True)
     prior = next((row for row in shifts if row['id'] == value.shift_id), None)
     if prior is None or prior['locked'] or not snapshots.currency_match(stamp, stamp):
         return None

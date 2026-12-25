@@ -74,17 +74,20 @@ def test_a_kept_selection_is_read_and_not_worked_out_again(rota, monkeypatch):
 
 
 @BOTH
-def test_sessions_share_a_decoded_type_only_if_the_stored_text_is_the_same(h):
+def test_only_an_edits_preparation_shares_a_decoded_type_and_only_if_the_stored_text_is_the_same(h):
     w = h.shift(h.workspace(), people=[])['workspace']
     for day in (6, 7):
         w = h.shift(w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[])['workspace']
     engine = h.app.state.engine
 
     def read(db):
-        rows = snapshots.full_shifts(db, w['id'])
-        assert rows == snapshots.workspace_shifts(db, w['id'])
-        assert rows == snapshots.shift_records(db, db.query(m.Shift).where(m.Shift.workspace_id == w['id'])
-                                               .order_by(m.Shift.start, m.Shift.id))
+        rows = snapshots.full_shifts(db, w['id'], shared=True)
+        for own in (snapshots.full_shifts(db, w['id']), snapshots.workspace_shifts(db, w['id']),
+                    snapshots.shift_records(db, db.query(m.Shift).where(m.Shift.workspace_id == w['id'])
+                                            .order_by(m.Shift.start, m.Shift.id))):
+            assert rows == own
+            # Everyone else may write to a session without changing another of the same type.
+            assert len({id(row['type_snapshot']) for row in own}) == len(own) == 3
         return rows
     with transaction(engine) as db:
         first, second, third = read(db)
@@ -102,7 +105,9 @@ def test_sessions_share_a_decoded_type_only_if_the_stored_text_is_the_same(h):
 
 @pytest.mark.parametrize('operational', [False, True])
 def test_each_effective_definition_behind_the_sessions_is_found(rota, operational):
-    data = {**copy.deepcopy(rota), 'operational': operational}
+    data, decoded = {**copy.deepcopy(rota), 'operational': operational}, {}
+    for row in data['shifts']:  # as an edit's preparation reads them
+        row.update({key: decoded.setdefault(json.dumps(row[key]), row[key]) for key in snapshots.SHARED_SESSION_JSON})
     first, second = data['shifts'][:2]
     second.update(assignment_type_id=first['assignment_type_id'], type_snapshot=first['type_snapshot'])
     # Two sessions with the same issued type, one of them tightened by a newer department definition.

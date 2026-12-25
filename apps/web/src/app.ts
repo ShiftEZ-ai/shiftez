@@ -20,7 +20,7 @@ import {helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,ope
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
-import {dateRange,dateValue,lastDayIncluded,lastIncludedDate,setDateValue,shiftMonth} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,lastIncludedDate,setDateValue,shiftMonth,shortRange} from './date_picker.js';
 import {storedSetup,keepSetup,addTimeStep,addTimeRoom,scopeCapability,parseGroup,type RunSetup} from './autoschedule_setup.js';
 import {peopleToSchedule,peoplePopoverKey} from './schedule_group.js';
 import {rememberedAccount,rememberAccount,forgetAccount,signingInAs,forgetDeviceMemory} from './account_memory.js';
@@ -77,6 +77,7 @@ import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar} from './selection_bar.js';
 import {openDetails,parseDetails,provideDetails,refreshDetails,setDetailsSource,detailsSource,type DetailsKind,type DetailsOptions} from './details.js';
+import {otherDays,sameOnOtherDays} from './session_tabs.js';
 import type {DetailsHost} from './details_records.js';
 import {peopleGroupWords,setPeopleGroup} from './people_group.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -5343,6 +5344,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // What the details panel counts and lists (details.ts): the sessions of the days on screen.
   setDetailsSource(schedView==='year'?null:{ctx:sctx(),from:first,to:period.days.at(-1)!,shifts:shown.shifts.filter(s=>{const d=toLocal(s.start,zoneNow).slice(0,10);return d>=first&&d<=period.days.at(-1)!;}),
     checks:draftData?draftData.workspace.validation as Row|undefined:publishedChecks?(liveCheck||shown.workspace.validation) as Row|undefined:null,revisions:shown,
+    draft:draftData?{id:String(draftData.workspace.id),wishes:(draftData.wishes||[]) as Row[]}:null,
     whole:draftData?()=>Promise.resolve(whole||readDraft(w!.id,false)).then(d=>({shifts:d.shifts,from:d.workspace.starts_on,to:addDays(d.workspace.ends_on,-1),checks:d.workspace.validation as Row|undefined})):null});
   // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
   // SW-15: only roles the server lets read it (publications.read_team, else a staff member's own duties), never a 403.
@@ -5812,7 +5814,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         const colleague=layer?.colleague_people?.[id];
         return people[id]??(colleague&&{...colleague,revision:0});
       };
-      const summary=(person?:(p:Row)=>Node|null)=>sessionSummary(sctx(),s,{validation:s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored),checks:!!draftData||publishedChecks,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh:draftData?fresh:true,kept:reading,person});
+      const summary=(person?:(p:Row)=>Node|null)=>el('div',{class:'st-summary'},sessionSummary(sctx(),s,{validation:s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored),checks:!!draftData||publishedChecks,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh:draftData?fresh:true,kept:reading,person}),repeats());
+      // The planner's panel has this as a tab; here it folds under the session.
+      const repeats=()=>{const all=detailsSource()?.shifts||[],n=sameOnOtherDays(all,s,zone()).length;
+        return n?el('details',{class:'st-other'},el('summary',{},`Other days · ${n}`),otherDays(sctx(),all,s,{name:id=>fullNameOf(dutyPerson(id))||'Someone',open:x=>{if(!openSession(x))readOnlySession(x);}})):null;};
       const pub=String(s.publication_id||source?.publication.id||'');
       const published=!acts&&(s.context||!draftData)&&!!pub&&changeable(s);
       if(s.leave_status_unknown&&leaveUnavailable)body.append(unavailableNote('your leave status',leaveUnavailable,{retry:()=>{close();void redraw();},what:'your leave status',after:'Whether this duty overlaps approved leave is unknown.',compact:true,stale:true}));
@@ -9430,6 +9435,7 @@ async function peoplePage(target:HTMLElement){
   else if(!open&&personPanel&&document.querySelector('.dock-panel.person-panel'))dockLeave();  // Back from #people?open=: the card closes (asking first if it holds changes)
   else personPanel?.redraw();
 }
+const exceptionDays=(r:Row)=>shortRange(r.exception.starts_on,lastIncludedDate(r.exception.ends_on));
 /** Which rules apply to one person on a day (Rules › Which rule applies?, and the person's side panel). */
 function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
   const who=select('Person',peopleChoices(ctx()),personId),day=field('Day','date',departmentToday(),{required:true});
@@ -9445,14 +9451,17 @@ function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
       if(current!==request||!out.isConnected)return;
       // Rules that ask the same thing for the same reason read as one row with a count (a department can have hundreds).
       const same=new Map<string,{names:string[];r:Row}>();
-      for(const r of result.rules){const k=String(JSON.stringify([r.applies,ruleSentence(r.rule),r.why]));const g=same.get(k);if(g)g.names.push(String(r.name));else same.set(k,{names:[String(r.name)],r});}
-      const applying=result.rules.filter(r=>r.applies).length,open=openRulesWords((result.incomplete||[]).map(r=>String(r.name)));
+      for(const r of result.rules){const k=String(JSON.stringify([r.applies,ruleSentence(r.rule),r.why,r.exception?.id]));const g=same.get(k);if(g)g.names.push(String(r.name));else same.set(k,{names:[String(r.name)],r});}
+      const applying=result.rules.filter(r=>r.applies).length,excepted=result.rules.filter(r=>r.exception?.whole).length,open=openRulesWords((result.incomplete||[]).map(r=>String(r.name)));
       // Never a line silently missing: rules with too many kinds of session to try are named above what was found.
       const partial=open?el('p',{class:'notice warning',role:'note'},open):'';
       // One row per rule (P-06): its name and sentence, the numbers, a badge only when a more specific line replaces it.
-      out.replaceChildren(partial,...(result.rules.length?[el('p',{class:'muted'},`${plural(applying,'rule applies','rules apply')}${result.rules.length>applying?` · ${result.rules.length-applying} replaced`:''}.`),
+      out.replaceChildren(partial,...(result.rules.length?[el('p',{class:'muted'},`${plural(applying,'rule applies','rules apply')}${result.rules.length>applying?` · ${result.rules.length-applying} replaced`:''}${excepted?` · ${excepted} with an approved exception`:''}.`),
         el('ul',{class:'ph-rows which-rule-rows'},...[...same.values()].map(({names,r})=>profileRow(el('span',{},el('strong',{},names[0]+(names.length>1?' '+moreWords(names.length-1):'')),' · ',ruleSentence(r.rule)),
-          String(r.why||''),copyNumbers(r.rule,String(r.severity)),r.applies?'':badge('Replaced','neutral'))))]:partial?[]:[empty('No rules apply','No active department rule matches this person on this day.',null,'rules')]),
+          // An exception of the whole period the rule counts lifts it: no number stands beside it as theirs. A shorter one does not.
+          String(r.why||'')+(r.exception&&!r.exception.whole?`. The approved exception (${exceptionDays(r)}) lifts it only for a period wholly inside those days.`:''),
+          r.exception?.whole?exceptionDays(r):copyNumbers(r.rule,String(r.severity)),
+          r.exception?badge(r.exception.whole?'Approved exception':'Exception for part','info'):r.applies?'':badge('Replaced','neutral'))))]:partial?[]:[empty('No rules apply','No active department rule matches this person on this day.',null,'rules')]),
         // The session decides the rest (its clinic, duty type, hours): the Schedule shows that day's sessions, and each one's Why.
         el('p',{},button('See on the Schedule',()=>{const id=who.input.value,on=dateValue(day.input);(out.closest('dialog') as HTMLDialogElement|null)?.close();
           navigate(`schedule/week/${on}?person=${encodeURIComponent(id)}`);},'',{class:'link-button'})));
@@ -10484,7 +10493,13 @@ function showOnPlanner(family:Row[],labelled=false){
 }
 /** The same dated exception list in legacy Rules and the catalogue's on-demand panel. */
 function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,linked?:string,/** One rule's only (its details). */policyId?:string):HTMLElement{
-  const excStage=(st:string):[string,Tone]=>[({proposed:statusLabel('proposed'),active:'Approved',approved:'Approved',retired:'Ended',ended:'Ended',withdrawn:'Withdrawn'} as Record<string,string>)[st]||st,statusTone(st)];
+  // A rule changed since (`stale`, the server's): a request can only be asked for again, an approved one no longer holds.
+  const today=departmentToday(),excStage=(r:Row):[string,Tone,string]=>{const st=String(r.status);
+    if(r.stale===true)return st==='proposed'?[statusLabel('outdated'),'warn','The rule was changed or retired after this was requested, so it cannot be approved. Request it again if a current rule needs it.']
+      :['Rule changed','warn','The rule was changed or retired after this was approved, so the exception no longer applies.'];
+    if(['active','approved'].includes(st)&&String(r.ends_on)<=today)return ['Expired','neutral','Its last day has passed.'];
+    return [({proposed:statusLabel('proposed'),active:'Approved',approved:'Approved',retired:'Ended',ended:'Ended',withdrawn:'Withdrawn'} as Record<string,string>)[st]||st,statusTone(st),''];};
+  const excBadge=(r:Row)=>{const [words,tone,tip]=excStage(r);return badge(words,tone,'',tip?{tip}:{});};
   const list=rows('exceptions').filter(r=>(!personId||r.person_id===personId)&&(!policyId||r.policy_id===policyId)),rule=(r:Row)=>labelOf(referencePolicy(r.policy_id));
   const table=dataTable<Row>({id:personId?'person-exceptions':'exceptions',noun:['exception','exceptions'],rows:list,rowId:r=>r.id,
     // A person's few exceptions are a plain list in their hub; the Rules panel keeps the full collection.
@@ -10498,7 +10513,7 @@ function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,link
         link.addEventListener('click',()=>{void openRuleSource(r.policy_id).catch(e=>reportError(e));});return link;}},
       ...(!personId?[{key:'person',label:'Person',text:(r:Row)=>name('people',r.person_id),facet:(r:Row)=>name('people',r.person_id),cell:(r:Row)=>personSource(r.person_id,personName(r.person_id,name('people',r.person_id)))}]:[]),
       {key:'dates',label:'Dates',sort:r=>String(r.starts_on),cell:r=>dateUnits([formatDate(r.starts_on,zone()),'– '+formatDate(lastIncludedDate(r.ends_on),zone())])},
-      {key:'status',label:'Status',facet:r=>excStage(r.status)[0],cell:r=>badge(...excStage(r.status))},
+      {key:'status',label:'Status',facet:r=>excStage(r)[0],cell:excBadge},
       {key:'reason',label:'Reason',text:r=>String(r.reason||''),cell:r=>el('span',{class:'swap-reason'},r.reason||'—')},
     ],
     // What this reader may do (the server's can_approve / can_end / can_undo); each decision is governed and audited.

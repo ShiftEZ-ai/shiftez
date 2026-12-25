@@ -164,6 +164,26 @@ def test_a_current_valid_candidate_says_ready_with_its_own_proof(client_modules,
     assert 'Best schedule' not in out['text'] and 'ok' in out['tone'].split()
 
 
+def test_people_outside_the_readers_list_are_counted_with_who_can_help(client_modules):
+    """G31: the server names only the people of the reader's own list. Two others read "Unavailable record", twice."""
+    source = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(function precheckIssues\(.*?\n\})')
+    issue = {'classification': 'unresolved', 'code': 'MEMBERSHIP_MISSING', 'count': 24,
+             'samples': [{'person_id': 'gone1'}, {'person_id': 'gone2', 'shift_id': 's1'}, {'person_id': 'p1'}]}
+    shift = {'id': 's1', 'start': '2026-10-05T06:00:00Z', 'type_snapshot': {'name': 'Morning clinic'}}
+    got = run(client_modules, "const {el,button,plural,helpButton,formatDate}=await import(new URL('dom.js',a.modules).href),"
+              "{issueList}=await import(new URL('issue_marker.js',a.modules).href);let catalogues={people:a.people};"
+              "const find=(k,id)=>k==='people'?catalogues.people.find(p=>p.id===id):undefined,name=(k,id)=>find(k,id)?.name??'Unavailable record',"
+              "zone=()=>'UTC',showOnSchedule=()=>{},findingCodeLabel=()=>'No current rank',PRECHECK_GROUPS=[['unresolved','Not resolved yet','info']];" + source
+              + ";const read=()=>{const n=precheckIssues({shifts:[a.shift]},[a.issue]);return [n.textContent,n.querySelectorAll('.icon-button').map(x=>x.dataset.tip)];};"
+              "const said=read();catalogues={people:[]};console.log(JSON.stringify([said,read()]));",
+              {'people': [{'id': 'p1', 'name': 'Staff 01'}], 'issue': issue, 'shift': shift, 'modules': client_modules.as_uri() + '/'})
+    (words, tips), (unread, none) = got
+    assert '2 people not in your list' in words and 'Staff 01' in words and 'Unavailable record' not in words
+    assert 'Morning clinic' in words  # the session is still the way there
+    assert tips == ['An administrator can see them.']
+    assert 'not in your list' not in unread and 'Unavailable record' not in unread and none == []  # the list is not read yet
+
+
 def test_the_proof_is_said_once(client_modules):
     """F27: OPTIMAL, or a stage's "A better one may exist", says it; only a result that says neither keeps the line."""
     stage = {'name': 'coverage', 'value': 0}

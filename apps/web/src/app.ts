@@ -8424,15 +8424,19 @@ const PRECHECK_GROUPS:[string,string,Tone][]=[['blocking',LEVEL_WORDS.must,'err'
 /** What a run's checks found before its search: one line per code with its count and up to three sample sessions/rules. */
 function precheckIssues(data:WorkspaceData,issues:Row[]):HTMLElement{
   const byId=new Map(data.shifts.map(s=>[s.id,s])),total=issues.reduce((n,i)=>n+(Number(i.count)||0),0);
-  const sample=(x:Row)=>{const s=x.shift_id?byId.get(x.shift_id):undefined,who=x.person_id?name('people',x.person_id):'',rule=x.rule_id?find('policies',x.rule_id):undefined;
+  const sample=(x:Row)=>{const s=x.shift_id?byId.get(x.shift_id):undefined,who=x.person_id&&find('people',x.person_id)?name('people',x.person_id):'',rule=x.rule_id?find('policies',x.rule_id):undefined;
     return [s?button(`${formatDate(s.start,zone())} · ${s.type_snapshot?.name||'Session'}${who?` · ${who}`:''}`,()=>showOnSchedule(s),'link-button'):who?el('span',{},who):'',
       rule?button(String(rule.name),()=>{void openRuleSource(rule.id,x.person_id||undefined).catch(e=>reportError(e));},'link-button'):''].filter(Boolean);};
+  // The server names only the people of the reader's own list (someone without a rank is not in it): the others are
+  // counted, with who can help, never an "Unavailable record". Nothing is claimed before that list has been read.
+  const unlisted=(xs:Row[])=>{const n=catalogues.people?.length?new Set(xs.map(x=>x.person_id).filter(id=>id&&!find('people',id))).size:0;
+    return n?[el('span',{class:'run-unlisted'},`${plural(n,'person','people')} not in your list `,helpButton('About people not in your list','An administrator can see them.'))]:[];};
   return el('section',{class:'run-issues','aria-label':'Found so far'},el('div',{class:'needs-head'},el('h3',{},'Found so far'),el('span',{class:'wk-count'},String(total))),
     ...PRECHECK_GROUPS.map(([key,title,tone])=>{const list=issues.filter(i=>i.classification===key);
       // The code in the contract's words with its count, as one item of the one issue list (UIUX-AUDIT C1); its sample
       // sessions and rules are its actions (each goes to its session or opens its rule).
       return list.length?issueList(list.map((i):Issue=>({severity:key==='blocking'?'error':'warning',words:`${findingCodeLabel(i)} · ${Number(i.count)||0}`,detail:title,
-        actions:((i.samples||[]) as Row[]).slice(0,3).flatMap(sample).filter((n):n is HTMLElement=>typeof n!=='string')})),{label:title}):'';}));
+        actions:(xs=>[...xs.flatMap(sample).filter((n):n is HTMLElement=>typeof n!=='string'),...unlisted(xs)])(((i.samples||[]) as Row[]).slice(0,3))})),{label:title}):'';}));
 }
 /** Warnings in one shared collection, grouped by rule with each group's count: every warning is a visible row (person,
  *  day, what it says), paged, searchable and regroupable (by person or day), so hundreds stay readable without hiding any. */

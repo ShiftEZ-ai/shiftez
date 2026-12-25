@@ -898,6 +898,8 @@ def before(place, function, name):
 before(main, 'prepare_deferred_generation', 'preparing')
 before(SolverControl, 'solve', 'searching')
 class Computed(logging.Handler):
+    def createLock(self):
+        self.lock = None  # it waits in here, and the stop has something to log meanwhile
     def emit(self, record):
         if record.getMessage() == 'job_computation_finished' and record.kind == 'generation':
             here('storing')

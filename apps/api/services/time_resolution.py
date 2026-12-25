@@ -2,7 +2,7 @@
 from datetime import date
 
 from apps.api.errors import Problem, require
-from packages.domain.time import LOCAL_TIME_UNRESOLVED, LocalTimeChoiceMismatch, LocalTimeUnresolved, local_midnight, local_stamp
+from packages.domain.time import LOCAL_TIME_UNRESOLVED, LocalTimeChoiceMismatch, LocalTimeUnresolved, day_words, local_midnight, local_stamp
 
 
 def resolve(local, zone, choice=None, *, include_unresolved=False, whole_day=False):
@@ -43,7 +43,7 @@ def _refused_dates(dates, reasons):
     first, more = date.fromisoformat(str(dates[0])), len(dates) - 1
     why = reasons.get(first.isoformat(), 'This date does not fit the duty type.')
     others = f' {more} more {"date does" if more == 1 else "dates do"} not fit.' if more else ''
-    return f'{first:%a} {first.day} {first:%b %Y}: {why}{others} Change the weekly hours or exclude {"these dates" if more else "this date"}.'
+    return f'{day_words(first)}: {why}{others} Change the weekly hours or exclude {"these dates" if more else "this date"}.'
 
 
 def resolve_batch(value, zone):

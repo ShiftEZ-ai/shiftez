@@ -17,8 +17,12 @@ from .test_night_clock_change import london, nights  # noqa: F401 - the fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 DAY, MINUTE = timedelta(days=1), timedelta(minutes=1)
+SEVEN = '2027-10-31T07:00:00+00:00'
 START, END = '2027-10-30T20:00:00+01:00', '2027-10-31T08:00:00+00:00'
 AUTUMN = {'Europe/London': date(2027, 10, 30), 'Europe/Berlin': date(2027, 10, 30), 'America/New_York': date(2027, 11, 6)}
+
+
+at = lambda text: aware(datetime.fromisoformat(text))
 
 
 def row(first, last, minimum, **more):
@@ -41,10 +45,13 @@ def test_every_part_of_the_night_keeps_its_minimum(zone):
     dated = lambda *rows: [(r['from_minute'], r['to_minute']) for r in duty_minutes(list(rows), start, end, zone)]
     assert dated(row(0, 720, 2)) == [(0, None)]
     assert dated(row(0, 600, 3), row(600, 720, 2)) == [(0, 660), (660, None)]
-    # Evening boundaries stay; "until the end" stays. Real minutes up to the real end were right before and stay so.
-    assert dated(row(0, 120, 3), row(120, None, 2), row(0, 780, 1)) == [(0, 120), (120, None), (0, None)]
-    # A row after the end on the wall, or beyond the real end, is outside the session and must stay visible.
-    assert dated(row(720, 780, 2), row(0, 900, 2)) == [(780, None), (0, 900)]
+    # Evening boundaries stay; "until the end" stays.
+    assert dated(row(0, 120, 3), row(120, None, 2)) == [(0, 120), (120, None)]
+    # A row after the end on the wall was written for the real length of this night: all rows keep their minutes.
+    rows = [row(0, 720, 1), row(720, 780, 2)]
+    assert duty_minutes(rows, start, end, zone) is rows
+    # Up to the real end is until the end. Beyond it a row is outside the session, and stays visible.
+    assert dated(row(0, 780, 2), row(0, 900, 2)) == [(0, None), (0, 900)]
 
 
 def test_a_boundary_that_comes_twice_means_its_first_moment_for_both_rows():
@@ -107,11 +114,9 @@ def test_until_the_end_and_up_to_the_maximum_are_equal_so_that_change_is_no_redu
 
 
 def booked(h, rows, people, **definition):
-    """The night of the change with whole-duty people, or (person, start, end), saved through the API."""
-    # Without set hours, so that someone may be booked for a part of it.
-    typ, _ = nights(h, requirements=rows, default_timing=None, **definition)
+    """The night of the change with these people, saved through the API."""
+    typ, _ = nights(h, requirements=rows, **definition)
     w = h.workspace(start='2027-10-25', end='2027-11-08')
-    people = [p if isinstance(p, str) else dict(zip(('person_id', 'start', 'end'), p)) for p in people]
     return typ, h.shift(w, START, END, people=people, typ=typ['id'], seed_restricted=True)['workspace']
 
 
@@ -120,19 +125,15 @@ def gaps(findings):
                   for f in findings if f['code'] == 'COVERAGE_GAP')
 
 
-at = lambda text: aware(datetime.fromisoformat(text))
-SEVEN = '2027-10-31T07:00:00+00:00'
-
-
-def test_the_last_hour_without_enough_people_is_reported_and_cannot_be_submitted(london):  # noqa: F811
-    """Two people until 07:00, one from there: on this night the minimum used to end at 07:00 and nothing was said."""
+@pytest.mark.parametrize('rows,since', [([row(0, 720, 2)], START), ([row(0, 660, 1), row(660, 720, 2)], SEVEN)])
+def test_a_missing_person_is_missing_until_the_end_of_the_night(london, rows, since):  # noqa: F811
+    """One person where two are needed: at the end of the night the minimum used to stop at 07:00."""
     h = london
-    a, b = h.seed['people'][:2]
-    _, w = booked(h, [row(0, 720, 2)], [a, (b, START, SEVEN)])
+    _, w = booked(h, rows, h.seed['people'][:1])
     shown = h.detail(w)['workspace']['validation']
-    assert gaps(shown['findings']) == [(at(SEVEN), at(END), 2, 1)]
+    assert gaps(shown['findings']) == [(at(since), at(END), 2, 1)]
     short = [c for c in shown['coverage'] if c.get('places_open')]
-    assert [(aware(c['start']), aware(c['end']), c['required'], c['places_open']) for c in short] == [(at(SEVEN), at(END), 2, 1)]
+    assert [(aware(c['start']), aware(c['end']), c['required'], c['places_open']) for c in short] == [(at(since), at(END), 2, 1)]
     assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
 
 
@@ -144,10 +145,12 @@ def test_the_larger_first_part_lasts_until_its_time_on_the_wall(london):  # noqa
     assert {g[2:] for g in found} == {(3, 2)}
 
 
-def test_a_row_after_the_end_on_the_wall_is_reported_as_outside(london):  # noqa: F811
+@pytest.mark.parametrize('last,codes', [(780, set()), (781, {'REQUIREMENT_OUTSIDE_SHIFT'})])
+def test_a_type_written_for_the_real_length_of_that_night_stays_accepted(london, last, codes):  # noqa: F811
+    """At most 13 hours, with a row for the last one. What was accepted before is accepted; beyond the real end is outside."""
     h = london
-    _, w = booked(h, [row(0, 720, 1), row(720, 780, 1)], h.seed['people'][:1], maximum_duration_minutes=780)
-    assert 'REQUIREMENT_OUTSIDE_SHIFT' in {f['code'] for f in h.detail(w)['workspace']['validation']['findings'] if f['severity'] == 'error'}
+    _, w = booked(h, [row(0, 720, 1, maximum=1), row(720, last, 1)], h.seed['people'][:1], maximum_duration_minutes=800)
+    assert {f['code'] for f in h.detail(w)['workspace']['validation']['findings']} == codes
 
 
 @pytest.mark.parametrize('starts,ends', [('01:30', '01:30'), ('01:45', '01:15'), ('01:30', '01:45')])
@@ -205,14 +208,13 @@ def test_generated_types_with_a_maximum_of_the_duty_length_give_both_nights_the_
 
 
 @pytest.mark.parametrize('engine', ['cp_sat', 'generation'])
-def test_both_schedulers_fill_the_last_hour(london, engine):  # noqa: F811
+def test_both_schedulers_staff_the_night_as_the_check_reads_it(london, engine):  # noqa: F811
+    """The second person is needed for the last hour only, in a type that allows just that night."""
     from importlib import import_module
     h = london
-    _, w = booked(h, [row(0, 720, 1)], [(h.seed['people'][0], START, SEVEN)])
+    _, w = booked(h, [row(0, 660, 1), row(660, 720, 2)], [])
     result = import_module('packages.domain.' + engine).generate(h.snapshot(w), 5)
-    assert result['validation']['valid'] and len(result['additions']) == 1, result['status']
-    participant = result['additions'][0]['participant']
-    assert aware(participant['start']) <= at(SEVEN) and aware(participant['end']) == at(END)
+    assert result['validation']['valid'] and len(result['additions']) == 2, result['status']
 
 
 def test_a_published_night_shows_the_gap_and_names_a_later_minimum(london):  # noqa: F811

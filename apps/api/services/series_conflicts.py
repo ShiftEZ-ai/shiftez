@@ -16,7 +16,7 @@ from packages.domain.recurrence import (MAX_PREVIEW_DAYS, expand_dated, occurren
                                        series_edit_defaults, stored_series_definition)
 from packages.domain.validation import maximum_duration_minutes
 from packages.domain.time import (LocalTimeUnresolved, aware, configured_duration_matches, configured_duration_refusal, configured_wall_duration, duration_refusal,
-                                  local_midnight, local_minute_instants, local_stamp, within_duty_duration_limit)
+                                  local_midnight, local_minute_instants, local_stamp, repeated_time, within_duty_duration_limit)
 from .common import scoped, expected
 from .leave_disclosure import overlap_labels
 from .schedule import LIVE, current_publications, in_force_clause
@@ -180,10 +180,12 @@ def possible_peer_intervals(definition, day, type_definition, organisation_zone)
     for start in choices(endpoints[0]):
         key = start.astimezone(wall_zone).replace(tzinfo=None) + wall if wall is not None else None
         candidates = ends.get(key, ())
-        # A clock that goes back during the duty lets its real length pass the limit by that hour.
-        offset = bisect_right(candidates, start + limit)
-        while offset < len(candidates) and within_duty_duration_limit(start, candidates[offset], maximum, organisation_zone):
-            offset += 1
+        # Clocks that go back during the duty let its real length pass the limit by that time, two hours in one zone. With
+        # a short limit, ends just before the change do not fit although later ones do.
+        repeated = repeated_time(start, start + limit + timedelta(hours=3), organisation_zone)
+        offset = bisect_right(candidates, start + limit + repeated)
+        while repeated and offset and not within_duty_duration_limit(start, candidates[offset - 1], maximum, organisation_zone):
+            offset -= 1
         if offset and candidates[offset - 1] > start:
             # For this start, all shorter permitted intervals are contained in this one.
             yield start, candidates[offset - 1]

@@ -117,8 +117,10 @@ def test_a_recurring_session_that_is_too_long_is_left_out_with_its_limit(h):
         row.definition = {**row.definition, 'maximum_duration_minutes': 180}
     w = h.workspace()
     saved = h.command('coordinator', 'series.expand', {'workspace_id': w['id'], 'series_ids': [long['id'], good['id']]}, revision=w['revision'])
+    from packages.domain.time import day_words
+    first = day_words(min(day for n in range(7) for day in [date.fromisoformat(w['starts_on']) + n * DAY] if day.weekday() == 0)) + ': '
     assert saved['created_count'] == 1 and [(row['name'], row['message']) for row in saved['left_out']] == [
-        (long['name'], 'This session lasts 4 hours. The duty type Short duty allows 3 (Configuration › Duty types).')]
+        (long['name'], first + 'This session lasts 4 hours. The duty type Short duty allows 3 (Configuration › Duty types).')]
 
 
 TOO_LONG = ('This session lasts 14 hours, because the clocks go back during it. '
@@ -243,3 +245,19 @@ def test_auto_schedule_counts_thirteen_hours_for_the_night(london, engine, limit
     data['people'] = {own: data['people'][own]}
     result = import_module('packages.domain.' + engine).generate(data, 5)
     assert result['validation']['valid'] and len(result['additions']) == filled, result['status']
+
+
+@pytest.mark.parametrize('limit', [15, 30, 59, 720])
+def test_the_clash_preview_reaches_the_longest_duty_a_short_type_allows(limit):
+    """From each moment that comes twice, the latest end is found by asking for every minute of the day."""
+    from packages.contracts.schemas import DutySeriesDefinition
+    from apps.api.services.series_conflicts import possible_peer_intervals
+    zone, day, asked = 'Europe/London', date(2027, 10, 31), 0
+    ends = [local_stamp(day, '00:00', zone) + n * timedelta(minutes=1) for n in range(25 * 60)]
+    for minute in range(0, 60, 7):
+        definition = DutySeriesDefinition.model_validate({'timezone': zone, 'anchor': '2027-10-31', 'service_ids': [],
+            'days': [{'weekday': 6, 'start_time': f'01:{minute:02}', 'end_time': '02:30'}]})
+        for start, end in possible_peer_intervals(definition, day, {'maximum_duration_minutes': limit}, zone):
+            asked += 1
+            assert end == max(e for e in ends if start < e and within_duty_duration_limit(start, e, limit, zone)), (start, limit)
+    assert asked == 18

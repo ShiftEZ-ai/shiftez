@@ -58,7 +58,8 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     matched:e=>{const x=shown.find(r=>r.e.id===e.id);return x?.hit?new Set(x.lines.map(l=>l.line.id)):null;},asked:()=>store.view.side.on?askedNow():null,
     order:e=>{const x=store.view.sort.some(k=>list.lineSorts.includes(k.key))?shown.find(r=>r.e.id===e.id):null;return x?new Map(x.lines.map((l,i)=>[l.line.id,i])):null;},current:()=>entry?.id||'',
     findings:e=>{const ls=list.lines(e);return sameIssues(list.issues().filter(x=>x.catalogue_id===e.id),id=>ls.find(l=>l.id===id));}};
-  const settling=()=>list.all.reduce((n,e)=>n+desk.findings(e).length,0);
+  /** What a rule has to settle: its findings, and that it does not do what it says. */
+  const toSettle=(e:Entry)=>desk.findings(e).length+list.notices(e),settling=()=>list.all.reduce((n,e)=>n+desk.findings(e).length,0)+list.notices();
   let printing=false;
   const listed=()=>list.captured||printing||!kept.rule&&(store.view.layout==='table'||store.view.layout==='ladder'&&store.view.mode!=='rules');
   const check=o.whichRule?whichRule(ctx,desk,(person,day)=>o.navigate(`schedule/week/${day}?person=${encodeURIComponent(person)}`),()=>{if(list&&store.view.side.on)lines?.refresh();}):null;
@@ -67,14 +68,15 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     place:l=>{list=l;if(o.parts[0])kept.rule=o.parts[0];  // an old address has been turned into its rule by now
       if(!sideBtn&&check)sideBtn=wbButton('user-check','Which rule applies?',()=>store.change(v=>{v.side.on=!v.side.on;}),{pressed:false});
       const hidden=filteredStrip(store,host);strip=hidden as HTMLElement&{refresh:()=>void};
-      root.replaceChildren(el('div',{class:'wr-bar'},viewTabs(store,{planner:list.canEdit}),viewTools(store,host),sideBtn),hidden,cols);cols.replaceChildren(nav,splitter('nav'),main,splitter('side'),side,settingsPanel(store,host));root.append(list.bar);check?.start();return root;},
+      root.replaceChildren(el('div',{class:'wr-bar'},viewTabs(store,{planner:list.canEdit}),viewTools(store,host),el('span',{class:'wr-source'},list.source()),sideBtn),hidden,cols);cols.replaceChildren(nav,splitter('nav'),main,splitter('side'),side,settingsPanel(store,host));root.append(list.bar);check?.start();return root;},
     go:view=>{const [page,rule,line]=view.split('?')[0].split('/');if(page!=='rules')return false;if(!rule){leave();return true;}pick(decodeURIComponent(rule),line&&decodeURIComponent(line));return true;},
     open:(mode,filters)=>{if(filters.state?.includes(WAITING)){store.open('waiting');return;}if(filters.rule?.length){const e=list.all.find(x=>x.name===filters.rule[0]);if(e){pick(e.id);return;}}store.open(mode==='rules'?'rules':mode);},
     drawn:draw,listed:()=>!!list&&listed(),arrange,
     tally:found=>{const ids=new Set(found.map(x=>x.id));return list.all.reduce((n,e)=>n+desk.findings(e).filter(g=>g.some(x=>ids.has(x.id))).length,0)||found.length;},
-    settle:e=>{const n=desk.findings(e).length;return n?`${n} to settle`:'';},
+    settle:e=>{const n=toSettle(e);return n?`${n} to settle`:'';},
     header:(n,mine)=>[...(list?.canEdit??editsRules(ctx)?[undoBtn]:[]),...(n?[(()=>{const b=wbButton('hourglass',`${n} ${mine?'to approve':'waiting'}`,()=>store.open('waiting'),{words:true});b.classList.add('button','secondary');return b;})()]:[])],footer:()=>[settle],
-    propose:changed=>changed.length===1&&!!head&&changed[0].id===entry?.id?head.propose():null};
+    propose:changed=>changed.length===1&&!!head&&changed[0].id===entry?.id?head.propose():null,
+    held:()=>entry&&head?head.held():''};
   let head:RuleHead|null=null;
   /** What the shared tools and settings read from this page. */
   const host:SettingsHost={get planner(){return !!list?.canEdit;},
@@ -121,13 +123,14 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   const visible=()=>list.groups(shown).flatMap(g=>g.rows);
   const total=()=>list.total(),listing=()=>visible().length+(store.view.mode==='rules'?list.older().length+list.kept().length:0);
 
+  /** Something of the view hides rules; without it, an empty list is an empty catalogue. */
+  const filtered=()=>{const v=store.view;return !!(v.search||v.filter||v.quick.length||v.hiddenGroups.length);};
+
   // ---- Drawing ----
   /** The rules in the side list: what the view shows or, in To settle, those with something to settle. */
   function rowsNow():ShownRule[]{
     if(store.view.mode==='rules')return list.shown();
-    const acked=store.view.mode==='acknowledged',on=acked?new Set(list.data.attention.filter(x=>x.acknowledged).map(x=>x.catalogue_id)):new Set(list.issues().map(x=>x.catalogue_id));
-    const q=store.view.search.trim().toLocaleLowerCase();
-    return list.all.filter(e=>on.has(e.id)&&(!q||e.name.toLocaleLowerCase().includes(q))).map(e=>({e,lines:linesOf(e).map((line,n)=>({line,n})),hit:false}));}
+    return list.found().map(e=>({e,lines:linesOf(e).map((line,n)=>({line,n})),hit:false}));}
   function draw(){
     if(!list)return;const v=store.view;shown=rowsNow();
     // To settle opens on the first rule that has something; All findings lists them all.
@@ -136,7 +139,8 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     root.style.setProperty('--wr-nav',`${v.nav.width}px`);root.style.setProperty('--wr-side',`${v.side.width}px`);
     if(v.size.text)root.style.setProperty('--wr-text',`${v.size.text}px`);else root.style.removeProperty('--wr-text');
     nav.classList.toggle('is-narrow',v.nav.width<110);
-    drawMain();drawNav();drawSide();counts();record();
+    const was=entry;drawMain();drawNav();drawSide();counts();record();
+    if(was&&!entry)list.paint();  // what held the closed rule's changes back no longer shows
     if(sideBtn){sideBtn.setAttribute('aria-pressed',String(v.side.on));sideBtn.hidden=v.layout==='week'||list.captured;}
   }
   function counts(){
@@ -150,7 +154,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const settle=v.mode!=='rules';
     const ticks=list.canEdit&&!settle&&!narrow;nav.classList.toggle('has-ticks',ticks);
     const item=({e}:ShownRule)=>{
-      const issues=desk.findings(e).length,clash=ownClashes(list,e).length,settled=[issues?`${issues} to settle`:'',clash?'lines apply together':''].filter(Boolean).join(', '),changes=list.changes(e),fault=list.fault(e)||(list.unexplained(e)?'Cannot be put in words':''),on=list.on(e),count=list.lines(e).length;
+      const issues=toSettle(e),clash=!list.safe(e)&&!!ownClashes(list,e).length,settled=[issues?`${issues} to settle`:'',clash?'lines apply together':''].filter(Boolean).join(', '),changes=list.changes(e),fault=list.fault(e)||(list.unexplained(e)?'Cannot be put in words':''),on=list.on(e),count=list.lines(e).length;
       const said=[e.name,on?'':'off',e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,plural(count,'line'),settled].filter(Boolean).join(', ');
       const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':said,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':said}:{})},
         v.nav.icon||narrow?ruleIcon(e.id):'',narrow?'':el('span',{class:'wr-item-name'},e.name),
@@ -167,16 +171,16 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
     const top=nav.scrollTop||kept.top.nav||0;
     keepFocus(nav,()=>nav.replaceChildren(all,...groups.map(g=>section(g.id,g.name,g.rows.map(item),g.rows.map(x=>x.e))),...(waiting.length?[section('older-waiting','Older rules waiting',waiting.map(p=>older(p,()=>list.openOlder(p))))]:[]),
-      ...(old.length?[section('older','Older rules',old.map(p=>older(p,()=>list.openKept(p))))]:[]),rows.length||waiting.length||old.length||v.mode!=='rules'?'':emptyLine('No rule matches')));
+      ...(old.length?[section('older','Older rules',old.map(p=>older(p,()=>list.openKept(p))))]:[]),rows.length||waiting.length||old.length||v.mode!=='rules'||!filtered()?'':emptyLine('No rule matches')));
     nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
     const now=nav.querySelector<HTMLElement>('[aria-current]');if(now){for(const b of nav.querySelectorAll<HTMLElement>('button'))b.tabIndex=b===now?0:-1;}
   }
   function drawMain(){
     const v=store.view;
-    if(listed()){entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.source(),list.body,list.key);}return;}
+    if(listed()){entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.body,list.key);}return;}
     if(v.layout==='week'&&!kept.rule){entry=null;lines=null;head=null;main.className='wr-main is-week';main.replaceChildren(weekMap(ctx,desk,shown));return;}
     const wanted=list.all.find(e=>e.id===kept.rule)||shown[0]?.e;
-    if(!wanted){entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon('search',20),el('p',{},list.all.length?'No rule matches':'No rules yet'),v.search||v.filter||v.quick.length||v.hiddenGroups.length?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
+    if(!wanted){entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon(filtered()?'search':'list',20),el('p',{},filtered()?'No rule matches':total()?'Choose a rule from the list.':list.canEdit?'No rules in use. Add rule starts one, from its first line.':'No rules in use'),filtered()?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
     if(entry?.id===wanted.id&&stamp===stampOf(wanted)){lines?.refresh();return;}
     const top=kept.top['rule:'+wanted.id]||0;entry=wanted;stamp=stampOf(wanted);head=null;
     const host=el('div',{class:'wr-rule'});main.className='wr-main';main.replaceChildren(v.layout!=='ladder'?el('div',{class:'wr-back'},wbButton('chevron-left','All rules',leave,{words:true})):'',host);
@@ -190,7 +194,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const table=wbButton('table-2','As a table',b=>{const on=!isTable(e.id);lines?.setTable(on);b.setAttribute('aria-pressed',String(on));drawRail();},{pressed:isTable(e.id)});
     if(rule.editable)tools.push((()=>{const b:HTMLButtonElement=wbButton('plus','Line',()=>rule.add(b),{words:true,cls:'wr-add-line'});b.setAttribute('aria-label','Add a line');return b;})());
     const shownFacts=el('div',{class:'wr-facts'},h.facts);
-    return [el('header',{class:'wr-head'},ruleIcon(e.id,20),el('h2',{},e.name),el('button',{type:'button',class:'wr-tool','aria-label':`About ${e.name}`,'data-tip':h.about},wbIcon('info',14)),
+    return [el('header',{class:'wr-head'},ruleIcon(e.id,20),el('h2',{},e.name),el('button',{type:'button',class:'wr-tool','aria-label':`About ${e.name}`,'data-help':'','data-tip':h.about},wbIcon('info',14)),
       safe?el('span',{class:'wr-lock','data-tip':'A safety rule: every line that matches counts, and the strictest binds. It cannot be waived for one person.'},wbIcon('lock',14),el('span',{},'Strictest counts')):'',shownFacts,el('span',{class:'wr-grow'}),
       el('span',{class:'wr-discard'},h.discard),table,...tools,h.settings,moreActions(`More for ${e.name}`,[h.history,h.impact,h.review,h.retire]),el('span',{class:'wr-on'},...h.state))];
   }
@@ -206,8 +210,8 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     else if(now==='exceptions')body.append(ruleExceptions(ctx,desk,entry,o.exceptions!,o.earlierRules));else body.append(check!.root);
     check?.turned();keepFocus(side,()=>side.replaceChildren(tabs,body));drawRail();
   }
-  const sheetOpen=()=>!!main.querySelector('.wr-sheet');
-  /** A staffing table needs the width, and a small screen has none to spare: the right side is a strip of icons until one is pressed. */
+  const sheetOpen=()=>!!main.querySelector('.wr-sheet')||!!entry&&isTable(entry.id);
+  /** A staffing table, or a rule as a table, needs the width, and a small screen has none to spare: the right side is a strip of icons until one is pressed. */
   function drawRail(){const rail=(sheetOpen()||narrow.matches)&&!kept.wide;side.classList.toggle('is-rail',rail);cols.classList.toggle('has-rail',!side.hidden&&rail);}
   /** The edge between two columns: dragged, or moved with the arrow keys. */
   function splitter(which:'nav'|'side'):HTMLElement{

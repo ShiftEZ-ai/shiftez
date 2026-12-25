@@ -20,6 +20,10 @@
 
 /* The views and the search */
 .wr-bar{display:flex;align-items:center;gap:var(--space-0-5);flex:none;height:44px;border-bottom:1px solid var(--line)}
+/* Whose rules are shown: those in force, or as a rota captured them. */
+.wr-source{flex:none;max-width:240px;margin-inline:var(--space-1)}
+.wr-source:empty{display:none}
+.wr-source>button{max-width:100%}
 
 /* Three columns: the list, the rule, what stands beside it */
 .wr-cols>.wb-panel{overflow:hidden;border:1px solid var(--line);border-radius:var(--radius-lg)}

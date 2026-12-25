@@ -33,7 +33,7 @@ import {WAITING,linesOf,isOn,numberText,noLimitWords,draftOf,draftView,keepDraft
   type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleNotice,writeAddress} from './routes.js';
-import {ruleProblemMark,runsOut} from './rule_notices.js';
+import {ruleProblemMark,ruleProblemWords,runsOut} from './rule_notices.js';
 
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's
@@ -184,13 +184,14 @@ export interface RuleList{data:Catalogue;all:Entry[];names:Namer;canEdit:boolean
   shown:()=>Shown[];groups:(rows:Shown[])=>RuleGroup[];lines:(e:Entry)=>readonly RuleLine[];levels:(e:Entry)=>(string|null)[];older:()=>Row[];kept:()=>Row[];effect:(p:Row)=>string;openOlder:(p:Row)=>void;openKept:(p:Row)=>void;
   on:(e:Entry)=>boolean;safe:(e:Entry)=>boolean;fault:(e:Entry)=>string;unexplained:(e:Entry)=>boolean;sentence:(e:Entry)=>string;changes:(e:Entry)=>number;totalChanges:()=>number;
   issues:()=>Issue[];kindOf:(x:Issue)=>typeof KINDS[string];what:(x:Issue)=>string;choices:(x:Issue)=>IssueChoice[];acknowledge:(list:Issue[])=>void;attention:()=>number;acknowledged:()=>number;waiting:()=>number;
+  /** Rules (of one entry, or all) that do not do what they say, which is no finding of a line. */notices:(e?:Entry)=>number;/** The rules the open findings view lists, after its search and filter. */found:()=>Entry[];
   conflicts:(e:Entry)=>{sentence:string;others:Entry[];/** The server's line numbers. */lines:{id:string;n:number}[]}[];turn:(e:Entry,on:boolean)=>boolean;held:(e:Entry)=>string;properties:()=>Record<string,[string,string[],string]>;/** What the search can look in, and what lines may be sorted by. */search:typeof LINE_SEARCH;lineSorts:string[];
   /** A box that ticks rules for the selection bar; the ticks are one set wherever they are made. */box:(label:string,rules:Entry[])=>HTMLElement;unselect:()=>void;/** Every rule the page lists before its search and filter, older kinds included. */total:()=>number;
   /** Today's list and its parts (the Table layout and the issue list), its counts, and the captured-rules choice. */
   body:HTMLElement;key:HTMLElement;bar:HTMLElement;count:HTMLElement;source:()=>HTMLElement|'';redraw:()=>void;/** The header's and footer's counts, after a change to a draft. */paint:()=>void}
 export interface RuleBenchList{/** The open view as the list reads it; the page owns and keeps it. */state:()=>State;/** The built-in choices that hold (safety, advisory, recent). */presets:()=>string[];
   /** The list is ready: the page's content. */place:(list:RuleList)=>HTMLElement;/** Opens a rule in place; false: the address is another page's. */go:(view:string)=>boolean;open:(mode:Mode,filters:Record<string,string[]>)=>void;
-  /** The list, or a rule's draft, changed outside the open rule. */drawn:()=>void;/** Whether today's list or issue table is on screen. */listed:()=>boolean;/** How many findings these issues are on the page. */tally:(list:Issue[])=>number;/** What a rule has to settle, in words. */settle:(e:Entry)=>string;/** The view's own order and hidden groups. */arrange:(groups:RuleGroup[])=>RuleGroup[];/** Beside the page's actions, and in its footer. */header:(waiting:number,/** Some of them wait for this person. */mine:boolean)=>(Node|string)[];footer:()=>(Node|string)[];/** The rules that changed, about to be proposed; the open rule proposes itself, or null. */propose:(changed:Entry[])=>Promise<void>|null}
+  /** The list, or a rule's draft, changed outside the open rule. */drawn:()=>void;/** Whether today's list or issue table is on screen. */listed:()=>boolean;/** How many findings these issues are on the page. */tally:(list:Issue[])=>number;/** What a rule has to settle, in words. */settle:(e:Entry)=>string;/** The view's own order and hidden groups. */arrange:(groups:RuleGroup[])=>RuleGroup[];/** Why the open rule's changes cannot be proposed yet; '' when they can. */held:()=>string;/** Beside the page's actions, and in its footer. */header:(waiting:number,/** Some of them wait for this person. */mine:boolean)=>(Node|string)[];footer:()=>(Node|string)[];/** The rules that changed, about to be proposed; the open rule proposes itself, or null. */propose:(changed:Entry[])=>Promise<void>|null}
 
 /** The Rules list's saved views (one shared read per session, table_view.ts fetchViews). */
 export const ruleTreeViews=()=>fetchViews<Saved>('rule-tree');
@@ -254,7 +255,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  The Filter offers them, and `shown()` evaluates the tree over them: a rule's
    *  own values, and each line's for the Lines ones (a rule shows with the lines that match). */
   const properties=(attention:boolean):Record<string,[string,string[],string]>=>{
-    const all:Record<string,[string,string[],string]>=attention?{kind:['Issue',Object.keys(KINDS).map(k=>KINDS[k].label),'Issue'],rule:['Rule',[...new Set(actionableAll.map(x=>byId.get(x.catalogue_id)?.name||''))],'Issue']}
+    const all:Record<string,[string,string[],string]>=attention?{kind:['Issue',Object.keys(KINDS).map(k=>KINDS[k].label),'Issue'],rule:['Rule',[...new Set([...actionableAll.map(x=>byId.get(x.catalogue_id)?.name||''),...(bench?[...byId.values()].filter(e=>noticeCount(e)).map(e=>e.name):[])])],'Issue']}
       :{state:['Rule state',['On','Off',WAITING,'Changed'],'Rule'],family:['Family',data.families.map(f=>f.name),'Rule'],issue:['Checks',['Overlaps',`Ends within ${RULE_ENDING_DAYS} days`,'Needs attention'],'Rule'],
         ...(v2?{availability:['Availability',['In use','Empty','Off','Ended only'],'Rule'] as [string,string[],string]}:{}),
         ...Object.fromEntries(Object.entries(LINE_FACETS).map(([k,[label]])=>[k,[`Lines: ${label}`,facetValues(k),'Lines']]))};
@@ -267,8 +268,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const actionableAll=actionableIssues(data,{includeAcknowledged:true,effective});
   const issues=()=>actionableAll.filter(x=>!x.acknowledged&&(captured||!applied.has(x.id))),acked=actionableAll.filter(x=>x.acknowledged);
   const attentionCount=attentionLineCount;
+  /** Stored rules that do not do what they say (rule_notices.ts), of one entry or all; a limit the app ends is an issue of its own. */
+  const noticesOf=(e?:Entry)=>{const own=e&&new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id));return (data.rule_notices||[]).filter(n=>!runsOut(n)&&(!own||own.has(n.rule_id)));};
+  const noticeCount=(e?:Entry)=>new Set(noticesOf(e).map(n=>n.rule_id)).size;
   /** One number for actionable items needing attention, matching the Needs attention view. */
-  const attentionTotal=()=>attentionCount(issues())+new Set((data.rule_notices||[]).filter(n=>!runsOut(n)).map(n=>n.rule_id)).size;  // a limit the app ends is an issue of its own
+  const attentionTotal=()=>attentionCount(issues())+noticeCount();
   /** How many issues these are to the reader: on the new page the same one at several clinics is one. */
   const countOf=(list:Issue[])=>bench?bench.tally(list):list.length;
   /** Acknowledge issues for everyone (or take that back), with Undo; the page reads them again from the server. */
@@ -353,7 +357,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',o.exceptions,'secondary'),'shield')]:[]),
       simplify||''],(!captured&&o.exceptions?pendingExceptions:0)+(context?otherPending:0)),
     ...(bench?.header(captured?0:waitingCount(all,older),ctx.permits(CAPABILITY.APPROVER)&&[...all.flatMap(e=>e.proposed?[e.proposed as Row]:[]),...older].some(p=>mayDecide(ctx.me,'rule.activate',p.created_by===ctx.me.identity_id)))||[]),...(canEdit&&v2?[addRule()]:[]),...(canEdit?[discardBtn,proposeBtn]:[])),
-    ...(captured?[]:[...movedNotes(all,names,()=>void refresh()),unlistedNote(ctx,unlisted,o)]),holder,footerStatus(...(bench?.footer()||[]),count,status));
+    ...(captured?[]:[...movedNotes(all,names,()=>void refresh()),unlistedNote(ctx,unlisted,o)]),holder,footerStatus(...(bench?.footer()||[]),bench&&unexplainedCount()?el('span',{class:'muted'},TERMS.rulesUnexplained(unexplainedCount())):'',count,status));
   /** + Add rule: a type not in use opens on its own page, starting from its first line. Names only (a description cut to
    *  "How many people …" in the narrow picker said nothing); the description still finds it in the search. */
   function addRule(){const b:HTMLButtonElement=formButton('Add rule',()=>openPicker(b,b.parentElement!,{label:'Add rule',multiple:false,selected:new Set(),
@@ -494,7 +498,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return e.overlaps>0;
   };
   const facetsOf=(e:Entry)=>({state:[isOn(e)||ruleView(e).on&&lines(e).length?'On':'Off',...(e.proposed?[WAITING]:[]),...(ruleChanges(e)?['Changed']:[])],family:[families.get(e.family)||e.family],availability:[availability(e)],
-    issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l,data.day);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length?['Needs attention']:[])]});
+    issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l,data.day);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length||bench&&noticeCount(e)?['Needs attention']:[])]});
   const shownLeaves=(x:Shown)=>!editable(x.e)?[]:x.lines.length?x.lines.map(({line})=>'l:'+line.id):leaves(x.e);
   function sorting(v:State){
     const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines','attention'].includes(k));
@@ -749,7 +753,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>summaries.get(x.e.id)?.question_group===g.key)})),
         {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group))}].filter(g=>g.rows.length)
       :grouping()==='level'?['Mandatory','Advisory'].map(name=>({id:name.toLowerCase(),name,rows:rows.filter(x=>levels(x.e,x.lines.map(l=>l.line)).includes('mandatory')===(name==='Mandatory'))})).filter(g=>g.rows.length)
-      :grouping()==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length?'To settle':'In order')===name)})).filter(g=>g.rows.length)
+      :grouping()==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length||noticeCount(x.e)?'To settle':'In order')===name)})).filter(g=>g.rows.length)
       :grouping()==='family'?data.families.map(f=>({id:f.id,name:f.name,rows:rows.filter(x=>x.e.family===f.id)})).filter(g=>g.rows.length):[{id:'',name:'',rows}];
   }
   const olderListed=()=>olderShown(older,tree(),searching()?.name);
@@ -760,7 +764,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return {data,all,names,canEdit,captured,shown:()=>shown(),groups:groupsOf,lines,levels:e=>levels(e,lines(e).filter(l=>!ended(l))),older:olderListed,kept:keptListed,effect:p=>olderEffect(ctx,p),openOlder,openKept:p=>o.openRule?.(p),
       on:turnedOn,safe,fault:e=>{const n=(data.rule_notices||[]).find(n=>n.rule_id===e.rule?.id&&n.effect in RULE_FAULT);return n?RULE_FAULT[n.effect]:'';},
       unexplained:e=>!!summaries.get(e.id)?.unexplained,sentence:e=>summaries.get(e.id)?.summary_sentence||'',changes:ruleChanges,totalChanges,
-      issues,kindOf:x=>kindOf(shownKind(x)),what,choices:issueChoices,acknowledge,attention:attentionTotal,acknowledged:()=>acked.length,waiting:()=>waitingCount(all,older),
+      issues,kindOf:x=>kindOf(shownKind(x)),what,choices:issueChoices,acknowledge,attention:attentionTotal,acknowledged:()=>acked.length,waiting:()=>waitingCount(all,older),notices:noticeCount,
+      found:()=>{const {list,notices}=issuesShown(),on=new Set(list.map(x=>x.catalogue_id)),ids=new Set(notices.map(n=>n.rule_id));return all.filter(e=>on.has(e.id)||noticesOf(e).some(n=>ids.has(n.rule_id)));},
       conflicts:e=>(byQuestion?.conflicts||[]).filter(c=>!!e.rule?.id&&c.rule_ids.includes(String(e.rule.id))).map(c=>({sentence:c.sentence,lines:c.line_refs.map((n,i)=>({id:c.line_ids[i],n})),others:all.filter(x=>x!==e&&!!x.rule?.id&&c.rule_ids.includes(String(x.rule.id)))})),
       turn,held:e=>!canEdit?'':!editable(e)?ruleSelectWhy(e):turnedOn(e)?'':cannotStart(e),properties:()=>properties(s.mode!=='rules'),search:LINE_SEARCH,lineSorts:LINE_SORT_LABELS.map(([k])=>k),
       box:(label,es)=>box(label,es.filter(editable).flatMap(leaves),es.length===1?ruleSelectWhy(es[0]):es.some(editable)?'':'No rule here can change now.'),unselect:()=>{selected.clear();picked.clear();bar.show(null);},
@@ -849,29 +854,31 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
 
   // ---- Needs attention ----
-  /** The issues a view lists (`shown`: before its search and filter). */
+  /** The issues and rule notices a view lists (`shown`: before its search and filter; today's page searches no notice). */
   function issuesShown(v:State=s){
     const shown=v.mode==='acknowledged'?acked:issues(),q=searching(v),t=tree(v);
-    return {shown,list:shown.filter(x=>{const e=byId.get(x.catalogue_id);
+    const notices=v.mode!=='attention'?[]:noticesOf().filter(n=>{if(!bench)return true;const e=all.find(e=>noticesOf(e).includes(n)),name=e?.name||n.name||'';
+      return (!q||[name,ruleProblemWords([n])].some(q.name)||!!e&&linesOf(e).some(l=>l.id===n.line_id&&q.line(e,l)))&&(!t||holds(t,k=>k==='rule'?[name]:[],choice));});
+    return {shown,notices,list:shown.filter(x=>{const e=byId.get(x.catalogue_id);
       const f:Record<string,string[]>={kind:[KINDS[shownKind(x)]?.label||x.kind],rule:[e?.name||'']};
       const hit=!q||(normalSearch(v.search_options)?[e?.name,KINDS[shownKind(x)]?.label,what(x)].some(q.name):q.name([e?.name,KINDS[shownKind(x)]?.label,what(x)].join(' ')))||!!e&&linesOf(e).some(l=>x.line_ids.includes(l.id)&&q.line(e,l));
       return hit&&(!t||holds(t,k=>f[k]||[],choice));})};
   }
   function drawAttention(){
-    const {shown,list}=issuesShown();
+    const {shown,list,notices:told}=issuesShown();
     const tbody=el('tbody',{role:'rowgroup'});
     const kinds=s.group===''?[{kind:'',items:list}]:[...Object.keys(KINDS),...new Set(list.map(shownKind).filter(k=>!KINDS[k]))].map(kind=>({kind,items:list.filter(x=>shownKind(x)===kind)})).filter(g=>g.items.length);
     const pick=(label:string,ids:string[])=>{const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':label}) as HTMLInputElement;
       setTriState(b,triStateOf(ids.filter(i=>picked.has(i)).length,ids.length));b.addEventListener('change',()=>{for(const i of ids)b.checked?picked.add(i):picked.delete(i);draw();});return checkTarget(b);};
     for(const g of kinds){
       if(g.kind)tbody.append(el('tr',{class:'dt-group rt-kind',role:'row'},el('td',{class:'dt-check',role:'cell'},canEdit?pick(`Select every ${kindOf(g.kind).label} issue`,g.items.map(x=>x.id)):''),
-        el('td',{colspan:'4',role:'cell'},badge(`${kindOf(g.kind).label} ${g.items.length}`,kindOf(g.kind).tone,'',{tip:cap(kindOf(g.kind).about)}))));  // each row says what happens
+        el('td',{colspan:'4',role:'cell'},badge(`${kindOf(g.kind).label} ${countOf(g.items)}`,kindOf(g.kind).tone,'',{tip:cap(kindOf(g.kind).about)}))));  // each row says what happens
       for(const x of g.items)tbody.append(issueRow(x,pick));
     }
     // The Fix list's level words (DESIGN.md), from each kind's level (KINDS), never its badge tone.
-    const must=list.filter(x=>kindOf(shownKind(x)).level==='must').length;
-    count.textContent=[levelCounts(must,list.length-must),sourceLabel].filter(Boolean).join(' · ');toolbar.shown(list.length,shown.length,['issue','issues']);
-    const notices=s.mode==='attention'?ruleProblemMark(data.rule_notices?.filter(n=>!runsOut(n)),o.openNotice):[];
+    const must=countOf(list.filter(x=>kindOf(shownKind(x)).level==='must'));
+    count.textContent=[levelCounts(must,countOf(list)-must),bench?ruleProblemWords(told,true):'',sourceLabel].filter(Boolean).join(' · ');toolbar.shown(list.length,shown.length,['issue','issues']);
+    const notices=ruleProblemMark(told,o.openNotice);
     body.replaceChildren(...notices,list.length?el('div',{class:'table-scroll rt-scroll',tabindex:0,'aria-label':'Issues'},el('table',{class:'dt-table rt-table rt-issues',role:'table'},
       el('thead',{role:'rowgroup'},el('tr',{role:'row'},el('th',{class:'dt-check',role:canEdit?'columnheader':'cell',...(canEdit?{'aria-label':'Select'}:{})},canEdit?pick('Select every issue shown',list.map(x=>x.id)):''),...ISSUE_COLS.map(c=>{
         const button=columnHeader({label:c.label,wrap:{on:s.wrap.includes(c.key),set:on=>setWrapped(c.key,on)},wrapAll:{on:allWrapped(),set:setWrapAll},
@@ -881,7 +888,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         button.dataset.focusKey='rule-tree:col:'+c.key;
         const h=el('th',{scope:'col','aria-label':c.label,'data-col':c.key,role:'columnheader',class:wrapped(c.key).trim()},button,grip(c.key,c.label));sized(h,s.widths[c.key]);return h;
       }))),tbody))
-      :shown.length?empty('No matching issues','Clear the search or a filter.',null,'check')
+      :bench&&told.length?'':shown.length||s.mode==='attention'&&noticeCount()&&!told.length?empty('No matching issues','Clear the search or a filter.',null,'check')
       :s.mode==='acknowledged'?empty('Nothing acknowledged','Issues someone acknowledged show here for everyone, with who and when, until their lines change.',null,'check')
       :notices.length?'':empty('Nothing needs attention',applied.size?'The remaining fixes are staged locally. Propose them for approval; the rules in force have not changed.':'No outstanding issues. Acknowledged issues remain in the Acknowledged view.',null,'check'));
     if(body.isConnected)closeOrphanPopover();
@@ -1074,7 +1081,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function paint(){
     const n=totalChanges(),on=all.filter(e=>isOn(e)).length,activeLine=(l:RuleLine)=>!v2||effective(l)==='active',inUse=all.filter(e=>isOn(e)&&linesOf(e).some(activeLine)),lineCount=all.filter(isOn).reduce((a,e)=>a+linesOf(e).filter(activeLine).length,0);
-    relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);proposeTip(proposeBtn,n);discardBtn.hidden=!n;simplify?.drafting(n>0);
+    relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);const held=n?bench?.held():'';if(held)disabledWhy(proposeBtn,held);proposeTip(proposeBtn,n);discardBtn.hidden=!n;simplify?.drafting(n>0);
     // The same count as the Rules view button (one predicate); how many of them are in force only when that differs.
     // What needs attention is said once, on the saved-view button (F-R1), not again here.
     const listed=all.filter(current).length;

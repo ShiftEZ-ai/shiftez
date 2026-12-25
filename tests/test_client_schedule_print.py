@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from .export_layout_support import days, people, schedule, session
+from .export_layout_support import days, people, run, schedule, session
 from .test_client_home_rota_strip import HOME_DOM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -354,3 +354,26 @@ def test_paper_counts_everyone_as_the_screen_does_and_breaks_only_words_no_day_c
     assert got['sums'] == ['2/1 over', '3/1 over', '1/1 filled', '—', '2/2 filled', '1/2 short', '—', '—']
     assert got['name'] == f'{long_word} {kept}' and got['breaks'] == 3
     assert '.export-body .sp-week :is(.wk-rowhead-in,.sp-group-title) :is(.clamp-2,small){overflow-wrap:anywhere;min-width:0}' in APP_CSS.read_text(encoding='utf-8')
+
+
+def test_the_schedules_own_published_paper_points_at_nobody(client_modules):
+    """What the new Schedule's views draw for paper: no finding left at the name of somebody who fills no place or does not
+    count as a team lead, and how many instead, by the same count as the sheets. A check that is out of date counts nobody."""
+    at = {'start': '2026-10-05T08:00:00Z', 'end': '2026-10-05T12:00:00Z'}
+
+    def duty(i, who):
+        return {'id': i, **at, 'participants': [{'id': i + p, 'person_id': p, 'team_lead': p == 'b', **at} for p in who]}
+    shifts = [duty('alone', ['a']), duty('pair', ['b', 'c']), duty('same', ['a', 'c']), duty('fine', ['b'])]
+
+    def found(code, shift, person, severity='error'):
+        return {'code': code, 'severity': severity, 'shift_id': shift, 'person_id': person, 'message': code}
+    findings = [found('NOT_ELIGIBLE', 'alone', 'a'), found('LEAD_NOT_QUALIFIED', 'pair', 'b'), found('RESTRICTION', 'pair', 'c'), found('NOT_ELIGIBLE', 'same', 'a'), found('NOT_ELIGIBLE', 'same', 'c'),
+                found('MIN_REST', 'pair', 'c')]
+    data = {'workspace': {'id': 'w', 'status': 'published', 'validation': {'findings': findings, 'coverage': []}}, 'shifts': shifts}
+    seen, old, kept = run(client_modules, """
+        const was = JSON.stringify(input), say = d => [d.workspace.validation.findings.map(f => [f.code, f.person_id]), d.shifts.map(s => [s.uncounted_people || 0, s.participants.filter(p => p.team_lead).length])];
+        return [say(publishedPaper(input, true)), say(publishedPaper(input, false)), JSON.stringify(input) === was];""", data, publishedPaper='schedule_print')
+    left = [['LEAD_NOT_QUALIFIED', None], ['MIN_REST', 'c']]
+    # One of a pair is a number; everybody, or the only one, would be a name.
+    assert seen == [left, [[0, 0], [1, 0], [0, 0], [0, 1]]]
+    assert old == [left, [[0, 0]] * 3 + [[0, 1]]] and kept

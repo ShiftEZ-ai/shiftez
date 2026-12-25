@@ -197,6 +197,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cell{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;column-gap:var(--space-1);width:100%;min-height:var(--space-8);padding:0 var(--space-1);border:1px solid transparent;border-radius:var(--r-sm);font-variant-numeric:tabular-nums}
 .wl-cell b{font-weight:600}
 .wl-cell-word{font-size:var(--text-2xs);white-space:nowrap}
+.wl-cover td>small{display:block;font-size:var(--text-2xs);overflow-wrap:anywhere}.wl-cell-absent{color:var(--err-text)}
 .wl-cover.compact .wl-cell-word{display:none}
 .wl-cell>.pchip-more{margin:0}
 .wl-cell:hover{border-color:currentColor}

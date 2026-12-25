@@ -279,3 +279,43 @@ def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(brows
         assert not errors, errors
     finally:
         context.close()
+
+
+def test_published_paper_names_who_is_absent_and_nobody_who_does_not_count(browser, live_server, h):
+    """One of two people on a published duty loses the clinic's eligibility, and another goes on leave. On screen the new
+    Schedule marks both; on paper, which may hang on a wall, each of its views says how many do not count and never who, and
+    Coverage, which has only figures, writes who is absent."""
+    from .test_browser_export_supervisors import transaction, m
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_published_changes import published
+    from .test_browser_schedule import settled, watch
+    from .test_browser_schedule_export import open_export
+    day, later = published(h)
+    first, _, third = h.seed['people']
+    with transaction(h.app.state.engine) as db:
+        row = db.query(m.Eligibility).filter_by(department_id=h.seed['department_id'], person_id=first, service_id=h.seed['services'][0]).one()
+        target, revision = row.id, row.revision
+    h.command('credentialer', 'eligibility.end', {'ends_on': day.isoformat(), 'reason': 'Authorisation ends before the duty'}, target, revision)
+    h.command('coordinator', 'availability.record', {'person_id': third, 'kind': 'recorded_leave', 'start': f'{later.isoformat()}T00:00:00+02:00',
+                                                     'end': f'{later.isoformat()}T23:00:00+02:00', 'private_reason': 'Approved leave'})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    try:
+        show_new(page, f'schedule/week/{day.isoformat()}?edit=none&look=new')
+        for layout in ('coverage', 'board', 'hours', 'month', 'list', 'grid', 'people'):
+            page.evaluate(CHANGE, {'layout': layout})
+            settled(page)
+            dialog, preview = open_export(page)
+            pick_range(dialog, '2 weeks')
+            body = preview.locator('.export-body').first
+            if layout != 'people':  # each person's own row: a number beside it would be about them
+                expect(body.get_by_text('1 not counted', exact=True).first, layout).to_be_visible()
+            expect(preview.locator('.wl-breaks, .pchip .iss-mark, .pg-chip .iss-mark, .mx-item .iss-mark'), layout).to_have_count(0)
+            expect(preview, layout).not_to_contain_text('NC')
+            if layout == 'coverage':
+                expect(preview.locator('.wl-cell-absent')).to_have_text(re.compile(r'^\S.* absent$'))
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()

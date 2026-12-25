@@ -4,7 +4,7 @@
  *  Every session in range is drawn or counted in `hidden`, never lost. */
 import {collator,plural,toLocal,WEEKDAYS} from './dom.js';
 import {bucketsOf,byValue} from './schedule_axes.js';
-import {ROLE_GAP_WORDS,UNCOUNTED,staffingTally,type RoleGap} from './planner_logic.js';
+import {ABSENT_WORD,ROLE_GAP_WORDS,UNCOUNTED,staffingTally,type RoleGap} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {fullNameOf,paperLabels,shortCode} from './person_label.js';
 import {PLANNER_TIME_AXES,PRINT_CALENDAR_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_DIMENSIONS,PRINT_SORT_LABELS,PRINT_TEAM_KEYS,VIEW_PROPERTIES,VIEW_PROPERTY_DEFINITIONS,
@@ -432,7 +432,7 @@ export const lackWords=(c:Cover):string[]=>c.roles.map(r=>`${c.lacking[r]} ${low
 const lower=(t:string)=>t[0].toLowerCase()+t.slice(1);
 
 // ---- Words (CSV cells, accessible names) ----
-export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:'absent',leaving:'leaving',proposed:'proposed'};
+export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:ABSENT_WORD,leaving:'leaving',proposed:'proposed'};
 /** A session of which nothing chosen is known here: it is still counted, and its name stays out. */
 export const UNSAID='Session';
 export const openWords=(n:number)=>`${n} open ${n===1?'place':'places'}`;

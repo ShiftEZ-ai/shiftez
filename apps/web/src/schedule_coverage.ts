@@ -3,8 +3,8 @@
 import {el,button,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
 import {columnSizing} from './table_menu.js';
 import {wbIcon} from './wb_icons.js';
-import {coverageCell,coverageProjection,isWeekend,usualAbsenceWords} from './planner_logic.js';
-import {markToday,markWeekend} from './planner_week.js';
+import {ABSENT_WORD,coverageCell,coverageProjection,isWeekend,usualAbsenceWords} from './planner_logic.js';
+import {markToday,markWeekend,uncountedNote} from './planner_week.js';
 import {dayCard,dayEntries,dressSessions,markPublished,outsideDraft,sessionsCard,withMenu} from './schedule_dress.js';
 import {dateMarks} from './date_sets.js';
 import {factsOf,troubleOn,fixCount,dayHead,dayHeadWords,dayNumbers,weekdayName,type LayoutBoard,type Shown} from './schedule_layout.js';
@@ -70,7 +70,11 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     hoverCard(btn,()=>[el('strong',{},title),el('p',{},words(sum)),...away.map(w=>el('p',{},w)),...sessions.flatMap(s=>{const f=facts.of(s);return f.trouble?[el('p',{class:f.state==='fix'?'err':''},troubleOn(b,f))]:[];})]);
     if(b.hooks){dressSessions(b,btn,sessions,{title});hoverCard(btn,()=>[...sessionsCard(b,sessions,title),...away.map(w=>el('p',{},w))]);}
     key.mark(btn,'cover:'+sum.tone,el('span',{class:'wl-cell key '+sum.tone,'aria-hidden':'true'}),LOOK[sum.tone][0],LEGEND_ORDER.state+LOOK[sum.tone][1]);
-    td.append(btn);return td;};
+    td.append(btn);
+    // Paper has no card to open: who is absent is written, as on every sheet, and how many fill no place.
+    if(o.still){const gone=new Set(sessions.flatMap(s=>[...facts.of(s).away])),out=sessions.reduce((n,s)=>n+Number(s.uncounted_people||0),0);
+      td.append(...[...gone].map(id=>el('small',{class:'wl-cell-absent'},`${b.name(id)} ${ABSENT_WORD}`)),...out?[uncountedNote(key,out)]:[]);}
+    return td;};
   const total=(sessions:readonly Row[]|undefined,label:string,cls='',tag:'td'|'th'='td')=>{
     if(!sessions?.length)return el(tag,{class:cls});
     const sum=coverSum(b,sessions);return counted(el(tag,{class:`wl-sum ${sum.tone==='bad'?'bad':''} ${cls}`.trim()},el('span',{'aria-hidden':'true'},sum.tone==='bad'?wbIcon('triangle-alert',12):null,sum.tone==='closed'?'':el('span',{class:'wl-n'},number(sum))),el('span',{class:'sr-only'},`${label}: ${words(sum)}`)),sum,sessions);};

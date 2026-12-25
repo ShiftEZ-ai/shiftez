@@ -4918,6 +4918,7 @@ b.tl-more{color:var(--accent-text)}
 .tl-day li{display:flex;align-items:center;gap:var(--space-2)}.tl-day .pg-chip{width:34px;flex:none}
 /* Card properties (View settings › Properties) and trainee pairing marks. */
 .pchip-meta{font-size:var(--text-3xs);font-weight:600;flex:none}
+.wk-uncounted{color:var(--muted);font-size:var(--text-2xs);white-space:nowrap}
 .pchip-sub{flex-basis:100%;min-width:0;max-width:100%;font-size:var(--text-3xs);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pchip:has(.pchip-sub){flex-wrap:wrap}
 .wk-tag.icon{display:inline-grid;place-items:center;padding:0 var(--space-0-5)}.wk-tag.icon .icon{width:10px;height:10px}

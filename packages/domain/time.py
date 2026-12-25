@@ -22,29 +22,56 @@ def pin_clock(instant: datetime | str) -> None:
     _offset = aware(instant) - datetime.now(UTC)
 
 
+@lru_cache(maxsize=256)
+def zone_info(zone: str | ZoneInfo) -> ZoneInfo:
+    return zone if isinstance(zone, ZoneInfo) else ZoneInfo(zone)
+
+
+@lru_cache(maxsize=16384)
+def parse_date(value: str) -> date:
+    return date.fromisoformat(value)
+
+
 def aware(value: datetime | str) -> datetime:
+    t = type(value)
+    if t is datetime:
+        if value.tzinfo is UTC:
+            return value  # already normalised (datetimes are immutable)
+        # SQLite strips stored timezone metadata; all persisted instants are UTC.
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    if t is str:
+        return _parsed(value)
     if isinstance(value, str):
         return _parsed(value)
     if value.tzinfo is UTC:
-        return value  # already normalised (datetimes are immutable)
-    # SQLite strips stored timezone metadata; all persisted instants are UTC.
+        return value
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 @lru_cache(maxsize=65536)
 def _parsed(value: str) -> datetime:
     # Snapshots repeat the same few thousand instants; parse each once.
-    value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
 def overlaps(a: datetime, b: datetime, c: datetime, d: datetime) -> bool:
-    return aware(a) < aware(d) and aware(c) < aware(b)
+    a = a if type(a) is datetime and a.tzinfo is UTC else aware(a)
+    d = d if type(d) is datetime and d.tzinfo is UTC else aware(d)
+    if not a < d:
+        return False
+    c = c if type(c) is datetime and c.tzinfo is UTC else aware(c)
+    b = b if type(b) is datetime and b.tzinfo is UTC else aware(b)
+    return c < b
 
 
 @lru_cache(maxsize=4096)
-def local_midnight(day: date, zone: str) -> datetime:
-    return datetime.combine(day, time(), ZoneInfo(zone)).astimezone(UTC)
+def local_midnight(day: date | str, zone: str) -> datetime:
+    """The first moment of a whole local day: where a clock change skips midnight, the first time that exists; where it
+    repeats midnight, the first of the two. An exact time a person typed goes through local_stamp, which refuses both."""
+    if type(day) is str or isinstance(day, str):
+        day = parse_date(day)
+    return datetime.combine(day, time(), zone_info(zone)).astimezone(UTC)
 
 
 def _local_candidates(local: datetime, zone: ZoneInfo) -> list[datetime]:
@@ -89,6 +116,16 @@ class LocalTimeUnresolved(ValueError):
         return not (local.second or local.microsecond) and (
             local.date() == self.wall.date() or local.date() == self.replacement.astimezone(self.zone).date())
 
+    def words(self) -> str:
+        """What is wrong with the time a person typed, naming its day and time, and what to do."""
+        day = lambda d: f'{d:%a} {d.day} {d:%b %Y}'
+        clock = f'{self.wall:%H:%M}'
+        if self.candidates:
+            return f'Clocks go back on {day(self.wall)}, so {clock} happens twice. Enter another time.'
+        local = self.replacement.astimezone(self.zone)
+        other = '' if local.date() == self.wall.date() else f'{day(local)} '
+        return f'Clocks go forward on {day(self.wall)}, so {clock} doesn’t exist. Enter {other}{local:%H:%M} or another time.'
+
     def details(self) -> dict:
         result = {'date': self.wall.date().isoformat(), 'time': self.wall.strftime('%H:%M')}
         if self.candidates:
@@ -118,7 +155,7 @@ def _local_stamp(day: date, clock: str, zone: str, choice: datetime | None) -> d
     if clock == "24:00":
         day, clock = day + timedelta(days=1), "00:00"
     local = datetime.combine(day, time.fromisoformat(clock))
-    z = ZoneInfo(zone)
+    z = zone_info(zone)
     candidates = _local_candidates(local, z)
     if len(candidates) == 1:
         if choice is not None and choice != candidates[0]:
@@ -139,13 +176,21 @@ def effective(record, start: datetime, end: datetime, zone: str) -> bool:
 
 
 def duration_hours(start: datetime, end: datetime) -> float:
-    return (aware(end) - aware(start)).total_seconds() / 3600
+    a = start if type(start) is datetime and start.tzinfo is UTC else aware(start)
+    b = end if type(end) is datetime and end.tzinfo is UTC else aware(end)
+    return (b - a).total_seconds() / 3600
 
 
 def merge_intervals(intervals):
     """The exact union of overlapping or adjacent half-open intervals."""
     merged = []
-    for start, end in sorted((aware(a), aware(b)) for a, b in intervals if aware(a) < aware(b)):
+    parsed = []
+    for a, b in intervals:
+        sa = a if type(a) is datetime and a.tzinfo is UTC else aware(a)
+        sb = b if type(b) is datetime and b.tzinfo is UTC else aware(b)
+        if sa < sb:
+            parsed.append((sa, sb))
+    for start, end in sorted(parsed):
         if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
@@ -174,6 +219,6 @@ def configured_duration_matches(definition: dict, start: datetime, end: datetime
     duration = configured_wall_duration(definition)
     if duration is None:
         return True
-    local = ZoneInfo(zone)
+    local = zone_info(zone)
     span = aware(end).astimezone(local).replace(tzinfo=None) - aware(start).astimezone(local).replace(tzinfo=None)
     return span == duration

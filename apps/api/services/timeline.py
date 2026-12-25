@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from pydantic import TypeAdapter
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
@@ -17,8 +18,9 @@ from packages.domain import conditions
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
-from . import bulk_selection, leave_types, training
-from .leave_disclosure import leave_wording, staff_overlap_labels
+from . import bulk_selection, former_staff, leave_types, training
+from .leave_disclosure import availability_kind, leave_wording
+from .schedule_view import staff_rows, staff_safe_findings
 
 
 LAYERS = (
@@ -204,6 +206,21 @@ def _light_data(db, actor, start, end, person_ids, group_by, layers):
     return data
 
 
+def _without_leave_facts(node):
+    """A copy without which duties lie in approved leave, at any depth: how leave shows is leave_disclosure's decision."""
+    if isinstance(node, list):
+        return [_without_leave_facts(item) for item in node]
+    if isinstance(node, dict):
+        return {key: _without_leave_facts(item) for key, item in node.items() if key not in {"classification", "leave_shift_ids"}}
+    return node
+
+
+def timeline_conflict(finding):
+    """The finding's contract fields: a check also carries comparison and leave fields the timeline does not expose."""
+    return _without_leave_facts({**{key: value for key, value in finding.items() if key in s.TimelineConflict.model_fields},
+                                 "detail": finding.get("detail") or {}})
+
+
 def _stored_findings(db, actor, start, end, ids, zone):
     """Return only current, stored publication findings; never turn a read into a validator run."""
     if not ids:
@@ -216,8 +233,7 @@ def _stored_findings(db, actor, start, end, ids, zone):
     publications = current_publications(db, [actor.department_id], start, end, light=True)
     revisions = dict(db.execute(select(m.Workspace.id, m.Workspace.content_revision).where(
         m.Workspace.id.in_([p.workspace_id for p in publications]))).all()) if publications else {}
-    checks = dict(db.execute(select(m.Publication.id, m.Publication.validation).where(
-        m.Publication.id.in_([p.id for p in publications]))).all()) if publications else {}
+    checks = former_staff.publication_checks(db, [p.id for p in publications])
     findings = []
     for publication in publications:
         check = checks[publication.id] or {}
@@ -243,6 +259,42 @@ def _stored_findings(db, actor, start, end, ids, zone):
                     continue
             findings.append(finding)
     return findings
+
+
+_STAFF_PREFILL_FIELDS = ("starts_on", "ends_on", "assignment_type_ids", "service_ids", "location_id", "weekdays",
+                         "start_time", "end_time", "rule_id")
+
+
+_STAFF_CAUSE, _STAFF_HINTS = TypeAdapter(s.PublicFindingCause), TypeAdapter(s.PublicFixHints)
+
+
+def _staff_hint(hint, person_id):
+    """A hint in another shape stays as it is: the contract leaves it out and logs that."""
+    if not isinstance(hint, dict) or not isinstance(hint.get("prefill"), dict):
+        return hint
+    prefill = {key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]}
+    return {"action": hint.get("action"), "matching_series": [], "prefill": {**prefill, "person_id": person_id}}
+
+
+def staff_timeline_findings(db, actor, findings):
+    """The staff view of findings. A person's own quota keeps its cause and fix hints, built field by field."""
+    kept = [finding for finding, _ in staff_rows(db, actor, findings, actor.person_id)]
+    result = staff_safe_findings(db, actor, kept)
+    for finding, shown in zip(kept, result, strict=True):
+        shown.pop("leave", None)  # The leave item itself carries its own type here.
+        if not finding["code"].startswith("QUOTA_"):
+            continue
+        cause = finding.get("cause")
+        if isinstance(cause, dict):
+            cause = {key: cause[key] for key in s.FindingCause.model_fields if key in cause}
+        if cause is not None and (cause := _STAFF_CAUSE.validate_python(cause)):
+            shown["cause"] = cause.model_dump(mode="json", exclude_unset=True)
+        hints = finding.get("fix_hints") or []
+        if isinstance(hints, list):
+            hints = [_staff_hint(hint, actor.person_id) for hint in hints]
+        if hints := _STAFF_HINTS.validate_python(hints):
+            shown["fix_hints"] = [hint.model_dump(mode="json", exclude_unset=True) for hint in hints]
+    return result
 
 
 def _people(db, actor, data, start, end, person_ids, q, collection_filter, led, trainees_only, area_filter=None):
@@ -514,7 +566,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             wording = leave_wording(department, actor, SimpleNamespace(**row), row["leave_type_name"])
             wording.pop("note", None)
             label = "Protected time" if kind == "protected_time" else wording.pop("label")
-            append(row, kind, "availability", label, "recorded", {"availability_kind": row["kind"],
+            append(row, kind, "availability", label, "recorded", {"availability_kind": availability_kind(department, actor, row["person_id"], row["kind"]),
                 "counts_as_unavailable": row["counts_as_unavailable"], **wording})
         if "time_away" in layers:
             for row in data["availability"]:
@@ -540,7 +592,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             for first, last in sorted(set(intervals)):
                 append({**entry, "starts_on": first, "ends_on": last}, "academic", "programme_calendar_entries", entry["name"],
                        person_id=pid, details={"programme_id": entry["programme_id"], "calendar_entry_id": entry["id"]})
-    from .scheduling_facts import FACT_LABELS, _personal_projection
+    from .scheduling_facts import FACT_LABELS, own_line
     facts = [row for row in data["scheduling_facts"] if not row.get("event_occurrence_id")]
     for row in facts:
         if (row["status"] == "active" and (row["kind"] not in {"protected_time", "overtime_offer"} or not row["on"])
@@ -563,7 +615,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             if pid in ids and (not first or not last or first < last):
                 line = row["data"].get("line", {})
                 if not actor.permits(*s.TEAM_READER_ROLES):
-                    line = _personal_projection(line, pid)
+                    line = own_line(line, pid)
                 if led is not None:
                     line = {**line, "starts_on": first, "ends_on": last}
                 append({**row, "starts_on": first, "ends_on": last}, kind, "scheduling_facts",
@@ -600,7 +652,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         append(row, "pending", "requests", "Leave request" if row["kind"] == "leave" else
             row["kind"].replace("_", " ").capitalize(), "submitted",
             {"request_kind": row["kind"], "rotation_id": row.get("rotation_id"),
-             **({"availability_kind": row["details"]["availability_kind"]} if (row.get("details") or {}).get("availability_kind") else {})})
+             **({"availability_kind": availability_kind(department, actor, row["person_id"], row["details"]["availability_kind"])} if (row.get("details") or {}).get("availability_kind") else {})})
 
     density = defaultdict(Counter)
     if "duty_density" in layers:
@@ -616,16 +668,16 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     findings = redact_rotation_leave_findings(findings, rotation_ids=visible_rotation_ids,
         availability_ids={row["id"] for row in data["availability"] if in_scope(row)},
         request_ids={row["id"] for row in requests})
+    # Before the staff view, which leaves the detail out.
+    findings = [finding for finding in findings if not (rotation_id := (finding.get("detail") or {}).get("rotation_id"))
+                or rotation_id in visible_rotation_ids]
     if not actor.permits(*s.TEAM_READER_ROLES):
-        findings = staff_overlap_labels(findings)
+        findings = staff_timeline_findings(db, actor, findings)
     for finding in findings:
         pid = finding.get("person_id")
-        rotation_id = (finding.get("detail") or {}).get("rotation_id")
-        if rotation_id and rotation_id not in visible_rotation_ids:
-            continue
         if pid in ids and (not finding.get("start") or _overlaps(finding, start, end, zone)) and (
                 led is None or not finding.get("start") or in_scope(finding)):
-            people[pid]["conflicts"].append({**finding, "detail": finding.get("detail") or {}})
+            people[pid]["conflicts"].append(timeline_conflict(finding))
     for pid, person in people.items():
         person["items"].sort(key=lambda row: (row["starts_on"], row["kind"], row["id"]))
         person["duty_density"] = [{"day": day, "count": count} for day, count in sorted(density[pid].items())]

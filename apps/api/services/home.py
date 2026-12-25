@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
 from sqlalchemy.orm import aliased, load_only
 from apps.api import models as m
-from apps.api.auth import department_person, require_role
+from apps.api.auth import can_read_rules, department_person, require_role
 from apps.api.serialization import record
 from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
 from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
@@ -30,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 21
+_HOME_PROJECTION_VERSION = 25
 
 
 def _pending_acknowledgements(actor, today):
@@ -61,8 +61,10 @@ def _home_stamp(db, actor, now):
     from .workspace_reads import collection_fingerprint_stamp
     rotas = collection_fingerprint_stamp(db, actor) if actor.permits(
         'coordinator', 'approver', 'programme_lead', 'auditor') else literal(None)
-    latest_audit, acknowledgement_stamp, rota_stamp = db.execute(
-        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), rotas)
+    from .swaps import open_stamp
+    latest_audit, acknowledgement_stamp, rota_stamp, swap_stamp = db.execute(
+        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), rotas,
+               open_stamp(db, actor.department_id))
         .where(m.AuditEvent.department_id == actor.department_id)).one()
     delegation_edge = review_refresh_at = None
     if actor.roles & reviews.REVIEW_ROLES:
@@ -78,7 +80,7 @@ def _home_stamp(db, actor, now):
         delegation_edge, review_refresh_at = db.execute(
             select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
-    stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, today, delegation_edge, review_refresh_at,
+    stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, swap_stamp, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
     return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
 
@@ -298,6 +300,12 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         if can("auditor") and not can("coordinator", "approver", "programme_lead"):
             submitted = [w for w in live if w.status == "submitted"]
             add(80, "in_review", len(submitted), **first(submitted))
+    if can_read_rules(actor):
+        # Everyone who may open the rules, so no such Home says "All clear" while a rule in force protects nobody.
+        from .duty_relative import department_notices
+        problems = department_notices(db, dept, today, waiting=False)
+        # A rule is named once, but a limit that runs out by itself: two of them can stand in one rule.
+        add(20, 'rule_problems', len({(n['rule_id'], n['effect'] in ('runs_out', 'ran_out') and n['line_id']) for n in problems}), sample=problems)
 
     from .published_changes import absence_attention
     absence = absence_attention(db, actor)

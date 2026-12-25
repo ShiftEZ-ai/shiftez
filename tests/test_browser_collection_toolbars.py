@@ -1,14 +1,14 @@
 """Inbox, audit log, Names & codes and access history use the one collection toolbar: filter, clear, count."""
 import re
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pytest
 from playwright.sync_api import expect
 
 from apps.api.db import transaction
 from apps.api import models as m
-from .test_browser import browser, live_server, sign_in, navigate, condition, planner_filter, pick_view, close_popover, toolbar, save_dialog, wait_held  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, planner_filter, pick_view, close_popover, toolbar, save_dialog, wait_held, pause_clock  # noqa: F401
 from .test_browser_uiux_polling import notification
 from .governance_support import developer
 from .collection_fixture import mount
@@ -55,7 +55,7 @@ def test_inbox_opens_on_unread_and_filters_by_read_state(browser, live_server, h
         expect(page.get_by_text('Waiting notice', exact=True)).to_be_visible()
         expect(page.get_by_text('Already read notice', exact=True)).to_have_count(0)
         expect(page.locator('#main').get_by_role('button', name=re.compile('^Saved views'))).to_contain_text('Unread')
-        expect(page.locator('#main').get_by_role('button', name='Filter (1 from the view)', exact=True)).to_be_visible()
+        expect(page.locator('#main').get_by_role('button', name='Filter, 1 from the view', exact=True)).to_be_visible()
         expect(count).to_have_text('1 of 2 notifications')
         # Grouped by day, in cards.
         expect(page.locator('.dt-card-group').first).to_contain_text('Today')
@@ -85,7 +85,7 @@ def test_audit_log_filters_on_the_server_and_clears(browser, live_server, h):
         pop = open_filter(page.locator('#main'))
         pop.get_by_label('Kind of change', exact=True).select_option('config')
         page.keyboard.press('Escape')
-        expect(page.get_by_role('button', name='Filter (1 active)', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Filter, 1 active', exact=True)).to_be_visible()
         expect(chips.filter(has_text=re.compile('^Settings$'))).not_to_have_count(0)
         expect(chips.filter(has_text=re.compile('^Rotas$'))).to_have_count(0)
         page.get_by_label('Search history', exact=True).fill('no change has this reason')
@@ -103,13 +103,13 @@ def test_names_and_codes_filter_by_code_status(browser, live_server, h):
     people = [p for p in h.get('admin', '/api/catalogues')['people'] if p.get('active', True)]
     context, page = sign_in(browser, live_server, 'admin', route='configuration')
     try:
-        page.get_by_role('button', name='Names & codes').click()
+        config_section(page, 'Names & codes').click()
         table = page.locator('#main .dt')
         count = page.locator('.app-footer .dt-count')
         expect(count).to_have_text(f'{len(people)} people')
-        expect(table.get_by_label('Short code for ' + people[0]['display_name'], exact=True)).to_be_visible()
+        expect(table.get_by_label(re.compile(r'^\S+: short code for ' + re.escape(people[0]['display_name']) + '$'))).to_be_visible()
         pick(page, open_filter(table), 'Code status', 'Automatic')
-        expect(table.get_by_role('button', name='Filter: Automatic (1 active)', exact=True)).to_be_visible()
+        expect(table.get_by_role('button', name='Filter: Automatic, 1 active', exact=True)).to_be_visible()
         table.get_by_label('Find people', exact=True).fill('nobody has this name')
         expect(table.get_by_role('heading', name='No matching people', exact=True)).to_be_visible()
         expect(count).to_have_text(f'0 of {len(people)} people')
@@ -133,7 +133,7 @@ def test_access_history_is_grouped_by_person_and_filters_by_state(browser, live_
         count = page.locator('.app-footer .dt-count')
         expect(count).to_have_text(f'{total} grants')
         pick(page, open_filter(history), 'State', 'Current')
-        expect(history.get_by_role('button', name='Filter: Current (1 active)', exact=True)).to_be_visible()
+        expect(history.get_by_role('button', name='Filter: Current, 1 active', exact=True)).to_be_visible()
         expect(count).to_have_text(f'{current} grants' if current == total else f'{current} of {total} grants')
         history.get_by_label('Search access history', exact=True).fill('nobody has this name')
         expect(history.get_by_role('heading', name='No matching grants', exact=True)).to_be_visible()
@@ -165,7 +165,7 @@ def test_filter_popover_is_tied_to_its_button_and_lists_active_filters(browser, 
         choose_view(page.locator('#main'), 'All notifications')
         pick(page, open_filter(page.locator('#main')), 'Read', 'Read')
         button = page.locator('#main .dt-toolbar').get_by_role('button', name=re.compile('^Filter'))
-        expect(button).to_have_accessible_name('Filter: Read (1 active)')
+        expect(button).to_have_accessible_name('Filter: Read, 1 active')
         expect(button).to_contain_text('Filter: Read')
         expect(page.locator('#main .dt-chips')).to_have_count(0)
         button.click()
@@ -248,7 +248,7 @@ def test_a_lists_own_filter_is_not_on_and_the_popover_opens_on_its_rule(browser,
         fixture = mount(page, 'fixture-default-filter', defaults={'filters': {'status': ['Active']}})
         button = fixture.locator('.dt-toolbar').get_by_role('button', name=re.compile('^Filter'))
         # F-C2: the view's own rule is counted on the button and named as the view's, without the accent.
-        expect(button).to_have_accessible_name('Filter (1 from the view)')
+        expect(button).to_have_accessible_name('Filter, 1 from the view')
         expect(button).not_to_have_class(re.compile(r'\bon\b'))
         expect(button).not_to_have_class(re.compile(r'\bon\b'))
         expect(fixture.locator('tbody tr[data-row]')).to_have_count(8)
@@ -263,7 +263,7 @@ def test_a_lists_own_filter_is_not_on_and_the_popover_opens_on_its_rule(browser,
         page.locator('.picker').get_by_role('option', name='Inactive', exact=True).check()
         page.keyboard.press('Escape')
         expect(button).to_have_class(re.compile(r'\bon\b'))
-        expect(button).to_have_accessible_name('Filter: Active, Inactive (2 active)')
+        expect(button).to_have_accessible_name('Filter: Active, Inactive, 2 active')
         expect(pop.get_by_role('button', name='Clear all filters')).to_be_visible()
         expect(pop.locator('.dt-active-list')).to_have_count(0)
         page.keyboard.press('Escape')
@@ -282,7 +282,7 @@ def test_a_built_in_view_keeps_filter_plain_and_its_count_while_searching(browse
         views = [{'label': 'All rows', 'filters': {'status': []}}, {'label': 'Active only', 'filters': {'status': ['Active']}}]
         fixture = mount(page, 'fixture-builtin', views=views, defaults={'filters': {'status': ['Active']}})
         toolbar_ = fixture.locator('.dt-toolbar')
-        expect(toolbar_.get_by_role('button', name=re.compile('^Filter'))).to_have_accessible_name('Filter (1 from the view)')
+        expect(toolbar_.get_by_role('button', name=re.compile('^Filter'))).to_have_accessible_name('Filter, 1 from the view')
         saved = toolbar_.get_by_role('button', name=re.compile('^Saved views'))
         expect(saved).to_contain_text('Active only')
         expect(saved).not_to_contain_text('8')
@@ -366,7 +366,7 @@ def test_long_list_search_draws_once_per_pause_and_server_search_draws_once(brow
         # Hold the clock so the saved-view reply arrives during a pending search, before the typing pause can elapse.
         start = datetime(2026, 10, 5, 9, 0)
         page.clock.install(time=start)
-        page.clock.pause_at(start + timedelta(seconds=5))  # an installed clock still runs with real time until paused
+        pause_clock(page, 5000)  # an installed clock still runs with real time until paused
         list_id = 'fixture-search-draws'
         held = []
         page.route(f'**/api/table-views?table={list_id}', lambda route: held.append(route))

@@ -131,9 +131,9 @@ def overlay(data, result, additions, removals, *, transient=False):
 
 
 def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, subset_search_percent, baseline=None, evaluator=None, check_budget=None):
-    from .generation import requires_weekly_solver
+    from .generation import requires_strict_proof
     evaluator = evaluator or evaluate
-    weekly = requires_weekly_solver(current)
+    weekly = requires_strict_proof(current)
     deadline = None
     if weekly:
         options = GenerationOptions.model_validate(current.get('generation_options') or {})
@@ -246,6 +246,8 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
     candidate = overlay(current, result, ai, ri)
     checked = check_selection(candidate, ai, ri)
     selection_rounds = checked.get('weekly_rounds')
+    # The chosen selection's own turn order: when it is not proven, the receipt says so even if nothing is kept.
+    selection_turns = checked.get('ranked_turns')
     # A complete valid candidate cannot worsen a mandatory finding.  Only a
     # candidate with gaps needs the baseline comparison and subset search.
     if checked['valid'] and (checked.get('quota_report') or {}).get('complete', True):
@@ -291,6 +293,8 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
     return {'status': status, 'addition_indexes': sorted(ai), 'removal_indexes': sorted(ri),
             **({'rejected_rounds': selection_rounds} if selection_rounds
                and selection_rounds['decision'] in ('avoidable', 'unverified') else {}),
+            **({'rejected_turns': selection_turns} if selection_turns
+               and selection_turns['decision'] in ('avoidable', 'unverified') else {}),
             'conflicting_placements': conflicts, 'retention_optimal': optimal,
             'solver_status': solver_status, 'reconciliation_allowance_exhausted': solver_status == 'UNKNOWN',
             'retention_phase_timings': phase_timings,

@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, condition, holding  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, holding, pause_clock  # noqa: F401
 from .test_browser import whole_list
 from .test_browser_bulk_changes import DESKTOP, bar, caret, change_row, errors_of, panel, submit
 from .test_browser_bulk_sheet import no_light_path
@@ -28,7 +28,7 @@ def test_apply_says_apply_preview_never_applies_and_results_stay_open(browser, l
     try:
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'configuration')
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         shown = len(services(h))
         # Records picked by hand, under Most applied directly: the button says it applies, and it does.
         page.get_by_role('checkbox', name='Select all services shown').check()
@@ -51,7 +51,7 @@ def test_apply_says_apply_preview_never_applies_and_results_stay_open(browser, l
         # Over Most applied directly (here 0): "Preview →", and Preview saves nothing.
         no_light_path(h)
         page.reload()
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         caret(page.locator('#main')).get_by_role('menuitem', name='Select by condition…').click()
         pop = page.get_by_role('dialog', name='Select by condition')
         condition(pop, 'Clinic', ['#walkin'])
@@ -94,7 +94,7 @@ def test_settings_arriving_during_a_preview_never_turn_it_into_apply(browser, li
         with holding(page) as held:
             held.hold('**/api/bulk/settings')
             navigate(page, 'configuration')
-            page.get_by_role('button', name=re.compile(r'^Services')).click()
+            config_section(page, 'Services').click()
             page.get_by_role('checkbox', name='Select all services shown').check()
             bar(page).get_by_role('button', name='Change…').click()
             change_row(page, 'Description', 'Set to').locator('input').fill('Never saved by a Preview')
@@ -103,7 +103,7 @@ def test_settings_arriving_during_a_preview_never_turn_it_into_apply(browser, li
             expect(button).to_have_text('Preview →')
             held.hold('**/api/commands/preview')
             # Time stands still: the settings land before the 300 ms busy spinner, whatever the runner's speed.
-            page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+            pause_clock(page)
             with page.expect_request('**/api/commands/preview'):
                 submit(page)
             expect(button).to_have_text('Preview →')

@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import route_fetch, browser, live_server, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser_home import calendar_query, local_today
 
 pytestmark = pytest.mark.browser
@@ -22,8 +22,7 @@ def test_home_retains_calendar_answer_before_mount(browser, live_server, h, cale
     context, page = sign_in(browser, live_server, "staff", route="requests")
     calendar = []
     try:
-        # Python's pause_at numeric argument uses seconds; an ISO instant preserves the pinned test calendar.
-        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+        pause_clock(page)
 
         # Home builds synchronously on the paused clock. Put its page skeleton in the state of a slow render that
         # has just shown it, and capture Coming up on its first write so we can observe the detached result.

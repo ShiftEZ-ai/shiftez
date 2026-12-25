@@ -1,5 +1,6 @@
-import {el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
+import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
 import {get,command,instant,request,sessionChanged} from './api.js';
@@ -13,7 +14,7 @@ import {skeleton,settle} from './loading.js';
 import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
 import type {Row} from './types.js';
 import {TABLE_CONDITION_DEFINITIONS,REFERENCE_ROTATION_FILE_LIMIT,type ReferenceRotationImport,type ReferenceRotationReview,type RotationBoardChoices,type TableViewDefinition,type TimelineViewSettings,type TimelinePreview,type TimelineRotationInput,type TimelineRotationResult} from './generated.js';
-import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,opens,opensForm} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 
 /**
@@ -300,7 +301,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     const why=!board.people.length?'Add programme members first':'';
     // aria-disabled (not disabled): it keeps focus and its tooltip, and pressing it says why.
     const plan=button('Plan rotations',()=>why?notify(why+'.','info'):planDialog(),why?'secondary':'primary',why?{'aria-disabled':'true','data-tip':why}:{});
-    return [plan,more];
+    return [why?plan:opensForm(plan),more];
   }
   /** The department's programmes this board can plan for (none yet: the board's first step is to create one). */
   function programmes(){return (ctx.catalogues.programmes||[]).filter(p=>p.active!==false);}
@@ -319,8 +320,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function palette(){
     if(!view.palette)return el('div',{class:'rb-palette closed'},iconButton('Show the rotations palette','chevronRight',()=>{view.palette=true;keep();redraw();}),el('span',{'aria-hidden':'true'},'Rotations'));
     const chip=(drop:Drop,extra:Node|null=null)=>el('button',{type:'button',class:`rb-chip${drop.hue?' duty-'+drop.hue:''}`,'data-drop':JSON.stringify(drop),'aria-roledescription':'draggable',
-      'aria-label':`${drop.label}, ${lengthWords_(drop.length)}: drag onto a row, or press Enter to place it on the row last focused`},
-      icon('grip'),drop.kind==='type'?el('span',{class:'tl-dot'}):null,el('span',{class:'rb-chip-name'},drop.label),el('span',{class:'rb-chip-len'},lengthWords_(drop.length)),extra);
+      'aria-label':shownName([drop.label,lengthWords_(drop.length)],'drag onto a row, or press Enter to place it on the row last focused')},
+      icon('grip'),drop.kind==='type'?el('span',{class:'tl-dot'}):null,el('span',{class:'rb-chip-name'},drop.label),' ',el('span',{class:'rb-chip-len'},lengthWords_(drop.length)),extra);
     const types=Object.entries(board.choices.rotation_types).map(([id,label])=>chip({kind:'type',id,label,length:lengthOf(id),hue:hueOfType(id)}));
     const plans=templates().map(t=>{const blocks=(t.blocks||[]) as RotationBlock[],stripe=el('span',{class:'rb-stripe','aria-hidden':'true'},...blocks.map(b=>{
         const i=el('i',{class:'duty-'+hueOfType(b.rotation_type_id||b.service_id||'')});i.style.setProperty('--n',String(b.unit==='months'?b.length*4.345:b.length));return i;}));
@@ -544,14 +545,11 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   }
   function referenceImportDialog(){
     formDialog('Import reference rotations','Choose a JSON file with a rotations list. Each row needs person_id, cohort_id, starts_on, ends_on, and a rotation_type_id or service_id. The end date is exclusive.',form=>{
-      const file=field('Reference file','file','',{required:true,accept:'.json,application/json'});
+      const file=textFile('Reference file',{accept:'.json,application/json',limit:REFERENCE_ROTATION_FILE_LIMIT,tooLarge:'Choose a file up to '+REFERENCE_ROTATION_FILE_LIMIT/1000+' KB.'});
       const reason=area('Reason','');reason.input.required=true;
       form.append(file.wrap,reason.wrap);
       return async()=>{
-        const picked=file.input.files?.[0];
-        if(!picked)throw new Error('Choose a reference file.');
-        if(picked.size>REFERENCE_ROTATION_FILE_LIMIT)throw new Error('Choose a file up to '+REFERENCE_ROTATION_FILE_LIMIT/1000+' KB.');
-        const payload:ReferenceRotationImport={file_text:await picked.text(),reason:reason.input.value};
+        const payload:ReferenceRotationImport={file_text:await file.text(),reason:reason.input.value};
         const review=await request<ReferenceRotationReview>('/api/rotation-board/reference-preview',{
           method:'POST',body:JSON.stringify(payload)});
         formDialog('Review reference rotations',plural(review.count,'rotation')+' to record for reference.',confirmation=>{

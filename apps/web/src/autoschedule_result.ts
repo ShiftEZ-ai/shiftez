@@ -1,10 +1,11 @@
-import {el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {aOrAn,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
 import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
 import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
-import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type GenerationOutcome as Outcome} from './generated.js';
+import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type DecisionSkippedPerson,type GenerationOutcome as Outcome,type GenerationSummary,type LeadSelectedPerson,type RotationSelectedPerson} from './generated.js';
+import {jobStop} from './job_stops.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
 import type {Row} from './types.js';
@@ -97,7 +98,7 @@ export function solverReceipt(job:Row):HTMLElement|null{
   const value=typeof saved==='number'?saved:saved&&typeof saved==='object'?(saved.score??saved.uncapped_score):null;
   // A missing score or stop reason drops its clause: only what the run row says is said (#2270).
   const changes=r.change_count??(Array.isArray(r.additions)?r.additions.length+(r.removals||[]).length:null);
-  const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score unfinished':changes===0?'no score: nothing placed':'';
+  const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score not calculated yet':changes===0?'no score: nothing placed':'';
   return el('div',{class:'solver-receipt',role:'status'},
     el('p',{},el('span',{},'Solver status: '),badge(status,STATUS_TONES[status]||'neutral'),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
       ...(model&&model!==status?[el('span',{},' '),helpButton('About Solver status',`The solver's own model ended ${model}, but the final proposal after checks is ${status}${status==='OPTIMAL'?'':', so it is not proven best'}.`)]:[])),
@@ -114,7 +115,7 @@ export function keptExisting(job:Row|null|undefined):boolean{
  *  the run's details). When kept existing assignments blocked improvement, says so plainly. */
 export function nothingWhy(r:Row|null|undefined,kept=false):string{
   const status=String(r?.status||''),valid=r?.validation;
-  if(['translation_error','implementation_error','model_invalid'].includes(status))return `The run's result failed the final rule check${valid?.error_count?` (${mustWords(valid.error_count)})`:''}, so it was not offered. Run auto-schedule again; if it happens again, open the run details and send feedback.`;
+  if(['translation_error','implementation_error','model_invalid'].includes(status))return `The run's result failed the final rule check${valid?.error_count?` (${mustWords(valid.error_count)})`:''}, so it was not offered. ${jobStop('generation',status).next}`;
   if(status==='requirements_conflict')return 'Some places can’t be filled by anyone, so nothing else was changed. Review the run to see who and why.';
   if(status==='unknown_time_limit'||status==='needs_more_time'){
     if(r&&stopReason(r)==='operator_stop')return `The search ${GENERATION_STOP_REASONS.operator_stop} before it found a usable rota. Continue the search.`;
@@ -136,6 +137,9 @@ function stageName(name:string):string{
     const tie:Record<string,string>={lighter_sessions:'Lighter sessions',lighter_supervisors:'Lighter supervisor loads',distinct_trainees:'Different trainees',distinct_links:'Different trainee and supervisor pairs'};
     return tie[group]||`Weekly trainee place ${group}${order?` · priority ${order}`:''}`;
   }
+  if(kind==='turn_volume')return `${labels[kind]} · ${stageName(group)}`;
+  if(kind==='ranked_tier')return `${labels[kind]} ${group}`;
+  if(kind==='ranked_turns')return `${labels[kind]} ${group} · turn ${order}`;
   if(kind!=='fill')return labels[name]||name.replaceAll('_',' ');
   if(group==='fixed'&&order)return `${labels[order]||order.replaceAll('_',' ')} · fixed`;
   const base=labels[group]||group.replaceAll('_',' ');
@@ -665,7 +669,7 @@ export function factText(x:Row,person:(id:string)=>string):string{
   const what=String(x.description||x.summary||(rawKind==='wish'&&x.wish_kind?`${String(x.wish_kind).replaceAll('_',' ')} wish`:(rawKind==='shift'||rawKind==='shifts'?'session':rawKind.replaceAll('_',' '))));
   const who=String(x.person_name||(x.person_id?person(x.person_id):'')),by=x.actor?.display_name?String(x.actor.display_name):'';
   const verb=x.change==='added'?'added':x.change==='removed'?'removed':'changed',when=span(x.starts_on||x.first_day,x.ends_on||x.last_day);
-  return by?`${by} ${verb} ${/^[aeiou]/i.test(what)?'an':'a'} ${what}${who&&who!==by?` for ${who}`:''}${when?`: ${when}`:''}`
+  return by?`${by} ${verb} ${aOrAn(what)}${who&&who!==by?` for ${who}`:''}${when?`: ${when}`:''}`
     :`${what.replace(/^./,c=>c.toUpperCase())} ${verb}${[who,when].filter(Boolean).length?': '+[who,when].filter(Boolean).join(', '):''}`;
 }
 /** People named by a conflicting/omitted placement bundle. */
@@ -723,24 +727,20 @@ export function inputsChanged(job:Row,f:RunFacts,h:{person:(id:string)=>string;s
       left&&rec.reconciliation_allowance_exhausted?`The check ran out of time, so ${left===1?'it was':'they were'} not applied and may still fit.`:'')]};
 }
 
-function decisionPersonName(row:Row,name?:(kind:string,id:string)=>string):string{
-  return String(row.display_name||(row.person_id&&name?name('people',String(row.person_id)):row.person_id)||'');
+type PersonNamer=(kind:string,id:string)=>string;
+type DecisionRow=LeadSelectedPerson|RotationSelectedPerson|DecisionSkippedPerson;
+function decisionPersonName(row:DecisionRow,name?:PersonNamer):string{
+  return row.display_name||(name?name('people',row.person_id):row.person_id);
 }
-function decisionPersonItem(row:Row,name?:(kind:string,id:string)=>string):Child[]{
-  const who=decisionPersonName(row,name);
-  const reasons=Array.isArray(row.reasons)?(row.reasons as Row[]).map(r=>String(r.message||r.code||'')).filter(Boolean):[];
-  const detail=String(row.message||row.reason||reasons.join('; ')||'');
-  const tier=row.matched_tier_label?` (${String(row.matched_tier_label)})`:'';
-  const out:Child[]=[];
-  if(who)out.push(bidi(who));
-  if(tier)out.push(tier);
-  if(detail)out.push(who?`: ${detail}`:detail);
-  return out;
+function decisionPersonItem(row:DecisionRow,name?:PersonNamer):Child[]{
+  const detail='message' in row?row.message:row.reasons.map(r=>r.message).join('; ');
+  const tier=row.matched_tier_label?` (${row.matched_tier_label})`:'';
+  return [bidi(decisionPersonName(row,name)),tier,detail?`: ${detail}`:''].filter(Boolean);
 }
-function decisionEntry(head:string,selected:Row[],skipped:Row[],name?:(kind:string,id:string)=>string):HTMLElement{
+function decisionEntry(head:string,selected:DecisionRow[],skipped:DecisionRow[],name?:PersonNamer):HTMLElement{
   const parts:Child[]=[];
   if(head)parts.push(el('strong',{},head));
-  const joinRows=(label:string,items:Row[])=>{
+  const joinRows=(label:string,items:DecisionRow[])=>{
     if(!items.length)return;
     const nodes:Child[]=[];
     items.slice(0,6).forEach((item,idx)=>{
@@ -756,23 +756,18 @@ function decisionEntry(head:string,selected:Row[],skipped:Row[],name?:(kind:stri
 }
 /** Structured placement & rotation rationale from CP-SAT summary (`skipped_priority_services`, `lead_decisions`,
  *  `rotation_decisions`). Returns null when all three lists are empty so existing summaries stay compact. */
-export function solverRationale(job:Row,o:{zone?:string;name?:(kind:string,id:string)=>string}={}):HTMLElement|null{
-  const s=(job.result?.summary||{}) as Row,zone=o.zone||departmentTimeZone();
-  const skipped=Array.isArray(s.skipped_priority_services)?(s.skipped_priority_services as Row[]):[];
-  const leads=Array.isArray(s.lead_decisions)?(s.lead_decisions as Row[]):[];
-  const rotations=Array.isArray(s.rotation_decisions)?(s.rotation_decisions as Row[]):[];
+export function solverRationale(job:Row,o:{zone?:string;name?:PersonNamer}={}):HTMLElement|null{
+  const s=(job.result?.summary||{}) as GenerationSummary,zone=o.zone||departmentTimeZone();
+  // A run stored before these lists existed has none of them.
+  const skipped=s.skipped_priority_services||[],leads=s.lead_decisions||[],rotations=s.rotation_decisions||[];
   if(!skipped.length&&!leads.length&&!rotations.length)return null;
   const sections:HTMLElement[]=[];
   if(skipped.length){
     sections.push(el('section',{'aria-label':'Higher-priority services skipped'},
       el('h4',{},'Higher-priority services skipped'),
       el('ul',{class:'why-list'},...skipped.map(item=>{
-        const svcs=Array.isArray(item.service_names)&&item.service_names.length?(item.service_names as string[]).join(', '):String(item.assignment_type_name||'');
-        const when=item.start?formatDay(String(item.start),zone,true):'';
-        const tier=item.priority_tier!=null?`Priority tier ${item.priority_tier}`:'';
-        const head=[svcs,when,tier].filter(Boolean).join(' · ');
-        const reasons=Array.isArray(item.reasons)?(item.reasons as Row[]).map(r=>String(r.message||r.code||'')).filter(Boolean).join('; '):'';
-        const body=String(item.message||reasons||'');
+        const svcs=item.service_names.length?item.service_names.join(', '):item.assignment_type_name||'';
+        const head=[svcs,formatDay(item.start,zone,true),`Priority tier ${item.priority_tier}`].filter(Boolean).join(' · '),body=item.message;
         return el('li',{},head?el('strong',{},head):'',head&&body?' — ':'',body);
       }))));
   }
@@ -780,17 +775,16 @@ export function solverRationale(job:Row,o:{zone?:string;name?:(kind:string,id:st
     sections.push(el('section',{'aria-label':'Lead decisions'},
       el('h4',{},'Lead decisions'),
       el('ul',{class:'why-list'},...leads.map(item=>{
-        const head=[String(item.assignment_type_name||''),item.start?formatDay(String(item.start),zone,true):''].filter(Boolean).join(' · ');
-        return decisionEntry(head,Array.isArray(item.selected)?(item.selected as Row[]):[],Array.isArray(item.skipped)?(item.skipped as Row[]):[],o.name);
+        const head=[item.assignment_type_name,formatDay(item.start,zone,true)].filter(Boolean).join(' · ');
+        return decisionEntry(head,item.selected,item.skipped,o.name);
       }))));
   }
   if(rotations.length){
     sections.push(el('section',{'aria-label':'Rotation decisions'},
       el('h4',{},'Rotation decisions'),
       el('ul',{class:'why-list'},...rotations.map(item=>{
-        const when=item.day?formatDate(String(item.day),zone):item.start?formatDay(String(item.start),zone,true):'';
-        const head=[String(item.rule_name||''),String(item.assignment_type_name||''),when].filter(Boolean).join(' · ');
-        return decisionEntry(head,Array.isArray(item.selected)?(item.selected as Row[]):[],Array.isArray(item.skipped)?(item.skipped as Row[]):[],o.name);
+        const head=[item.rule_name,item.assignment_type_name,formatDate(item.day,zone)].filter(Boolean).join(' · ');
+        return decisionEntry(head,item.selected,item.skipped,o.name);
       }))));
   }
   return el('details',{class:'auto-rationale'},el('summary',{},'Placement & rotation decisions'),...sections);

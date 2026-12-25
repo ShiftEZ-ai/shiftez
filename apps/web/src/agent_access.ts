@@ -1,8 +1,8 @@
 /** Read-only agent access: signed-out OAuth continuation, standalone OAuth consent screen, and the
- *  Connected agents collections for administrators (Configuration › Department › Connected agents)
+ *  Connected agents collections for administrators (Configuration › Access & connections › Connected agents)
  *  and individuals (People › person › Access › Connected agents). */
 import {
-  armed, badge, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
+  alive, armed, badge, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
   iconButton, note, notify, plural, sectionHead, signedOutCard, table, unavailableNote, type Tone,
 } from './dom.js';
 import {documentTitle} from './brand.js';
@@ -13,6 +13,7 @@ import {
 import {skeleton} from './loading.js';
 import {dataTable, renderPager, type Column} from './table_view.js';
 import {personLink} from './person_label.js';
+import {kindLabel} from './config_kinds.js';
 import type {AgentCallList, AgentCallRow, AgentConsentDetails, AgentConsentResult, AgentGrantList, AgentGrantRow} from './generated.js';
 
 export const CONSENT_HASH = '#agent-consent';
@@ -333,11 +334,11 @@ export function renderAgentGrantsCollection(opts: AgentGrantsCollectionOptions):
 function offNotice(linkToDepartment: boolean, navigate?: (route: string) => void): HTMLElement {
   const banner = note('Agent access is off in this department.', 'warning');
   if (linkToDepartment) {
-    const link = el('a', {href: '#configuration/department'}, 'Department settings');
+    const link = el('a', {href: '#configuration/ai-and-agents'}, kindLabel('ai'));
     if (navigate) {
       link.addEventListener('click', e => {
         e.preventDefault();
-        navigate('configuration/department');
+        navigate('configuration/ai-and-agents');
       });
     }
     banner.append(' ', link);
@@ -397,6 +398,7 @@ export function recentAgentCallsSection(opts: {
     pager.replaceChildren();
     pager.remove();
     const outcome = await readOutcome(() => readFn(offset, AGENT_CALLS_PAGE_SIZE), r => r.calls.length === 0);
+    if (!alive(section)) return;  // replaced by a refresh while it read
     if (outcome.status === 'unavailable') {
       body.replaceChildren(unavailableNote('recent agent calls', outcome.error, {
         retry: () => void load(),
@@ -445,7 +447,7 @@ export function recentAgentCallsSection(opts: {
   return section;
 }
 
-/** Configuration › Department › Connected agents (desktop-only admin collection). */
+/** Configuration › Access & connections › Connected agents (desktop-only admin collection). */
 export async function connectedAgentsPage(
   target: HTMLElement,
   opts: {

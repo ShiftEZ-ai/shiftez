@@ -631,6 +631,7 @@ def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(t
 
     # Direct fetches of the other organisation's records find nothing, whoever asks.
     direct = ["/api/workspaces/" + theirs["workspace"], "/api/workspaces/" + theirs["workspace"] + "/summary",
+              "/api/workspaces/" + theirs["workspace"] + "/summary?view=worker",
               "/api/workspaces/" + theirs["workspace"] + "/review", "/api/jobs/" + theirs["job"],
               "/api/jobs/" + theirs["job"] + "/evidence", "/api/content/" + theirs["notice"] + "/receipts",
               "/api/people/" + other["people"][0] + "/rotations?start=2026-10-01&end=2026-10-31",
@@ -786,3 +787,39 @@ def test_reconciliation_scopes_the_whole_receipt_before_any_section(tenants):
                 proposal = next(row for row in home if row['id'] == workspace['id']).get('proposal')
                 assert proposal and proposal['reconciliation'] is None
                 assert ident not in json.dumps([views, proposal]) and 'Retained outside subject' not in json.dumps(views)
+
+
+def test_rule_changes_before_publishing_stay_in_their_department(tenants):
+    """Each publisher is told of their own department's rules only, on the page, in the dialog and in the audit entry."""
+    from .test_rule_changes_before_publishing import LIMIT
+
+    h, owner, other, _sibling = tenants
+    places = [(h.seed["services"][0], h.seed["locations"][0]), (other["service"], other["location"])]
+    rotas, rules = [], []
+    for prefix, (service, location), marker in zip(("", OTHER), places, ("Synthetic A", "Synthetic B")):
+        typ = h.configure("assignment_types", {"name": "Needs nobody", "starts_on": "2020-01-01",
+            "definition": {"requirements": [{"minimum": 0, "maximum": 2}]}}, role=prefix + "admin")["record"]["id"]
+        rota = h.command(prefix + "coordinator", "workspace.create", {"name": marker, "starts_on": "2026-10-04", "ends_on": "2026-10-11"})["workspace"]
+        rota = h.command(prefix + "coordinator", "shift.create", {"workspace_id": rota["id"], "assignment_type_id": typ, "location_id": location,
+            "service_ids": [service], "start": "2026-10-05T08:00:00+00:00", "end": "2026-10-05T12:00:00+00:00", "attributes": {},
+            "participants": []}, revision=rota["revision"])["workspace"]
+        for action, role in (("submit", "coordinator"), ("approve", "approver")):
+            revision = h.get(prefix + "coordinator", "/api/workspaces/" + rota["id"])["workspace"]["revision"]
+            h.command(prefix + role, "workspace." + action, {"reason": "Synthetic decision"}, rota["id"], revision)
+        rotas.append(rota["id"])
+    for prefix, marker in (("", "Synthetic rule A"), (OTHER, "Synthetic rule B")):
+        proposal = h.command(prefix + "coordinator", "policy.create", {"name": marker, "owner": "Synthetic owner", "source": "Synthetic source",
+            "starts_on": "2020-01-01", "definition": {"rule": LIMIT, "scope": {}, "severity": "advisory", "exception_allowed": False}})["record"]
+        rules.append(h.command(prefix + "approver", "policy.activate", {"reason": "Independent review"}, proposal["id"], proposal["revision"])["record"]["id"])
+    for prefix, rota, rule, foreign in (("", rotas[0], rules[0], rotas[1]), (OTHER, rotas[1], rules[1], rotas[0])):
+        for query in ("", "?view=compact"):
+            found = h.get(prefix + "approver", f"/api/workspaces/{rota}{query}")["rule_changes"]
+            assert [row["id"] for key in ("changed", "not_checked") for row in found[key]] == [rule]
+            assert h.get(prefix + "approver", f"/api/workspaces/{foreign}{query}", status=404)["error"]["code"] == "NOT_FOUND"
+        revision = h.get(prefix + "coordinator", "/api/workspaces/" + rota)["workspace"]["revision"]
+        h.command(prefix + "coordinator", "workspace.publish", {"reason": "Synthetic publication"}, rota, revision)
+    with transaction(owner) as db:
+        kept = {entry.target_id: entry.detail["rule_changes"] for entry in db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "workspace.publish"))}
+    assert {rota: [row["id"] for key in ("changed", "not_checked") for row in kept[rota].get(key, [])] for rota in rotas} == dict(
+        zip(rotas, [[rule] for rule in rules]))

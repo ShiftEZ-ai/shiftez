@@ -3,11 +3,12 @@
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
 import {colourOf,el,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {breakable} from './export_render.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {absentFrom,addDays,isClosed} from './planner_logic.js';
+import {absentFrom,addDays,isClosed,staffingTally} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
@@ -84,7 +85,8 @@ export interface PrintSession{
   role_gap?:'lead'|'role'|null;
   proposed_additions?:{person_id:string}[];
   required?:number;
-  filled?:number;
+  /** Everyone who counts towards `required`, also past it, as the check says and the screen counts. */
+  available?:number;
   /** The checked coverage of this session as recorded; null or absent: not known, never read as none needed. */
   cover?:{required:number;available:number;open:number}|null;
   /** Open places as the check says, whether or not the view on screen shows them. */
@@ -188,6 +190,11 @@ function markBadge(item:LegendItem,mode:Exclude<MarkMode,'off'>):HTMLElement{
 }
 
 /** Build the compact paper representation of a Week or Month schedule directly from `PrintData`. */
+/** Lets a run of letters longer than any day column wants break (export_render.ts breakable), so one name neither prints
+ *  over the next day nor shrinks the whole sheet to make room. Nothing is added to the text. */
+function breakLong(n:Element){
+  n.replaceChildren(...[...n.childNodes].flatMap((c):(Node|string)[]=>c.nodeType!==3?[c]:breakable(c.textContent!) as (Node|string)[]));
+}
 export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   const key=legend('Key');
   const daySet=new Set(data.days);
@@ -373,12 +380,8 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
 
   function tally(list:readonly PrintSession[]){
     const live=list.filter(s=>!s.closed);
-    return {
-      need:live.reduce((a,s)=>a+(s.required||0),0),
-      have:live.reduce((a,s)=>a+(s.filled||0),0),
-      sessions:live.length,
-      open:live.reduce((a,s)=>a+(s.open_places||0),0),
-    };
+    // The screen's own count (planner_week.ts tally), so paper never says another number: 4/3 is over, not 3/3 filled.
+    return {...staffingTally(live.map(s=>s.required===undefined?undefined:{required:s.required,available:s.available||0,open:s.open_places||0}),live.length),sessions:live.length};
   }
 
   const byDay=new Map<string,PrintSession[]>();
@@ -394,6 +397,8 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   grid.dataset.spSessionsInView=String(sessionsInView);
   grid.dataset.spSessionsRendered=String(sessionsRendered);
 
+  grid.querySelectorAll('.pchip-name,.pchip-meta').forEach(breakLong);
+
   // Synchronously flush key items into DOM so pagesOf can clone/filter immediately.
   key.follow([grid]);
   const root=el('div',{class:'sp-root'},grid);
@@ -408,10 +413,9 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},cornerLabel));
     for(const d of days){
       const wknd=isWknd(d),out=outside(d),t=tally(onDay(d));
-      const short=t.open>0;
       const cov=data.staffing&&!out?el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
       const markers=(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name));
-      const cell=el('div',{class:`wk-day${wknd?' weekend':''}${short?' short':''}${out?' sd-ctx':''}${data.draft_bounds&&d===data.draft_bounds[0]?' sd-edge':''}`,role:'columnheader'},
+      const cell=el('div',{class:`wk-day${wknd?' weekend':''}${t.short?' short':t.over?' over':''}${out?' sd-ctx':''}${data.draft_bounds&&d===data.draft_bounds[0]?' sd-edge':''}`,role:'columnheader'},
         el('div',{class:'wk-day-top'},el('strong',{},dayName(d)),el('span',{},String(Number(d.slice(8)))),cov),
         markers.length?el('div',{class:'sp-date-marks'},...markers):'');
       if(wknd)stampWeekend(cell);
@@ -462,7 +466,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const t=tally(all.filter(s=>s.day===d));
         const showSum=data.staffing&&!out&&(ordered.length>1||sub);
         const cell=el('div',{class:`wk-cell${showSum?' wk-sum':''}${wknd?' weekend':''}${out?' sd-ctx':''}`,role:'cell'},
-          !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?el('span',{class:t.open?'short':'ok'},el('b',{},`${t.have}/${t.need}`),t.open?' short':' filled'):el('span',{class:'wk-none'},plural(t.sessions,'session')));
+          !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?el('span',{class:t.short?'short':t.over?'over':'ok'},el('b',{},`${t.have}/${t.need}`),t.short?' short':t.over?' over':' filled'):el('span',{class:'wk-none'},plural(t.sessions,'session')));
         if(wknd)stampWeekend(cell);
         row.append(cell);
       }
@@ -741,7 +745,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       role_gap:rg,
       proposed_additions:adds.map(a=>({person_id:String(a.participant.person_id)})),
       required:c?.required||0,
-      filled:c?Math.min(c.required,c.available):0,
+      available:c&&Number.isFinite(c.available)?c.available:0,
       cover:c?{required:c.required,available:c.available,open:c.open}:null,
       open_known:Math.max(0,openBeside(c,false)-adds.length+removed.size),
       hues:{type:dutyColour(s),service:first?colourOf(first,first.id):'slate',location:locations.has(s.location_id)?colourOf(locations.get(s.location_id),String(s.location_id)):'slate',time_of_day:time.colour},

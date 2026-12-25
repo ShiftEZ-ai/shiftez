@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held, holding  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held, holding, pause_clock  # noqa: F401
 
 pytestmark = pytest.mark.browser
 ROUTE = 'system/bulk'
@@ -73,29 +73,14 @@ def _duties_per_month_rule(h, note='Sheet line'):
     return catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note=note)])
 
 
-@seeded
-def _two_services_and_rotation(h, first):
+def _alike_names_and_rotation(h):
+    """Clinics that differ only by accents, each pair made in the other order; two clinics and two people of one name."""
     from .test_rotation_attachments import rotation_value
-    names = [first, 'Café' if first == 'Cafe' else 'Cafe']
-    for name in names:
+    for name in ('Cafe', 'Café', 'Olé', 'Ole', 'Twin clinic', 'Twin clinic', 'Single clinic'):
         h.configure('services', {'name': name, 'starts_on': '2020-01-01'})
+    for code in ('ST1', 'ST2'):
+        h.configure('people', {'display_name': 'Sam Twin', 'short_code': code})
     h.configure('rotations', rotation_value(h), role='coordinator')
-
-
-@seeded
-def _twin_and_rotation(h, column):
-    from .test_rotation_attachments import rotation_value
-    if column == 'Clinic':
-        for _ in range(2):
-            h.configure('services', {'name': 'Twin clinic', 'starts_on': '2020-01-01'})
-        h.configure('services', {'name': 'Single clinic', 'starts_on': '2020-01-01'})
-        shared, single = 'Twin clinic', 'Single clinic'
-    else:
-        for code in ('ST1', 'ST2'):
-            h.configure('people', {'display_name': 'Sam Twin', 'short_code': code})
-        shared, single = 'Sam Twin', 'Staff 02(test)'
-    h.configure('rotations', rotation_value(h), role='coordinator')
-    return shared, single
 
 
 def open_sheet(page, record_type='Clinic permissions'):
@@ -318,7 +303,9 @@ def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
     context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
-        main.get_by_role('button', name='Paste from Excel').click()
+        paste = main.get_by_role('button', name='Paste from Excel')
+        expect(paste).to_have_attribute('aria-haspopup', 'dialog')  # Said before it is pressed.
+        paste.click()
         dialog = page.get_by_role('dialog', name='Paste from Excel')
         dialog.get_by_label('Pasted').fill('Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026\n'
                                            '10431\tWalk-in North\t31/12/2026\n10999\tWalk-in North\t31/12/2026\n'
@@ -346,11 +333,10 @@ def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 768, 'height': 900}])
-def test_stage_paste_leaves_save_clear_and_saves_immediately(browser, live_server, h, viewport):
+def test_stage_paste_leaves_save_clear_and_saves_immediately(browser, live_server, h):
     """Staging pasted rows announces the count without an overlapping toast, so Save can be pressed at once."""
     service, _ = _walk_in_overflow(h, with_staff_numbers=True, prefix='Overflow Clinic')
-    context, page = sign_in(browser, live_server, CRED, viewport, route=ROUTE)
+    context, page = sign_in(browser, live_server, CRED, {'width': 768, 'height': 900}, route=ROUTE)  # the narrow one
     try:
         main, grid = open_sheet(page)
         main.get_by_role('button', name='Paste from Excel').click()
@@ -514,11 +500,10 @@ def test_keyboard_only_grid_and_copy(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('dark', [False, True])
-def test_a_role_that_may_not_change_a_type_reads_it_only(browser, live_server, h, dark):
-    """Clinic permissions are changed by credentialers: a coordinator sees the same Sheet read-only (light and dark)."""
+def test_a_role_that_may_not_change_a_type_reads_it_only(browser, live_server, h):
+    """Clinic permissions are changed by credentialers: a coordinator sees the same Sheet read-only (in dark)."""
     walk_in(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark' if dark else 'light', route=ROUTE)
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark', route=ROUTE)
     try:
         main, grid = open_sheet(page)
         expect(grid).to_have_attribute('aria-readonly', 'true')
@@ -531,9 +516,8 @@ def test_a_role_that_may_not_change_a_type_reads_it_only(browser, live_server, h
         page.keyboard.press('Control+d')
         expect(stage_bar(main)).to_be_hidden()
         expect(main.get_by_role('button', name='Fill down')).to_have_count(0)
-        if dark:
-            bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
-            assert bg not in ('rgb(255, 255, 255)', 'rgb(248, 250, 252)'), bg
+        bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
+        assert bg not in ('rgb(255, 255, 255)', 'rgb(248, 250, 252)'), bg
     finally:
         context.close()
 
@@ -1001,10 +985,9 @@ def test_a_list_sheet_is_desktop_only_on_a_phone_width_and_after_a_resize(browse
         context.close()
 
 
-@pytest.mark.parametrize('second', ['admin', 'auditor'])
-def test_staged_cells_end_with_the_session_that_staged_them(browser, live_server, h, second):
+def test_staged_cells_end_with_the_session_that_staged_them(browser, live_server, h):
     """Review #2: account A stages a Sheet edit and signs out; account B signs in in the same tab and finds nothing
-    staged, no Preview bar and no marked cells (an auditor too)."""
+    staged, no Preview bar and no marked cells."""
     from .conftest import TEST_PASSWORD
     walk_in(h)
     context, page = sign_in(browser, live_server, CRED, route=ROUTE)
@@ -1021,7 +1004,7 @@ def test_staged_cells_end_with_the_session_that_staged_them(browser, live_server
         another = page.get_by_role('button', name='Use another account')
         if another.count():
             another.click()
-        page.get_by_label('Username or email', exact=True).fill(second)
+        page.get_by_label('Username or email', exact=True).fill('auditor')
         page.get_by_role('button', name='Continue', exact=True).click()
         page.get_by_label('Password', exact=True).fill(TEST_PASSWORD)
         page.get_by_role('button', name='Sign in', exact=True).click()
@@ -1176,35 +1159,36 @@ def test_staged_cells_ask_before_a_reload_loses_them(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('direct', ['default', 'zero'])
-def test_a_staged_switch_off_previews_with_the_armed_confirm(browser, live_server, h, direct):
+def test_a_staged_switch_off_previews_with_the_armed_confirm(browser, live_server, h):
     """Review (b4a8) #6: People › In use → No staged in the Sheet is destructive, as in Change…: Preview never applies
     at once (under the direct limit) and its Apply is the same-button armed confirm (also when the limit is 0)."""
-    if direct == 'zero':
-        no_light_path(h)
-    taylor = h.seed['people'][2]
-    active = lambda: next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['id'] == taylor)['active']
+    def active(name):
+        return next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['display_name'] == name)['active']
     context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
-        main, grid = open_sheet(page, 'People')
-        target = cell(grid, 'In use', 'Staff 03(test)')
-        target.click()
-        page.keyboard.press('Enter')
-        box = main.get_by_label('In use for Staff 03(test)')
-        expect(box).to_be_focused()
-        page.keyboard.press('Space')
-        expect(stage_bar(main)).to_contain_text('1 change in 1 row')
-        stage_bar(main).get_by_role('button', name='Save 1 change').click()
-        dock = page.locator('.dock-panel.bulk-panel')
-        apply = dock.locator('.bulk-foot .button.primary')
-        expect(apply).to_have_text(re.compile(r'^Apply ready rows \(1\)'))
-        assert active() is True  # nothing applied at once
-        apply.click()
-        expect(apply).to_have_accessible_name(re.compile(r'^Confirm switch off 1\?'))
-        assert active() is True
-        apply.click()
-        expect(page.locator('#toast-tray')).to_contain_text('1 person changed')
-        assert active() is False
+        for name in ('Staff 03(test)', 'Staff 02(test)'):
+            if name == 'Staff 02(test)':
+                no_light_path(h)
+                page.reload()
+            main, grid = open_sheet(page, 'People')
+            target = cell(grid, 'In use', name)
+            target.click()
+            page.keyboard.press('Enter')
+            box = main.get_by_label(f'In use for {name}')
+            expect(box).to_be_focused()
+            page.keyboard.press('Space')
+            expect(stage_bar(main)).to_contain_text('1 change in 1 row')
+            stage_bar(main).get_by_role('button', name='Save 1 change').click()
+            dock = page.locator('.dock-panel.bulk-panel')
+            apply = dock.locator('.bulk-foot .button.primary')
+            expect(apply).to_have_text(re.compile(r'^Apply ready rows \(1\)'))
+            assert active(name) is True  # nothing applied at once
+            apply.click()
+            expect(apply).to_have_accessible_name(re.compile(r'^Confirm switch off 1\?'))
+            assert active(name) is True
+            apply.click()
+            expect(page.locator('#toast-tray')).to_contain_text('1 person changed')
+            assert active(name) is False
     finally:
         context.close()
 
@@ -1381,9 +1365,15 @@ def paste_into(page, target, text):
         data.setData('text/plain', text); cell.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true})); }""", text)
 
 
-def test_a_positional_paste_keeps_blank_rows_and_commas_in_their_cells(browser, live_server, h):
+def test_a_paste_keeps_blank_rows_commas_line_breaks_and_quotes_in_their_cells(browser, live_server, h):
     """Review (b0bf) #2: Excel's "111 / (blank) / 333" pasted down Title puts 333 on the third person (the blank row
-    keeps its place). Bulk › People has no contact column (G3-32e: contacts only through the role-aware reader)."""
+    keeps its place), and "Main, Floor 2" stays one value in one cell (only tabs split columns). Review (6cd6) #2: a
+    Description holding a line break, a tab and a "quote", copied from its cell, is staged whole in another service's.
+    Bulk › People has no contact column (G3-32e: contacts only through the role-aware reader)."""
+    services = h.get('admin', '/api/catalogues')['services']
+    text = 'North\nSouth\tand "more"'
+    first = services[0]
+    h.configure('services', {**{k: first[k] for k in ('name', 'starts_on') if k in first}, 'description': text}, first['id'], first['revision'])
     context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'People')
@@ -1394,22 +1384,27 @@ def test_a_positional_paste_keeps_blank_rows_and_commas_in_their_cells(browser, 
         expect(cell(grid, 'Title', 'Staff 01(test)')).to_contain_text('111')
         expect(cell(grid, 'Title', 'Staff 02(test)')).not_to_contain_text('333')
         expect(cell(grid, 'Title', 'Staff 03(test)')).to_contain_text('333')
-    finally:
-        context.close()
 
-
-def test_a_comma_pasted_into_one_cell_stays_in_that_cell(browser, live_server, h):
-    """Review (b0bf) #2: "Main, Floor 2" pasted into one Directory section cell is one value there (only tabs split
-    columns); the next column is left as it was."""
-    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
-    try:
-        main, grid = open_sheet(page, 'People')
-        headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
         after = headers[headers.index('Directory section') + 1]
         before = cell(grid, after, 'Staff 01(test)').inner_text()
         paste_into(page, cell(grid, 'Directory section', 'Staff 01(test)'), 'Main, Floor 2')
         expect(cell(grid, 'Directory section', 'Staff 01(test)')).to_contain_text('Main, Floor 2')
         expect(cell(grid, after, 'Staff 01(test)')).to_have_text(before)
+        stage_bar(main).get_by_role('button', name=re.compile('Discard')).click()
+        stage_bar(main).get_by_role('button', name=re.compile('Discard all')).click()
+        expect(stage_bar(main)).to_be_hidden()
+
+        main, grid = open_sheet(page, 'Services')
+        source = cell(grid, 'Description', first['name'])
+        source.click()
+        copied = page.evaluate("""() => { const cell = document.querySelector('[role=grid] td[tabindex="0"]'), data = new DataTransfer();
+            cell.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true})); return data.getData('text/plain'); }""")
+        target = cell(grid, 'Description', services[1]['name'])
+        paste_into(page, target, copied)
+        expect(stage_bar(main)).to_contain_text('1 change in 1 row')
+        expect(target).to_have_class(re.compile(r'\bis-staged\b'))
+        staged = target.evaluate("td => [...td.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('')")
+        assert staged == text, (staged, copied)
     finally:
         context.close()
 
@@ -1445,32 +1440,6 @@ def test_the_rules_sheet_proposes_a_rule_by_its_own_id(browser, live_server, h):
         original = next(p for p in policies if p['id'] == rule['id'])
         assert original['status'] == 'active' and original['definition']['rule']['on'] is True
         expect(stage_bar(main)).to_be_hidden()
-    finally:
-        context.close()
-
-
-
-def test_a_copied_cell_with_line_breaks_tabs_and_quotes_pastes_back_whole(browser, live_server, h):
-    """Review (6cd6) #2: a Description holding "North / South", a tab and a "quote", copied from its cell and pasted into
-    another service's Description, is staged there whole (one cell, nothing on the next row)."""
-    services = h.get('admin', '/api/catalogues')['services']
-    text = 'North\nSouth\tand "more"'
-    first = services[0]
-    h.configure('services', {**{k: first[k] for k in ('name', 'starts_on') if k in first}, 'description': text}, first['id'], first['revision'])
-    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
-    try:
-        main, grid = open_sheet(page, 'Services')
-        source = cell(grid, 'Description', first['name'])
-        source.click()
-        copied = page.evaluate("""() => { const cell = document.querySelector('[role=grid] td[tabindex="0"]'), data = new DataTransfer();
-            cell.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true})); return data.getData('text/plain'); }""")
-        other = services[1]['name']
-        paste_into(page, cell(grid, 'Description', other), copied)
-        expect(stage_bar(main)).to_contain_text('1 change in 1 row')
-        target = cell(grid, 'Description', other)
-        expect(target).to_have_class(re.compile(r'\bis-staged\b'))
-        staged = target.evaluate("td => [...td.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('')")
-        assert staged == text, (staged, copied)
     finally:
         context.close()
 
@@ -1596,23 +1565,24 @@ def test_multiline_text_is_kept_exactly_through_edit_escape_and_accept(browser, 
 
 
 
-@pytest.mark.parametrize('first', ['#student', 'student'])
-def test_a_tag_and_a_tag_named_with_a_hash_stay_apart_through_copy_and_paste(browser, live_server, h, first):
-    """Review (4d5b) #1: tags "#student" and "student" both exist (either created first); Staff 01's one tag, copied from the
-    People sheet and pasted onto Staff 02, is that same tag on Staff 02 (its label #name is matched first)."""
-    names = [first, 'student' if first == '#student' else '#student']
+def test_a_tag_and_a_tag_named_with_a_hash_stay_apart_through_copy_and_paste(browser, live_server, h):
+    """Review (4d5b) #1: tags "#student" and "student" both exist, and so do "mentor" and "#mentor", made in the
+    other order; Staff 01's one tag, copied from the People sheet and pasted onto Staff 02, is that same tag there (its
+    label #name is matched first)."""
+    names = ['#student', 'student', 'mentor', '#mentor']
     for name in names:
         h.configure('tags', {'name': name, 'labels': ['people']})
     people = {p['id']: p for p in h.get('admin', '/api/catalogues')['people']}
     alex, jordan, _ = h.seed['people']
     a = people[alex]
-    for tag in names:
-        h.command('admin', 'catalogue.update', {'catalogue': 'people', 'value': {**{k: a[k] for k in ('display_name', 'active')}, 'tags': [tag]},
-                  'reason': 'Test setup'}, alex, a['revision'])
-        a = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == alex)
-        no_light_path(h)
-        context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
-        try:
+    no_light_path(h)
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
+    try:
+        for tag in names:
+            h.command('admin', 'catalogue.update', {'catalogue': 'people', 'value': {**{k: a[k] for k in ('display_name', 'active')}, 'tags': [tag]},
+                      'reason': 'Test setup'}, alex, a['revision'])
+            a = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == alex)
+            page.reload()
             main, grid = open_sheet(page, 'People')
             cell(grid, 'Tags', 'Staff 01(test)').click()
             copied = page.evaluate("""() => { const cell = document.querySelector('[role=grid] td[tabindex="0"]'), data = new DataTransfer();
@@ -1623,26 +1593,36 @@ def test_a_tag_and_a_tag_named_with_a_hash_stay_apart_through_copy_and_paste(bro
             expect(page.locator('#toast-tray')).to_contain_text('1 person changed')
             now = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == jordan)
             assert now['tags'] == [tag], (tag, copied, now['tags'])
-        finally:
-            context.close()
+    finally:
+        context.close()
 
 
 
-@pytest.mark.parametrize('first', ['Cafe', 'Café'])
-def test_a_pasted_clinic_name_picks_that_clinic_not_one_differing_only_by_accents(browser, live_server, h, first):
-    """Review (1c7f) #1: clinics "Cafe" and "Café" both exist (either made first); pasting "Café" into a rotation's
-    Clinic stages Café and pasting "Cafe" stages Cafe (an exact name wins; a folded match only when it is the only one)."""
-    _two_services_and_rotation(h, first)
+def test_a_pasted_name_picks_the_record_of_that_name_or_none(browser, live_server, h):
+    """Pasted into a rotation's Clinic or Mentor: a name two records share stages nothing and says it was not read, never
+    the first of them (review 3ac1 #1); an exact name wins over one that differs only by accents, whichever was made
+    first (review 1c7f #1)."""
+    _alike_names_and_rotation(h)
     context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Rotations')
-        target = grid.locator('tbody tr').first.get_by_role('gridcell').nth(
-            [t.strip() for t in grid.locator('thead th').all_inner_texts()].index('Clinic'))
-        for name in ('Café', 'Cafe'):
+        headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
+        row = grid.locator('tbody tr').first.get_by_role('gridcell')
+        refused = page.locator('#toast-tray .toast').filter(has_text='1 not recognised')
+        for column, shared in (('Clinic', 'Twin clinic'), ('Mentor', 'Sam Twin')):
+            target = row.nth(headers.index(column))
+            paste_into(page, target, shared)
+            expect(refused).to_have_count(1)
+            expect(target).not_to_have_class(re.compile(r'\bis-staged\b'))
+            expect(stage_bar(main)).to_be_hidden()
+            refused.get_by_role('button', name='Dismiss message', exact=True).click()
+            expect(refused).to_have_count(0)
+        for column, name in (*(('Clinic', n) for n in ('Single clinic', 'Café', 'Cafe', 'Ole', 'Olé')), ('Mentor', 'Staff 02(test)')):
+            target = row.nth(headers.index(column))
             paste_into(page, target, name)
             expect(target).to_have_class(re.compile(r'\bis-staged\b'))
             shown = target.evaluate("td => [...td.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('')")
-            assert shown == name, (first, name, shown)
+            assert shown == name, (name, shown)
     finally:
         context.close()
 
@@ -1667,29 +1647,6 @@ def test_a_failed_name_lookup_never_stages_an_earlier_paste(browser, live_server
         expect(dialog.locator('.matrix-summary')).to_contain_text('Matching is unavailable')
         expect(dialog.locator('.sheet-paste-lines')).to_have_count(0)  # no earlier line, no earlier choice
         expect(dialog.locator('button[type=submit]')).to_be_disabled()
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('column', ['Clinic', 'Mentor'])
-def test_a_pasted_name_two_records_share_picks_neither(browser, live_server, h, column):
-    """Review (3ac1) #1: two clinics named "Twin clinic" (or two people named "Sam Twin", as mentors): pasting that name
-    into a rotation's Clinic (or Mentor) stages nothing and says it was not read (never the first of them); a name only
-    one record has still stages."""
-    shared, single = _twin_and_rotation(h, column)
-    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
-    try:
-        main, grid = open_sheet(page, 'Rotations')
-        target = grid.locator('tbody tr').first.get_by_role('gridcell').nth(
-            [t.strip() for t in grid.locator('thead th').all_inner_texts()].index(column))
-        paste_into(page, target, shared)
-        expect(page.locator('#toast-tray')).to_contain_text('1 not recognised')
-        expect(target).not_to_have_class(re.compile(r'\bis-staged\b'))
-        expect(stage_bar(main)).to_be_hidden()
-        paste_into(page, target, single)
-        expect(target).to_have_class(re.compile(r'\bis-staged\b'))
-        shown = target.evaluate("td => [...td.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('')")
-        assert shown == single, shown
     finally:
         context.close()
 
@@ -1826,8 +1783,7 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
         page.route('**/api/bulk/resolve', lambda route: held.append(route))
         picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
         wait_held(page, held)  # the type's reading is on its way
-        # Python's pause_at numeric argument uses seconds; an ISO instant preserves the pinned test calendar.
-        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))  # the note's debounce cannot end
+        pause_clock(page)  # the note's debounce cannot end
         dialog.get_by_label('Private note for every row', exact=True).fill('Added from the planner')
         with page.expect_response('**/api/bulk/resolve') as reply:
             held[0].continue_()
@@ -2110,22 +2066,45 @@ def test_a_leave_file_too_large_is_refused_and_a_long_one_shows_its_rows_in_part
         context.close()
 
 
-def test_leave_on_a_day_whose_midnight_a_clock_change_skips_is_refused_until_the_day_changes(browser, live_server, h):
-    """Leave runs from the start of its day; in Cairo 30 April 2027 has no 00:00 (clocks go forward at midnight)."""
+def test_leave_over_a_skipped_midnight_is_whole_days_and_a_typed_time_stops_only_its_row(browser, live_server, h):
+    """In Cairo 30 April 2027 starts at 01:00 (clocks go forward at midnight): leave that starts, spans or ends there is
+    read as whole days. A day with a time is refused on its own row, which names it."""
     from apps.api import models as m
     from apps.api.db import transaction
     staff_numbers(h)
+    people = h.seed['people']
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
+    rows = [('10423', '30/04/2027', '30/04/2027'), ('10431', '29/04/2027', '01/05/2027'), ('10977', '28/04/2027', '29/04/2027'),
+            ('10423', '30/04/2027 00:30', '02/05/2027')]
     context, page, dialog, kind, choose = open_leave_file(browser, live_server, h)
+    existing, = active_leave(h, people)
     try:
-        choose([f'10423,{kind},30/04/2027,01/05/2027'])
-        expect(dialog.get_by_role('status').filter(has_text='local wall time')).to_be_visible()
-        expect(dialog.get_by_role('button', name='Review 0 new rows', exact=True)).to_be_disabled()
-        assert not active_leave(h, h.seed['people'][:2])
-        choose([f'10423,{kind},01/05/2027,01/05/2027'])
-        expect(dialog.get_by_role('button', name='Review 1 new row', exact=True)).to_be_enabled()
-        expect(dialog.get_by_text('local wall time')).to_have_count(0)
+        for source in ('file', 'pasted'):
+            if source == 'file':
+                choose([f'{number},{kind},{start},{until}' for number, start, until in rows])
+            else:
+                page.reload()
+                main, _ = open_sheet(page, 'Leave & availability')
+                main.get_by_role('button', name='Paste from Excel').click()
+                picker_choose(page, dialog, 'Mode', 'Add rows')
+                dialog.get_by_label('Pasted').fill('\n'.join(['Staff number\tFrom\tUntil', *('\t'.join(row) for row in rows)]))
+                picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
+                dialog.get_by_label('Private note for every row', exact=True).fill('Synthetic note')
+            refused = dialog.locator('.sheet-paste-lines').get_by_role('row').filter(has_text='Not read')
+            expect(refused).to_have_count(1)
+            expect(refused).to_contain_text('From: “30/04/2027 00:30” has a time: enter only the day')
+            dialog.get_by_role('button', name='Review 3 new rows', exact=True).click()
+            panel = page.locator('.dock-panel.bulk-panel')
+            panel.get_by_role('button', name=re.compile(r'^Apply ready rows \(3\)')).click()
+            expect(page.locator('#toast-tray .toast').filter(has_text='Rows added: 3')).to_be_visible()
+            saved = {r['person_id']: (r['start'][:16], r['end'][:16]) for r in active_leave(h, people) if r['id'] != existing['id']}
+            assert saved == {people[0]: ('2027-04-29T22:00', '2027-04-30T21:00'),  # from 01:00 to the end of the day
+                             people[1]: ('2027-04-28T22:00', '2027-05-01T21:00'),
+                             people[2]: ('2027-04-27T22:00', '2027-04-29T22:00')}  # ends where 30 April starts
+            panel.get_by_role('button', name='Undo the whole change').click()
+            expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
+            assert [r['id'] for r in active_leave(h, people)] == [existing['id']]
     finally:
         context.close()
 

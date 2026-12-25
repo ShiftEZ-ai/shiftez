@@ -148,8 +148,12 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
         actor = db.get(m.Identity, workspace["created_by"])
         assert actor.disabled and actor.person_id is None and actor.password_hash is None
         assert not db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == actor.id))
-        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.submit",
-                                                   m.AuditEvent.actor_id == actor.id)).detail["automatic"]
+        submitted = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.submit", m.AuditEvent.actor_id == actor.id))
+        assert submitted.detail["automatic"] and submitted.reason == "Both colleagues agreed. Sent for approval automatically."
+        # Nobody wrote it, so it is sent to nobody: no notice carries it.
+        assert not [row.id for row in db.scalars(select(m.Outbox)) if submitted.reason in str(row.payload)]
+    # The approver reads it as what happened, in plain words.
+    assert h.get("approver", "/api/workspaces/" + workspace["id"])["review_progress"]["submission"]["note"] == submitted.reason
     approved = h.lifecycle(workspace, "approve", "approver")
     assert approved["workspace"]["status"] == "published"
     final = h.get("staff", "/api/swaps/" + row["id"])
@@ -160,8 +164,8 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
     with transaction(h.app.state.engine) as db:
         publication = db.get(m.Publication, approved["publication_id"])
         assert publication.published_by == actor.id
-        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.publish",
-                                                   m.AuditEvent.actor_id == actor.id)).detail["swap_id"] == row["id"]
+        done = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.publish", m.AuditEvent.actor_id == actor.id))
+        assert done.detail["swap_id"] == row["id"] and done.reason == "Approved. Published automatically."
     assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
 
 
@@ -540,7 +544,7 @@ def test_confirmation_receipt_does_not_prepare_twice(request, database):
     assert h.get("coordinator", "/api/publications/" + pid)["snapshot"] == source
     # Full findings/quota leakage was unproven: the serializer already strips them before persistence.
     assert not {"findings", "coverage", "quota_report"} & set(result.get("validation") or {})
-    assert set(result) == {"swap", "receipt_id", "activity"}
+    assert set(result) == {"swap", "receipt_id", "activity", "inputs_moved"}
     assert h.seed["people"][2] not in str(result)
 
 

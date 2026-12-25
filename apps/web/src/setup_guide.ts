@@ -1,4 +1,4 @@
-import {CAPABILITY,el,badge,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
+import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
@@ -192,21 +192,22 @@ export function setupFooterText(steps:SetupStep[]):string{
   return `${counted.filter(stepDone).length} of ${plural(counted.length,'step')} done`;
 }
 
-/** The steps as a checklist beside Data health; `importStaff` adds Import spreadsheet to the People step until it is done. */
+/** The steps by what to do next, beside Data health; `importStaff` adds Import spreadsheet to the People step until it is done. */
 export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:HealthItem[]=[],importStaff?:()=>void,unavailable?:HealthUnavailable|null){
   const required=steps.filter(s=>!s.optional),done=required.filter(stepDone).length;
   const current=steps.find(s=>!s.optional&&!stepDone(s))||null;
   // SW3-D-10: the ring counts the required steps and says so (the list also holds optional ones).
   const ring=el('div',{class:'setup-ring',role:'img','aria-label':`${done} of ${required.length} required steps complete`},el('span',{},`${done}/${required.length}`,el('small',{},'required')));
   ring.style.setProperty('--progress',String(Math.round(done/required.length*100)));
-  const list=el('ol',{class:'setup-steps'});
+  // What to do comes first: the next step, then the rest still to do, then the optional ones; what is done is a short list below.
+  const lists:Record<'next'|'todo'|'optional'|'done',HTMLElement[]>={next:[],todo:[],optional:[],done:[]};
   steps.forEach((s,i)=>{
     const isDone=stepDone(s),isCurrent=s===current;
-    list.append(el('li',{class:'setup-step'+(isDone?' done':'')+(isCurrent?' current':'')},
+    lists[isDone?'done':isCurrent?'next':s.optional?'optional':'todo'].push(el('li',{class:'setup-step'+(isDone?' done':'')+(isCurrent?' current':'')},
       // An optional step is not numbered: the numbers are the required order the ring counts.
       el('span',{class:'setup-mark','aria-hidden':'true'},isDone?icon('check'):s.optional?'':String(i+1)),
       el('div',{class:'setup-body'},
-        el('div',{class:'setup-title'},el('strong',{},s.title),s.optional?badge('Optional'):null,s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null),
+        el('div',{class:'setup-title'},el('strong',{},s.title),s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null),
         el('p',{},s.why),
         !s.go?(isDone
           ?el('div',{class:'actions'},el('small',{class:'muted setup-admin-only'},s.doneOwnerNote||s.ownerNote||'An admin manages this'))
@@ -214,7 +215,11 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
           // Bulk onboarding sits on the step it speeds up; once people exist, People has the same import button.
           s.id==='people'&&importStaff?button('Import spreadsheet',importStaff,'ghost'):null):el('div',{class:'actions'},button('Review',s.go,'ghost',{'aria-label':'Review '+s.title})))));
   });
+  const part=(name:string,items:HTMLElement[],cls='')=>items.length?[el('h3',{class:'setup-part'},name),el('ol',{class:'setup-list'+cls,'aria-label':name},...items)]:[];
+  const list=el('div',{class:'setup-steps'},...part('Next',lists.next),...part('After that',lists.todo),...part('Optional',lists.optional),...part('Done',lists.done,' setup-done'));
   const ready=done===required.length,fixes=health.length;
+  // Without ranks, services or people nobody was looked at (dataHealth leaves it to their steps), so nothing is claimed about them.
+  const checked=['roles','services','people'].every(id=>steps.some(s=>s.id===id&&s.count>0));
   const healthNote=unavailable?unavailableNote(unavailable.what,unavailable.error,{retry:unavailable.retry,what:unavailable.what,compact:true,stale:!!unavailable.hasLast}):null;
   const heroTitle=ready?(fixes?`Ready to plan · ${fixes} ${fixes===1?'thing':'things'} to fix${unavailable?' · check incomplete':''}`:unavailable?'Ready to plan · Data health incomplete':'Ready to plan'):'Set up your department';
   target.append(el('div',{class:'setup-layout'},
@@ -222,6 +227,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
     el('aside',{class:'setup-aside'},el('section',{class:'panel setup-health'},el('h3',{},'Data health'),
       ...(healthNote?[healthNote]:[]),
       fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),i.detail?el('small',{class:'muted'},i.detail):null),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},i.ownerNote||'An admin fixes this'))))
-        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'))))
+        :healthNote?'':emptyLine(checked?'Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'
+          :'No rule is waiting. People without a rank or clinic show here once there are ranks, services and people.'))))
     ,footerStatus(el('span',{class:'muted'},setupFooterText(steps))));
 }

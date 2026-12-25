@@ -15,7 +15,9 @@ from tests.test_workspace_check_concurrency import (  # noqa: F401
 
 
 @pytest.fixture
-def clock(monkeypatch):
+def clock(request, monkeypatch):
+    # The database comes before the clock stops: a first use builds the shared template.
+    request.getfixturevalue(request.node.callspec.params['check_harness'])
     # Sunday 09:30 in the event's zone; frozen before the harness signs anyone in.
     now = {'value': datetime(2026, 10, 11, 7, 30, tzinfo=timezone.utc)}
     freeze_clock(monkeypatch, lambda: now['value'])

@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 from .test_be18_command_latency import edit
-from .test_browser import auto_result, browser, holding, live_server, navigate, open_rota, open_scheduling, sign_in, wait_held  # noqa: F401
+from .test_browser import reads_settled, auto_result, browser, holding, live_server, navigate, open_rota, open_scheduling, sign_in, wait_held  # noqa: F401
 from .test_browser_be18_check import COMMANDS, bound_ms, unserved_check, watch_takeover
 from .test_rota_summary import timed_check
 
@@ -135,7 +135,7 @@ def test_unstarted_check_shows_warning_without_spinner_and_rechecks_from_panel_a
             body='{"error":{"code":"INTERNAL","message":"Check unavailable."}}',
         ))
         with holding(page) as held:
-            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary'
+            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary?view=worker'
             status_url = live_server + '/api/jobs/' + job['id'] + '/status'
             held.hold(summary_url)
             held.hold(status_url)
@@ -214,11 +214,11 @@ def test_stopped_check_shows_warning_without_spinner_and_rechecks_from_panel_and
         expect(page_gate.locator('.spinner')).to_have_count(0)
         expect(page_gate.get_by_role('button', name='Check again', exact=True)).to_be_visible()
 
-        # Check on Schedule Fix panel with auto-check held as stopped.
-        page.route(COMMANDS, lambda route: route.fulfill(
-            status=500, content_type='application/json',
-            body='{"error":{"code":"INTERNAL","message":"Check failed"}}',
-        ) if (route.request.post_data_json or {}).get('kind') in ('job.create', 'workspace.validate') else route.continue_())
+        # Opening the rota does not start the stopped check again by itself: only Check again does.
+        started = []
+        page.on('request', lambda request: started.append(request.post_data_json['kind'])
+                if request.url.endswith('/api/commands')
+                and (request.post_data_json or {}).get('kind') in ('job.create', 'workspace.validate') else None)
         open_rota(page, w['id'])
         panel = open_fix_panel(page)
         panel_gate = panel.locator('.fix-gate')
@@ -226,10 +226,12 @@ def test_stopped_check_shows_warning_without_spinner_and_rechecks_from_panel_and
         expect(panel_gate.locator('.spinner')).to_have_count(0)
         expect(panel_gate.get_by_role('button', name='Check again', exact=True)).to_be_visible()
 
-        # Re-enable commands and re-check from the Fix panel.
-        page.unroute(COMMANDS)
+        # Re-check from the Fix panel.
+        reads_settled(page)
+        assert started == []
         panel_gate.get_by_role('button', name='Check again', exact=True).click()
         expect(page.locator('.toast').filter(has_text='Checked')).to_be_visible()
+        assert len(started) == 1
         expect(panel_gate.locator('.fix-check-warn')).to_have_count(0)
         expect(panel_gate.locator('.spinner')).to_have_count(0)
         expect(panel_gate.get_by_role('button', name='Check again', exact=True)).to_have_count(0)

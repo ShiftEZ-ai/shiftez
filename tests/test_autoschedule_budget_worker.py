@@ -4,15 +4,18 @@ from datetime import datetime, timedelta
 from dataclasses import replace
 from copy import deepcopy
 import threading
+import time
 import gc
+import re
 from types import SimpleNamespace
 from weakref import ref
 
 import pytest
 from ortools.sat.python import cp_model
 from sqlalchemy import event, select
+from sqlalchemy.exc import DataError, OperationalError
 
-from apps.api import models as m
+from apps.api import db as database, models as m
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseReplyLost, DatabaseWriteTimeout, make_engine, retry_write,
                          transaction)
 from apps.api.main import create_app
@@ -747,7 +750,7 @@ def test_heartbeat_commits_a_pending_checkpoint(pg, monkeypatch):
 
 
 @pytest.mark.postgres
-def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkeypatch):
+def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkeypatch, request):
     job_id = unscoped_generation_job(pg)
     engine = pg.app.state.engine.execution_options(
         rota_write_settings=replace(pg.settings, command_lock_timeout_ms=100, command_write_budget_ms=1_000))
@@ -770,6 +773,15 @@ def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkey
     class ObservedLock:
         def __init__(self):
             self.lock = threading.Lock()
+
+        def acquire(self, blocking=True, timeout=-1):
+            if not blocking or timeout != -1:  # like the real lock: False when it is not free, or not in time
+                return self.lock.acquire(blocking, timeout)
+            self.__enter__()
+            return True
+
+        def release(self):
+            self.lock.release()
 
         def __enter__(self):
             if self.lock.acquire(blocking=False):
@@ -821,6 +833,9 @@ def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkey
     monkeypatch.setattr(worker, 'heartbeat', hold_followup_heartbeat)
     monkeypatch.setattr(worker, 'retry_write', tracked_retry_write)
     monkeypatch.setattr(cp_sat, 'generate', solving)
+    # Late in a test process a full collection stops every thread for about as long as a write may take here.
+    request.addfinalizer(gc.enable)
+    gc.disable()
     assert worker.process_one(engine, settings=replace(pg.settings, generation_engine='cp_sat'))
     assert not errors
     assert committed == ['heartbeat', 'checkpoint']
@@ -859,10 +874,10 @@ def test_exhausted_worker_recovery_keeps_saved_work_as_a_resumable_result(h, has
     if has_checkpoint:
         assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
     retry_write(engine, lambda db: expire(db, job_id, exhausted=True))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.status == 'failed' and row.error_code == 'WORKER_LEASE_EXPIRED'
+        assert row.status == 'failed' and row.error_code == 'WORKER_ATTEMPTS_USED'
         assert row.result is None and row.completed_at is not None
         # The saved work stays resumable through Continue.
         assert saved_state(row) == state
@@ -889,7 +904,7 @@ def test_recovery_returns_the_already_validated_proposal_without_another_search_
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim,
         {'key': worker.generation_preparation_key(claim['input']), 'prepared': 'kept', 'hint': [1], 'result': proposal}))
     retry_write(engine, lambda db: expire(db, job_id, exhausted=exhausted))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.result == proposal and row.status == 'succeeded'
@@ -903,24 +918,24 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
     _, job_id = _budget_unassigned_job(h)
     engine = h.app.state.engine
     owner = threading.get_ident()
-    raw_ready, captured, canonical_written, heartbeat_done, reclaimed = (threading.Event() for _ in range(5))
+    raw_pending, raw_ready, captured, canonical_written, heartbeat_done, reclaimed = (threading.Event() for _ in range(6))
     raw_writes, canonical = [], []
     generate = cp_sat.generate
     checkpoint_job = worker.checkpoint_job
-    persist = worker.persist_generation_candidate
+    persist, review = worker.persist_generation_candidate, worker.review_allocation_quality
 
     def background_heartbeat(*args, **kwargs):
         if threading.get_ident() != owner:
-            assert raw_ready.wait(5)
+            assert raw_ready.wait(30)
             if captured.is_set():
-                assert reclaimed.wait(5)
+                assert reclaimed.wait(30)
 
     def delayed_write(engine, operation, *args, **kwargs):
         if (threading.get_ident() != owner and engine.get_execution_options().get('rota_defer_busy_writer')
                 and not captured.is_set()):
             # The heartbeat has taken its snapshot but has not acquired the database writer lock.
             captured.set()
-            assert canonical_written.wait(5)
+            assert canonical_written.wait(30)
             result = retry_write(engine, operation, *args, **kwargs)
             heartbeat_done.set()
             return result
@@ -928,18 +943,27 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
 
     def observe_write(db, claim, state, **kwargs):
         saved = state.get('result') or {}
-        if threading.get_ident() != owner and saved.get('checkpointed'):
+        if saved.get('checkpointed'):
+            if threading.get_ident() == owner:
+                raise DatabaseWriteTimeout()  # a busy row: the places stay pending for the heartbeat
             raw_writes.append(saved)
         return checkpoint_job(db, claim, state, **kwargs)
 
     def run(snapshot, *, checkpoint, **kwargs):
         def publish(state):
             checkpoint(state)
-            if (state.get('result') or {}).get('checkpointed') and not raw_ready.is_set():
-                raw_ready.set()
-                assert captured.wait(5)
+            if (state.get('result') or {}).get('checkpointed'):
+                raw_pending.set()
 
         return generate(snapshot, 3, deterministic=True, checkpoint=publish, **kwargs)
+
+    def solver_returned(*args, **kwargs):
+        # The memory release waits for a renewal, so this one begins after the last release and before the save.
+        if not raw_ready.is_set():
+            assert raw_pending.is_set()
+            raw_ready.set()
+            assert captured.wait(30)
+        return review(*args, **kwargs)
 
     def persist_and_reclaim(engine, claim, result, **kwargs):
         assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'} and result['additions']
@@ -949,7 +973,7 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
             'solver_status', 'score', 'validation', 'additions', 'removals', 'search_elapsed_seconds')})
         canonical_written.set()
         try:
-            assert heartbeat_done.wait(5)
+            assert heartbeat_done.wait(30)
             retry_write(engine, lambda db: expire(db, job_id))
             assert worker.claim_pending(engine) is None
         finally:
@@ -959,6 +983,7 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
     monkeypatch.setattr(worker, 'heartbeat', background_heartbeat)
     monkeypatch.setattr(worker, 'retry_write', delayed_write)
     monkeypatch.setattr(worker, 'checkpoint_job', observe_write)
+    monkeypatch.setattr(worker, 'review_allocation_quality', solver_returned)
     monkeypatch.setattr(worker, 'persist_generation_candidate', persist_and_reclaim)
     monkeypatch.setattr(cp_sat, 'generate', run)
     assert worker.process_one(engine)
@@ -970,6 +995,463 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
         assert {key: row.result[key] for key in canonical[0]} == canonical[0]
     public = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']
     assert public['outcome'] == 'complete' and public['solver_status'] == canonical[0]['solver_status']
+
+
+def _finishing_run(h, monkeypatch):
+    """One small run whose solver has just returned and given its memory back: both threads may write its job row now."""
+    _, job_id = _budget_unassigned_job(h)
+    solved, results, generate, review = threading.Event(), [], cp_sat.generate, worker.review_allocation_quality
+
+    def run(snapshot, **kwargs):
+        results.append(generate(snapshot, 3, deterministic=True, **kwargs))
+        return results[0]
+
+    def returned(*args, **kwargs):
+        solved.set()
+        return review(*args, **kwargs)
+
+    monkeypatch.setattr(worker, 'review_allocation_quality', returned)
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+    monkeypatch.setattr(cp_sat, 'generate', run)
+    return job_id, solved, results
+
+
+def test_no_collection_stops_a_write_that_keeps_every_save_waiting(budget_h, monkeypatch):
+    """A garbage collection stops all threads, so one under a renewal or the finish would hold the shared lock for it (#4257)."""
+    h, owner = budget_h, threading.get_ident()
+    job_id, _, _ = _finishing_run(h, monkeypatch)
+    renew, finish, release = worker.heartbeat_job, worker.finish_job, worker.release_memory
+    wanted, renewing, waiting = threading.Event(), threading.Event(), threading.Event()
+    collectable, released = [], []
+
+    class Lock:
+        """Only the memory release gives its wait a limit: the first one meets a renewal in the middle of its write.
+
+        That one takes as long as a renewal may, so a shorter wait has run out before it ends."""
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.release = self.lock.release
+
+        def acquire(self, blocking=True, timeout=-1):
+            if timeout == -1:
+                return self.lock.acquire(blocking)
+            if not wanted.is_set():
+                wanted.set()
+                assert renewing.wait(30)
+                if timeout < h.settings.command_write_budget_ms / 1000:
+                    return False
+                waiting.set()
+            return self.lock.acquire(timeout=30)
+
+        def __enter__(self):
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+    def renewal(*args, **kwargs):
+        collectable.append(gc.isenabled())
+        if threading.get_ident() == owner or not wanted.is_set():
+            return renew(*args, **kwargs)
+        renewing.set()
+        assert waiting.wait(30)
+        try:
+            return renew(*args, **kwargs)
+        finally:
+            renewing.clear()
+
+    def finished(*args, **kwargs):
+        collectable.append(gc.isenabled())
+        return finish(*args, **kwargs)
+
+    def collection():
+        released.append((waiting.is_set(), renewing.is_set()))
+        waiting.set()
+        release()
+
+    monkeypatch.setattr(worker, 'threading', SimpleNamespace(Lock=Lock, Event=threading.Event, Thread=threading.Thread))
+    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
+    monkeypatch.setattr(worker, 'finish_job', finished)
+    monkeypatch.setattr(worker, 'release_memory', collection)
+    assert gc.isenabled() and worker.process_one(h.app.state.engine) and gc.isenabled()
+    assert len(collectable) >= 2 and not any(collectable)
+    # Before the final check and after the solver; after the job no renewal runs any more.
+    assert len(released) >= 2 and set(released) == {(True, False)}
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.attempts == 1  # the lease was kept
+
+
+def test_a_renewal_that_never_returns_holds_a_finished_run_no_longer_than_its_lease(budget_h, monkeypatch):
+    """The wait for it ends with the lease; the attempt then ends like any that lost its lease, for the next one to take up."""
+    h, owner, engine = budget_h, threading.get_ident(), budget_h.app.state.engine
+    job_id, _, _ = _finishing_run(h, monkeypatch)
+    renew, release = worker.heartbeat_job, worker.release_memory
+    wanted, stuck, over = threading.Event(), threading.Event(), threading.Event()
+    waited, released, offset = [], [], [0]
+
+    class Clock:
+        """The usual clock, moved on by the time a wait would have taken."""
+        sleep = staticmethod(time.sleep)
+
+        @staticmethod
+        def monotonic():
+            return time.monotonic() + offset[0]
+
+    class Lock:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.release = self.lock.release
+
+        def acquire(self, blocking=True, timeout=-1):
+            if timeout == -1:
+                return self.lock.acquire(blocking)
+            wanted.set()
+            assert stuck.wait(30)
+            waited.append(timeout)
+            offset[0] += timeout + 60  # also past what a renewal that has just ended added to the lease
+            return False
+
+        def __enter__(self):
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+    class Thread(threading.Thread):
+        def join(self, timeout=None):
+            over.set()  # the run has come to its end without this renewal
+            return super().join(timeout)
+
+    def renewal(*args, **kwargs):
+        if threading.get_ident() != owner and wanted.is_set():
+            stuck.set()
+            assert over.wait(60)
+            raise DatabaseWriteTimeout()
+        return renew(*args, **kwargs)
+
+    monkeypatch.setattr(worker, 'threading', SimpleNamespace(Lock=Lock, Event=threading.Event, Thread=Thread))
+    monkeypatch.setattr(worker, 'time', Clock)
+    monkeypatch.setattr(database, 'time', Clock)
+    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
+    monkeypatch.setattr(worker, 'release_memory', lambda: (released.append(over.is_set()), release()))
+    assert worker.process_one(engine)
+    assert 0 < waited[0] <= JOB_LEASE_SECONDS and not any(waited[1:])  # the lease is over by then
+    assert all(released)  # only after the job
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.error_code is None and row.completed_at is None and not row.result
+    monkeypatch.undo()
+    retry_write(engine, lambda db: expire(db, job_id))
+    claim = worker.claim_pending(engine)
+    assert claim['id'] == job_id and claim['attempt'] == 2
+
+
+def test_a_run_whose_memory_cannot_be_given_back_is_finished_all_the_same(budget_h, monkeypatch, caplog):
+    h, owner = budget_h, threading.get_ident()
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    release, failures = worker.release_memory, []
+
+    def fails():
+        if len(failures) == 2:  # the one after the job
+            return release()
+        failures.append((threading.get_ident() == owner, bool(results)))
+        raise MemoryError()
+
+    monkeypatch.setattr(worker, 'release_memory', fails)
+    assert worker.process_one(h.app.state.engine)
+    assert failures == [(True, False), (True, True)]  # before the final check, and after the solver
+    assert [(record.job_id, record.error_code) for record in caplog.records
+            if record.getMessage() == 'memory_release_failed'] == [(job_id, 'MemoryError')] * 2
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 1
+        assert row.result['additions'] == results[0]['additions'] and row.result['score'] == results[0]['score'] is not None
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('second', ['run', 'heartbeat'])
+def test_two_saves_of_one_finished_run_that_meet_never_fail_it(budget_h, monkeypatch, second):
+    """One thread keeps the job row until the other has hit the lock limit (#4265)."""
+    h, owner = budget_h, threading.get_ident()
+    job_id, solved, results = _finishing_run(h, monkeypatch)
+    held, gave_up, limits = threading.Event(), threading.Event(), []
+    heartbeat, persist, current = worker.heartbeat_job, worker.persist_generation_candidate, worker.generation_candidate_current
+
+    def hold():
+        held.set()
+        assert gave_up.wait(30)
+
+    def give_up(write, *args, **kwargs):
+        try:
+            return write(*args, **kwargs)
+        except (OperationalError, DatabaseWriteTimeout) as error:
+            limits.append(getattr(getattr(error, 'orig', None), 'sqlstate', type(error).__name__))
+            gave_up.set()
+            raise
+
+    def beat(*args, **kwargs):
+        if threading.get_ident() == owner or not solved.is_set() or gave_up.is_set():
+            return heartbeat(*args, **kwargs)
+        if second == 'heartbeat':
+            assert held.wait(30)
+            return give_up(heartbeat, *args, **kwargs)
+        alive = heartbeat(*args, **kwargs)  # holds the row until this transaction ends
+        hold()
+        return alive
+
+    def store(*args, **kwargs):
+        if second == 'heartbeat' or gave_up.is_set():
+            return persist(*args, **kwargs)
+        assert held.wait(30)
+        return give_up(persist, *args, **kwargs)
+
+    def in_the_write(*args, **kwargs):
+        if second == 'heartbeat' and threading.get_ident() == owner and solved.is_set() and not held.is_set():
+            hold()
+        return current(*args, **kwargs)
+
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', store)
+    monkeypatch.setattr(worker, 'generation_candidate_current', in_the_write)
+    assert worker.process_one(h.app.state.engine)
+    assert limits == [{'run': 'DatabaseWriteTimeout', 'heartbeat': '55P03'}[second]]
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 1
+        assert row.result['additions'] == results[0]['additions'] and row.result['score'] == results[0]['score'] is not None
+
+
+def test_a_finished_run_that_cannot_be_saved_within_its_lease_is_taken_up_again(budget_h, monkeypatch):
+    h, owner = budget_h, threading.get_ident()
+    engine = h.app.state.engine
+    job_id, solved, _ = _finishing_run(h, monkeypatch)
+    heartbeat, refused, tries, offset = worker.heartbeat_job, threading.Event(), [], [0]
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], sleep=time.sleep)
+
+    def beat(*args, **kwargs):
+        if solved.is_set() and threading.get_ident() != owner:
+            refused.set()
+            raise DatabaseWriteTimeout()
+        return heartbeat(*args, **kwargs)
+
+    def busy(*args, **kwargs):
+        tries.append(kwargs['deadline'])
+        if len(tries) == 3:  # the lease ends here, after any renewal that was under way when the solver returned
+            assert refused.wait(30)
+            offset[0] = worker.JOB_LEASE_SECONDS
+        raise DatabaseWriteTimeout()
+
+    monkeypatch.setattr(worker, 'time', clock)
+    monkeypatch.setattr(database, 'time', clock)
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', busy)
+    assert worker.process_one(engine)
+    assert len(tries) == 3
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.error_code is None and row.completed_at is None
+    retry_write(engine, lambda db: expire(db, job_id))
+    monkeypatch.undo()
+    claim = worker.claim_pending(engine)
+    assert claim['id'] == job_id and claim['attempt'] == 2
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_finished_run_whose_early_save_never_got_through_is_stored_by_the_finish(budget_h, monkeypatch):
+    """The early save stops with the lease it began under; the heartbeat has renewed that lease, so the finish has time."""
+    h, engine, owner = budget_h, budget_h.app.state.engine, threading.get_ident()
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    heartbeat, renewed, offset, half = worker.heartbeat_job, threading.Event(), [0], worker.JOB_LEASE_SECONDS / 2
+    tries, stored, renewals = [], [], []
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], sleep=time.sleep)
+
+    def beat(*args, **kwargs):
+        if threading.get_ident() != owner and offset[0] == half:
+            renewals.append(1)
+            if len(renewals) == 2:  # the one before it has prolonged the lease
+                renewed.set()
+        return heartbeat(*args, **kwargs)
+
+    def written(_connection, _cursor, statement, *_):
+        if statement.startswith('UPDATE jobs SET') and re.search(r'[ ,]result=', statement):
+            stored.append(statement)
+
+    def busy(*args, **kwargs):
+        tries.append(kwargs['deadline'])
+        if len(tries) == 1:
+            offset[0] = half
+        elif len(tries) == 3:  # the lease this save began under is over, the renewed one is not
+            assert renewed.wait(30)
+            offset[0] = 2 * half
+        raise DatabaseWriteTimeout()
+
+    monkeypatch.setattr(worker, 'time', clock)
+    monkeypatch.setattr(database, 'time', clock)
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', busy)
+    event.listen(engine, 'before_cursor_execute', written)
+    try:
+        assert worker.process_one(engine)
+    finally:
+        event.remove(engine, 'before_cursor_execute', written)
+    assert len(tries) == 3 and len(set(tries)) == 1  # renewals never prolong the tries
+    assert len(stored) == 1
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 1
+        assert row.result['additions'] == results[0]['additions'] and row.result['validation']['valid']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('killed_in, first_handover', [
+    pytest.param('review_allocation_quality', 'stored', id='review'),
+    pytest.param('persist_generation_candidate', 'stored', id='save'),
+    pytest.param('persist_generation_candidate', 'busy', id='save-after-a-busy-row')])
+def test_a_worker_killed_before_its_finished_run_is_saved_loses_none_of_its_places(budget_h, monkeypatch, killed_in,
+                                                                                  first_handover):
+    """The save is where the whole result is encoded, so where a small container is most likely stopped."""
+    h, engine = budget_h, budget_h.app.state.engine
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    # No checkpoint is due in time by itself, and no heartbeat gets to store one.
+    monkeypatch.setattr(cp_sat, 'CHECKPOINT_INTERVAL_SECONDS', 1000)
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', 1000)
+
+    def killed(*args, **kwargs):
+        raise SystemExit('The worker was killed')
+
+    def places(rows):
+        return sorted((row['shift_id'], row['participant']['person_id'], row['participant'].get('supervisor_person_id'))
+                      for row in rows)
+
+    generate, write, handovers = cp_sat.generate, worker.retry_write, []
+
+    def finishing(snapshot, *, checkpoint, **kwargs):
+        def handed_over(state):
+            if (state.get('result') or {}).get('validation') is not None:
+                handovers.append(first_handover)
+            checkpoint(state)
+
+        return generate(snapshot, checkpoint=handed_over, **kwargs)
+
+    def busy_once(*args, context=None, **kwargs):
+        if context and context['job_phase'] == 'checkpoint' and handovers == ['busy']:
+            handovers.append('tried')
+            raise DatabaseWriteTimeout()
+        return write(*args, context=context, **kwargs)
+
+    monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', 3000)
+    with monkeypatch.context() as patch:
+        patch.setattr(cp_sat, 'generate', finishing)
+        patch.setattr(worker, 'retry_write', busy_once)
+        patch.setattr(worker, killed_in, killed)
+        with pytest.raises(SystemExit):
+            worker.process_one(engine)
+    finished, = results
+    assert handovers == (['stored'] if first_handover == 'stored' else ['busy', 'tried'])
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.result is None
+        stored = row.resume_checkpoint['result']
+        assert places(stored['additions']) == places(finished['additions']) != []
+        assert 'candidate_evidence' not in stored and 'validation' not in stored
+        row.heartbeat_at = m.now() - timedelta(seconds=3001)
+    assert worker.process_one(engine)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 2
+        assert row.result['validation']['valid'] and row.result['score'] >= finished['score']
+
+
+def test_an_error_between_the_solver_and_the_save_ends_the_run_as_failed(budget_h, monkeypatch):
+    h, engine = budget_h, budget_h.app.state.engine
+    job_id, solved, _ = _finishing_run(h, monkeypatch)
+    heartbeat, beaten, beats = worker.heartbeat_job, threading.Event(), []
+
+    def beat(*args, **kwargs):
+        alive = heartbeat(*args, **kwargs)
+        if solved.is_set():
+            beats.append(1)
+            if len(beats) > 2:
+                beaten.set()
+        return alive
+
+    def broken(*args, **kwargs):
+        solved.set()
+        assert beaten.wait(30)  # whatever a heartbeat would store is stored
+        raise RuntimeError('synthetic')
+
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'review_allocation_quality', broken)
+    assert worker.process_one(engine)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'failed' and row.error_code == 'RuntimeError'
+        workspace_id = row.workspace_id
+    monkeypatch.undo()
+    workspace = h.detail(workspace_id)['workspace']
+    refused = h.command('coordinator', 'generation.apply', {
+        'workspace_id': workspace_id, 'job_id': job_id, 'reason': 'Synthetic apply'}, revision=workspace['revision'], status=409)
+    assert refused['error']['code'] == 'JOB_STATE'
+
+
+@pytest.mark.parametrize('error', [DatabaseWriteTimeout, DataError('synthetic', {}, Exception('string or blob too big'))],
+                         ids=['busy', 'refused'])
+def test_places_that_cannot_be_stored_never_fail_a_finished_run(budget_h, monkeypatch, error):
+    h, engine, owner = budget_h, budget_h.app.state.engine, threading.get_ident()
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', 1000)
+    monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', 3000)
+    store, refused = worker.checkpoint_job, []
+
+    def refuse(db, claim, state, **kwargs):
+        if (state.get('result') or {}).get('checkpointed') and db.get(m.Job, job_id).result is None:
+            refused.append(threading.get_ident())
+            raise error
+        return store(db, claim, state, **kwargs)
+
+    monkeypatch.setattr(worker, 'checkpoint_job', refuse)
+    assert worker.process_one(engine)
+    assert refused == [owner, owner]
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 1
+        assert row.result['additions'] == results[0]['additions']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_the_heartbeat_never_encodes_the_finished_result_a_second_time(budget_h, monkeypatch):
+    h, encoded = budget_h, []
+    job_id, solved, results = _finishing_run(h, monkeypatch)
+    prepare, review, beats, heartbeat = worker.prepare_candidate_write, worker.review_allocation_quality, [], worker.heartbeat_job
+    beaten = threading.Event()
+
+    def beat(*args, **kwargs):
+        alive = heartbeat(*args, **kwargs)
+        if solved.is_set():
+            beats.append(1)
+            if len(beats) > 1:
+                beaten.set()
+        return alive
+
+    def after_two_heartbeats(*args, **kwargs):
+        solved.set()
+        assert beaten.wait(30)
+        return review(*args, **kwargs)
+
+    def count(dialect, result, **kwargs):
+        if result.get('score_completed'):
+            encoded.append(threading.get_ident())
+        return prepare(dialect, result, **kwargs)
+
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'review_allocation_quality', after_two_heartbeats)
+    monkeypatch.setattr(worker, 'prepare_candidate_write', count)
+    assert worker.process_one(h.app.state.engine)
+    assert encoded == [threading.get_ident()]
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.result['additions'] == results[0]['additions']
 
 
 @pytest.mark.parametrize('invalid', ['fingerprint', 'permission'])
@@ -985,7 +1467,7 @@ def test_first_recovery_does_not_return_an_unmatched_or_unauthorised_saved_propo
         expire(db, job_id)
         if invalid == 'permission':
             db.get(m.Identity, claim['requested_by']).disabled = True
-    next_attempt = retry_write(engine, worker.claim_job)
+    next_attempt = worker.claim_pending(engine)
     assert bool(next_attempt) == (invalid == 'fingerprint')
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -1604,7 +2086,7 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
         elif ending == 'exhausted':
             assert worker.claim_pending(engine, kinds=('generation',)) is None
             for view in generation_views(h, workspace['id'], job_id):
-                assert view['status'] == 'failed' and view['error_code'] == 'WORKER_LEASE_EXPIRED'
+                assert view['status'] == 'failed' and view['error_code'] == 'WORKER_ATTEMPTS_USED'
                 assert view['result'] is None or view['result'].get('status') is None
             with transaction(engine) as db:
                 row = db.get(m.Job, job_id)
@@ -1814,7 +2296,7 @@ def test_lost_model_invalid_receipt_replays_search_after_a_confirmed_checkpoint(
 def test_generation_result_metadata_retains_immutable_manifest(h):
     job_id = generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'],
                 'additions': [], 'removals': []}
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, proposal, None))
@@ -1921,7 +2403,7 @@ def test_resume_sweep_uses_configured_ttl_without_deleting_results(h, monkeypatc
     h.clients.clear()
     job_id = _build_generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     state = {'key': 'kept', 'model': 'prepared', 'hint': []}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, {'status': 'needs_more_time'}, None))
@@ -2008,7 +2490,7 @@ def test_lease_recovery_of_final_checkpoint_attaches_allocation_quality(budget_h
     job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
                        revision=workspace['revision'])['job']['id']
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     assert claim and claim['id'] == job_id
     worker.prepare_deferred_generation(engine, claim, h.settings)
     validation = evaluate(claim['input'])
@@ -2021,7 +2503,7 @@ def test_lease_recovery_of_final_checkpoint_attaches_allocation_quality(budget_h
         {'key': worker.generation_preparation_key(claim['input']), 'model': 'data', 'hint': [1], 'result': proposal}))
     with transaction(engine, write=True) as db:
         expire(db, job_id)
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded'
@@ -2183,30 +2665,16 @@ def recovered_continuation(budget_h, monkeypatch, diagnostic):
             row = db.get(m.Job, job_id)
             row.input_snapshot = {**row.input_snapshot, 'diagnostic_proposal': True}
 
-    persisted = threading.Event()
     recorded = []
-    checkpoint_job = worker.checkpoint_job
-    generate = cp_sat.generate
+    persist = worker.persist_generation_candidate
 
-    def track_final(db, claim, state, **kwargs):
-        alive = checkpoint_job(db, claim, state, **kwargs)
-        if alive and (state.get('result') or {}).get('validation') is not None:
-            event.listen(db, 'after_commit', lambda _: persisted.set(), once=True)
-        return alive
-
-    def interrupted(snapshot, *, checkpoint, **kwargs):
-        def save(state):
-            checkpoint(state)
-            result = state.get('result') or {}
-            if result.get('validation') is not None:
-                recorded.append(result)
-                assert persisted.wait(5), 'Heartbeat did not write the final checkpoint'
-                raise SystemExit('Interrupted before terminal save')
-        return generate(snapshot, checkpoint=save, **kwargs)
+    def interrupted(engine, claim, result, **kwargs):
+        assert persist(engine, claim, result, **kwargs)
+        recorded.append(result)
+        raise SystemExit('Interrupted before terminal save')
 
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
-    monkeypatch.setattr(worker, 'checkpoint_job', track_final)
-    monkeypatch.setattr(cp_sat, 'generate', interrupted)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', interrupted)
     with pytest.raises(SystemExit, match='before terminal save'):
         worker.process_one(engine, settings=h.settings)
     [final] = recorded
@@ -2222,7 +2690,7 @@ def recovered_continuation(budget_h, monkeypatch, diagnostic):
     assert final['generation_outcome']['candidate'] == ('with_gaps' if diagnostic else 'valid')
 
     retry_write(engine, lambda db: expire(db, job_id))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     return previous['id'], job_id, final
 
 
@@ -2451,7 +2919,7 @@ def test_final_checkpoint_keeps_validated_proposal_after_input_invalidation(h):
         assert row.status == 'running' and row.result == proposal
         assert row.resume_state is not None and row.resume_checkpoint is not None
     retry_write(engine, lambda db: expire(db, job_id))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded' and row.result == proposal
@@ -2461,7 +2929,7 @@ def test_revoked_final_checkpoint_preserves_proposal_if_worker_dies_before_finis
     # Keep the historical node name for the revoked-access case, which now drops the proposal.
     job_id = generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': []}
     with transaction(engine, write=True) as db:
         db.get(m.Identity, claim['requested_by']).disabled = True
@@ -2472,7 +2940,7 @@ def test_revoked_final_checkpoint_preserves_proposal_if_worker_dies_before_finis
         assert row.result is None and row.status == 'running'
         assert row.resume_state is None and row.resume_checkpoint is None
     retry_write(engine, lambda db: expire(db, job_id))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'failed' and row.error_code == 'ACCESS_REVOKED'

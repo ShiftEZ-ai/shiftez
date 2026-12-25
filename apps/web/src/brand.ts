@@ -1,8 +1,9 @@
 /** The application's names and logos: one applied state for every screen (navigation, sign-in, start-up, account links,
  *  page titles). The app name is its full name (titles, navigation); the short name is how its own words name the
  *  product (About, start-up failure, Compare your rota with …). It is the deployment's public branding (GET
- *  /api/branding, application-wide), never a department's and never kept on this device. Until that read answers, or when it cannot, the generated defaults apply (the bundled
- *  assets and names), so nothing is ever blank or a broken image. */
+ *  /api/branding, application-wide), never a department's and never kept on this device. Until that read answers, or when
+ *  it cannot, the generated names apply. No logo is drawn until the organisation's own is here (its place is kept: the
+ *  bundled emblem would flash before it); when it cannot be read or loaded, the bundled one stands in. */
 import {BRANDING_DEFAULTS as defaults,type BrandingPublic} from './generated.js';
 
 export const BRANDING_DEFAULTS={...defaults,emblem_url:new URL(defaults.emblem_url,import.meta.url).pathname,
@@ -15,6 +16,12 @@ let titleStem='';
 
 /** The branding now shown. */
 export const brand=():Readonly<BrandingPublic>=>current;
+type Logo='emblem'|'wordmark';
+/** The logos whose first answer is still on its way: nothing is drawn in their place yet. */
+const waiting=new Set<Logo>(['emblem','wordmark']);
+let known=false;
+/** The deployment's branding has been read: until then `brand()` is the generated default. */
+export const brandKnown=()=>known;
 /** A logo the server supplied, not the bundled one: drawn exactly as supplied (no circular crop). */
 const suppliedLogo=(url:string)=>url!==BRANDING_DEFAULTS.emblem_url&&url!==BRANDING_DEFAULTS.wordmark_url;
 
@@ -44,25 +51,31 @@ function paintImage(img:HTMLImageElement,url:string,alt:string){
   img.src=url;img.alt=alt;img.classList.toggle('brand-supplied',suppliedLogo(url));
   const size=SIZES[url];if(size){img.width=size[0];img.height=size[1];}
 }
-export function brandImage(cls:string,url:string,alt:string){
+function paintEmblem(img:HTMLImageElement){if(!waiting.has('emblem'))paintImage(img,current.emblem_url,current.emblem_alt);}
+/** The one logo of start-up and every signed-out screen: the wordmark when there is one, else the emblem, in one box.
+ *  While it is on its way the image keeps what it shows (startup.ts may have drawn it already). */
+function paintLogo(img:HTMLImageElement){
+  const wordmark=!!current.wordmark_url;
+  if(waiting.has('wordmark')||!wordmark&&waiting.has('emblem'))return;
+  img.classList.toggle('brand-wordmark',wordmark);
+  if(wordmark)paintImage(img,current.wordmark_url,current.wordmark_alt);else paintEmblem(img);
+}
+function logoImage(cls:string,paint:(img:HTMLImageElement)=>void){
   const img=document.createElement('img');
-  img.className=cls;img.decoding='async';
-  paintImage(img,url,alt);
+  img.className=cls;img.decoding='async';img.alt='';
+  paint(img);
   return img;
 }
-export function paintWordmark(row:HTMLElement){
-  const img=row.querySelector<HTMLImageElement>('img.brand-wordmark');
-  const {wordmark_url:url,wordmark_alt:alt}=current;
-  if(!url)img?.remove();
-  else if(img)paintImage(img,url,alt);
-  else row.prepend(brandImage('brand-wordmark',url,alt));
-}
+export const emblemImage=(cls:string)=>logoImage(cls+' brand-emblem',paintEmblem);
+export const brandLogo=()=>logoImage('brand-logo',paintLogo);
+/** The branding or a logo cannot be read, or takes too long: what is here stands in (the bundled emblem at worst). */
+export function bundledLogos(){if(waiting.size){waiting.clear();paint();}}
 function paint(){
-  for(const img of document.querySelectorAll<HTMLImageElement>('img.brand-emblem'))paintImage(img,current.emblem_url,current.emblem_alt);
+  for(const img of document.querySelectorAll<HTMLImageElement>('img.brand-emblem'))paintEmblem(img);
+  for(const img of document.querySelectorAll<HTMLImageElement>('img.brand-logo'))paintLogo(img);
   // The browser tab's icon is the same emblem (SW3-C-11): a static file, never a server read per page load.
   // The import is also used by the small Node word/branding checks, whose DOM only exposes querySelectorAll.
   document.querySelector?.<HTMLLinkElement>('link[rel=icon]')?.setAttribute('href',current.emblem_url);
-  for(const row of document.querySelectorAll<HTMLElement>('.login-brand'))paintWordmark(row);
   for(const n of document.querySelectorAll('[data-brand-name]'))n.textContent=current.app_name;
   for(const n of document.querySelectorAll('[data-brand-short]'))n.textContent=current.short_name;
   for(const n of document.querySelectorAll('[data-brand-home]'))n.setAttribute('aria-label','Home · '+current.app_name);
@@ -75,10 +88,13 @@ let asked=0;
  *  when both logos have settled (tests). */
 export function applyBranding(next:BrandingPublic):Promise<void>{
   if(next.revision&&next.revision<current.revision)return Promise.resolve();
-  const mine=++asked;
+  const mine=++asked;known=true;
   current={...next,emblem_url:current.emblem_url,emblem_alt:current.emblem_alt,wordmark_url:current.wordmark_url,wordmark_alt:current.wordmark_alt};
   paint();
   return Promise.all((['emblem','wordmark'] as const).map(async kind=>{
-    const url=next[`${kind}_url`];
-    if(await loaded(url)&&mine===asked){current={...current,[`${kind}_url`]:url,[`${kind}_alt`]:next[`${kind}_alt`]};paint();}})).then(()=>{});
+    const url=next[`${kind}_url`],ok=await loaded(url);
+    if(mine!==asked)return;
+    waiting.delete(kind);
+    if(ok)current={...current,[`${kind}_url`]:url,[`${kind}_alt`]:next[`${kind}_alt`]};
+    paint();})).then(()=>{});
 }

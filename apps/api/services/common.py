@@ -58,7 +58,7 @@ def neutral_notification_title(title):
     """A stored publication title ("<rota> · swap A ↔ B published") without the names; the outcome is kept."""
     if not title or SWAP_SUFFIX not in title:
         return title
-    outcome = next((end for end in (" published", " was replaced") if title.endswith(end)), "")
+    outcome = next((end for end in (" published", " was replaced", " changed") if title.endswith(end)), "")
     return neutral_rota_name(title) + outcome
 
 

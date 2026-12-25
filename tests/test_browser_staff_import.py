@@ -110,6 +110,52 @@ def test_upload_preview_and_apply_split_between_coordinator_and_credentialer(bro
         context.close()
 
 
+def test_an_ordinary_excel_csv_keeps_its_names_and_unreadable_letters_are_asked_about(browser, live_server, h):
+    """Issue 4623: Excel's ordinary CSV is Windows-1252; a stored sheet with the replacement sign is never applied unasked."""
+    setup_catalogue(h)
+    broken = preview(h, csv_of(row(display_name="J\ufffdrg Example")), name="Broken sheet")["batch"]
+    preview(h, csv_of(row(display_name="Dr Sam Example"), row(display_name="Dr Kim Example", rank="No such rank")), name="Sheet with a problem")
+    names = lambda: [p["display_name"] for p in h.get("admin", "/api/catalogues?people_scope=department")["people"]]
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        navigate(page, "system/imports")
+        page.get_by_role("button", name="Upload staff CSV").click()
+        dialog = page.get_by_role("dialog")
+        source = dialog.get_by_label("CSV file").and_(page.locator('input[type="file"]'))
+        source.set_input_files({"name": "Empty.csv", "mimeType": "text/csv", "buffer": b""})
+        expect(dialog.get_by_text("This file is empty.")).to_be_visible()
+        source.set_input_files({"name": "Excel staff.csv", "mimeType": "text/csv", "buffer": csv_of(row(display_name="Jörg Ångström")).encode("cp1252")})
+        expect(dialog.get_by_text("This file is empty.")).to_have_count(0)
+        expect(dialog.locator(".text-reading").first).to_contain_text("Read as Windows-1252. Are these names right?Jörg Ångström")
+        dialog.get_by_role("button", name="Preview").click()
+        review = page.locator(".dock-panel.staff-import")
+        expect(review.get_by_text("Read as Windows-1252.", exact=True)).to_be_visible()
+        apply_button = review.get_by_role("button", name="Apply people & ranks")
+        apply_button.click()
+        expect(review.locator(".import-head")).to_contain_text("Applied")
+        assert "Jörg Ångström" in names()
+
+        review_of = lambda name: page.get_by_role("row").filter(has_text=name).get_by_role("button", name=re.compile("^Review")).click()
+        review_of("Sheet with a problem")
+        expect(review.locator(".import-parts")).to_contain_text("fix the rows with problems first")
+        expect(review.locator(".import-parts")).not_to_contain_text("you can apply")
+        review_of("Broken sheet")
+        expect(review.locator(".text-reading")).to_contain_text("J\ufffdrg Example")
+        expect(apply_button).to_be_disabled()
+        assert h.get("coordinator", "/api/staff-imports/" + broken["id"])["batch"]["status"] == "preview"
+        review.get_by_label("Use them as they are").check()
+        apply_button.click()
+        expect(review.locator(".import-head")).to_contain_text("Applied")
+        assert "J\ufffdrg Example" in names()
+        # How a coordinator finds such names, these and older ones: the People search.
+        navigate(page, "people")
+        page.get_by_role("searchbox", name="Search people").fill("\ufffd")
+        expect(page.locator("tr[data-row], [data-row]").filter(has_text="J\ufffdrg Example").first).to_be_visible()
+        expect(page.get_by_text("Jörg Ångström")).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_bulk_authorise_clinics_opens_the_one_change_engine_then_saves(browser, live_server, h):
     """P-07: the bar's Authorise clinics is a shortcut into Change… (one engine: Preview, Results, one Undo) with its
     change chosen; the page's own matrix dialog is gone."""
@@ -297,5 +343,29 @@ def test_a_review_changed_by_another_session_is_never_applied_and_is_shown_again
             review.get_by_role('button', name='Apply people & ranks', exact=True).click()
             expect(page.get_by_text(re.compile(r'Applied 0 new and 1 updated people'))).to_be_visible()
             assert len(sent) == 2 and sent[1]['expected_fingerprint'] == fresh, sent
+    finally:
+        context.close()
+
+
+def test_a_removed_leavers_row_reads_details_removed(browser, live_server, h):
+    from .test_leaver_contacts import anonymise, leave
+
+    batch = apply(h, "coordinator", preview(h, csv_of(row(display_name="Synthetic row leaver"), row(display_name="Synthetic row colleague")),
+                                            name="Leaver staff")["batch"])["batch"]
+    person, = [p for p in h.get("admin", "/api/catalogues?include=people&people_scope=department")["people"]
+               if p["display_name"] == "Synthetic row leaver"]
+    anonymise(h, leave(h, person["id"]))
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        navigate(page, "system/imports")
+        page.get_by_role("row").filter(has_text="Leaver staff").get_by_role("button", name=re.compile("^Review")).click()
+        review = page.locator(".dock-panel.staff-import")
+        removed = review.get_by_role("row").filter(has_text="Details removed")
+        expect(removed).to_have_count(1)
+        expect(removed).to_contain_text("Former staff member " + person["id"][:8])
+        expect(review.get_by_role("row").filter(has_text="Synthetic row colleague")).to_have_count(1)
+        expect(review).not_to_contain_text("Synthetic row leaver")
+        expect(review).not_to_contain_text("undefined")
+        assert batch["status"] == "applied"
     finally:
         context.close()

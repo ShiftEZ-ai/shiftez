@@ -21,6 +21,10 @@ window.clearTimeout=id=>timers.delete(id);
 const tick=async ms=>{for(const [id,t] of [...timers])if(t.ms===ms){timers.delete(id);t.fn();}await settle();};
 const fail=(status=500)=>new Response(JSON.stringify({error:{code:'READ_ERROR',message:'Try again later.'}}),
   {status,headers:{'content-type':'application/json'}});
+// Until what a test waits for is there: never a number of turns. A command's body is hashed off the event loop (api.ts
+// bodyId), so on a busy machine any number of turns can pass first. `run` ends the script if it never comes; this says what.
+const until=async met=>{for(const end=performance.now()+15000;!met();await new Promise(r=>setImmediate(r)))
+  assert.ok(performance.now()<end,'Never came: '+met+'\n'+document.body.textContent);await settle();};
 const hold=()=>{let send;const promise=new Promise(resolve=>send=resolve);return {promise,send};};
 const retry=async(root,what)=>{
   const button=root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Retry loading '+what);
@@ -37,6 +41,12 @@ N.prototype.matches=function(s){
 };
 const main=document.createElement('main');main.id='main';body.append(main);
 const api=await mod('api.js'),dom=await mod('dom.js'),picker=await mod('date_picker.js');
+// A busy button shows its spinner after 300 ms and then keeps it, and stays disabled, for at least 400 ms: on a slow
+// machine a test's next press or automatic check met a disabled button and did nothing. Here no work counts as slow.
+{
+  const {SHOW_AFTER}=await mod('loading.js'),start=globalThis.setTimeout;
+  globalThis.setTimeout=(run,ms,...rest)=>ms===SHOW_AFTER?0:start(run,ms,...rest);
+}
 ctx.me.person_id='p1';ctx.me.roles=['staff'];ctx.me.display_name='Staff 01';
 ctx.permits=(...ks)=>ks.some(k=>dom.hasAccess(ctx.me.roles,k));
 """ + case + """
@@ -125,9 +135,9 @@ mode='calendar';await retry(clash,'duplicate or overlapping requests');
 assert.match(clash.textContent,/already asked/);assert.doesNotMatch(clash.textContent,/No duty/);
 mode='empty';await retry(clash,'duties on these dates');clear(clash);
 assert.match(clash.textContent,/No duty/);assert.doesNotMatch(clash.textContent,/already asked/);
-mode='held';const until=named(main,'Request until');
-change(until,'2026-10-09');await tick(400);
-change(until,'2026-10-10');pending.send(fail());await settle();
+mode='held';const last=named(main,'Request until');
+change(last,'2026-10-09');await tick(400);
+change(last,'2026-10-10');pending.send(fail());await settle();
 assert.equal(clash.textContent,'');
 """)
 

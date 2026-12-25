@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock, reads_settled  # noqa: F401
 from .test_browser_p2_groups import display, person, group
 
 pytestmark = pytest.mark.browser
@@ -92,7 +92,7 @@ def test_retry_on_a_slow_home_card_asks_again(browser, live_server, h):
         navigate(page, 'requests')
         # Sign-in can finish the first Home read. Restart on Requests so Home opens without a kept reply.
         restart_app(page)
-        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+        pause_clock(page)
         # The first read is held for the whole test (unrouting would let it answer, and its answer would replace the
         # card, Retry included, before the press); later reads go through.
         page.route('**/api/home', lambda route: held.append(route) if not held else route.continue_())
@@ -183,28 +183,9 @@ def test_submit_says_when_its_checks_could_not_be_read(browser, live_server, h):
         context.close()
 
 
-def test_an_approval_shows_approved_even_when_the_rota_list_is_slow_to_read(browser, live_server, h):
-    """SW3-B-03: after Approve the page shows the approved rota (Publish…, no Approve) and says so at once; it no longer
-    waits on (or falls back to the pre-approval state over) a failed read of the whole rota list."""
-    w = h.lifecycle(h.shift(h.workspace('Approval reply'))['workspace'], 'submit')['workspace']
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP, route='planner/' + w['id'])
-    try:
-        page.get_by_role('button', name='Approve rota', exact=True).click()
-        form = page.get_by_role('dialog', name='Approve rota', exact=True)
-        form.get_by_label('Note', exact=True).fill('Independent review')
-        page.route('**/api/workspaces?*', lambda route: route.fulfill(status=502, body='Bad gateway'))
-        save_dialog(form, 'Approve rota')
-        expect(page.locator('.toast').filter(has_text='Approved · ready to publish')).to_be_visible()
-        expect(page.get_by_role('button', name='Publish…').first).to_be_visible()
-        expect(page.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
-    finally:
-        page.unroute_all(behavior='ignoreErrors')
-        context.close()
-
-
 def test_an_approval_shows_approved_in_the_top_bar_from_its_reply(browser, live_server, h):
     """Issue 1389: the top bar shows the approved rota (Approved, Publish…, no Approve rota) from the approval's own
-    reply, together with the confirmation; it never waits for the rota to be read again (held unanswered here)."""
+    reply, together with the confirmation: it asks for no rota and no rota list again, and none would be answered here."""
     w = h.lifecycle(h.shift(h.workspace('Approval top bar (test)'))['workspace'], 'submit')['workspace']
     context, page = sign_in(browser, live_server, 'approver', DESKTOP)
     try:
@@ -214,14 +195,16 @@ def test_an_approval_shows_approved_in_the_top_bar_from_its_reply(browser, live_
         bar.get_by_role('button', name='Approve rota', exact=True).click()
         form = page.get_by_role('dialog', name='Approve rota', exact=True)
         form.get_by_label('Note', exact=True).fill('Independent review')
-        # From here no read of this rota is answered: what the page shows comes from the approval's reply alone.
-        page.route(lambda url: f"/api/workspaces/{w['id']}?" in url or f"/api/workspaces/{w['id']}/parts" in url, lambda route: None)
+        # From here no rota read is answered: what the page shows comes from the approval's reply alone.
+        held = []
+        page.route('**/api/workspaces**', lambda route: held.append(route.request.url))
         form.get_by_role('button', name='Approve rota', exact=True).click()
         expect(page.locator('.toast').filter(has_text='Approved · ready to publish')).to_be_visible()
         expect(form).to_have_count(0)
         expect(bar.locator('.rota-status').first).to_contain_text('Approved')
         expect(bar.get_by_role('button', name='Publish…')).to_be_visible()
         expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+        assert held == []
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
@@ -239,13 +222,18 @@ def test_a_line_for_one_person_names_them_whatever_its_reach_count(browser, live
     rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Department default'), mine])
     line_id = next(l['id'] for l in rule['definition']['rule']['lines'] if l.get('note') == 'One person')
 
+    asked = []
+
     def nobody(route):
+        asked.append(route)
         rule = parse_qs(urlparse(route.request.url).query).get('policy_id', [''])[0]
         route.fulfill(json={'details': {rule: {'lines': [{'line_id': line_id, 'people': [], 'clinics': []}]}}})
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         page.route(lambda url: '/api/policies/reach' in url and 'line_id=' in url, nobody)
         panel = open_line(page, 'duties_per_week', line_id)
+        wait_held(page, asked)
+        reads_settled(page)  # drawn from the count of 0
         says = panel.locator('.rc-says')
         expect(says).to_contain_text(person(h) + ': ')
         expect(says).not_to_contain_text('No one')
@@ -253,27 +241,143 @@ def test_a_line_for_one_person_names_them_whatever_its_reach_count(browser, live
         context.close()
 
 
-def test_ending_a_permission_shows_ended_at_once(browser, live_server, h):
-    """SW3-D-17: End permission marks the row Ended from the command's reply; it no longer waits for (or depends on)
-    the page reading the list again."""
+def end_permission(page, h, who, reason='Cover in January'):
+    """End permission, up to the press. Its row, and what the page shows from now on: every change of it, frame by frame."""
+    row = page.get_by_role('row').filter(has_text=reason)
+    expect(row.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]').locator('.dt-group-toggle')).to_have_attribute('data-group', 'Starts later')
+    page.get_by_role('button', name=f'More actions for {who}', exact=True).first.click()
+    page.get_by_role('menuitem', name='End permission', exact=True).click()
+    form = page.get_by_role('dialog')
+    form.get_by_label('Reason', exact=True).fill('Second approver joined')
+    page.evaluate("""reason => {const seen = window.__shown = [];
+        const look = () => {const rows = [...document.querySelectorAll('#main tr')].filter(r => r.textContent.includes(reason));
+            const now = !rows.length ? 'gone' : rows.some(r => r.textContent.includes('Ended')) ? 'ended' : 'as before';
+            if (seen.at(-1) !== now) seen.push(now); requestAnimationFrame(look);}; look();}""", reason)
+    return row, form
+
+
+def self_approval(h, *roles):
     from .governance_support import identity
-    identity(h, 'both', ['coordinator', 'approver'])
+    identity(h, 'both', list(roles))
     h.command('admin', 'self_approval.grant', {'identity_id': h.seed['identities']['both'], 'actions': ['rule.activate'],
               'starts_on': '2030-01-01', 'ends_on': '2030-02-01', 'reason': 'Cover in January'})
+
+
+@pytest.mark.parametrize('answer', ['read', 'fails', 'refused'])
+def test_ending_a_permission_shows_ended_at_once(browser, live_server, h, answer):
+    """SW3-D-17: End permission marks the row Ended from the command's reply; it no longer waits for (or depends on)
+    the page reading the list again. The list stays, not to be used, for as long as that read takes. A read that fails says
+    so beside it, and a refused one leaves nothing of it."""
+    self_approval(h, 'coordinator', 'approver')
     context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='access/routes')
+    held, over = [], []
     try:
-        row = page.get_by_role('row').filter(has_text='Cover in January')
-        expect(row.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]').locator('.dt-group-toggle')).to_have_attribute('data-group', 'Starts later')
-        page.route('**/api/self-approval', lambda route: None)  # the list read after the change stays unanswered
-        page.get_by_role('button', name='More actions for Fictional both', exact=True).first.click()
-        page.get_by_role('menuitem', name='End permission', exact=True).click()
-        form = page.get_by_role('dialog')
-        form.get_by_label('Reason', exact=True).fill('Second approver joined')
+        row, form = end_permission(page, h, 'Fictional both')
+        page.route('**/api/self-approval', lambda route: route.continue_() if over else held.append(route))  # the read after the change
         save_dialog(form, 'End permission')
         expect(row).to_contain_text('Ended')
+        wait_held(page, held)  # the page is being drawn again
+        page.clock.run_for(1000)  # longer than the page skeleton waits before it shows
+        expect(row).to_contain_text('Ended')
+        assert page.evaluate("() => [window.__shown, !!document.querySelector('#main .loading.page-sk')]") == [['as before', 'ended'], False]
+        assert row.evaluate("r => !!r.closest('[inert]')"), 'an old row could be used'
+        slow = page.locator('#main .sk-slow')
+        expect(slow).to_have_count(0)
+        page.clock.fast_forward(15000)
+        expect(slow).to_have_text(re.compile(r'^Still loading · 0:1\d$'))  # never as if it were current
+        over.append(True)
+        with page.expect_response('**/api/self-approval'):
+            if answer == 'read':
+                held[0].continue_()
+            else:
+                held[0].fulfill(status=503 if answer == 'fails' else 403,
+                                json={'error': {'code': 'SERVER_ERROR' if answer == 'fails' else 'FORBIDDEN', 'message': 'Fictional'}})
+        if answer == 'refused':
+            expect(row).to_have_count(0)
+            return
+        expect(page.locator('#main [inert]')).to_have_count(0)
+        expect(slow).to_have_count(0)
+        expect(row).to_contain_text('Ended')
+        expect(page.locator('#main > .stale-banner')).to_have_count(1 if answer == 'fails' else 0)
+        assert page.evaluate('() => window.__shown') == ['as before', 'ended']
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def test_what_is_half_typed_on_a_page_survives_its_own_save(browser, live_server, h):
+    """The dialog has closed and the person types in a search box of the page, before the page is read again after their
+    save. The text stays in sight for the whole wait, and the new page has it, with the caret where it was."""
+    self_approval(h, 'coordinator', 'approver')
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='access/routes')
+    account, held, over = [], [], []
+    try:
+        row, form = end_permission(page, h, 'Fictional both')
+        page.route('**/api/self-approval', lambda route: route.continue_() if over else held.append(route))
+        page.route('**/api/me', lambda route: route.continue_() if over or account else account.append(route))
+        save_dialog(form, 'End permission')
+        wait_held(page, account)  # read before the page is drawn again
+        search = page.get_by_role('searchbox', name='Search permissions', exact=True)
+        search.click()
+        page.keyboard.type('Cover in')
+        page.keyboard.press('ArrowLeft')
+        account[0].continue_()
+        wait_held(page, held)
+        page.clock.run_for(1000)  # longer than the page skeleton waits before it shows
+        assert search.input_value(timeout=1000) == 'Cover in', 'what was typed went out of sight'
+        over.append(True)
+        with page.expect_response('**/api/self-approval'):
+            held[0].continue_()
+        expect(page.locator('#main [inert]')).to_have_count(0)
+        expect(search).to_be_focused()
+        expect(search).to_have_value('Cover in')
+        assert search.evaluate('box => box.selectionStart') == 7
+        page.keyboard.type('X')
+        expect(search).to_have_value('Cover iXn')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_a_page_read_again_after_a_save_goes_with_the_right_to_it(browser, live_server, h):
+    """The person's own role ends while their save is on its way, and the page hears of it only from its next read of the
+    account. Nothing of the page may stay while the rest is still being read."""
+    from .test_browser import route_fetch
+    from .test_browser_access_pages import Reader
+    self_approval(h, 'coordinator', 'approver')
+    reader = Reader(browser, live_server, h, 'staff', 'admin')
+    page, held, saves = reader.page, [], []
+    try:
+        page.add_init_script('delete window.EventSource;')  # no live channel, and every pulse as the first one
+        pulses = []
+
+        def same_pulse(route):
+            pulses.append(pulses[0] if pulses else route_fetch(route).body())
+            route.fulfill(status=200, content_type='application/json', body=pulses[0])
+        page.route('**/api/pulse', same_pulse)
+        page.reload()
+        navigate(page, 'access/routes')
+        row, form = end_permission(page, h, 'Fictional both')
+        page.route('**/api/commands', lambda route: saves.append(route))
+        form.get_by_role('button', name='End permission', exact=True).click()
+        wait_held(page, saves)
+        reply = route_fetch(saves[0])
+        assert reply.ok, reply.text()
+        reader.lose('admin')
+        account = []
+
+        def first_only(route):  # what the page reads once it knows stays open
+            (held if account else account).append(route)
+            if not held:
+                route.continue_()
+        page.route('**/api/me', first_only)
+        saves[0].fulfill(response=reply)
+        wait_held(page, held)
+        expect(row).to_have_count(0)
+        expect(page.locator('#main')).to_have_text('Your access changed. The page shows what you can still see.')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        reader.context.close()
 
 
 def test_audit_rows_name_their_subject_and_do_not_fold_different_ones(browser, live_server, h):
@@ -445,9 +549,9 @@ def test_leaving_unsaved_settings_for_another_section_names_that_section(browser
     "…to Configuration" (the page you are already on)."""
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.get_by_label('Department name', exact=True).fill('Fictional unsaved department')
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Tags', exact=True).click()
+        config_section(page, 'Tags').click()
         expect(page.get_by_role('dialog', name='Leave this page?')).to_contain_text('Your changes on this page are lost if you go to Tags.')
     finally:
         context.close()

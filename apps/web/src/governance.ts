@@ -1,11 +1,11 @@
 import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
-import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
+import {couldntLoad,formButton} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
 import {closePicker} from './picker.js';
 import {observeSize,working} from './loading.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
-import {get,command,instant,sessionChanged} from './api.js';
+import {get,command,instant,sessionChanged,ApiError,stepSaveBlock} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
 import {dataTable,renderPager,type RowAction} from './table_view.js';
@@ -68,7 +68,7 @@ function routeForm(ctx:Context,existing?:Row,copy=false,urgentOn=false){
   formDialog(copy?'Propose replacement review route':existing?'Edit proposed review route':'Propose review route',
     'A proposal has no operational authority until another approver activates it. Steps are sequential; each seat represents a different person.',form=>{
       const name=field('Route name','text',existing?.name||'',{required:true,maxlength:160});
-      // A swap route reviews swap amendments only and may overlap the rota routes (Department settings picks it).
+      // A swap route reviews swap amendments only and may overlap the rota routes (Configuration › Swaps picks it).
       const purpose=select('Reviews',ROUTE_PURPOSES,existing?.purpose||'rota');
       const start=field('Effective from','date',existing?.starts_on||departmentToday(),{required:true});
       const end=field('Effective until (included)','date',existing?.ends_on||'');lastDayIncluded(end.input);
@@ -161,7 +161,7 @@ export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):st
   const proposed=after?.proposed_replacements||[];
   const proposedNote=proposed.length?` Proposed replacement waiting for activation: ${proposed.map(routeRefText).join('; ')}.`:'';
   if(impact?.in_use_as_swap_route||after?.kind==='blocked_swap_setting'){
-    return 'Selected for swap amendments in Department settings. Choose another swap review route or clear it there before retiring this route.';
+    return 'Selected for swap amendments in Configuration › Swaps. Choose another swap review route or clear it there before retiring this route.';
   }
   if(after?.kind==='built_in'){
     return 'Built-in independent approval — one independent approver.';
@@ -179,7 +179,7 @@ export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):st
     return `Swap amendments will use ${list} in its dates; dates covered by a retired rota route need a replacement route.${proposedNote}`;
   }
   if(route.purpose==='swap'){
-    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Department settings.${proposedNote}`;
+    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Configuration › Swaps.${proposedNote}`;
   }
   return `Nobody can submit or approve rotas in these dates until a replacement route is activated.${proposedNote||' Propose and activate a replacement route afterward.'}`;
 }
@@ -221,7 +221,7 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
   const readOnly=reviewRoutesReadOnly(ctx,!!o.phone);
   // Header first (it moves into the top bar), then the footer status describing the active Review routes collection.
   target.append(sectionHead('Effective review routes','',
-    permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?button('Propose review route',()=>routeForm(ctx),'primary'):null,
+    permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?formButton('Propose review route',()=>routeForm(ctx),'primary'):null,
     readOnly?viewOnlyBadge():null));
   target.append(footerStatus(el('span',{class:'muted'},reviewRoutesFooterText(data.routes,data.total))));
   for(const route of data.routes){
@@ -388,8 +388,11 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
       // Items decided one by one (R5): the summary names and enables the button; the decision is pressed twice.
       if(decided?.gaps){
         queueMicrotask(()=>{const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');if(b)armed(b,'Confirm decision?');});}
-      return async()=>{const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
-        // An approved swap amendment may publish itself (Department settings); otherwise publishing is a separate step.
+      return async()=>{
+        const blocked=stepSaveBlock(String(w.id));
+        if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
+        const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
+        // An approved swap amendment may publish itself (Configuration › Swaps); otherwise publishing is a separate step.
         // Said before the page reads again (SW3-B-03): the approval is saved whatever that read does.
         notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
         await ctx.refresh();};
@@ -441,7 +444,7 @@ const swapChoices=(q:Record<string,string>)=>get<SwapOptions>('/api/swaps/option
 /** The fields of a swap offer built into `form`; returns the save (Requests › New request › Swap). */
 /** `ask`: opens another request instead (Requests › Other request), offered when nobody can receive an offer. */
 export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,chosen?:string,ask?:()=>void){
-  // The kinds of offer the department allows (Department settings › Swaps): an exchange with a named colleague, or
+  // The kinds of offer the department allows (Configuration › Swaps): an exchange with a named colleague, or
   // without naming anyone (open offers) an exchange or a give-away.
   const dept=(ctx.me.department||{}) as Row,allowed=(options.allowed_kinds??dept.swap_kinds_allowed??SWAP_KINDS) as string[],open=dept.swap_open_offers!==false;
   const kinds=[...(allowed.includes('exchange')?[{value:'exchange',label:'Swap with a colleague'}]:[]),
@@ -460,7 +463,7 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   watchDutyFullHint(ctx,duty,options.assignments);
   // Eligible colleagues populate only after the chosen duty is checked, and always open in the shared searchable picker.
   const recipient=select('Swap with',[]);
-  recipient.input.dataset.picker='';
+  recipient.input.dataset.picker='';recipient.input.dataset.noun='colleague';
   // The colleague is always chosen by the person, even when only one is possible (LIVE-51).
   const blank=()=>{if(!recipient.input.querySelector('option[value=""]'))recipient.input.prepend(el('option',{value:'',disabled:true,hidden:true},'Choose…'));recipient.input.value='';};
   const setRecipients=(rows:Row[])=>{closePicker(recipient.input);
@@ -600,7 +603,9 @@ export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=
   }
   // Whose turn it is is the status word ("Waiting for your reply", "Waiting for Staff 02(test)"): this line names only the step.
   return (({
-  offered:r.kind==='give'?'Accept the duty':'Offer a duty in return',
+  // Said to whoever's step it is; the one who asked reads what the colleague does.
+  offered:ctx?.me.identity_id&&r.proposer_id===ctx.me.identity_id?r.kind==='give'?'They accept or decline it':'They choose a duty to give you'
+    :r.kind==='give'?'Accept the duty':'Offer a duty in return',
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
   accepted:r.prepare_refusal?`Could not be prepared automatically (${r.prepare_refusal.message}); a coordinator prepares it`:'Both agreed; a coordinator prepares the rota change',
   reviewing:r.publish_refusal?`Approved, but not published automatically (${r.publish_refusal.message}); a coordinator publishes it`:'The rota change is waiting for independent approval',

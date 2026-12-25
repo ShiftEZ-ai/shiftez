@@ -17,9 +17,9 @@ from .clock_support import freeze_clock
 from .governance_support import identity
 
 
-def notice(h, audience=None, *, importance="normal", notify=False, name="Receipt notice", starts_on="2020-01-01"):
+def notice(h, audience=None, *, importance="normal", notify=False, name="Receipt notice", starts_on="2020-01-01", description="Synthetic notice"):
     return h.command("coordinator", "catalogue.create", {"catalogue": "department_content", "reason": "Tell the team",
-        "value": {"name": name, "description": "Synthetic notice", "starts_on": starts_on, "kind": "announcement",
+        "value": {"name": name, "description": description, "starts_on": starts_on, "kind": "announcement",
                   "audience": audience or {"everyone": True}, "importance": importance, "notify": notify}})["record"]
 
 
@@ -69,6 +69,51 @@ def test_catalogue_etag_changes_when_an_older_receipt_is_read(h, monkeypatch):
     assert response.status_code == 200
     updated = next(row for row in response.json()['department_content'] if row['id'] == older['id'])
     assert updated['receipts']['read'] == 1
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_settings_kept_from_before_a_delivery_or_a_reminder_are_read_again(h):
+    """Sending, the daily check and both kinds of reminder write to the notice without a new revision."""
+    engine, client, tags = h.app.state.engine, h.client('coordinator'), {}
+    row = notice(h, {'roles': ['staff']}, notify=True)
+
+    def shown():
+        response = client.get('/api/catalogues?include=department_content', headers=tags)
+        assert response.status_code == 200, 'the browser keeps an old answer'
+        tags['If-None-Match'] = response.headers['etag']
+        listed = next(item for item in response.json()['department_content'] if item['id'] == row['id'])
+        with transaction(engine) as db:
+            saved = record(db.get(m.DepartmentContent, row['id']))
+        assert {name: listed[name] for name in announcements.MANAGER_FIELDS} == {
+            name: saved[name] for name in announcements.MANAGER_FIELDS}
+        assert listed['revision'] == row['revision']
+        return listed
+
+    assert shown()['sent_outbox_id'] is None
+    process_one(engine)
+    assert shown()['sent_outbox_id']
+    h.command('coordinator', 'department_content.remind', {'reason': 'Synthetic reminder'}, row['id'], row['revision'])
+    reminded = shown()['last_reminded_at']
+    assert reminded
+    with transaction(engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).announcement_auto_reminder_days = 3
+        content = db.get(m.DepartmentContent, row['id'])
+        content.receipts_checked_on, content.last_reminded_at = date(2020, 1, 1), m.now() - timedelta(days=4)
+    assert shown()['receipts_checked_on'] == '2020-01-01'
+    with transaction(engine, write=True) as db:
+        announcements.reconcile(db)
+    automatic = shown()
+    assert automatic['receipts_checked_on'] != '2020-01-01' and automatic['last_reminded_at'] > reminded
+    seen(h, [row['id']])
+    shown()
+    with transaction(engine, write=True) as db:
+        content = db.get(m.DepartmentContent, row['id'])
+        content.receipts_checked_on, content.last_reminded_at = date(2020, 1, 1), m.now() - timedelta(days=4)
+    shown()
+    with transaction(engine, write=True) as db:
+        announcements.reconcile(db)
+    assert shown()['reminder_empty_checked_on']
+    assert client.get('/api/catalogues?include=department_content', headers=tags).status_code == 304
 
 
 def test_get_content_does_not_write_receipts_notifications_or_daily_reconciliation(h):

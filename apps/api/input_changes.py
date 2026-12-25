@@ -1,5 +1,5 @@
 """Sanitized source references on the existing command audit, including bulk histories."""
-from sqlalchemy import event, select, func, column, JSON, true, inspect, case, literal
+from sqlalchemy import event, select, delete, func, column, JSON, true, inspect, case, literal
 from sqlalchemy.orm import Session
 from . import models as m
 from .errors import require
@@ -43,6 +43,82 @@ def rules_changed(facts):
     return False
 
 
+_KIND_ALIASES = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'exception': 'exceptions',
+                 'department_settings': 'department', 'organisation_settings': 'organisation'}
+# Manifest sources that project a record the audit names differently.
+_SOURCE_KIND_ALIASES = {'rotation_leave_availability': 'availability', 'types': 'assignment_types',
+                        '_duty_capabilities': 'capabilities', '_duty_categories': 'categories'}
+
+
+def _actor_key(row):
+    """The audit reference that names who changed this manifest source."""
+    kind = row.get('source_kind', row['kind'])
+    return _SOURCE_KIND_ALIASES.get(kind, kind), row.get('source_id', row['id'])
+
+
+def _tracked_fields(row, kind):
+    from packages.domain.input_manifest import FIELDS, SHIFT_FIELDS, PARTICIPANT_FIELDS
+    if isinstance(row, m.Policy):
+        return POLICY_INPUT_FIELDS
+    if isinstance(row, m.Shift):
+        return (*SHIFT_FIELDS, 'participants')  # As in `shift_input`: a session's people are part of its input.
+    if isinstance(row, m.Assignment):
+        return (*PARTICIPANT_FIELDS, 'shift_id')
+    if isinstance(row, m.Availability):
+        return FIELDS['rotation_leave_availability']  # The leave type decides rotation leave checks.
+    return FIELDS.get(kind, ())
+
+
+def _record_ref(refs, kind, ident, version):
+    kind = _KIND_ALIASES.get(kind, kind)
+    refs[kind, ident] = {'kind': kind, 'id': ident, 'revision': version}
+
+
+def record_bulk_changes(db, *, deleted=(), updated=()):
+    """Record Core bulk deletes and updates using the same classification as `collect`."""
+    if not db.info.get('_track_input_changes'):
+        return
+    refs = db.info.setdefault('_input_changes', {})
+    metadata_only = db.info.setdefault('_input_metadata_only', set())
+    for row in deleted:
+        if type(row) in KINDS:
+            _record_ref(refs, KINDS[type(row)], row.id, row.revision)
+    for row, changed_fields, version in updated:
+        if type(row) not in KINDS:
+            continue
+        kind = KINDS[type(row)]
+        fields = _tracked_fields(row, kind)
+        if fields and not any(field in fields for field in changed_fields if field != 'id'):
+            metadata_only.add((kind, row.id))
+            continue
+        metadata_only.discard((kind, row.id))
+        _record_ref(refs, kind, row.id, version)
+
+
+def bulk_delete(db, model, *criteria, **execution_options):
+    """Execute a Core SQL bulk delete and record removed input refs when tracking is active."""
+    statement = delete(model).where(*criteria)
+    if execution_options:
+        statement = statement.execution_options(**execution_options)
+    if not db.info.get('_track_input_changes') or model not in KINDS:
+        db.execute(statement)
+        return None
+    columns = (model.id, model.revision, model.wish_id) if model is m.WishOverride else (model.id, model.revision)
+    result = db.execute(statement.returning(*columns))
+    refs = db.info.setdefault('_input_changes', {})
+    metadata_only = db.info.setdefault('_input_metadata_only', set())
+    kind = KINDS[model]
+    for row in sorted(result.all(), key=lambda item: item[0]):
+        if model is m.WishOverride:
+            ident, version, wish_id = row
+            refs['wishes', wish_id] = {'kind': 'wishes', 'id': wish_id, 'revision': None}
+        else:
+            ident, version = row
+        metadata_only.discard((kind, ident))
+        _record_ref(refs, kind, ident, version)
+    return None
+
+
 @event.listens_for(Session, 'before_flush')
 def collect(db, _context, _instances):
     if not db.info.get('_track_input_changes'):
@@ -62,17 +138,10 @@ def collect(db, _context, _instances):
                 if previous and generation_input(previous[0]) != generation_input(row.generation_defaults):
                     refs['generation_options', ident] = {'kind': 'generation_options', 'id': ident, 'revision': version}
             if row in db.dirty:
-                from packages.domain.input_manifest import FIELDS, SHIFT_FIELDS, PARTICIPANT_FIELDS
-                fields = FIELDS.get(kind, ())
-                if isinstance(row, m.Policy):
-                    fields = POLICY_INPUT_FIELDS
-                elif isinstance(row, m.Shift):
-                    fields = SHIFT_FIELDS
-                elif isinstance(row, m.Assignment):
-                    fields = PARTICIPANT_FIELDS
+                fields = _tracked_fields(row, kind)
                 # A later display-name edit must not take credit for an earlier scheduling change.
                 if fields and not any(inspect(row).attrs[key].history.has_changes()
-                                      for key in fields if key not in {'id', 'revision'} and key in inspect(row).attrs):
+                                      for key in fields if key != 'id' and key in inspect(row).attrs):
                     metadata_only.add((kind, ident))
                     continue
                 metadata_only.discard((kind, ident))
@@ -80,13 +149,12 @@ def collect(db, _context, _instances):
             continue
         if ident is None:
             row.id = ident = m.uid()
-        kind = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'exception': 'exceptions',
-                'department_settings': 'department', 'organisation_settings': 'organisation'}.get(kind, kind)
+        kind = _KIND_ALIASES.get(kind, kind)
         if isinstance(row, m.DefinitionHistory) and (kind, ident) in metadata_only:
             continue
         if isinstance(row, m.WishOverride):
             refs['wishes', row.wish_id] = {'kind': 'wishes', 'id': row.wish_id, 'revision': None}
-        refs[kind, ident] = {'kind': kind, 'id': ident, 'revision': version}
+        _record_ref(refs, kind, ident, version)
 
 
 def watermark(db, department_id):
@@ -235,7 +303,7 @@ def changed_facts(db, frozen, current, department_id, since):
             'actor': None, 'attribution_complete': False})
     if not rows:
         return []
-    keys = {(r.get('source_kind', r['kind']), r.get('source_id', r['id'])) for r in rows}
+    keys = {_actor_key(row) for row in rows}
     actors = {}
     if db.bind.dialect.name == 'sqlite':
         entries = func.json_each(m.AuditEvent.detail, '$.input_changes').table_valued(column('value', JSON))
@@ -258,7 +326,7 @@ def changed_facts(db, frozen, current, department_id, since):
     require(person_names.keys() == people, 'INPUT_COMPARISON_UNAVAILABLE',
             'The saved scheduling inputs cannot be compared', 409)
     for row in rows:
-        actor = actors.get((row.get('source_kind', row['kind']), row.get('source_id', row['id'])))
+        actor = actors.get(_actor_key(row))
         row['actor'] = {'id': actor, 'display_name': names.get(actor)} if actor else None
         row['attribution_complete'] = actor is not None
         if row.get('person_id'):

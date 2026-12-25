@@ -33,47 +33,36 @@ function glide(node:HTMLElement,first:DOMRect,last:DOMRect,bow:number,m:Motion){
   let ended=false;const end=()=>{if(ended)return;ended=true;flying--;if(!node.getAnimations().some(x=>x!==a&&x.playState==='running'))node.classList.remove('asl-flying');};
   a.onfinish=end;a.oncancel=end;
 }
-const typers=new Map<HTMLElement,{from:string;to:string;at:number;per:number}>();let typeFrame=0;
-function typeLoop(now:number){typeFrame=0;
-  for(const [node,t] of typers){const e=now-t.at,del=t.from.length*22*t.per,typ=t.to.length*30*t.per;let s:string;
-    if(e<del)s=t.from.slice(0,t.from.length-Math.floor(e/(22*t.per)));else if(e<del+typ)s=t.to.slice(0,Math.floor((e-del)/(30*t.per))+1);
-    else{s=t.to;typers.delete(node);node.classList.remove('asl-caret');}
-    if(node.textContent!==s)node.textContent=s;}
-  if(typers.size)typeFrame=requestAnimationFrame(typeLoop);}
-/** Every name being typed shows its final text at once (motion turned off mid-run). */
-function settleText(){for(const [node,t] of typers){node.textContent=t.to;node.classList.remove('asl-caret');}typers.clear();}
-/** Typewriter: deletes at 22 ms a character, types at 30 ms (times the speed). */
-function retype(node:HTMLElement,to:string,m:Motion){typers.set(node,{from:node.textContent||'',to,at:performance.now(),per:m.speed});node.classList.add('asl-caret');if(!typeFrame)typeFrame=requestAnimationFrame(typeLoop);}
-/** Odometer: the old text slides up and out while the new one rises in. */
-function roll(node:HTMLElement,to:string,m:Motion){
-  const box=node.parentElement;if(!box){node.textContent=to;return;}
-  const old=node.cloneNode(true) as HTMLElement;old.classList.add('asl-roll-old');old.setAttribute('aria-hidden','true');box.classList.add('asl-rollbox');box.append(old);node.textContent=to;
-  const d=300*m.speed;
-  old.animate([{transform:'none',opacity:1},{transform:'translateY(-110%)',opacity:0}],{duration:d,easing:EASE,fill:'forwards'}).onfinish=()=>{old.remove();if(!box.querySelector('.asl-roll-old'))box.classList.remove('asl-rollbox');};
-  node.animate([{transform:'translateY(110%)',opacity:0},{transform:'none',opacity:1}],{duration:d,easing:EASE});
+/* What changed never waits for an animation: it stands there at once, in full, and what left is gone. A browser that stays
+ * on an animation's first frame never shows a chip without a name or a person who has left. Only a flight (glide) starts
+ * elsewhere, in the chip's old cell (#4232). */
+/** Ends animations at once. One without an end refuses, and stays as it is. */
+const endNow=(list:Animation[])=>{for(const a of list)try{a.finish();}catch{/* it has no end */}};
+// Paper shows the run's grid as it is (the stylesheet's print rule does not reach script animations).
+globalThis.addEventListener?.('beforeprint',()=>endNow(document.getAnimations().filter(a=>!(a instanceof CSSAnimation||a instanceof CSSTransition))));
+const RISE=300,FADE=260,CARET=420;
+/** `retype`: a caret stands behind a new or changed text for a moment. The newest one on a text takes it away again. */
+const carets=new WeakMap<HTMLElement,Animation>();
+function caret(node:HTMLElement,m:Motion){
+  node.classList.add('asl-caret');
+  const a=node.animate([{opacity:.75},{opacity:.75,offset:.8},{opacity:0}],{duration:CARET*m.speed,pseudoElement:'::after'});
+  carets.set(node,a);a.onfinish=a.oncancel=()=>{if(carets.get(node)===a)node.classList.remove('asl-caret');};
 }
-const fade=(node:HTMLElement,m:Motion)=>node.animate([{opacity:0},{opacity:1}],{duration:(m.reduced?200:260)*m.speed,easing:'ease-out'});
+/** Shows `node` (a chip, or a text), already as it is now, coming in: rising a little (its box clips what is outside, so
+ *  the first frame can be read), or fading; `retype` with a caret behind its name or code. */
+function enter(node:HTMLElement,style:Style,m:Motion){
+  if(style==='none')return;
+  if(style==='roll')node.animate([{opacity:.6,transform:'translateY(15%)'},{opacity:1,transform:'none'}],{duration:RISE*m.speed,easing:EASE});
+  else node.animate([{opacity:.6},{opacity:1}],{duration:FADE*m.speed,easing:'ease-out'});
+  if(style==='retype')caret(node.querySelector<HTMLElement>('b,.pchip-name')||node,m);
+}
+/** A name or code that changed. */
 function swapText(node:HTMLElement|null,to:string,style:Style,m:Motion){
   if(!node||node.textContent===to)return;
-  if(style==='retype')retype(node,to,m);else if(style==='roll')roll(node,to,m);
-  else{node.textContent=to;if(style!=='none')fade(node.parentElement||node,m);}
-}
-function appear(chip:HTMLElement,text:HTMLElement,to:string,style:Style,m:Motion){
-  if(style==='retype'){text.textContent='';retype(text,to,m);return;}
-  text.textContent=to;
-  if(style==='roll')chip.animate([{opacity:0,transform:'translateY(70%)'},{opacity:1,transform:'none'}],{duration:280*m.speed,easing:EASE});
-  else if(style!=='none')fade(chip,m);
-}
-function leave(chip:HTMLElement,style:Style,m:Motion){
-  chip.getAnimations().forEach(a=>a.cancel());
-  if(style==='none'){chip.remove();return;}
-  chip.setAttribute('aria-hidden','true');chip.classList.add('asl-leaving');
-  const frames=style==='roll'?[{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-70%)'}]:style==='retype'?[{opacity:1},{opacity:1,offset:.7},{opacity:0}]:[{opacity:1},{opacity:0}];
-  chip.animate(frames,{duration:(style==='retype'?420:style==='roll'?260:220)*m.speed,easing:EASE,fill:'forwards'}).onfinish=()=>chip.remove();
-  if(style==='retype'){const t=chip.querySelector<HTMLElement>('b,.pchip-name');if(t)retype(t,'',m);}
+  node.textContent=to;enter(style==='fade'?node.parentElement||node:node,style,m);
 }
 /** A count that changed (the Open places "+n", a gap's "+ 2 open places") nudges once. */
-const nudge=(node:HTMLElement,m:Motion)=>{if(!m.reduced)node.animate([{opacity:.35,transform:'translateY(-3px)'},{opacity:1,transform:'none'}],{duration:180*m.speed});};
+const nudge=(node:HTMLElement,m:Motion)=>{if(!m.reduced)node.animate([{opacity:.6,transform:'translateY(-3px)'},{opacity:1,transform:'none'}],{duration:180*m.speed});};
 
 /* ---- the grids ---- */
 /** A saved chip the preview changes stands for another assignment until Apply redraws the grid: a copy takes its place,
@@ -126,10 +115,10 @@ export function peopleView(grid:LiveHost,c:Ctx):View{
     const h=r.querySelector<HTMLElement>('.pg-hours[data-hours]');if(h)hours.set(p,h);});
   for(const cell of grid.querySelectorAll<HTMLElement>('.pg-open-row .pg-cell[data-day]'))open.set(cell.dataset.day!,cell);
   const cellOf=(p:string,s:string)=>cells.get(p+'|'+c.day(s));
-  const chipOf=(s:string,p:string)=>frozen(cellOf(p,s)?.querySelector<HTMLElement>(`.pg-chip[data-session="${esc(s)}"]:not(.asl-leaving)`)||null);
+  const chipOf=(s:string,p:string)=>frozen(cellOf(p,s)?.querySelector<HTMLElement>(`.pg-chip[data-session="${esc(s)}"]`)||null);
   const timed=!!grid.querySelector('.pg-chip-time');
   // A chip is its duty type's mark (the grid's "t:" entry: its code and hue).
-  const make=(s:string,p:string)=>{const d=c.duty(s),n=el('span',{class:`pg-chip duty-${d.hue}`,'data-session':s,'data-person':p,'data-live-preview':'','aria-label':`${c.label(p)} · ${d.name} · ${d.time}`},el('b',{},''),
+  const make=(s:string,p:string)=>{const d=c.duty(s),n=el('span',{class:`pg-chip duty-${d.hue}`,'data-session':s,'data-person':p,'data-live-preview':'','aria-label':`${c.label(p)} · ${d.name} · ${d.time}`},el('b',{},d.code),
     timed?el('span',{class:'pg-chip-time'},d.time):'');stampAs(grid,n,s,p);return n;};
   const become=(chip:HTMLElement,s:string,p:string,style:Style,m:Motion)=>{const d=c.duty(s);chip.dataset.session=s;chip.dataset.person=p;
     chip.className=chip.className.replace(/\bduty-\S+/,'duty-'+d.hue);stampAs(grid,chip,s,p);chip.setAttribute('aria-label',`${c.label(p)} · ${d.name} · ${d.time}`);swapText(chip.querySelector('b'),d.code,style,m);
@@ -157,17 +146,17 @@ export function peopleView(grid:LiveHost,c:Ctx):View{
     :[cellOf(op.a,op.s1),cellOf(op.b,op.s2)],rows:op=>op.t==='person'?Math.abs((rows.get(op.from)??0)-(rows.get(op.to)??0)):0,apply(op,style,f,m){
     if(op.t==='fill'){const cell=cellOf(op.p,op.s),src=open.get(c.day(op.s))?.querySelector<HTMLElement>('.pg-open');
       if(!cell){f.add({write:()=>{openBy(op.s,-1,m);work(op.p,op.s,1);}});return 0;}
-      const n=make(op.s,op.p),code=c.duty(op.s).code;
-      if(style==='fly'&&src){n.firstElementChild!.textContent=code;fly(f,m,[{chip:n,from:src,to:cell,bow:1}],()=>{openBy(op.s,-1,m);work(op.p,op.s,1);});return 1;}
-      f.add({write:()=>{cell.append(n);openBy(op.s,-1,m);work(op.p,op.s,1);appear(n,n.firstElementChild as HTMLElement,code,style==='fly'?'fade':style,m);}});
+      const n=make(op.s,op.p);
+      if(style==='fly'&&src){fly(f,m,[{chip:n,from:src,to:cell,bow:1}],()=>{openBy(op.s,-1,m);work(op.p,op.s,1);});return 1;}
+      f.add({write:()=>{cell.append(n);openBy(op.s,-1,m);work(op.p,op.s,1);enter(n,style==='fly'?'fade':style,m);}});
       return 0;}
-    if(op.t==='leave'){const x=chipOf(op.s,op.p);f.add({write:()=>{if(x)leave(x,style,m);openBy(op.s,1,m);work(op.p,op.s,-1);}});return 0;}
+    if(op.t==='leave'){const x=chipOf(op.s,op.p);f.add({write:()=>{x?.remove();openBy(op.s,1,m);work(op.p,op.s,-1);}});return 0;}
     if(op.t==='shift'){const x=chipOf(op.from,op.p);f.add({write:()=>{if(x)become(x,op.to,op.p,style,m);work(op.p,op.from,-1);work(op.p,op.to,1);}});return 0;}
     if(op.t==='person'){const x=chipOf(op.s,op.from),to=cellOf(op.to,op.s);
       const hrs=()=>{work(op.from,op.s,-1);work(op.to,op.s,1);};
       if(style==='fly'&&x&&to){fly(f,m,[{chip:x,to,bow:(rows.get(op.to)??0)>(rows.get(op.from)??0)?1:-1}],()=>{x.dataset.person=op.to;x.setAttribute('aria-label',`${c.label(op.to)} · ${c.duty(op.s).name}`);hrs();});return 1;}
       const st=style==='fly'?'fade':style;
-      f.add({write:()=>{if(x)leave(x,st,m);if(to){const n=make(op.s,op.to);to.append(n);appear(n,n.firstElementChild as HTMLElement,c.duty(op.s).code,st,m);}hrs();}});return 0;}
+      f.add({write:()=>{x?.remove();if(to){const n=make(op.s,op.to);to.append(n);enter(n,st,m);}hrs();}});return 0;}
     // swap: a's chip (s1) goes to b and b's (s2) to a
     const x=chipOf(op.s1,op.a),y=chipOf(op.s2,op.b),ca=cellOf(op.a,op.s1),cb=cellOf(op.b,op.s2);
     const hrs=()=>{work(op.a,op.s1,-1);work(op.a,op.s2,1);work(op.b,op.s2,-1);work(op.b,op.s1,1);};
@@ -180,7 +169,7 @@ export function peopleView(grid:LiveHost,c:Ctx):View{
 /** Week: a row per session; names change in place, and a person moving between sessions travels. */
 export function weekView(grid:HTMLElement,c:Ctx):View{
   // Chips are found by data-shift: data-session and data-person are the open panel's highlight marks (planner_week highlightFocus).
-  const chipOf=(s:string,p:string)=>frozen(grid.querySelector<HTMLElement>(`.pchip[data-shift="${esc(s)}"][data-person="${esc(p)}"]:not(.asl-leaving)`));
+  const chipOf=(s:string,p:string)=>frozen(grid.querySelector<HTMLElement>(`.pchip[data-shift="${esc(s)}"][data-person="${esc(p)}"]`));
   // "No one yet" (Open places hidden) carries its session too: the session's place in the cell, replaced on a fill.
   const emptyOf=(s:string)=>grid.querySelector<HTMLElement>(`.pchip.empty[data-shift="${esc(s)}"]`);
   const gapOf=(s:string)=>grid.querySelector<HTMLElement>(`.pchip.gap[data-shift="${esc(s)}"]`);
@@ -200,13 +189,13 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
   // A live change says nothing about supervision: the team box a changed chip is in opens into plain chips, so no one
   // shows under a supervisor they were not named with (the redraw at Done groups the teams again).
   const loose=(x:HTMLElement|null)=>{const t=x?.closest<HTMLElement>('.team-box');if(t)t.replaceWith(...t.querySelectorAll<HTMLElement>('.pchip'));};
-  const make=(s:string,p:string)=>{const n=el('span',{class:`pchip duty-${hueOf(s)}`,'data-shift':s,'data-person':p,'data-live-preview':'','aria-label':`${c.label(p)}, ${c.duty(s).name}`},el('span',{class:'pchip-name'},''));
+  const make=(s:string,p:string)=>{const n=el('span',{class:`pchip duty-${hueOf(s)}`,'data-shift':s,'data-person':p,'data-live-preview':'','aria-label':`${c.label(p)}, ${c.duty(s).name}`},el('span',{class:'pchip-name'},c.name(p)));
     stampAs(grid,n,s,p);return n;};
   // A busy cell shows its first chips and "+N" (the button carries the renderer's limit): after a change, the
   // cells with hidden chips show the right ones again, so a hidden chip moved into a quiet cell shows.
   const refit=()=>{for(const cell of grid.querySelectorAll<HTMLElement>('.wk-cell:has(>.pchip.more[data-limit]),.wk-cell:has(>:is(.pchip,.team-box)[hidden])')){
     const more=cell.querySelector<HTMLElement>(':scope>.pchip.more[data-limit]'),limit=Number(more?.dataset.limit)||Infinity;
-    const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap):not(.more):not(.asl-leaving)')];
+    const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap):not(.more)')];
     chips.forEach((x,i)=>{x.hidden=i>=limit;});
     if(!more)continue;
     if(chips.length<=limit){more.remove();continue;}
@@ -215,14 +204,14 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
     :[chipOf(op.s1,op.b),chipOf(op.s2,op.a)]).map(n=>cellOf(n)),apply(op,style,f,m){const flights=change(op,style,f,m);f.add({write:refit});return flights;}};
   function change(op:Op,style:Style,f:Batch,m:Motion):number{
     const st=style==='fly'?'fade':style;
-    if(op.t==='fill'){f.add({write:()=>{const home=homeOf(op.s);if(!home)return;const n=make(op.s,op.p);put(op.s,n);gapBy(op.s,-1,m);appear(n,n.firstElementChild as HTMLElement,c.name(op.p),st,m);}});return 0;}
-    if(op.t==='leave'){const x=chipOf(op.s,op.p);f.add({write:()=>{const at=cellOf(x);loose(x);if(x)leave(x,st,m);gapBy(op.s,1,m,at);}});return 0;}
+    if(op.t==='fill'){f.add({write:()=>{const home=homeOf(op.s);if(!home)return;const n=make(op.s,op.p);put(op.s,n);gapBy(op.s,-1,m);enter(n,st,m);}});return 0;}
+    if(op.t==='leave'){const x=chipOf(op.s,op.p);f.add({write:()=>{const at=cellOf(x);loose(x);x?.remove();gapBy(op.s,1,m,at);}});return 0;}
     if(op.t==='person'){const x=chipOf(op.s,op.from);f.add({write:()=>{if(!x)return;loose(x);x.dataset.person=op.to;x.setAttribute('aria-label',`${c.label(op.to)}, ${c.duty(op.s).name}`);swapText(x.querySelector('.pchip-name'),c.name(op.to),st,m);}});return 0;}
     if(op.t==='shift'){const x=chipOf(op.from,op.p);
       if(style==='fly'&&x&&!x.closest('[hidden]')&&homeOf(op.to)){let first:DOMRect,last:DOMRect;const from=cellOf(x);  // a hidden chip (past + N more) has no place to fly from
         f.add({first:()=>{first=x.getBoundingClientRect();},write:()=>{x.getAnimations().forEach(a=>a.cancel());loose(x);const hue=hueOf(op.to);put(op.to,x);x.dataset.shift=op.to;
           x.className=x.className.replace(/\bduty-\S+/,'duty-'+hue);stampAs(grid,x,op.to,op.p);gapBy(op.from,1,m,from);gapBy(op.to,-1,m);},last:()=>{last=x.getBoundingClientRect();},play:()=>glide(x,first,last,1,m)});return 1;}
-      f.add({write:()=>{const at=cellOf(x);loose(x);if(x)leave(x,st,m);gapBy(op.from,1,m,at);const home=homeOf(op.to);if(home){const n=make(op.to,op.p);put(op.to,n);appear(n,n.firstElementChild as HTMLElement,c.name(op.p),st,m);}gapBy(op.to,-1,m);}});return 0;}
+      f.add({write:()=>{const at=cellOf(x);loose(x);x?.remove();gapBy(op.from,1,m,at);const home=homeOf(op.to);if(home){const n=make(op.to,op.p);put(op.to,n);enter(n,st,m);}gapBy(op.to,-1,m);}});return 0;}
     const x=chipOf(op.s1,op.a),y=chipOf(op.s2,op.b);
     if(style==='fly'&&x&&y&&!x.closest('[hidden]')&&!y.closest('[hidden]')){let fx:DOMRect,fy:DOMRect,lx:DOMRect,ly:DOMRect;
       f.add({first:()=>{fx=x.getBoundingClientRect();fy=y.getBoundingClientRect();},
@@ -264,17 +253,16 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
   const tallies=new Map<string,HTMLElement[]>(),avail=new Map<string,number>(),order=new Map<string,number>();
   for(const n of grid.querySelectorAll<HTMLElement>('[data-count]'))for(const s of ids(n))tallies.set(s,[...(tallies.get(s)||[]),n]);
   grid.querySelectorAll<HTMLElement>('.pg-row[data-row-person]').forEach((r,i)=>{if(!order.has(r.dataset.rowPerson!))order.set(r.dataset.rowPerson!,i);});
-  const chipOf=(cell:HTMLElement,s:string)=>cell.querySelector<HTMLElement>(`:scope>.pg-chip[data-session="${esc(s)}"]:not(.sg-more):not(.asl-leaving)`);
-  // A number that changed rises into place (fades with reduced motion); its label says the new one.
-  const number=(n:HTMLElement,to:string,style:Style,m:Motion)=>{if(n.textContent===to)return;n.textContent=to;
-    if(style==='fade')fade(n,m);else if(style!=='none')n.animate([{opacity:0,transform:'translateY(60%)'},{opacity:1,transform:'none'}],{duration:240*m.speed,easing:EASE});};
+  const chipOf=(cell:HTMLElement,s:string)=>cell.querySelector<HTMLElement>(`:scope>.pg-chip[data-session="${esc(s)}"]:not(.sg-more)`);
+  // A number that changed rises into place; its label says the new one.
+  const number=(n:HTMLElement,to:string,style:Style,m:Motion)=>{if(n.textContent===to)return;n.textContent=to;enter(n,style==='fade'?style:style==='none'?style:'roll',m);};
   const said=(n:HTMLElement,words:string)=>{const l=n.getAttribute('aria-label');if(l)n.setAttribute('aria-label',l.replace(/: [^:]*$/,': '+words));};
   // Places filled / needed (Staffed / needed, a duty's cells): each session's places follow its live duties.
   const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,Math.max(0,(avail.get(s)??v.available)+sign));
     for(const n of tallies.get(s)||[]){
       const t=staffingTally(ids(n).map(x=>{const y=g.cover(x);return y?{required:y.required,available:avail.get(x)??y.available}:undefined;}));
       n.classList.toggle('short',t.short);n.classList.toggle('over',!t.short&&t.over);
-      number(n,`${t.have}/${t.need}`,style,m);said(n,staffingWords(t,', '));}};
+      const shown=`${t.have}/${t.need}`;number(n,shown,style,m);said(n,`${shown}, ${staffingWords(t,', ')}`);}};
   const work=(row:HTMLElement,s:string,p:string,sign:number,style:Style,m:Motion)=>{
     const d=row.querySelector<HTMLElement>('.pg-hours[data-duties]');
     if(d){d.dataset.duties=String(Number(d.dataset.duties)+sign);number(d,d.dataset.duties,style,m);}
@@ -291,15 +279,15 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     if(counts){number(cell,list.length?String(list.length):'',style,m);said(cell,!list.length?'none':`${list.length} dut${list.length>1?'ies':'y'}`);return;}
     const byCode=new Map<string,string[]>();for(const u of list){const k=c.duty(sid(u)).code;byCode.set(k,[...(byCode.get(k)||[]),u]);}
     const codes=[...byCode.entries()],drawn=codes.length>2?codes.slice(0,1):codes;
-    const chips=[...cell.querySelectorAll<HTMLElement>(':scope>.pg-chip:not(.asl-leaving)')];let prev:HTMLElement|null=null;
+    const chips=[...cell.querySelectorAll<HTMLElement>(':scope>.pg-chip')];let prev:HTMLElement|null=null;
     drawn.forEach(([code,us],i)=>{
       const [s,p]=us[0].split('~'),text=us.length>1?`${us.length}×${code}`:code,x=chips[i],flown=us.length===1?carried.get(s):undefined;
       let n:HTMLElement;
       if(flown){carried.delete(s);named(flown,s,p,cell,1);if(x)x.replaceWith(flown);else if(prev)prev.after(flown);else cell.prepend(flown);n=flown;}
-      else if(!x){n=el('span',{class:'pg-chip','data-live-preview':''},el('b',{},''));named(n,s,p,cell,us.length);if(prev)prev.after(n);else cell.prepend(n);appear(n,n.firstElementChild as HTMLElement,text,style,m);}
+      else if(!x){n=el('span',{class:'pg-chip','data-live-preview':''},el('b',{},text));named(n,s,p,cell,us.length);if(prev)prev.after(n);else cell.prepend(n);enter(n,style,m);}
       else{n=x;if(x.dataset.session!==s||x.firstElementChild?.textContent!==text){n=frozen(x)!;named(n,s,p,cell,us.length);swapText(n.querySelector('b'),text,style,m);}}
       n.classList.toggle('sg-more',us.length>1);prev=n;});
-    for(const x of chips.slice(drawn.length))if(x.isConnected)leave(x,style,m);
+    for(const x of chips.slice(drawn.length))x.remove();
     // The rest opens from "+N" (the saved list until Apply, so the button is a preview like the chips).
     const old=cell.querySelector<HTMLElement>(':scope>.tl-more'),n=codes.slice(drawn.length).reduce((a,[,us])=>a+us.length,0);
     if(n<1){old?.remove();return;}
@@ -307,7 +295,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     if(more.textContent!=='+'+n){more.textContent='+'+n;more.setAttribute('aria-label',`${n} more session${n>1?'s':''}`);nudge(more,m);}};
   const change=(s:string,p:string,sign:number,style:Style,m:Motion)=>{placed(s,sign,style,m);const k=`${s}~${p}`,rows=new Set<HTMLElement>();
     for(const cell of g.cells(s,p,sign>0)){const row=cell.closest<HTMLElement>('.pg-row')!;
-      if(row.dataset.livePreview===''){row.dataset.livePreview='shown';if(style!=='none')fade(row,m);}  // the person's first duty here
+      if(row.dataset.livePreview===''){row.dataset.livePreview='shown';if(style!=='none')enter(row,'fade',m);}  // the person's first duty here
       const list=units(cell).filter(x=>x!==k);if(sign>0)list.push(k);list.sort((a,b)=>start(a).localeCompare(start(b)));
       draw(cell,list,style,m);rows.add(row);}
     for(const row of rows)work(row,s,p,sign,style,m);};
@@ -336,7 +324,7 @@ function viewIn(root:ParentNode,c:Ctx):View|null{
  *  (Exported with peopleView, weekView and inFlight for the Node unit tests.) */
 export const inFlight=()=>flying;
 export function play(view:View,ops:Op[],settings:AnimationSettings,f:Batch,instant=false){
-  const m={speed:settings.speed,reduced:reducedMotion()};
+  const m={speed:settings.speed,reduced:instant||settings.mode==='off'||reducedMotion()};
   for(const op of ops){
     let style:Style=instant?'none':styleOf(op,{settings,view:view.kind,rows:view.rows(op),reduced:m.reduced});
     let need=0;if(style==='fly'){need=op.t==='swap'?2:1;if(flying+need>settings.max_concurrent_flights){style=fallback(settings);need=0;}else flying+=need;}
@@ -357,13 +345,13 @@ function runStrip(){
   return {node,set(n:number,time:string,frac:number,how:'roll'|'retype',m:Motion,liveness?:GenerationLiveness){
     const stalled=!!liveness?.nonresponding&&n<5;
     const noteLabel=n<5&&liveness?.label?liveness.label:'';
-    const stateKey=`${stalled?'s':'n'}|${noteLabel}`;
+    const words=noteLabel&&(liveness!.said??noteLabel),stateKey=`${stalled?'s':'n'}|${noteLabel}|${words}`;
     if(n!==shown){shown=n;const text=`${n}/5 ${LIVE_STEPS[n-1]}`;
-      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
-      if(!step.textContent||m.reduced)step.textContent=text;else if(how==='retype')retype(step,text,m);else roll(step,text,m);
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${words?'. '+words:''}`;
+      swapText(step,text,!step.textContent||m.reduced?'none':how,m);
       bar.classList.toggle('done',n===5);}
     else if(stateKey!==shownState){
-      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${words?'. '+words:''}`;
     }
     if(stateKey!==shownState){
       shownState=stateKey;
@@ -488,7 +476,7 @@ function start(id:string,first:LiveHooks):Run{
     const s=settings();
     // Off (the department's or this viewer's Still): moving chips land at once and the grid holds still; motion turned
     // back on shows what changed meanwhile, at once.
-    if(!done&&s.mode==='off'){if(!held){held=true;flush();view?.grid.getAnimations({subtree:true}).forEach(a=>a.finish());settleText();}}
+    if(!done&&s.mode==='off'){if(!held){held=true;flush();if(view)endNow(view.grid.getAnimations({subtree:true}));}}
     else if(held){held=false;model.take();if(view&&!model.lost){flush(diff(shown,target,day));shown=new Set(target);}}
     // No grid bound yet (the first read can carry events): the queue waits, or its changes would be taken unshown.
     if(done||model.lost||!queue.length||!view)return;
@@ -524,7 +512,7 @@ function start(id:string,first:LiveHooks):Run{
     // Cancelled or failed: nothing to review; a grid that showed changes goes back to the draft.
     if(job.status!=='succeeded'||!job.result){dispose();if(view&&diff(base,shown,day).length)run.hooks.redraw();return;}
     const before=progress?.searched??0,counted=progress?.improvements??0;progress=liveProgress(job);
-    progress.searched=Number(job.result.phase_timings?.search_seconds??(progress.searched||before));paint();
+    progress.searched=Number(job.result.search_waited_seconds??job.result.phase_timings?.search_seconds??(progress.searched||before));paint();
     stopLinger=lingerDone(()=>{stopLinger=null;stripOver=true;strip.node.remove();});
     // The result is the truth: its additions and removals on the draft as it was.
     const byAssignment=new Map<string,string>();for(const s of first.data.shifts)for(const p of s.participants||[])byAssignment.set(String(p.id),String(p.person_id));

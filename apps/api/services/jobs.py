@@ -3,15 +3,15 @@ from collections.abc import Mapping
 from copy import deepcopy
 import secrets
 from packages.contracts import schemas as s
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from uuid import uuid4
-from apps.api import live, models as m
+from apps.api import input_changes, live, models as m
 from apps.api.auth import digest, require_role
-from apps.api.errors import require, unique_violation
-from apps.api.serialization import (record, job_record, job_progress_record, json_value, generation_defaults_record,
-                                    progress_stage)
+from apps.api.errors import Problem, require, unique_violation
+from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record, job_progress_record, json_value,
+                                    generation_defaults_record, progress_stage)
 from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
 from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, fingerprint,
@@ -20,7 +20,7 @@ from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, 
 from .common import scoped, expected
 from .job_slots import CHECK_NOT_STARTED, expire_validation
 from .planning import draft, changed, chunks, assignment_source
-from .generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+from .generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                 generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
                                 generation_resume_days, generation_admitted, generation_boolean, generation_search_receipt,
@@ -143,7 +143,7 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
         'generation_engine': engine or settings.generation_engine,
         'generation_options': options.model_dump(mode='json'),
         'generation_defaults': defaults.model_dump(mode='json'),
-        'baseline': baseline_reference(baseline),
+        'baseline': baseline_reference(baseline, include_manifest=True),
         'effective_inputs': effective_inputs(workspace, baseline),
         'generation_options_overridden': value.generation_options is not None,
         'diagnostic_proposal': value.diagnostic_proposal,
@@ -410,7 +410,7 @@ def prepare_feasibility(db, actor, command, settings):
             'event_currencies': (baseline_events, proposed_events), 'snapshot': snapshot}
 
 
-def queue_validation(db, actor, workspace, data, automatic=False):
+def queue_validation(db, actor, workspace, data, automatic=False, *, priority=None):
     """Join matching live checks. A reload observes a missed start until an explicit retry."""
     from .read_projections import input_stamp
     request_key = input_stamp(db, workspace)
@@ -432,12 +432,15 @@ def queue_validation(db, actor, workspace, data, automatic=False):
         if queued_key == request_key or (not data.get('validation_basis') and job.input_fingerprint == data['fingerprint']):
             return job
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        job.progress = job_progress_record(job.progress)
         job.revision += 1
     if pending:
         db.flush()
+    snapshot = {**data, 'validation_request_key': request_key}
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
-                  input_snapshot={**data, 'validation_request_key': request_key})
+                  input_snapshot=snapshot,
+                  progress={VALIDATION_PRIORITY_KEY: priority} if priority is not None else None)
     matching = validation_jobs.where(key_column == request_key).execution_options(populate_existing=True).limit(1)
     for attempt in range(2):
         job = m.Job(**values)
@@ -455,14 +458,20 @@ def queue_validation(db, actor, workspace, data, automatic=False):
             if attempt == 1:
                 raise
         else:
+            # Draft saves enqueue their validation inside the workspace command.  That command's
+            # live change is intentionally a workspace delta, so it does not wake the worker's
+            # job lanes.  Publish the durable job topic here, after the insert has succeeded.
+            # PostgreSQL delivers NOTIFY only on commit, and the worker still has its bounded
+            # polling fallback for SQLite, out-of-band inserts, and missed notifications.
+            live.signal(db, job.department_id, scope='jobs', id=job.id)
             return job
 
 
-def queue_current_validation(db, actor, workspace, automatic=False):
+def queue_current_validation(db, actor, workspace, automatic=False, *, priority=None):
     """Durable intent to check current inputs, bound to this edit; no speculative complete snapshot."""
     value = record(workspace, exclude=('validation',))
     return queue_validation(db, actor, workspace, {'workspace': value, 'validation_basis': 'current',
-        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic)
+        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic, priority=priority)
 
 
 def queue_planner_preview(db, actor, command):
@@ -769,6 +778,10 @@ def continue_generation(db, actor, command, settings):
     if checkpoint and 'strict_conflict' in checkpoint and (
             (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint)):
         checkpoint = {name: item for name, item in checkpoint.items() if name != 'strict_conflict'}
+    baseline = None
+    if snapshot.get('baseline'):
+        from apps.api.workspace_baselines import bind_generation_baseline_reference
+        snapshot, baseline = bind_generation_baseline_reference(db, workspace, snapshot)
     search_control = {'minutes': minutes, 'stop': False, 'spent_seconds': 0}
     if requeued:
         job = previous
@@ -782,9 +795,7 @@ def continue_generation(db, actor, command, settings):
             clear_generation_resume(db, workspace_id=workspace.id)
         db.add(job)
     db.flush()
-    if snapshot.get('baseline'):
-        from apps.api.workspace_baselines import verify_generation_snapshot
-        baseline = verify_generation_snapshot(db, workspace, snapshot)
+    if baseline is not None:
         job.input_snapshot = {**snapshot, 'generation_manifest': generation_manifest(baseline, snapshot, job=job)}
     if not requeued and not snapshot.get('_generation_authority_pending'):
         record_supersessions(db, job)
@@ -831,7 +842,7 @@ def cancel_job(db, actor, command):
                                            completed_before_cancel=completed_before_cancel):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
-        clear_clash_candidate_evidence(db, job)
+        clear_candidate_evidence(db, job)
     if job.kind == "swap_audience":
         from .swaps import store_audience
         store_audience(db, job.input_snapshot, None, "CANCELLED")
@@ -855,6 +866,8 @@ def apply_generation(db, actor, command):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == "generation" and job.status == "succeeded",
             "JOB_STATE", "Select a completed generation job for this workspace", 409)
+    from .job_reads import require_reviewed
+    require_reviewed(db, job, value.reviewed_identity)  # under the run's row lock
     require_frozen_input_shape(job)
     from .generation_sequence import BINDING
     require(job.input_snapshot.get(BINDING) == db.info.get(BINDING),
@@ -896,6 +909,8 @@ def apply_generation(db, actor, command):
             receipt.pop('allocation_quality', None)
             receipt.pop('weekly_rounds', None)
             receipt.pop('rejected_rounds', None)
+            receipt.pop('ranked_turns', None)
+            receipt.pop('rejected_turns', None)
             receipt['id'] = snapshot_hash({k: v for k, v in receipt.items() if k != 'id'})
         retain_job_reconciliation(job, receipt, result=job_result_with_reconciliation(job, job.result))
         job.revision += 1
@@ -905,9 +920,10 @@ def apply_generation(db, actor, command):
     require(job.result and job.result["status"] in {"candidate_feasible", "candidate_with_gaps", "unknown_time_limit"},
             "NO_CANDIDATE", "This job did not produce an applicable candidate")
     require(bool(job.result.get("additions") or job.result.get('removals')), "NO_ADDITIONS", "The candidate contains no changes")
-    from packages.domain.weekly_rounds import verified_rounds
-    require(verified_rounds(plan['data'], plan['validation'], launch=job.input_snapshot), 'CHECK_NOT_CURRENT',
-            'Verify the selected weekly trainee places before applying these changes', 409)
+    from packages.domain.weekly_rounds import strict_order_words, verified_rounds
+    if not verified_rounds(plan['data'], plan['validation'], launch=job.input_snapshot):
+        raise Problem(409, 'CHECK_NOT_CURRENT',
+                      f"Verify the selected {strict_order_words(plan['data'])} before applying these changes")
     def chosen(items, indexes):
         indexes = list(range(len(items))) if indexes is None else sorted(set(indexes))
         require(all(0 <= i < len(items) for i in indexes), "SCHEMA_INVALID", "A chosen suggestion is not part of this proposal", 422)
@@ -933,6 +949,7 @@ def apply_generation(db, actor, command):
         select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.id.in_(chunk)))}
     assignments = {row.id: row for chunk in chunks(sorted(removed)) for row in db.scalars(
         select(m.Assignment).where(m.Assignment.id.in_(chunk)))}
+    delete_ids = []
     for removal in removals:
         shift = shifts.get(removal['shift_id'])
         assignment = assignments.get(removal['assignment_id'])
@@ -946,7 +963,14 @@ def apply_generation(db, actor, command):
             assignment.team_lead = True
             assignment.revision += 1
         else:
-            db.delete(assignment)
+            delete_ids.append(assignment.id)
+    if delete_ids:
+        input_changes.record_bulk_changes(db, deleted=(assignments[aid] for aid in delete_ids))
+        for chunk in chunks(delete_ids):
+            db.execute(delete(m.Assignment).where(m.Assignment.id.in_(chunk))
+                       .execution_options(synchronize_session=False))
+        for aid in delete_ids:
+            db.expunge(assignments[aid])
     db.flush()
     rows = []
     for index, addition in zip(addition_indexes, additions):
@@ -968,10 +992,20 @@ def apply_generation(db, actor, command):
         rows.append({'id': plan['assignment_ids'][index],
                      'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id)})
     # One reviewed edit per changed session, including additions without a removal.
+    plain_shift_ids = [shift.id for shift in shifts.values() if not shift.series_id]
+    series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]
+    input_changes.record_bulk_changes(
+        db,
+        updated=((shift, ('revision',), shift.revision + 1) for shift in shifts.values()),
+    )
+    for chunk in chunks(plain_shift_ids):
+        db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(revision=m.Shift.revision + 1)
+                   .execution_options(synchronize_session=False))
+    for chunk in chunks(series_shift_ids):
+        db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(
+            revision=m.Shift.revision + 1, series_modified=True).execution_options(synchronize_session=False))
     for shift in shifts.values():
-        shift.revision += 1
-        if shift.series_id:
-            shift.series_modified = True
+        db.expire(shift, ('revision', 'series_modified'))
     if rows:
         db.execute(insert(m.Assignment).execution_options(render_nulls=True), rows)
     job.status = 'applied'
@@ -979,7 +1013,10 @@ def apply_generation(db, actor, command):
                'population_people': plan['population_contribution'], 'applied_at': m.now().isoformat()}
     retain_job_reconciliation(job, receipt, result=job.result, interim=True)
     db.info['_command_overlap_flags'] = plan['overlap_flags']
-    result = changed(db, actor, workspace, before, value.reason, prepared=(plan['validation'], plan['data']),
+    # The proof of a strict order covers what the run could change (its receipt keeps it), not the whole rota: without it
+    # the stored check is current, and Submit proves the order for the rota itself (planning.complete_check).
+    checked = {key: part for key, part in plan['validation'].items() if key not in ('weekly_rounds', 'ranked_turns')}
+    result = changed(db, actor, workspace, before, value.reason, prepared=(checked, plan['data']),
                      generation_apply=True, session_count=len(before['shifts']))
     receipt = {**receipt, 'applied_content_revision': workspace.content_revision}
     result['reconciliation'] = receipt
@@ -1297,9 +1334,9 @@ def require_application_toolchain(job):
 
     require(valid_proposal_edits(job.result, complete=True),
             'NO_CANDIDATE', 'This job did not produce an applicable proposal')
-    from packages.domain.weekly_rounds import verified_rounds
-    require(verified_rounds(job.input_snapshot, job.result.get('validation') or {}, proposal=job.result),
-            'NO_CANDIDATE', 'Generate a fresh proposal with verified weekly trainee rounds', 409)
+    from packages.domain.weekly_rounds import strict_order_words, verified_rounds
+    if not verified_rounds(job.input_snapshot, job.result.get('validation') or {}, proposal=job.result):
+        raise Problem(409, 'NO_CANDIDATE', f'Generate a fresh proposal with verified {strict_order_words(job.input_snapshot)}')
     promotions = recurring_lead_promotions(job.input_snapshot, job.result)
     relinks = fill_gaps_supervisor_relinks(job.input_snapshot, job.result)
     if job.input_snapshot.get('generation_scope') is not None:

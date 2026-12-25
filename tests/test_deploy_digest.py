@@ -827,7 +827,7 @@ def test_deploy_digest_tier0_rollback_swaps_on_matching_schema_and_fails_closed_
 
 def test_release_workflow_contracts_and_security_hygiene():
     workflow_files = sorted(p.name for p in WORKFLOWS_DIR.glob("*.yml"))
-    assert workflow_files == ["ci.yml", "dependency-review.yml", "release.yml"]
+    assert workflow_files == ["ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
 
     raw_release = RELEASE_WORKFLOW.read_bytes()
     assert b"\r" not in raw_release, "release.yml must use LF line endings"
@@ -876,6 +876,7 @@ def test_release_workflow_contracts_and_security_hygiene():
         "build-and-publish",
         "dispatch-deploy",
         "record-lkgr",
+        "github-release",
     ]
 
     # 1. plan-release: red-main fail-closed gate, fetch-depth: 0, rollback provenance verify, run_dev/stg/prod outputs
@@ -1119,9 +1120,9 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         }
         return [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ctx)]
 
-    plan, build, dispatch, record = jobs
+    plan, build, dispatch, record, publish = jobs
 
-    # A call from ci.yml keeps the caller's push event. It releases only main, and only the verified commit.
+    # A call from ci.yml keeps the caller's push event. It releases only main or release/*, and only the verified commit.
     from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "targets": "dev"}
     assert running(**from_ci) == [plan, build, dispatch, record]
     for wrong in (
@@ -1129,12 +1130,23 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         {"ci_head_sha": ""},
         {"ci_run_id": ""},
         {"ci_run_id": "", "ci_head_sha": ""},  # A plain push to main is not a release
-        {"ref": "refs/heads/release/v0.1"},
+        {"ref": "refs/heads/feature"},
+        {"ref": "refs/heads/releases"},
+        {"ref": "refs/tags/release/v0.1"},
         {"event_name": "pull_request"},
         {"event_name": "schedule"},
     ):
         assert not {plan, record} & set(running(**{**from_ci, **wrong})), wrong
     assert plan not in running("schedule")
+
+    # A hotfix branch is built and attested, but requests no deploy and never moves LKGR, whatever its other jobs report.
+    hotfix = {**from_ci, "ref": "refs/heads/release/v0.1", "targets": ""}
+    for dispatch_res in ("skipped", "success"):
+        assert running(**hotfix, dispatch_res=dispatch_res) == [plan, build]
+    assert running(**{**hotfix, "mode": "skip_build", "build_res": "skipped", "dispatch_res": "skipped"}) == [plan]
+    for wrong in ({"ci_head_sha": "f" * 40}, {"ci_run_id": ""}, {"event_name": "pull_request"}):
+        assert not {plan, record} & set(running(**{**hotfix, **wrong})), wrong
+    assert build not in running(**{**hotfix, "ci_head_sha": "f" * 40})
 
     docs_only = {**from_ci, "mode": "skip_build", "targets": "", "build_res": "skipped", "dispatch_res": "skipped"}
     assert running(**docs_only) == [plan, record]
@@ -1147,7 +1159,15 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
 
     # Tags and manual builds hand off but never move LKGR.
     for tag, targets in (("v0.1.3", "stg prod"), ("v0.1.3-rc.1", "stg")):
-        assert running("push", ref=f"refs/tags/{tag}", targets=targets) == [plan, build, dispatch]
+        assert running("push", ref=f"refs/tags/{tag}", targets=targets) == [plan, build, dispatch, publish]
+        # No release without a published image, but a failed hand-off does not hold it back.
+        for stop in ({"build_res": "failure"}, {"build_res": "cancelled"}, {"build_res": "skipped"}, {"mode": "rollback"}):
+            assert publish not in running("push", ref=f"refs/tags/{tag}", targets=targets, **stop), stop
+        assert publish in running("push", ref=f"refs/tags/{tag}", targets=targets, dispatch_res="failure")
+    assert publish not in running("workflow_dispatch", ref="refs/tags/v0.1.3", targets="stg")
+    # ci.yml grants the permission to its call for main and release/*, so a call must never reach this job.
+    for ref in ("refs/heads/main", "refs/heads/release/v0.1", "refs/tags/v0.1.3"):
+        assert publish not in running(**{**from_ci, "ref": ref}), ref
     for ref in ("refs/heads/main", "refs/heads/release/v0.1"):
         assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
@@ -1165,6 +1185,83 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
                      {"mode": "promote_lkgr"}, {"mode": "skip_build"}, {"mode": ""}):
             assert dispatch not in running(**{**base, **stop}), (base, stop)
     assert record not in running(**from_ci, cancelled=True)
+
+
+def _run_github_release(tmp_path: Path, *, view: tuple[int, str] = (1, "release not found"), **overrides: str):
+    """Run the real release step with a stub gh whose view gives this exit code and message; returns the process and the arguments of each gh call."""
+    (step,) = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["github-release"]["steps"]
+    case = Path(tempfile.mkdtemp(dir=tmp_path))
+    calls = case / "calls"
+    _write_executable(case / "gh", f"""#!/usr/bin/env bash
+printf '%s\\0' "$@" >> "{calls}"
+printf '\\n\\0' >> "{calls}"
+if [[ "$2" == view ]]; then printf '%s\\n' "$VIEW_MESSAGE" >&2; exit {view[0]}; fi
+""")
+    env = {**os.environ, "PATH": f"{case}{os.pathsep}{os.environ['PATH']}", "IMAGE_NAME": REPO, "TAG": "v0.1.3",
+           "DIGEST": TARGET_DIGEST, "COMMIT_SHA": COMMIT_SHA, "GH_REPO": "synthetic/repo", "GH_TOKEN": "synthetic",
+           "VIEW_MESSAGE": view[1], **overrides}
+    result = subprocess.run([BASH or "bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    recorded = calls.read_text(encoding="utf-8").split("\n\0")[:-1] if calls.exists() else []
+    return result, [call.split("\0")[:-1] for call in recorded]
+
+
+def test_github_release_job_is_the_only_one_that_may_write_contents():
+    jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    job = jobs["github-release"]
+    assert job["permissions"] == {"contents": "write"}
+    assert [name for name, other in jobs.items() if other["permissions"].get("contents") == "write"] == ["github-release"]
+    assert job["needs"] == ["plan-release", "build-and-publish"]
+    assert "github.event_name == 'push'" in job["if"] and "startsWith(github.ref, 'refs/tags/v')" in job["if"]
+    assert not [name for name, other in jobs.items() if "github-release" in other.get("needs", [])]
+    (step,) = job["steps"]
+    outputs = "needs.build-and-publish.outputs"
+    assert step["env"] == {
+        "TAG": f"${{{{ {outputs}.release_tag }}}}", "DIGEST": f"${{{{ {outputs}.digest }}}}",
+        "COMMIT_SHA": f"${{{{ {outputs}.commit_sha }}}}",
+        "GH_REPO": "${{ github.repository }}", "GH_TOKEN": "${{ github.token }}"}
+    assert "${{" not in step["run"]
+
+
+@pytest.mark.parametrize("tag,prerelease", [("v0.1.3", False), ("v0.1.3-rc.1", True), ("v0.1.3-beta", True)])
+def test_github_release_names_the_digest_and_commit_above_the_generated_notes(tmp_path, tag, prerelease):
+    result, calls = _run_github_release(tmp_path, TAG=tag)
+    assert result.returncode == 0, result.stderr
+    view, create = calls
+    assert view == ["release", "view", tag] and create[:3] == ["release", "create", tag]
+    assert {"--generate-notes", "--verify-tag"} <= set(create) and ("--prerelease" in create) == prerelease
+    assert create[create.index("--notes") + 1] == f"**Image:** `{TARGET_REF}`\n\n**Commit:** `{COMMIT_SHA}`"
+
+
+def test_github_release_leaves_an_existing_release_alone(tmp_path):
+    result, calls = _run_github_release(tmp_path, view=(0, ""))
+    assert result.returncode == 0 and calls == [["release", "view", "v0.1.3"]]
+    assert "Release v0.1.3 already exists" in result.stdout
+
+
+@pytest.mark.parametrize("code,message", [
+    (1, "non-200 OK status code: 401 Unauthorized"), (1, "HTTP 403: Resource not accessible by integration"),
+    (1, "HTTP 500: Internal Server Error"), (1, "HTTP 404: Not Found"), (1, "error connecting to api.github.com"), (1, ""),
+    (2, "release not found"), (2, ""), (4, "To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN variable"),
+    (127, "gh: command not found")])
+def test_github_release_creates_nothing_when_github_does_not_clearly_say_it_is_missing(tmp_path, code, message):
+    result, calls = _run_github_release(tmp_path, view=(code, message))
+    assert result.returncode == 1 and calls == [["release", "view", "v0.1.3"]]
+    assert f"::error::Could not tell whether release v0.1.3 exists (gh exit {code})" in result.stdout
+    assert message in result.stderr
+
+
+@pytest.mark.parametrize("name,value", [
+    ("TAG", ""), ("TAG", "main"), ("TAG", "v1 --draft"), ("DIGEST", ""), ("DIGEST", "sha256:abc"), ("COMMIT_SHA", "abc")])
+def test_github_release_refuses_unverified_values(tmp_path, name, value):
+    result, calls = _run_github_release(tmp_path, **{name: value})
+    assert result.returncode == 1 and calls == [] and "Invalid" in result.stderr
+
+
+def test_release_notes_use_the_labels_of_this_repository():
+    notes = yaml.safe_load((ROOT / ".github/release.yml").read_text(encoding="utf-8"))["changelog"]
+    assert {"kind:ci", "kind:test"} <= set(notes["exclude"]["labels"])
+    assert [label for category in notes["categories"] for label in category["labels"]] == [
+        "kind:safety", "kind:privacy", "kind:bug", "kind:gap", "kind:perf", "kind:design", "kind:data", "*"]
 
 
 PRIVATE_REPO = "synthetic-owner/synthetic-private.repo"
@@ -1338,6 +1435,144 @@ def test_dispatch_fails_closed_unless_github_accepts_it(tmp_path, http, curl_exi
     assert f"was not accepted (HTTP {shown})" in proc.stderr
 
 
+def _run_upload_limit(tmp_path: Path, *, existing: str | None, docker_exit: int = 0):
+    """Run the real upload limit step on a config only the stub sudo can read. Returns process, calls, config text."""
+    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    (step,) = [step for step in data["jobs"]["build-and-publish"]["steps"]
+               if step.get("name") == "Limit Docker concurrent layer uploads"]
+    assert step["env"] == {"DAEMON_CONFIG": "/etc/docker/daemon.json"}
+    assert "/etc/" not in step["run"]
+    bin_dir, calls, config = tmp_path / "bin", tmp_path / "calls", tmp_path / "docker" / "daemon.json"
+    bin_dir.mkdir()
+    calls.touch()
+    if existing is not None:
+        config.parent.mkdir()
+        config.write_text(existing, encoding="utf-8")
+        config.chmod(0o000)
+    # Like root, the stub sudo can open the config; without it the file stays closed to the script.
+    _write_executable(bin_dir / "sudo", f"""#!/usr/bin/env bash
+echo "sudo $1" >> "{calls}"
+if [[ -e "{config}" ]]; then chmod 600 "{config}"; fi
+"$@"
+code=$?
+if [[ -e "{config}" ]]; then chmod 000 "{config}"; fi
+exit "$code"
+""")
+    for name, exit_code in (("systemctl", 0), ("docker", docker_exit)):
+        _write_executable(bin_dir / name, f'#!/usr/bin/env bash\necho "{name} $*" >> "{calls}"\nexit {exit_code}\n')
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TMPDIR": str(tmp_path),
+           "DAEMON_CONFIG": str(config)}
+    proc = subprocess.run([BASH, "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          check=False, timeout=60)
+    config.chmod(0o600)
+    return proc, calls.read_text(encoding="utf-8").splitlines(), config.read_text(encoding="utf-8")
+
+
+def test_docker_upload_limit_runs_before_any_other_docker_step():
+    steps = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build-and-publish"]["steps"]
+    (index,) = [i for i, step in enumerate(steps) if step.get("name") == "Limit Docker concurrent layer uploads"]
+    (buildx,) = [i for i, step in enumerate(steps) if step.get("uses", "").startswith("docker/setup-buildx-action@")]
+    assert index < buildx
+    assert not any("docker" in step.get("run", "") + step.get("uses", "") for step in steps[:index])
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("docker_exit", [0, 1])
+@pytest.mark.parametrize(
+    "existing", [None, '{"exec-opts": ["native.cgroupdriver=cgroupfs"], "max-concurrent-uploads": 5}'])
+def test_docker_upload_limit_updates_a_root_only_config(tmp_path, existing, docker_exit):
+    proc, calls, config = _run_upload_limit(tmp_path, existing=existing, docker_exit=docker_exit)
+    # The job stops when Docker does not come back.
+    assert (proc.returncode == 0) == (docker_exit == 0), proc.stderr
+    assert json.loads(config) == {**json.loads(existing or "{}"), "max-concurrent-uploads": 1}
+    read = ["sudo cat"] if existing else []
+    assert calls == ["sudo test", *read, "sudo install", "sudo systemctl", "systemctl restart docker", "docker info"]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("existing", ["not json", "", "[]", "null", '"text"'])
+def test_docker_upload_limit_leaves_an_invalid_config_alone(tmp_path, existing):
+    proc, calls, config = _run_upload_limit(tmp_path, existing=existing)
+    assert proc.returncode != 0
+    assert config == existing
+    assert calls == ["sudo test", "sudo cat"]
+
+
+def _run_image_push(tmp_path: Path, *, failures: int, digest: str = TARGET_DIGEST):
+    """Run the real push step; the stub docker fails the first `failures` pushes. Returns process, calls, outputs."""
+    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    (step,) = [step for step in data["jobs"]["build-and-publish"]["steps"]
+               if step.get("name") == "Tag and push exact built image"]
+    bin_dir, calls, output = tmp_path / "bin", tmp_path / "calls", tmp_path / "output"
+    bin_dir.mkdir()
+    output.touch()
+    _write_executable(bin_dir / "docker", f"""#!/usr/bin/env bash
+echo "docker $*" >> "{calls}"
+case "$1" in
+  push)
+    echo "layer progress"
+    if (( $(grep -c '^docker push' "{calls}") <= {failures} )); then echo "unknown blob" >&2; exit 1; fi ;;
+  buildx) echo '"{digest}"' ;;
+esac
+""")
+    _write_executable(bin_dir / "sleep", f"""#!/usr/bin/env bash
+echo "sleep $*" >> "{calls}"
+""")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "IMAGE_NAME": REPO,
+        "LOCAL_TAG": "local:built",
+        "PRIMARY_TAG": f"{REPO}:one",
+        "TAGS": f"{REPO}:one,{REPO}:two",
+        "GITHUB_OUTPUT": str(output),
+    }
+    assert set(step["env"]) <= set(env)
+    proc = subprocess.run([BASH, "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          check=False, timeout=60)
+    return proc, calls.read_text(encoding="utf-8").splitlines(), output.read_text(encoding="utf-8").splitlines()
+
+
+PUSH_ONE = f"docker push {REPO}:one"
+PUSH_TWO_AND_INSPECT = [
+    f"docker tag local:built {REPO}:two",
+    f"docker push {REPO}:two",
+    f"docker buildx imagetools inspect {REPO}:one --format {{{{json .Manifest.Digest}}}}",
+]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("failures", [0, 1, 3])
+def test_image_push_retries_only_the_push_of_the_built_image(tmp_path, failures):
+    proc, calls, outputs = _run_image_push(tmp_path, failures=failures)
+    assert proc.returncode == 0, proc.stderr
+    retries = [call for delay in (5, 10, 20)[:failures] for call in (f"sleep {delay}", PUSH_ONE)]
+    assert calls == [f"docker tag local:built {REPO}:one", PUSH_ONE, *retries, *PUSH_TWO_AND_INSPECT]
+    assert outputs == [f"digest={TARGET_DIGEST}", f"image_ref={TARGET_REF}"]
+    # Every attempt's own output stays in the log.
+    assert proc.stdout.count("layer progress") == failures + 2
+    assert proc.stderr.count("unknown blob") == failures
+    assert re.findall(r"Push attempt (\d)/4 failed", proc.stderr) == [str(n + 1) for n in range(failures)]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_image_push_fails_closed_after_four_attempts(tmp_path):
+    proc, calls, outputs = _run_image_push(tmp_path, failures=99)
+    assert proc.returncode == 1
+    assert calls == [f"docker tag local:built {REPO}:one", PUSH_ONE, "sleep 5", PUSH_ONE, "sleep 10", PUSH_ONE,
+                     "sleep 20", PUSH_ONE]
+    assert outputs == []
+    assert f"::error::Push failed for {REPO}:one after 4 attempts." in proc.stderr
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("digest", ["", "sha256:short", "sha512:" + "2" * 64])
+def test_image_push_rejects_a_malformed_manifest_digest(tmp_path, digest):
+    proc, _, outputs = _run_image_push(tmp_path, failures=0, digest=digest)
+    assert proc.returncode != 0
+    assert outputs == []
+
+
 def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook():
     delivery = (ROOT / "DELIVERY.md").read_text(encoding="utf-8")
     for required in (
@@ -1447,6 +1682,7 @@ exit 0
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "IMAGE_NAME": REPO,
         "GITHUB_REPOSITORY": "ShiftEZ-ai/shiftez",
+        "GITHUB_REF": "refs/heads/main",
         "GH_TOKEN": "synthetic-token",
     }
 
@@ -1642,6 +1878,28 @@ exit 0
     assert "No Backwards Movement" in backwards_sum
     # Existing lkgr-state.json must still point at sha3, untouched!
     assert json.loads((repo / "lkgr-state.json").read_text(encoding="utf-8"))["commit_sha"] == sha3
+
+    # A green release/* push always builds and requests nothing, whether main's LKGR is missing, the commit changes only
+    # docs, or it changes the app.
+    for sha, prior in ((sha3, ""), (sha2, lkgr1_text), (sha3, lkgr2_text)):
+        git("checkout", "--quiet", sha)
+        hotfix_env = {
+            "EVENT_NAME": "workflow_call",
+            "GITHUB_SHA": sha,
+            "GITHUB_REF": "refs/heads/release/v0.1",
+            "EXPECTED_CI_HEAD_SHA": sha,
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": prior,
+        }
+        _, kv_hotfix, _ = run_bash(plan_script, hotfix_env)
+        assert kv_hotfix["mode"] == "build"
+        assert kv_hotfix["change_reason"] == "release_branch_hotfix"
+        assert kv_hotfix["run_dev"] == kv_hotfix["run_stg"] == kv_hotfix["run_prod"] == "false"
+    unverified, _, _ = run_bash(plan_script, {**hotfix_env, "EXPECTED_CI_HEAD_SHA": sha1}, check=False)
+    assert unverified.returncode != 0
 
     # 4. Push tag v0.1.3 (and Tier 2 backport v0.1.4): never requests dev, requests stg -> prod
     _, kv_tag, _ = run_bash(

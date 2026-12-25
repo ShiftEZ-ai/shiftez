@@ -131,7 +131,7 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
                 if key in ROLE_TABS.get(role, {}):
                     # A tab may carry a count beside its name (Access & approvals: People & roles · N).
                     expect(page.get_by_role('tablist', name=label, exact=True).get_by_role('tab')).to_have_text(
-                        [re.compile('^' + re.escape(t) + r'\d*$') for t in ROLE_TABS[role][key]])
+                        [re.compile('^' + re.escape(t) + r'( \d+)?$') for t in ROLE_TABS[role][key]])
                 if key == 'system' and role == 'auditor':
                     navigate(page, 'system/operations')
                     expect(page.get_by_role('button', name='Retry', exact=True)).to_have_count(0)
@@ -397,7 +397,8 @@ def test_operator_retries_failed_event_and_auditor_cannot(browser, live_server, 
         assert saved['state'] == 'queued' and saved['attempts'] == 0 and saved['revision'] == 2
         reload_view(page,'system/operations')
         expect(page.get_by_role('button', name='Retry', exact=True)).to_have_count(0)
-        expect(page.locator('tbody')).to_contain_text('Queued')
+        outbox = page.locator('section.panel').filter(has=page.get_by_role('heading', name='Notification outbox', exact=True))
+        expect(outbox.locator('tbody')).to_contain_text('Queued')
     finally:
         auditor_context.close()
         context.close()

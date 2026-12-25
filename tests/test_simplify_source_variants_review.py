@@ -338,9 +338,19 @@ def test_cleared_live_catalogue_default_does_not_turn_an_inherited_row_into_a_ze
                        'lines': deepcopy(current.definition['rule']['lines']),
                        'reason': 'Independently clear or restore the shared workload default'}
         payload['lines'][0]['numbers']['max']['value'] = amount
-        revised = h.command('coordinator', 'rule.propose', payload)['record']
-        h.command('approver', 'policy.activate', {'reason': 'Independent shared-default review'},
-                  revised['id'], revised['revision'])
+        if amount is None:
+            # Refused now: nobody would have a number. Stored before that, it must still never read as zero.
+            refused = h.command('coordinator', 'rule.propose', payload, status=422)
+            assert refused['error']['code'] == 'RULE_NUMBER_MISSING'
+            with transaction(h.app.state.engine, write=True) as db:
+                stored = db.get(m.Policy, current.id)
+                rule = stored.definition['rule']
+                stored.definition = {**stored.definition, 'rule': {**rule, 'lines': payload['lines']}}
+                db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        else:
+            revised = h.command('coordinator', 'rule.propose', payload)['record']
+            h.command('approver', 'policy.activate', {'reason': 'Independent shared-default review'},
+                      revised['id'], revised['revision'])
         # TEST-STALE: the revised shared block_quota is another reviewed non-safety input; refresh its draft baseline per 425d832da/6ef713812.
         workspace = h.refresh_draft_baseline(h.detail(workspace)['workspace'])
         snapshot = h.snapshot(workspace)

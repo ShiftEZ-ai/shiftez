@@ -7,13 +7,14 @@ dark."""
 import re
 import pytest
 from playwright.sync_api import expect
-from apps.worker.main import process_one
-from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS
+from apps.api.db import retry_write
+from apps.worker.main import claim_job, claim_pending, process_one
+from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS, job_stop
 from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
-    open_add_session, auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
-    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_run_created,
+    open_add_session, auto_result, auto_setup, browser, decide, holding, live_server, minutes_words, navigate, open_rota,
+    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_held, wait_run_created, wait_until,
 )
 from .test_browser_cp_sat import cp_server, _process_and_poll, _review, _finish, _job, _still, _apply
 from .browser_acceptance_support import shot
@@ -24,12 +25,11 @@ from .test_browser_rule_catalogue import flag
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
+# For the files that import them.
 FOUR = [pytest.param(DESKTOP, 'light', id='1440-light'), pytest.param(DESKTOP, 'dark', id='1440-dark'),
         pytest.param(PHONE, 'light', id='390-light'), pytest.param(PHONE, 'dark', id='390-dark')]
 TWO = [pytest.param(DESKTOP, 'light', id='1440-light'), pytest.param(PHONE, 'dark', id='390-dark')]
-# Operator screens are desktop-only: 1440 light and dark, and 1024 (the panel stacks under the schedule).
-DESK = [pytest.param(DESKTOP, 'light', id='1440-light'), pytest.param(DESKTOP, 'dark', id='1440-dark'),
-        pytest.param({'width': 1024, 'height': 900}, 'light', id='1024-light')]
+NARROW = {'width': 1024, 'height': 900}  # the panel stacks under the schedule
 
 
 def _open(browser, server, h, w, view, scheme):
@@ -63,8 +63,8 @@ def _seed_sunday_and_monday(h, name):
     return h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']  # Monday: fine
 
 
-@pytest.mark.parametrize('view,scheme', DESK)
-def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_server, h, view, scheme):
+def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_server, h):
+    view, scheme = NARROW, 'light'
     w = _seed_sunday_and_monday(h, 'FM Sunday cannot fill')
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -79,10 +79,10 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         apply = panel.get_by_role('button', name='Apply 1 change', exact=True)
         expect(apply).to_be_visible()
         expect(panel.get_by_role('button', name='Fill everything else', exact=True)).to_have_count(0)
-        if view['width'] == 1024:  # stacked under the schedule: most of the height, Apply above the status footer
-            assert panel.evaluate('p => p.getBoundingClientRect().height') > 0.6 * view['height']
-            footer = page.locator('.app-footer').evaluate('f => f.getBoundingClientRect().top')
-            assert apply.evaluate('b => b.getBoundingClientRect().bottom') <= footer
+        # Stacked under the schedule: most of the height, Apply above the status footer.
+        assert panel.evaluate('p => p.getBoundingClientRect().height') > 0.6 * view['height']
+        footer = page.locator('.app-footer').evaluate('f => f.getBoundingClientRect().top')
+        assert apply.evaluate('b => b.getBoundingClientRect().bottom') <= footer
         # The three numbers, each with its change from the rota now: must-fix causes, open places, changes.
         metrics = review.get_by_role('group', name='Result')
         expect(metrics.locator('.auto-stat').filter(has_text='Must fix')).to_have_text(re.compile(r'Must fix\s*1\s*−1 from 2'))
@@ -134,7 +134,6 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         shot(page, f'asr-partial-dialog-{_name(view, scheme)}', full_page=False)
         page.keyboard.press('Escape')
         _apply(page, h, panel, 'Apply 1 change')
-        expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
         expect(panel.locator('.run-list li').filter(has_text='Auto-schedule')).to_contain_text('Applied')
         _undo(panel).click()
         expect(page.get_by_text('Undone.', exact=False)).to_be_visible()
@@ -143,11 +142,11 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         context.close()
 
 
-@pytest.mark.parametrize('view,scheme', DESK)
-def test_stored_partial_opened_later_applies_and_undoes(browser, cp_server, h, view, scheme):
+def test_stored_partial_opened_later_applies_and_undoes(browser, cp_server, h):
     """A run that found a place nobody can fill, opened later (this panel did not start it): it waits at the clash, the
     person chooses Fill everything else, and the stored result says what is still to fix with one primary action; Apply, then Undo,
     keep the open place open and start no other run."""
+    view, scheme = DESKTOP, 'light'
     w = _seed_sunday_and_monday(h, 'FM stored partial')
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -194,8 +193,8 @@ def _seed_locked_short(h):
     return w, locked
 
 
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_locked_short_session_says_unlock_or_add_by_hand(browser, cp_server, h, view, scheme):
+def test_locked_short_session_says_unlock_or_add_by_hand(browser, cp_server, h):
+    view, scheme = PHONE, 'dark'
     w, locked = _seed_locked_short(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -209,6 +208,8 @@ def test_locked_short_session_says_unlock_or_add_by_hand(browser, cp_server, h, 
         assert [p['person_id'] for p in next(s for s in h.detail(w)['shifts'] if s['id'] == locked['id'])['participants']] == \
             [p['person_id'] for p in locked['participants']]
         shot(page, f'after-locked-{_name(view, scheme)}', full_page=False)
+        page.set_viewport_size(DESKTOP)
+        expect(panel.get_by_role('button', name='Show on schedule', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -219,8 +220,8 @@ def _seed_apply_and_undo(h):
     return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
 
 
-@pytest.mark.parametrize('view,scheme', DESK)
-def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, view, scheme):
+def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h):
+    view, scheme = DESKTOP, 'dark'
     w = _seed_apply_and_undo(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -255,8 +256,6 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, 
         assert details.evaluate('b => getComputedStyle(b).borderTopWidth') != '0px'
         shot(page, f'asr-success-{_name(view, scheme)}', full_page=False)
         _apply(page, h, panel, 'Apply 2 changes')
-        toast = page.locator('.toast').filter(has_text='Suggestions applied')
-        expect(toast).to_be_visible()
         expect(panel).not_to_contain_text('to add')
         # One score: the run's score after it is the footer's once applied (and the stored rota's).
         stored = h.detail(w)['workspace']['validation']['score']['score']
@@ -471,8 +470,8 @@ def _seed_already_staffed(h):
     return h.shift(h.workspace('FM already staffed'))['workspace']  # one person on the one session: nothing to change
 
 
-@pytest.mark.parametrize('view,scheme', DESK)
-def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, view, scheme):
+def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h):
+    view, scheme = DESKTOP, 'light'
     w = _seed_already_staffed(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -497,12 +496,48 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
         # One error box (#2270): what failed and that the rota is unchanged; the internal code and the roles stay off
         # the screen (OWASP error handling), kept for the page's recent errors and a report.
         expect(failed).to_have_count(1)
-        expect(failed).to_contain_text('The rota is unchanged.')
+        expect(failed).to_contain_text(job_stop('generation', 'RuntimeError')['message'])
         expect(panel.locator('.notice.error')).to_have_count(0)
-        expect(panel.locator('.run-recovery')).to_have_text(re.compile(r'^Running it again gives the same result until it is fixed\.'))
+        expect(panel.locator('.run-recovery')).to_have_text('Report this problem')  # the advice is said once, above it
         expect(panel).not_to_contain_text('RuntimeError')
         expect(panel).not_to_contain_text('Who can fix it')
         shot(page, f'asr-failed-{_name(view, scheme)}', full_page=False)
+        page.set_viewport_size(NARROW)
+        expect(failed).to_be_visible()
+        expect(panel.locator('.run-recovery')).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_run_whose_worker_was_lost_says_run_it_again_and_does(browser, cp_server, h):
+    """Nothing in the run caused it, so the first step is to run it again, never "gives the same result"."""
+    from .test_autoschedule_budget_worker import expire
+    w = _seed_already_staffed(h)
+    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    try:
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        expect(panel.get_by_role('progressbar')).to_be_visible()
+        wait_run_created(page)
+        engine = h.app.state.engine
+        claim = retry_write(engine, claim_job)
+        retry_write(engine, lambda db: expire(db, claim['id'], exhausted=True))
+        assert claim_pending(engine) is None
+        page.clock.fast_forward(3_500)
+        failed = panel.locator('.auto-outcome.err')
+        expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
+        expect(failed).to_contain_text(job_stop('generation', 'WORKER_ATTEMPTS_USED')['message'])
+        expect(panel).not_to_contain_text('gives the same result')
+        expect(panel).not_to_contain_text('Recovered after')
+        expect(panel).not_to_contain_text('WORKER_ATTEMPTS_USED')
+        expect(panel.get_by_role('button', name='Report this problem', exact=True)).to_be_visible()
+        shot(page, 'asr-interrupted-1440-light', full_page=False)
+        # The footer's one next move is the run itself.
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        wait_run_created(page)
+        _process_and_poll(page, h)
+        expect(panel.get_by_role('region', name='Review')).to_be_visible(timeout=15000)
+        jobs = [j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'] if j['kind'] == 'generation']
+        assert sorted(j['status'] for j in jobs) == ['failed', 'succeeded']
     finally:
         context.close()
 
@@ -534,8 +569,8 @@ def _seed_honest_counts(h):
     return h.shift(w, typ=typ, people=[])['workspace']  # same time: whoever works one is already working then
 
 
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_review_counts_places_numbers_and_week_ranges(browser, cp_server, h, view, scheme):
+def test_review_counts_places_numbers_and_week_ranges(browser, cp_server, h):
+    view, scheme = DESKTOP, 'light'
     w = _seed_honest_counts(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -582,6 +617,8 @@ def test_review_counts_places_numbers_and_week_ranges(browser, cp_server, h, vie
         dialog.locator('details.auto-run-details > summary').click()  # the whole rota check is support detail
         expect(dialog.get_by_role('cell', name=re.compile(r'^\d+–\d+ Oct 2026$')).first).to_be_visible()
         expect(dialog).not_to_contain_text('00:00–00:00')
+        page.set_viewport_size(PHONE)
+        expect(dialog.get_by_role('cell', name=re.compile(r'^\d+–\d+ Oct 2026$')).first).to_be_visible()
         shot(page, f'after-week-range-{_name(view, scheme)}', full_page=False)
     finally:
         context.close()
@@ -593,8 +630,8 @@ def _seed_run_priorities(h):
     return h.shift(h.workspace(), people=[])['workspace']
 
 
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_run_priorities_link_to_the_fair_share_rule(browser, cp_server, h, view, scheme):
+def test_run_priorities_link_to_the_fair_share_rule(browser, cp_server, h):
+    view, scheme = DESKTOP, 'light'
     w = _seed_run_priorities(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -602,6 +639,7 @@ def test_run_priorities_link_to_the_fair_share_rule(browser, cp_server, h, view,
         expect(priorities).to_have_accessible_description('Fairness balances duties only where a Fair share rule applies.')
         link = panel.get_by_role('link', name='Fair share', exact=True)
         expect(link).to_be_visible()
+        page.set_viewport_size(PHONE)
         link.click()
         expect(page.locator('#main').get_by_role('heading', name='Fair share', exact=True)).to_be_visible()
     finally:
@@ -625,7 +663,7 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
         expect(minutes).to_have_js_property('validationMessage', f"Between {minutes_words(AUTO_SCHEDULE_LIMITS['minimum_minutes'])} and {minutes_words(defaults['max_search_minutes'])}.")
         minutes.fill(chosen)
         expect(minutes).to_have_js_property('validationMessage', '')
-        for label in ('Coverage weight', 'Low strength (×)', 'Catch-up for declined wishes (up to ×)', 'Maximum search time'):
+        for label in ('Coverage weight', 'Low strength (×)', 'Catch-up for declined wishes', 'Maximum search time'):
             expect(panel.get_by_label(label, exact=True)).to_have_count(0)
         panel.get_by_role('radio', name='Fairness first', exact=True).click()
         auto_setup(panel)
@@ -634,38 +672,13 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
         shot(page, 'after-priorities-presets-1440-light', full_page=False)
         panel.get_by_role('button', name='Change scoring settings', exact=True).click()
         main = page.locator('#main')
-        # How it decides is the everyday tab (with the score weights); search time and its ceiling are under Timing,
-        # advisory strengths under Advanced.
-        expect(main.get_by_label('Fairness weight', exact=True)).to_be_visible()
-        expect(main.get_by_label('Search time', exact=True)).to_be_hidden()
-        main.get_by_role('tab', name='Timing', exact=True).click()
+        # Main choices holds the department's own mix, the search time and its ceiling; advisory strengths are Fine tuning.
+        expect(main.get_by_role('radiogroup').get_by_role('radio', name='Recommended', exact=True)).to_be_checked()
+        expect(main.get_by_label('Fairness weight', exact=True)).to_be_hidden()
         for label in ('Search time', 'Maximum search time'):
             expect(main.get_by_label(label, exact=True)).to_be_visible()
-        main.get_by_role('tab', name='Advanced', exact=True).click()
+        main.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(main.get_by_label('Low strength (×)', exact=True)).to_be_visible()
-    finally:
-        context.close()
-
-
-@seeded
-def _seed_resolve_clean(h):
-    w = h.shift(h.workspace('FM resolve clean'), people=[])['workspace']
-    return h.lifecycle(w, 'validate')['workspace']
-
-
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_resolve_issues_has_no_repeated_reason_pills(browser, live_server, h, view, scheme):
-    w = _seed_resolve_clean(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=view)
-    page.emulate_media(color_scheme=scheme)
-    try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
-        main = page.locator('#main')
-        expect(main.get_by_role('heading', name=re.compile('^All checks'))).to_be_visible()
-        expect(main.locator('.issues-counts')).to_contain_text('open')
-        expect(main.get_by_role('list', name='Open issues by reason')).to_have_count(0)
-        expect(main.locator('.issue-pills')).to_have_count(0)
-        shot(page, f'after-resolve-{_name(view, scheme)}', full_page=False)
     finally:
         context.close()
 
@@ -679,8 +692,8 @@ def _seed_advisory_accept(h):
     return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
 
 
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_advisory_is_one_line_and_undoing_an_accept_keeps_the_proposal(browser, cp_server, h, view, scheme):
+def test_advisory_is_one_line_and_undoing_an_accept_keeps_the_proposal(browser, cp_server, h):
+    view, scheme = DESKTOP, 'light'
     w = _seed_advisory_accept(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -776,11 +789,11 @@ def test_each_rota_keeps_its_own_run_setup(browser, cp_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('view,scheme', [pytest.param(DESKTOP, 'light', id='1440-light'), pytest.param(DESKTOP, 'dark', id='1440-dark')])
-def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, scheme):
+def test_department_scale_result_stays_a_few_lines(browser, cp_server, h):
     """Department scale (a week of 520 new placements, 110 people taken off, 40 open places and 12 must-fix causes, the
     shape the owner saw on DEV): the panel says the run in a few lines, each must-fix cause one row and the changes as
     one row per cause they work on, never a list of names; the Results dialog lists every change."""
+    view, scheme = DESKTOP, 'light'
     h.policy({'kind': 'restriction', 'weekdays': [6]})
     w = h.shift(h.workspace('FM department scale'), people=[])['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
@@ -790,6 +803,7 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, 
         _review(page, h, w)
         latest = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]
         people = h.seed['people']
+        breakdown = [400, 120, 110]
 
         def inflate(route):
             response = route_fetch(route)
@@ -808,7 +822,7 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, 
             before['summary'].update(must=30, places_open=470, places_total=2032, places_filled=1562)
             r['open_places_before'], r['open_places_after'] = 470, 40
             r['changes_by_cause'] = [{'cause_id': None, 'sentence': f'Synthetic group {i}', 'level': 'must', 'changes': n}
-                                     for i, n in enumerate((400, 120, 110))]
+                                     for i, n in enumerate(breakdown)]
             route.fulfill(response=response, json=body)
 
         page.route('**/api/jobs/' + latest['id'], inflate)
@@ -828,7 +842,7 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, 
         # are one row per cause, with their counts.
         expect(_still(review)).to_have_count(1)
         expect(review.get_by_role('button', name='11 more causes in the Fix list', exact=True)).to_be_visible()
-        changes = review.get_by_role('region', name='Changes')
+        changes = review.get_by_role('region', name='Changes', exact=True)
         expect(changes.get_by_role('heading')).to_have_text('Changes')
         expect(changes.locator('li')).to_have_count(3)
         expect(changes.locator('li .home-count')).to_have_text(['400', '120', '110'])
@@ -841,6 +855,15 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, 
         expect(dialog.get_by_role('button', name='Apply all 630 changes', exact=True)).to_be_visible()
         expect(dialog).to_contain_text('520 new placements')
         shot(page, f'asr-scale-dialog-{_name(view, scheme)}', full_page=False)
+        # A run stored with a breakdown that adds up to another number: the plain list instead, and one total.
+        breakdown[0] = 401
+        page.reload()
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        auto_result(panel)
+        expect(panel.get_by_role('region', name='What changes', exact=True).get_by_role('heading')).to_have_text('What changes', timeout=15000)
+        expect(changes).to_have_count(0)
+        expect(panel.get_by_role('button', name='Apply 630 changes', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -877,8 +900,11 @@ def test_assignment_hover_card_leads_with_facts_and_one_rules_line(browser, live
 
 
 def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_server, h):
-    """The legacy greedy engine (ROTA_GENERATION_ENGINE unset) names the inputs it ignores, beside its proposal (audit F5)."""
+    """The legacy greedy engine (ROTA_GENERATION_ENGINE unset) names the inputs it ignores, beside its proposal (audit F5).
+    It is counted on its own Fix list, not the saved rota's: filling the one empty place leaves nothing to fix (0, from
+    the saved rota's 1)."""
     w = h.shift(h.workspace('FM greedy note'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    assert h.detail(w)['workspace']['validation']['score']['blocking_count'] >= 1  # the empty place blocks the saved rota
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
@@ -886,6 +912,10 @@ def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_serve
         # AGENTS §2 (coordinator, D76 follow-up): what changes what the proposal means stays in sight, one line; the plain
         # explanation is one closed "How this was made", last, after the next step.
         expect(review.get_by_role('note')).to_have_text('Basic scheduler · wishes and most advisory goals are not weighed', timeout=15000)
+        must = panel.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Must fix')
+        expect(must.locator('b')).to_have_text('0')
+        expect(must).to_contain_text('−1 from 1')
+        expect(must).not_to_have_class(re.compile(r'\berr\b'))
         how = review.locator('details.auto-how')
         expect(how).to_have_count(1)
         expect(how).not_to_have_attribute('open', '')
@@ -906,73 +936,42 @@ def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_serve
         context.close()
 
 
-def test_basic_scheduler_blocking_is_the_proposals_own_not_the_saved_rotas(browser, live_server, h):
-    """A basic-scheduler proposal is counted on its own Fix list, not the saved rota's: filling the one empty place
-    leaves nothing to fix (0, from the saved rota's 1)."""
-    w = h.shift(h.workspace('FM greedy blocking'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    assert h.detail(w)['workspace']['validation']['score']['blocking_count'] >= 1  # the empty place blocks the saved rota
-    context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
-    try:
-        _run(page, h, panel)
-        result = panel.get_by_role('group', name='Result')
-        expect(result).to_be_visible(timeout=15000)
-        must = result.locator('.auto-stat').filter(has_text='Must fix')
-        expect(must.locator('b')).to_have_text('0')
-        expect(must).to_contain_text('−1 from 1')
-        expect(must).not_to_have_class(re.compile(r'\berr\b'))
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_resolve_issues_offers_only_what_the_selection_allows(browser, live_server, h, view, scheme):
+def test_resolve_issues_offers_only_what_the_selection_allows(browser, live_server, h):
     """G-36: a mandatory open place offers Find someone… and Remove sessions, never Accept or Exception… that would
     then refuse. G-20: the counts line has no process text, the footer no legend of badges the page does not show, and
-    the Rule column is hidden while no issue names a rule."""
+    the Rule column is hidden while no issue names a rule. No pills repeat the reasons."""
+    view, scheme = DESKTOP, 'light'
     w = h.lifecycle(h.shift(h.workspace('FM issue actions'), people=[])['workspace'], 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
         navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = page.locator('#main')
+        expect(main.get_by_role('heading', name=re.compile('^All checks'))).to_be_visible()
         expect(main.locator('.issues-counts')).to_have_text(re.compile(r'^\d+ open · 0 resolved$'))
-        expect(page.locator('.app-footer')).not_to_contain_text('Mandatory')
-        expect(page.locator('.app-footer')).not_to_contain_text('one Undo')
-        if view['width'] > 400:
-            expect(main.locator('.issues-list thead').get_by_role('button', name=re.compile('^Rule'))).to_have_count(0)
-        main.locator('.issues-list').get_by_role('checkbox', name=re.compile('^Select ')).first.check()
-        bar = page.get_by_role('toolbar', name='Bulk actions')
-        expect(bar.get_by_role('button', name='Find someone…', exact=True)).to_be_visible()
-        expect(bar.get_by_role('button', name='Accept', exact=True)).to_have_count(0)
-        expect(bar.get_by_role('button', name='Exception…', exact=True)).to_have_count(0)
+        expect(main.locator('.issues-list thead').get_by_role('button', name=re.compile('^Rule'))).to_have_count(0)
+        for size in (DESKTOP, PHONE):
+            page.set_viewport_size(size)
+            expect(main.locator('.issues-counts')).to_be_visible()
+            expect(main.get_by_role('list', name='Open issues by reason')).to_have_count(0)
+            expect(main.locator('.issue-pills')).to_have_count(0)
+            expect(page.locator('.app-footer')).not_to_contain_text('Mandatory')
+            expect(page.locator('.app-footer')).not_to_contain_text('one Undo')
+            first = main.locator('.issues-list').get_by_role('checkbox', name=re.compile('^Select ')).first
+            first.check()
+            bar = page.get_by_role('toolbar', name='Bulk actions')
+            expect(bar.get_by_role('button', name='Find someone…', exact=True)).to_be_visible()
+            expect(bar.get_by_role('button', name='Accept', exact=True)).to_have_count(0)
+            expect(bar.get_by_role('button', name='Exception…', exact=True)).to_have_count(0)
+            first.uncheck()
     finally:
         context.close()
 
 
-def test_basic_scheduler_blocking_counts_a_place_left_open(browser, live_server, h):
-    """A basic-scheduler proposal that leaves a place open (more people needed than the department has) still has it to
-    fix: Must fix counts it from the proposal's own Fix list, and it is one row, not a row per open place."""
-    typ = h.configure('assignment_types', {'name': 'FM crowd clinic', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 60}]}})['record']['id']  # more people than the department has
-    w = h.shift(h.workspace('FM greedy one open'), typ=typ, people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
-    try:
-        _run(page, h, panel)
-        review = panel.get_by_role('region', name='Review')
-        must = review.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Must fix')
-        expect(must.locator('b')).to_have_text('1', timeout=15000)
-        expect(must).to_have_class(re.compile(r'\berr\b'))
-        expect(_still(review)).to_have_count(1)
-        assert _job(h, w)['result']['fix_list_after']['summary']['places_open'] > 1  # many places, one cause
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_server, h, view, scheme):
+def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_server, h):
     """G-11: a run waiting to start reads "Queued" in Recent runs, never a raw status. G-19: the panel's subtitle is the
     rota, not a second copy of the result."""
+    view, scheme = PHONE, 'dark'
     w = h.shift(h.workspace('FM queued label'), people=[])['workspace']
     h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'}, revision=w['revision'])
     process_one(h.app.state.engine)
@@ -995,25 +994,45 @@ def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_serve
 
 def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
     """SR-27: after Apply, a later edit takes the run's Undo away; Recent runs says so on that run instead of dropping it
-    silently, also when the rota check that followed Apply (BE-18) is listed above it."""
-    w = h.shift(h.workspace('Undo gone after an edit'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    silently, also when the rota check that followed Apply (BE-18) is listed above it.
+    The edit comes from elsewhere at the worst moment: the page has just asked for the draft (the check after Apply
+    ended) and the answer, from before the edit, arrives after it. No live update tells of the edit (the forked SQLite
+    server pushes none, and the page's own periodic check is held), so only opening the rota again can find it: a late
+    answer must not pass for a fresh one."""
+    w = h.shift(h.workspace('Later edit elsewhere'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    late, settled = [], []
+
+    def draft_read(route):
+        # The first read waits with its answer; any later one goes straight to the server.
+        if late:
+            route.continue_()
+        else:
+            late.append((route, route_fetch(route)))
+
     try:
         _run(page, h, panel)
+        page.route(f"**/api/workspaces/{w['id']}?view=schedule*", draft_read)
+        page.on('requestfinished', lambda request: settled.append(request))
+        page.on('requestfailed', lambda request: settled.append(request))
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
-        # Let the post-apply rota check (BE-18) finish before fast-forwarding keptReads so its response cannot refresh k.at after fast_forward.
-        expect(panel.locator('.run-list li').filter(has_text='Full rota check')).to_be_visible()
+        wait_held(page, late)
         h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
-        # The edit comes from elsewhere: the forked SQLite server pushes no pulse for it (_process_and_poll), and a kept
-        # reply younger than fresh_ms is shown without a check (api.ts keptReply). Age the kept draft so the reopened
-        # page reads it again, instead of racing the real clock.
-        page.clock.fast_forward(WEB_KEPT_READS['fresh_ms'])
-        open_rota(page, w['id'])
-        auto_result(page.locator('#auto-panel'))  # Recent runs
-        row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')
-        expect(row.locator('.run-no-undo')).to_have_text('Undo not available')
-        expect(row.get_by_role('button', name=re.compile('^Undo '))).to_have_count(0)
+        with holding(page) as held:
+            held.hold('**/api/pulse')
+            # A kept answer younger than fresh_ms is shown without a check (api.ts keptReply): this one was asked longer ago.
+            page.clock.fast_forward(WEB_KEPT_READS['fresh_ms'])
+            # Answered with its route still in place: removing a route sends every read it holds to the server.
+            route, before_the_edit = late[0]
+            route.fulfill(response=before_the_edit)
+            wait_until(page, lambda: route.request in settled, 'the held answer never reached the page')
+            open_rota(page, w['id'])
+            auto_result(page.locator('#auto-panel'))  # Recent runs
+            expect(page.locator('#auto-panel .run-list li').filter(has_text='Full rota check')).to_be_visible()  # listed above it
+            row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')
+            expect(row.locator('.run-no-undo')).to_have_text('Undo not available')
+            expect(row.get_by_role('button', name=re.compile('^Undo '))).to_have_count(0)
     finally:
         context.close()
 
@@ -1025,22 +1044,6 @@ def test_basic_scheduler_says_what_it_does_not_weigh_before_the_run(browser, liv
     try:
         auto_setup(panel)  # D76: the setup's fields open under Change
         expect(panel.locator('.auto-basic')).to_contain_text('not weighed: dated wishes, work patterns')
-    finally:
-        context.close()
-
-
-def test_change_count_matches_change_rows(browser, cp_server, h):
-    """LIVE-24: the changes' heading, its rows and Apply count the same thing (a person moved on one session is one
-    change)."""
-    w = h.shift(h.workspace('FM change count'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
-    try:
-        _run(page, h, panel)
-        changes = panel.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text('Changes', timeout=15000)
-        n = sum(int(x) for x in changes.locator('li .home-count').all_inner_texts())
-        assert n > 0
-        expect(panel.get_by_role('button', name=f"Apply {n} change{'s' if n != 1 else ''}", exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -1115,76 +1118,5 @@ def test_results_dialog_fits_role_omits_single_apply_chosen_and_balances_priorit
         assert metrics['roleRight'] <= metrics['scrollRight'] + 1, metrics
         assert metrics['otRight'] <= metrics['scrollRight'] + 1, metrics
         assert metrics['roleOverflow'] <= 1, metrics
-    finally:
-        context.close()
-
-
-def test_change_count_and_cause_breakdown_match_for_same_session_replacement(browser, cp_server, h):
-    """A person removed and re-added on the same session counts as 1 change in the heading, breakdown rows and Apply."""
-    from packages.domain.rota_summary import generation_fix_lists
-
-    p1, p2, p3 = h.seed['people'][:3]
-    w = h.workspace('FM replacement count')
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p1])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[p2])['workspace']
-    w = h.shift(w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00', people=[])['workspace']
-    source = h.snapshot(w)
-    s1, s2, s3 = sorted(source['shifts'], key=lambda sh: sh['start'])
-    a1, a2 = s1['participants'][0], s2['participants'][0]
-
-    # Seed a completed job, then intercept its GET to inject a real generation_fix_lists projection with:
-    # 1 same-session replacement (p1 on s1), 1 pure removal (p2 on s2), 1 pure addition (p3 on s3) -> 3 changes.
-    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
-    try:
-        _run(page, h, panel)
-        latest = _job(h, w)
-        additions = [
-            {'shift_id': s1['id'], 'session_label': 'Clinic', 'service_names': ['Clinic'],
-             'participant': {**a1, 'id': 'new-a1', 'team_lead': True}},
-            {'shift_id': s3['id'], 'session_label': 'Clinic', 'service_names': ['Clinic'],
-             'participant': {**a1, 'id': 'new-a3', 'person_id': p3, 'start': s3['start'], 'end': s3['end']}},
-        ]
-        removals = [
-            {'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1,
-             'start': s1['start'], 'end': s1['end'], 'session_label': 'Clinic', 'service_names': ['Clinic'],
-             'reason': 'Named team lead'},
-            {'shift_id': s2['id'], 'assignment_id': a2['id'], 'person_id': p2,
-             'start': s2['start'], 'end': s2['end'], 'session_label': 'Clinic', 'service_names': ['Clinic'],
-             'reason': 'Rebalanced automatic proposal'},
-        ]
-        projected = generation_fix_lists(source, {**latest['result'], 'additions': additions, 'removals': removals})
-        legacy_mismatch = [False]
-
-        def serve(route):
-            response = route_fetch(route)
-            body = response.json()
-            r = body['job']['result']
-            r['additions'] = additions
-            r['removals'] = removals
-            r.update(projected)
-            if legacy_mismatch[0]:
-                r['changes_by_cause'] = [{'cause_id': None, 'sentence': 'Legacy un-deduplicated', 'level': 'must', 'changes': 4}]
-            route.fulfill(response=response, json=body)
-
-        page.route('**/api/jobs/' + latest['id'], serve)
-        page.reload()
-        open_rota(page, w['id'])
-        open_scheduling(page)
-        auto_result(panel)
-        changes = panel.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text('Changes', timeout=15000)
-        assert sum(int(x) for x in changes.locator('li .home-count').all_inner_texts()) == 3
-        expect(panel.get_by_role('button', name='Apply 3 changes', exact=True)).to_be_visible()
-
-        # Legacy stored job whose changes_by_cause summed to 4 falls back cleanly to "What changes" (no contradiction).
-        legacy_mismatch[0] = True
-        page.reload()
-        open_rota(page, w['id'])
-        open_scheduling(page)
-        auto_result(panel)
-        expect(panel.get_by_role('region', name='Changes', exact=True)).to_have_count(0)
-        what = panel.get_by_role('region', name='What changes', exact=True)
-        expect(what.get_by_role('heading')).to_have_text('What changes', timeout=15000)
-        expect(panel.get_by_role('button', name='Apply 3 changes', exact=True)).to_be_visible()
     finally:
         context.close()

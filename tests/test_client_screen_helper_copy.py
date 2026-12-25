@@ -24,7 +24,7 @@ import pathlib
 import subprocess
 
 from tests.test_client_app_fragments import cut
-from tests.test_client_department_general_save import DEPT_DOM
+from tests.test_client_settings_sections import DEPT_DOM
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP_CSS = ROOT / 'apps/web/public/assets/app.css'
@@ -346,7 +346,7 @@ process.exit(0);
     assert 'Filter shows empty types and ended lines.' not in got['viewer']['text']
 
 
-def test_rules_propose_history_and_branding_dialogs_have_no_subtitles(client_modules):
+def test_rules_propose_and_history_dialogs_have_no_subtitles_and_branding_says_what_saving_does(client_modules):
     branding_url = json.dumps((client_modules / 'branding_settings.js').as_uri())
     rc_url = json.dumps((client_modules / 'rule_catalogue.js').as_uri())
     gen_url = json.dumps((client_modules / 'generated.js').as_uri())
@@ -389,9 +389,13 @@ globalThis.fetch = async path => {{
 }};
 const branding = await import({branding_url});
 const rc = await import({rc_url});
-const brandBox = await branding.brandingPanel();
+const host = {{me: () => ({{department: {{id: 'd1', revision: 1}}, organisation: {{id: 'o1', revision: 1}}}}), may: () => true, saved: async () => {{}}, patched() {{}}, discard() {{}}, reload() {{}}, setLeave() {{}}, navigate() {{}}, calendars: () => [], opens: () => false}};
+const brandBox = document.createElement('div');
 document.body.append(brandBox);
-brandBox.querySelectorAll('button').find(b => b.textContent.trim() === 'Edit').click();
+await branding.brandingSection(brandBox, host, () => true);
+const shortName = brandBox.querySelectorAll('input').find(i => i.getAttribute('name') === 'Short name');
+shortName.value = 'Ward'; shortName.dispatchEvent(new Event('input', {{bubbles: true}}));
+brandBox.querySelectorAll('button').find(b => b.textContent.trim() === 'Save settings').click();
 await settle();
 const dlgHead = dlg => {{
   const head = dlg.querySelector('.dialog-head');
@@ -435,7 +439,7 @@ console.log(JSON.stringify({{ruleName: baseEntry.name, brandHead, histHead, prop
 process.exit(0);
 """)
     assert got['failures'] == [], got
-    assert got['brandHead'] == {'title': 'Name and logo', 'sub': ''}
+    assert got['brandHead'] == {'title': 'Save name and logo', 'sub': 'Every department shows these, and so does the sign-in page.'}
     assert got['histHead'] == {'title': f"History · {got['ruleName']}", 'sub': ''}
     assert got['propHead']['title'].startswith('Propose ') and got['propHead']['sub'] == ''
     assert 'One new version of ' not in tree_src

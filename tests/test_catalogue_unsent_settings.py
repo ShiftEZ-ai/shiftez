@@ -1,6 +1,15 @@
 """A setting that a form does not know is left out of its save. Leaving it out never changes it: who may work a duty type
 stays limited, a contact type stays without its call action. An explicit value, and Undo, still change it."""
+from copy import deepcopy
+
+import pytest
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services.issues import best_replacements
 from packages.contracts import schemas as s
+from packages.domain import cp_sat, generation
+from packages.domain.validation import evaluate
 
 LIMITS = ('programme_required', 'required_programme_ids')
 
@@ -78,3 +87,59 @@ def test_renaming_a_contact_type_keeps_its_call_action_off(h):
     assert (renamed['name'], renamed['action_off']) == ('Quiet line, renamed', True)
     on = h.configure('contact_types', {**value, 'action_off': False}, row['id'], renamed['revision'])['record']
     assert on['action_off'] is False
+
+
+
+def rotas(h, duty, name, lead, member, outsider):
+    """A rota with a session that has open places and one the member works, and a rota where the outsider was put in by hand."""
+    times = lambda day: (f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00')
+    rota = h.shift(h.workspace(name), *times('2026-10-05'), people=[lead], typ=duty)['workspace']
+    rota = h.shift(rota, *times('2026-10-06'), people=[lead, member], typ=duty)['workspace']
+    return rota, h.shift(h.workspace(name + ', by hand'), *times('2026-10-07'), people=[lead, outsider], typ=duty)['workspace']
+
+
+def who_may_work(h, rota, seated, member, outsider):
+    """Everybody who decides who works a session: the list of candidates, the rota check, the replacement and both
+    schedulers."""
+    detail = h.detail(rota)
+    workspace, (open_shift, full_shift) = detail['workspace'], [
+        shift['id'] for shift in sorted(detail['shifts'], key=lambda shift: shift['start'])]
+    listed = h.client('coordinator').post('/api/planner/fill-options', json={
+        'workspace_id': workspace['id'], 'shift_id': open_shift, 'expected_revision': workspace['revision']})
+    assert listed.status_code == 200, listed.text
+    data = h.snapshot(workspace)
+    replacement, = best_replacements(data, {(full_shift, member): ['replace']}, set(h.seed['people']))
+    results = [scheduler.generate(deepcopy(data), 5) for scheduler in (generation, cp_sat)]
+    return {
+        'candidates': {row['person_id']: row['status'] for row in listed.json()['candidates']},
+        'check': sorted({f['code'] for f in evaluate(h.snapshot(seated))['findings'] if f.get('person_id') == outsider}),
+        'replacement': replacement['replacement_id'],
+        'schedulers': [(result['status'], {row['participant']['person_id'] for row in result.get('additions', ())}) for result in results]}
+
+
+@pytest.mark.parametrize('limit', ['duty', 'trainees'])
+def test_a_rename_never_opens_the_duty_to_somebody_outside_the_programme(h, limit):
+    """The limit is worth what it stops: every answer to "who may work it" is the same before the rename and after it."""
+    outsider, member, lead = h.seed['people']
+    with transaction(h.app.state.engine, write=True) as db:
+        for row in db.query(m.Membership).filter(m.Membership.person_id.in_((outsider, member))):
+            row.category_id = h.seed['trainee_category']
+    programme = h.configure('programmes', {'name': 'Limit programme', 'starts_on': '2020-01-01'})['record']['id']
+    for person in (member, lead):
+        h.configure('programme_memberships', {'person_id': person, 'programme_id': programme, 'starts_on': '2020-01-01', 'ends_on': '2030-01-01'})
+    supervision = {'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': None}
+    limits = ({'programme_required': True, 'required_programme_ids': [programme]} if limit == 'duty'
+              else {'supervision': {**supervision, 'programme_required': True}})
+    row = h.configure('assignment_types', {'name': 'Limited duty', 'starts_on': '2020-01-01', 'definition': {
+        'purpose': 'staffed', 'requirements': [{'minimum': 3}], 'supervision': supervision, **limits}})['record']
+    started = rotas(h, row['id'], 'Started before', lead, member, outsider)
+    before = who_may_work(h, *started, member, outsider)
+    # The third place stays open: the first scheduler says so, the second that the session's minimum cannot be met.
+    assert before == {'candidates': {member: 'warn', outsider: 'blocked'}, 'check': ['NOT_ELIGIBLE'], 'replacement': None,
+                      'schedulers': [('candidate_with_gaps', {member}), ('requirements_conflict', set())]}
+    h.configure('assignment_types', sent('assignment_types', row, name='Limited duty, renamed', definition=without_limits(row['definition'])),
+                row['id'], row['revision'])
+    # A session keeps the limits from the day it was added, so one that is added now shows what the rename did to them.
+    added = rotas(h, row['id'], 'Added after', lead, member, outsider)
+    assert who_may_work(h, *added, member, outsider) == before
+    assert who_may_work(h, *started, member, outsider) == before

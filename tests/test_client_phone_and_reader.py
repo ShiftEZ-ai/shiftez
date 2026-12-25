@@ -8,13 +8,22 @@ from tests.test_client_unlinked_empty_state import cut
 CSS = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
 
 
-def test_an_icon_button_is_held_while_its_work_runs_and_keeps_the_focus(client_modules):
+def test_an_icon_button_that_saves_once_is_held_while_it_runs_and_keeps_the_focus(client_modules):
     run_dom(client_modules, r"""
-let runs=0;const first=hold(),b=dom.iconButton('Save it','check',()=>{runs++;return runs===1?first.promise:Promise.reject(new Error('No answer'));});
+let runs=0;const first=hold(),b=dom.iconButton('Save it','check',()=>{runs++;return runs===1?first.promise:Promise.reject(new Error('No answer'));},{once:true});
 main.append(b);b.focus();b.click();b.click();
 assert.equal(runs,1);assert.equal(b.getAttribute('aria-busy'),'true');assert.equal(document.activeElement,b);
 first.send();await settle();assert.equal(b.getAttribute('aria-busy'),null);
 b.click();await settle();b.click();assert.equal(runs,3);  // free again, after a failure too
+assert.equal(b.getAttribute('once'),null);
+""")
+
+
+def test_an_icon_button_whose_press_means_the_next_step_takes_every_press(client_modules):
+    run_dom(client_modules, r"""
+let runs=0;const slow=hold(),undo=dom.iconButton('Undo','undo',()=>{runs++;return slow.promise;});
+main.append(undo);undo.click();undo.click();undo.click();
+assert.equal(runs,3);assert.equal(undo.getAttribute('aria-busy'),null);slow.send();await settle();
 """)
 
 

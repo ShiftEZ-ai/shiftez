@@ -1036,17 +1036,18 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
 /** The button opens a form or another dialog, which a screen reader then says. (A menu or popover: opens, below.) */
 export const opensForm=<T extends HTMLElement>(b:T):T=>{b.setAttribute('aria-haspopup','dialog');return b;};
 export const formButton=(...made:Parameters<typeof button>)=>opensForm(button(...made));
-/** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
+/** Icon-only button: accessible name and hover/focus tooltip come from `label`. It takes every press: a second one often
+ *  means the next step (Undo, Redo, the next page), and what queues or refuses it is the action's own. `once` is for an
+ *  action whose second press would send the SAME save again: held while it runs, not disabled, so the focus stays. */
 /** A text button with a leading icon (the one way buttons get icons). */
 export const withIcon=(node:HTMLButtonElement,name:IconName)=>{node.prepend(icon(name));return node;};
 export function iconButton(label: string, name: IconName, action: (event: MouseEvent) => unknown, attrs: Record<string, unknown> = {}) {
-  const {class:extra,...rest}=attrs;
+  const {class:extra,once,...rest}=attrs;
   const b = el('button',{type:'button','aria-label':label,'data-tip':label,...rest,class:`icon-button ${extra||''}`},icon(name));
-  // Held while its work runs, so a second tap never saves twice; not disabled, so the focus stays on it.
   let running=false;
   b.addEventListener('click',event=>{if(running)return;try{const r=action(event);if(!(r instanceof Promise))return;
-    running=true;b.setAttribute('aria-busy','true');
-    r.catch(e=>{reportError(e);}).finally(()=>{running=false;b.removeAttribute('aria-busy');});}catch(e){reportError(e);}});
+    const done=r.catch(e=>{reportError(e);});if(!once)return;
+    running=true;b.setAttribute('aria-busy','true');void done.finally(()=>{running=false;b.removeAttribute('aria-busy');});}catch(e){reportError(e);}});
   return b;
 }
 /** Decorative beside the app's name (the link or heading it sits in names it). */

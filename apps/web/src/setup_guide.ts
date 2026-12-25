@@ -1,5 +1,5 @@
-import {CAPABILITY,helpButton,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
-import {closeDock} from './side_panel.js';
+import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,helpButton} from './dom.js';import {openFiltered} from './table_view.js';
+import {closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
@@ -128,6 +128,24 @@ export function missingSetup(ctx:Context,kind:string,prefix=''):HTMLElement|null
   // The form cannot be saved without this choice, so going to set it up closes the form instead of leaving it behind.
   node.append(dest.go?button(dest.goLabel,()=>closeAndGo(node,dest.go!),'link-button'):dest.adminText);
   return node;
+}
+
+/** A recurring session the server left out of a rota: its own set-up doesn't fit its duty type (planning.py series_left_out). */
+export type LeftOut={series_id:string;name:string;code:string;message:string};
+/** Each one by name with the reason, and the way to repair it: its record for who may change it, else who can. */
+export function leftOutList(ctx:Context,rows:readonly LeftOut[]):HTMLElement{
+  const mayOpen=!!ctx.setup?.can?.('recurring_series');
+  const node:HTMLElement=el('div',{class:'left-out'},el('strong',{},`${plural(rows.length,'recurring session')} can’t be added`),
+    el('ul',{},...rows.map(r=>el('li',{},`${r.name} · ${r.message}. `,
+      mayOpen?button('Open',()=>closeAndGo(node,()=>ctx.navigate('configuration/recurring_series?open='+encodeURIComponent(r.series_id))),'link-button',{'aria-label':`Open ${r.name}`}):null))),
+    mayOpen?null:el('p',{class:'hint'},'An admin can correct this in Configuration › Recurring sessions.'));
+  return node;
+}
+/** Says what a save added. Anything left out keeps the message on screen, with the reasons one press away; its Undo stays. */
+export function notifyAdded(ctx:Context,message:string,left:readonly LeftOut[]=[]):void{
+  if(!left.length){notify(message);return;}
+  notify(`${message} Not added: ${namesWords(left.map(r=>r.name))}.`,'warning',undefined,undefined,
+    {label:'See why',run:()=>dockPanel({key:'left-out',title:'Not added to the rota',build:({body})=>{body.append(leftOutList(ctx,left));}})},{undoOnWarning:true,stay:true});
 }
 
 /** Next step shown inside an open picker when empty (replacing "Nothing to choose yet"), permission-gated and closing

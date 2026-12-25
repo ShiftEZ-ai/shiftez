@@ -3,8 +3,8 @@ import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {choiceBox,compareSessions,typedText} from './duty_choice.js';
-import {helpButton,helpHeading,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
-import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
+import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday,helpHeading} from './dom.js';
+import {formButton,WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {whenPressEnds,formValues,nowLoaded,alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
@@ -18,7 +18,7 @@ import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
-import {attachEmptySetup,missingSetup,type SetupOpeners} from './setup_guide.js';
+import {attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import type {WorkspaceCompactDetail} from './generated.js';
 import {peoplePickerScope} from './people_picker.js';
@@ -615,6 +615,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const services=multi('Clinics and services',options(all(ctx,'services')),d.service_ids||[]);
         attachEmptySetup(ctx,typ,'assignment_types');attachEmptySetup(ctx,location,'locations');
         const missingServices=missingSetup(ctx,'services');if(missingServices)services.wrap.append(missingServices);
+        requireClinic(ctx,services,typ,missingServices);
         const anchor=field('First week of the pattern','date',d.anchor||dateValue(start.input),{required:true});
         const interval=field('Repeat every (weeks)','number',d.interval_weeks||1,{min:1,max:12,required:true});
         const occurrence=select('Monthly weekday',[{value:'',label:'Every matching week'},{value:'1',label:'First'},{value:'2',label:'Second'},{value:'3',label:'Third'},{value:'4',label:'Fourth'},{value:'5',label:'Fifth'},{value:'-1',label:'Last'}],d.month_occurrence==null?'':String(d.month_occurrence),false);
@@ -636,7 +637,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const needed=el('p',{class:'series-staff span-2','aria-live':'polite'});
         const drawNeeded=()=>{const type=lookup(ctx,'assignment_types',typ.input.value);
           needed.replaceChildren(...(type?[el('span',{class:'muted'},'Staff needed per session '),el('strong',{},staffNeeded(type)),el('span',{class:'muted'},` · from ${labelOf(type)}`),
-            button('Edit duty type',()=>catalogueForm(ctx,'assignment_types',type),'link-button')]:[el('span',{class:'muted'},'Staff needed comes from the duty type.')]));};
+            formButton('Edit duty type',()=>catalogueForm(ctx,'assignment_types',type),'link-button')]:[el('span',{class:'muted'},'Staff needed comes from the duty type.')]));};
         // A new pattern is named after its clinic and duty type ("Poly Urgent Clinic · Morning") until a name is typed.
         const offer=suggested(name.input,!!row?.name);
         const suggest=()=>{const clinic=services.labels()[0]||(location.input.value?labelOf(lookup(ctx,'locations',location.input.value)||{}):''),type=typ.input.value?labelOf(lookup(ctx,'assignment_types',typ.input.value)||{}):'';
@@ -995,7 +996,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       const urgent=Boolean(base&&urgency.input.value==='urgent');const result=await command('workspace.create',{name:name.input.value,starts_on:fits?fits.starts_on:dateValue(start.input),
         ...(fits?.choice==='replace_from'?{replaces_publication_id:fits.publication_id}:{}),ends_on:base?base.ends_on:shift(dateValue(end.input),1),base_publication_id:base?.id||null,context_draft_id:context?.input.value||null,urgency:urgent?'urgent':'routine',urgency_reason:urgent?urgentReason.input.value:'',baseline:custom?{mode:'custom',sources}:{mode:'department'},source_workspace_id:!base&&setup.input.value==='previous'?source.input.value:null,source_revision:!base&&setup.input.value==='previous'?previous.find(r=>r.id===source.input.value)?.revision:null,copy_people:people.input.checked,series_ids:!base&&setup.input.value==='patterns'?templateIds():[],generate_assignments:!base&&setup.input.value!=='empty'&&automate.input.checked});
       if(!base&&setup.input.value!=='empty'&&automate.input.checked)window.dispatchEvent(new CustomEvent('rota-auto-schedule',{detail:{workspace:result.workspace.id}}));
-      ctx.setWorkspace(result.workspace.id);ctx.navigate('schedule');notify(base?'Amendment draft saved. Nothing published.':['Draft saved',result.setup?.created?plural(result.setup.created,'session')+' created':!base&&setup.input.value==='previous'&&!result.setup?.skipped?'0 sessions copied (the previous rota has none)':'',result.setup?.skipped?plural(result.setup.skipped,'date')+' skipped':'',result.template_skipped?.length?plural(result.template_skipped.length,'template place')+' left open (on leave, away or already booked)':''].filter(Boolean).join(' · ')+'. Nothing published.');await ctx.refresh();};
+      ctx.setWorkspace(result.workspace.id);ctx.navigate('schedule');notifyAdded(ctx,base?'Amendment draft saved. Nothing published.':['Draft saved',result.setup?.created?plural(result.setup.created,'session')+' created':!base&&setup.input.value==='previous'&&!result.setup?.skipped?'0 sessions copied (the previous rota has none)':'',result.setup?.skipped?plural(result.setup.skipped,'date')+' skipped':'',result.template_skipped?.length?plural(result.template_skipped.length,'template place')+' left open (on leave, away or already booked)':''].filter(Boolean).join(' · ')+'. Nothing published.',result.left_out);await ctx.refresh();};
   },'Create draft');
 }
 
@@ -1051,6 +1052,19 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
 type EditAuthority=Partial<Pick<WorkspaceCompactDetail,'workspace'|'can_change_fixed'>>;
 export const unrestrictedEdits=(data:EditAuthority|null|undefined)=>data?.can_change_fixed;
 export const sessionsHeld=(data:WorkspaceData|null|undefined)=>unrestrictedEdits(data)===false;
+/** D-074: a form's Clinics field is required exactly when the server requires it (needsClinic), so it never reads "(optional)"
+ *  for a staffed duty and Save stops at the field; the cue follows the duty type. A tick list has no required state: its
+ *  first box carries the message. `missing`: the line that says no clinics exist yet. */
+function requireClinic(ctx:Context,services:{wrap:HTMLElement;values:()=>string[]},typ:{input:HTMLSelectElement},missing:HTMLElement|null){
+  const check=()=>{const need=needsClinic(lookup(ctx,'assignment_types',typ.input.value));
+    if(missing)missing.hidden=!need;
+    const holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
+    const was=holder.required;if(holder instanceof HTMLSelectElement)holder.required=need;
+    holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic':'');
+    syncProblem(holder);
+    const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
+  services.wrap.addEventListener('change',check);typ.input.addEventListener('change',check);check();
+}
 /** `like` starts a new session from an existing one (same duty, place, services and times) on `day`. Every Add session
  *  comes here: on a rota whose sessions are held (sessionsHeld) it says why instead of opening a form the server refuses. */
 /** `typed`: the values to go on with after the session changed (duty_choice.ts), `shift` being the session as saved now. */
@@ -1071,17 +1085,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const services=multi('Clinics',serviceChoices,base?.service_ids||(serviceChoices.length===1?[serviceChoices[0].value]:[]));
     const missingServices=missingSetup(ctx,'services','Staffed duties need a service.');
     if(missingServices)services.wrap.append(missingServices);
-    // D-074: required exactly when the server requires it (needsClinic), so the field never reads "(optional)" for a staffed
-    // duty and Save stops at the field; the cue follows the duty type. A tick list has no required state: its first box
-    // carries the message.
-    const needService=()=>{const need=needsClinic(lookup(ctx,'assignment_types',typ.input.value));
-      if(missingServices)missingServices.hidden=!need;
-      const holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
-      const was=holder.required;if(holder instanceof HTMLSelectElement)holder.required=need;
-      holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic':'');
-      syncProblem(holder);
-      const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
-    services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
+    requireClinic(ctx,services,typ,missingServices);
     const typeTiming=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;
     const initialTimes=base?{start:moved(base.start),end:moved(base.end)}:defaultSessionTiming(day,typeTiming())||{start:`${day}T08:00`,end:`${day}T12:00`};
     const savedDay=shift?toLocal(shift.start,zone).slice(0,10):initialTimes.start.slice(0,10);
@@ -2114,24 +2118,24 @@ export function calendarProtectionPanel(ctx:Context,entry:Row){
         body.replaceChildren(note(active.length||legacy?.status==='active'?'Approved protection keeps the programme off duty at its stated times. Calendar names and descriptions can change separately. Retire or undo protection before moving the calendar dates or programme.'
           :'These calendar dates do not keep anyone off duty until protection is independently approved.'));
         if(legacy)body.append(el('div',{class:'actions'},statusBadge(legacy.status,'Protected time · '+legacy.status),
-          can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)?button('Update protected time',()=>protectTimeForm({...ctx,refresh:changed},entry,legacy),'secondary small'):''));
-        if(can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&entry.kind==='academic_block'&&!legacy)body.append(button('Add protection',()=>protectionFactForm({...ctx,refresh:changed},entry),'secondary small'));
+          can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)?formButton('Update protected time',()=>protectTimeForm({...ctx,refresh:changed},entry,legacy),'secondary small'):''));
+        if(can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&entry.kind==='academic_block'&&!legacy)body.append(formButton('Add protection',()=>protectionFactForm({...ctx,refresh:changed},entry),'secondary small'));
         if(!protections.length&&!legacy)body.append(emptyLine('No protection recorded.'));
         const rows=protections.map(f=>{
           const l=f.data.line as RuleLine,summary=`${(l.weekdays||[]).length===7?'Every day':weekdayNames(l.weekdays||[])} · ${l.start_time}–${l.end_time}`;
           const dates=dateUnits([formatDate(l.starts_on||entry.starts_on),'– '+formatDate(lastIncludedDate(l.ends_on||entry.ends_on))]);
           const linked=!!f.migration_proposal_id,own=f.proposed_by===ctx.me.identity_id,actions=[];
-          if(f.status==='active'&&can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&!pending.some(p=>p.replaces_id===f.id))actions.push(button('Change…',()=>protectionFactForm({...ctx,refresh:changed},entry,f),'secondary small'));
+          if(f.status==='active'&&can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&!pending.some(p=>p.replaces_id===f.id))actions.push(formButton('Change…',()=>protectionFactForm({...ctx,refresh:changed},entry,f),'secondary small'));
           if(!linked&&f.status==='proposed'){
-            if(can(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',own))actions.push(button('Review',()=>ruleReview({...f,name:'Protected time · '+labelOf(entry)},true,true,changed,
+            if(can(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',own))actions.push(formButton('Review',()=>ruleReview({...f,name:'Protected time · '+labelOf(entry)},true,true,changed,
               (kind,id)=>labelOf(all(ctx,kind).find(r=>r.id===id)),ctx.me.organisation.timezone,false,[],'Protected time · '+labelOf(entry),summary,ctx,'calendar.protection'),'primary small'));
-            if(own&&can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN))actions.push(button('Withdraw',()=>decide(f,'undo','Withdraw protection','It never applies; the proposal remains in history.','Withdraw'),'ghost small'));
-            else if(can(CAPABILITY.APPROVER,CAPABILITY.COORDINATOR,CAPABILITY.ADMIN))actions.push(button('Decline',()=>decide(f,'decline','Decline protection','The approved protection remains as it is.','Decline'),'ghost small'));
+            if(own&&can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN))actions.push(formButton('Withdraw',()=>decide(f,'undo','Withdraw protection','It never applies; the proposal remains in history.','Withdraw'),'ghost small'));
+            else if(can(CAPABILITY.APPROVER,CAPABILITY.COORDINATOR,CAPABILITY.ADMIN))actions.push(formButton('Decline',()=>decide(f,'decline','Decline protection','The approved protection remains as it is.','Decline'),'ghost small'));
           }
-          if(!linked&&f.status==='active'&&can(CAPABILITY.APPROVER))actions.push(button('Retire',()=>decide(f,'retire','Retire protection','It stops applying. The approved record stays in history.','Retire'),'ghost small'),
-            button('Undo',()=>decide(f,'undo','Undo protection','Restore its predecessor, if any. The decision stays in history.','Undo'),'ghost small'));
+          if(!linked&&f.status==='active'&&can(CAPABILITY.APPROVER))actions.push(formButton('Retire',()=>decide(f,'retire','Retire protection','It stops applying. The approved record stays in history.','Retire'),'ghost small'),
+            formButton('Undo',()=>decide(f,'undo','Undo protection','Restore its predecessor, if any. The decision stays in history.','Undo'),'ghost small'));
           if(!linked&&f.status==='retired'&&f.approved_by&&can(CAPABILITY.APPROVER)&&!protections.some(p=>p.replaces_id===f.id&&['active','proposed'].includes(p.status)))
-            actions.push(button('Restore',()=>decide(f,'undo','Restore protection','It applies again with its previously approved details.','Restore'),'ghost small'));
+            actions.push(formButton('Restore',()=>decide(f,'undo','Restore protection','It applies again with its previously approved details.','Restore'),'ghost small'));
           return [el('span',{},summary,el('small',{class:'muted'},conditionsText(l.who,(key,id)=>{const kind=RULE_FIELDS.find(x=>x.key===key)?.kind;return tagLabel(ctx,id)||(kind?labelOf(all(ctx,kind).find(r=>r.id===id)):id);})||'Programme members')),
             dates,statusBadge(f.status,f.status==='active'&&f.on===false?'Off':undefined),el('div',{class:'actions'},...actions),f.reason||''];
         });

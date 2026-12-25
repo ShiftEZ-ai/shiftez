@@ -3,7 +3,7 @@
  *  Archive's message offers Undo (api.ts UNDO: it restores); a baseline-backed Delete is a recoverable archive and offers
  *  Undo too, while a legacy no-baseline delete is permanent. The Archived rotas panel lists them with who, when and why,
  *  and the actions available while archived. */
-import {el,button,empty,confirmAction,notify,reportError,formatDate,departmentDateTime,statusLabel,type IconName,PAGE_WHY} from './dom.js';
+import {formButton,el,button,empty,confirmAction,notify,reportError,formatDate,departmentDateTime,statusLabel,type IconName,PAGE_WHY} from './dom.js';
 import {get,command,rotaMeta,ApiError,deleteWasRecoverable} from './api.js';
 import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
@@ -128,8 +128,8 @@ export async function archivedRotas(me:string,restored:(w:Row)=>unknown,offset=0
       const restoreLabel=lifecyclePresentation(w,'workspace.restore').label;
       const deleteLabel=lifecyclePresentation(w,'workspace.delete_draft').label;
       const restore=actions.includes('workspace.restore')?button(restoreLabel,()=>restoreRota(w,x=>{const shown=restored(x);close();return shown;}).catch(reportError),'secondary small',{'aria-label':`${restoreLabel} ${w.name}`}):null;
-      const remove=actions.includes('workspace.delete_draft')?button(`${deleteLabel}…`,()=>lifecycleDialog(w,'workspace.delete_draft',()=>archivedRotas(me,restored,list.length===1&&offset>0?Math.max(0,offset-100):offset)),'danger small',{'aria-label':`${deleteLabel} ${w.name}`}):null;
-      const clear=w.allowed_actions?.includes('workspace.context')?button('Clear earlier draft link…',()=>{
+      const remove=actions.includes('workspace.delete_draft')?formButton(`${deleteLabel}…`,()=>lifecycleDialog(w,'workspace.delete_draft',()=>archivedRotas(me,restored,list.length===1&&offset>0?Math.max(0,offset-100):offset)),'danger small',{'aria-label':`${deleteLabel} ${w.name}`}):null;
+      const clear=w.allowed_actions?.includes('workspace.context')?formButton('Clear earlier draft link…',()=>{
         confirmAction(`Clear earlier draft link · ${w.name}`,'This rota stays archived.',async reason=>{
           await command('workspace.context',{context_draft_id:null,reason},w.id,w.revision);
           notify('Earlier draft link cleared.');

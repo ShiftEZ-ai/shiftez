@@ -93,7 +93,7 @@ def test_g5_g7_g12b_g13_css_guards():
     assert any(sel == '.page-planner .side-panel' and '--planner-toolbar-height' in d.get('max-height', '') for sel, d in phone_sheets), phone_sheets
     assert any(sel == '.page-planner .wk-panel' and '--planner-toolbar-height' in d.get('max-height', '') for sel, d in phone_sheets), phone_sheets
     app_src = (WEB_SRC / 'app.ts').read_text(encoding='utf-8')
-    assert "compact(button('Add session'" in app_src and "compact(formButton('New rota'" in app_src
+    assert "compact(formButton('Add session'" in app_src and "compact(formButton('New rota'" in app_src
 
     # G12b: Requests .table-scroll participates in both `collection` and `requests-table` container queries.
     assert '.requests .table-scroll{container:collection requests-table/inline-size}' in css

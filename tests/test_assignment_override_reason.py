@@ -169,6 +169,7 @@ def _never(h, workspace, kind):
     ('clash', 'TIME_OVERLAP', 'Already working another duty at this time. No reason can allow this. Choose someone else.'),
     ('min_rest', 'MIN_REST', 'Minimum rest would be breached. No reason can allow breaking “Synthetic rule '),
     ('not_eligible', 'NOT_ELIGIBLE', 'Not eligible for this duty. No reason can allow this. Choose someone else.')])
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('how', ['update', 'preview', 'create'])
 def test_no_reason_is_asked_for_what_no_reason_can_allow(h, monkeypatch, kind, code, words, how):
     """#4765: the first answer of a save without a reason is the answer a reason would get."""

@@ -1,13 +1,14 @@
 """Staffing lines no session can meet together: said only when it is proven, with the two numbers that settle it, and never
 more than a warning."""
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 from itertools import product
 from random import Random
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
+from apps.api.services.rule_catalogue import _line_overlaps, _line_replaces
 from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
 from packages.contracts.schemas import NEVER_OVERRIDDEN, PolicyDefinition
 from packages.domain.rule_conflicts import cannot_be_met
@@ -425,6 +426,8 @@ def test_a_rule_of_many_lines_compares_each_two_conditions_once(monkeypatch):
 
 
 def test_the_shared_answer_follows_everything_it_depends_on():
+    from packages.domain.rule_conflicts import _answer
+    _answer.cache_clear()
     room, site = {'where': tree(is_('location_ids', ROOM))}, {'where': tree(is_('location_ids', SITE))}
     pair = line('least', least=3, **room), line('most', most=2, **site)
     apart = {**DATA, 'locations': {**DATA['locations'], ROOM: {'parent_id': ANNEX}}}
@@ -432,5 +435,72 @@ def test_the_shared_answer_follows_everything_it_depends_on():
     ended = rule(line('least', least=3), line('most', most=2, ends_on='2026-10-02'))
     assert cannot_be_met(ended, DATA, TODAY) and not cannot_be_met(ended, DATA, date(2026, 10, 2))
     assert not cannot_be_met({**ended, 'ends_on': '2026-10-01'}, DATA, TODAY)
+    answers = _answer.cache_info().currsize
+    assert cannot_be_met({**ended, 'department_id': 'another'}, DATA, TODAY) == cannot_be_met(ended, DATA, TODAY)
+    assert _answer.cache_info().currsize == answers + 1  # each department keeps its own
     [later] = cannot_be_met({**rule(line('least', least=3), line('most', most=2)), 'starts_on': '2026-11-01'}, DATA, TODAY)
     assert later['first_day'] == '2026-11-01'
+
+
+@pytest.mark.parametrize('level', [None, 'high', 'no such strength'])
+def test_a_staffing_number_counts_whatever_strength_is_stored(level):
+    """Blank, advisory or unknown: a staffing minimum and maximum always hold, so the pair is named all the same."""
+    policy = rule(line('least', least=3), line('most', most=2))
+    for x in policy['definition']['rule']['lines']:
+        for number in x['numbers'].values():
+            number['level'] = level
+    assert [(x['line'], x['others'][0]['line']) for x in cannot_be_met(policy, DATA, TODAY)] == BOTH
+
+
+@pytest.mark.parametrize('middle,since,replaced', [('high', None, False), ('mandatory', None, True), ('high', -1, False), ('high', 30, True)])
+def test_a_blank_strength_that_is_advice_is_never_told_as_the_line_that_wins(h, middle, since, replaced):
+    """Everyone at most 4 (must), a rank at most 5, one person at most 6 with a blank strength: it takes the rank's strength.
+    While that is advice the must stays, so no page may say that the must gives way to it (issue 4577). `since`: the rank's
+    line begins so many days from today; until it does, the person's line takes the must of everyone and does replace it."""
+    today = date.fromisoformat(h.get('coordinator', '/api/rules/catalogue?version=2')['day'])
+    week = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
+    who = lambda field, value: {'who': tree({'field': field, 'op': 'any', 'values': [value]})}
+    dates = {'starts_on': str(today + timedelta(days=since))} if since is not None else {}
+    lines = [{'id': uid(name), 'numbers': {'max': {'value': value, 'level': level}}, **week, **scope} for name, value, level, scope in (
+        ('everyone', 4, 'mandatory', {}), ('rank', 5, middle, {**who('category_ids', h.seed['category']), **dates}),
+        ('person', 6, None, who('person_ids', h.seed['people'][0])))]
+    found = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines}).json()
+    assert found['issues'] == [] and found['duplicates'] == []
+    # The check of a new line first writes its blank strength out, as that of the line it narrows: the rank's, whenever that begins.
+    assert found['lines'][2]['numbers']['max']['level'] == middle
+    assert (2 in {w for x in found['overlaps'] if x['line'] == 0 for w in x['winners']}) is (middle == 'mandatory')
+    assert (lines[0]['id'] in str(found['line_replaces'].get(lines[2]['id']))) is (middle == 'mandatory')
+    policy = {**rule(*lines, entry='workload_limit'), 'department_id': h.seed['department_id']}
+    everyone = {x['id']: set() if (x.get('starts_on') or '') > str(today) else {'a'} for x in lines}  # one that begins later reaches nobody yet
+    # A stored line keeps its blank strength (the check above fills in that of a new one): what its page says of it.
+    told = _line_replaces(policy, everyone).get(lines[2]['id'], [])
+    assert (lines[0]['id'] in {x['replaced_line_id'] for x in told}) is replaced
+    given_way = _line_overlaps(policy, everyone).get(lines[0]['id'], [])
+    assert (lines[2]['id'] in {x['winner'] for x in given_way}) is replaced
+    assert replaced or not [x for x in attention([policy], everyone, today, data=DATA) if x['kind'] in ('shadowed', 'inherits') and 0 in x['lines']]
+
+
+@pytest.mark.parametrize('middle,cleared', [(None, True), ('mandatory', True), ('high', False)])
+def test_a_blank_no_limit_clears_a_must_only_with_no_advice_between_them(h, middle, cleared):
+    """Everyone at most 1 a week (must), one person "no maximum" with a blank strength. Directly under the must it takes that
+    strength and clears it; with a rank's advice between them it is advice and does not. The rota check and the page agree."""
+    base, people, _ = rota(h)
+    person, week = people[0], {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
+    who = lambda field, value: {'who': tree({'field': field, 'op': 'any', 'values': [value]})}
+    ranks = {x['category_id'] for x in base['memberships'] if x['person_id'] == person}
+    lines = [{'id': uid('everyone'), 'numbers': {'max': {'value': 1, 'level': 'mandatory'}}, **week},
+             *([{'id': uid('rank'), 'numbers': {'max': {'value': 3, 'level': middle}}, **week, **who('category_ids', min(ranks))}] if middle else []),
+             {'id': uid('person'), 'numbers': {'max': {'value': None, 'level': None}}, **week, **who('person_ids', person)}]
+    policy = {**rule(*lines, entry='workload_limit'), 'department_id': h.seed['department_id'], 'revision': 1}
+
+    def broken(rule_in_force):
+        data = {**deepcopy(base), 'policies': [rule_in_force]}
+        for shift in data['shifts'][::2]:
+            place(data, shift['id'], [person])
+        return any(x.get('rule_id') == policy['id'] and x['severity'] == 'error' for x in evaluate(data)['findings'])
+    alone = deepcopy(policy)
+    alone['definition']['rule']['lines'] = alone['definition']['rule']['lines'][:1]
+    assert broken(alone)  # the must by itself refuses these duties
+    assert broken(policy) is not cleared
+    told = _line_replaces(policy, {x['id']: {'a'} for x in lines}).get(lines[-1]['id'], [])
+    assert (lines[0]['id'] in {x['replaced_line_id'] for x in told}) is cleared

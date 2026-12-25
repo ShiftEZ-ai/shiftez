@@ -276,14 +276,14 @@ def cannot_be_met(policy, data, today):
     known = {'organisation': data.get('organisation') or {}, 'locations': {ident: {'parent_id': place.get('parent_id')} for ident, place in places.items()},
              'date_sets': data.get('date_sets') if 'date_set_ids' in text else None}
     starts = _day(policy.get('starts_on'))  # one that is past is the same as none
-    return json.loads(_answer(text, json.dumps([starts if starts and starts > today else None, policy.get('ends_on'), today, known],
+    return json.loads(_answer(text, json.dumps([policy.get('department_id'), starts if starts and starts > today else None, policy.get('ends_on'), today, known],
                                                sort_keys=True, default=str)))
 
 
 @lru_cache(maxsize=64)
 def _answer(text, rest):
     """The answer to everything it depends on: the check, Needs attention and the explained view of one rule share it."""
-    starts, ends, today, data = json.loads(rest)
+    _, starts, ends, today, data = json.loads(rest)  # the department owns the answer (tenancy.py)
     rule, out = _Rule({'definition': {'rule': json.loads(text)}, 'starts_on': starts, 'ends_on': ends}, data, _day(today)), []
     on = [n for n in range(len(rule.lines)) if rule.ends[n] is None or rule.ends[n] > rule.today]
     limits = sorted((most[1], n, most[0]) for n in on if (most := rule.bound(n, 'max')))

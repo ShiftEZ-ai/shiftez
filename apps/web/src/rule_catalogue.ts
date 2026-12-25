@@ -2,6 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
+import {alive} from './dom.js';
 import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
@@ -3565,10 +3566,10 @@ export function ruleHistory(ctx:Context,e:Entry,names:Namer,body:HTMLElement){
   body.append(skeleton('lines','Loading history…'));
   const versions:Row[]=[];let page=0;
   const read=()=>get<{policies:Row[];has_more:boolean}>(`/api/rules/catalogue/${encodeURIComponent(e.id)}/history?version=${e.catalogue_version||1}&page=${page+1}&limit=50`)
-    .then(r=>{if(!body.isConnected)return;const first=versions.length;page++;versions.push(...r.policies);draw(r.has_more);
+    .then(r=>{if(!alive(body))return;const first=versions.length;page++;versions.push(...r.policies);draw(r.has_more);
       // Show more keeps the reader's place: focus moves to the first version it added.
       if(first)body.querySelectorAll<HTMLElement>('.rc-history>li')[first]?.focus();},
-      (error:Error)=>{if(!body.isConnected)return;const failed=readFailed('the history',error,()=>void read());
+      (error:Error)=>{if(!alive(body))return;const failed=readFailed('the history',error,()=>void read());
         if(versions.length)body.querySelector('.rc-history-more')?.replaceWith(failed);else body.replaceChildren(failed);});
   const draw=(more:boolean)=>{
   body.replaceChildren(versions.length?el('ol',{class:'rc-history'},...versions.map((v,i)=>{

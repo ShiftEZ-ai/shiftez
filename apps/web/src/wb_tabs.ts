@@ -2,13 +2,13 @@
  *  it what the filter hides. */
 import {el,menu,panelSearch,popover,popup,tabStrip,type MenuEntry} from './dom.js';
 import {searchOptionControls} from './table_view.js';
-import {conditionsText} from './conditions.js';
 import {observeSize} from './loading.js';
+import type {Conditions} from './generated.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
 import {iconPicker,segmentRow,tiles,toggleRow,wbButton,wbIconButton} from './wb_controls.js';
 import {setLayout,scheduleDefaults,type ScheduleView,type ViewMeta} from './wb_view.js';
 import {STATUS_FILTERS,WB_DIMS} from './wb_dims.js';
-import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,saveAs,settingsPage,sortName,type ToolsHost} from './wb_settings.js';
+import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,saveAs,settingsPage,sortName,treeWords,type ToolsHost} from './wb_settings.js';
 import type {TabStyle,ViewStore} from './wb_store.js';
 
 const tryTo=(run:()=>Promise<unknown>)=>void run();
@@ -102,7 +102,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   bar.append(save,box,filter.b,group.b,sort.b,main.b);
   const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v;
     if(document.activeElement!==input)input.value=v.search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!v.search);options?.sync();
-    const said=filterWords(store,host.fields());filter.say(said,!!said);
+    const said=filterWords(store,host.fields(),host.groupWords);filter.say(said,!!said);
     const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':({topic:'Topic',family:'Family',strength:'Strength',state:'State'} as Record<string,string>)[v.group];
     group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
@@ -118,9 +118,9 @@ export function filteredStrip(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     if(v.search)chip(`Search: ${v.search}`,show(x=>{x.search='';x.searchOptions=null;}));
     for(const s of v.status||[])chip(STATUS_FILTERS.find(x=>x.key===s)!.name,show(x=>{x.status=x.status.filter((y:string)=>y!==s);}));
     for(const s of v.quick||[])chip(QUICK_RULES.find(x=>x.key===s)!.name,show(x=>{x.quick=x.quick.filter((y:string)=>y!==s);}));
-    const all=v.filter?.conditions||[],each=v.filter?.match!=='any'||all.length<2,value=(k:string,x:string)=>fields.find(f=>f.key===k)?.choices.find(c=>c.value===x)?.label||'Unavailable',label=(k:string)=>fields.find(f=>f.key===k)?.label||k;
-    if(each)all.forEach((c:any,i:number)=>chip(conditionsText({match:'all',conditions:[c]},value,label),show(x=>{x.filter.conditions.splice(i,1);if(!x.filter.conditions.length)x.filter=null;})));
-    else if(all.length)chip(conditionsText(v.filter,value,label),show(x=>{x.filter=null;}));
+    const all=v.filter?.conditions||[],each=v.filter?.match!=='any'||all.length<2,words=(tree:Conditions)=>treeWords(tree,fields,host.groupWords);
+    if(each)all.forEach((c:any,i:number)=>chip(words({match:'all',conditions:[c]}),show(x=>{x.filter.conditions.splice(i,1);if(!x.filter.conditions.length)x.filter=null;})));
+    else if(all.length)chip(words(v.filter),show(x=>{x.filter=null;}));
     if(v.hiddenGroups.length)chip(v.hiddenGroups.length===1?'1 group hidden':`${v.hiddenGroups.length} groups hidden`,show(x=>{x.hiddenGroups=[];}));
     if(v.layers?.mine)chip('Only my duties',show(x=>{x.layers.mine=false;}));
     if(v.weekdays)chip(`Without ${daysHidden(v)}`,show(x=>{x.weekdays=null;}));if(v.window)chip(`${v.window.start}–${v.window.end}`,show(x=>{x.window=null;}));

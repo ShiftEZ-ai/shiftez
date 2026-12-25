@@ -19,6 +19,7 @@ MOUNT = """async ([kind, planner]) => {
   const store = kind === 'schedule' ? stores.scheduleStore({planner}) : stores.rulesStore();
   await store.ready;
   const host = {planner, search: {label: 'Search the page'}, counts: () => ({shown: 9, of: 43, noun: ['session', 'sessions']}),
+    groupWords: (field, values) => values.length > 1 ? `${values.length} services together` : null,
     fields: () => [{key: 'service_ids', label: 'Service', choices: catalogues.services.map(s => ({value: s.id, label: s.name}))}],
     dims: kind === 'schedule' ? () => dims.dimensions({catalogues, data: null, times: [], name: p => p?.name || '', test: () => ({keeps: () => true})}, store.view) : undefined,
     label: {now: () => ({parts: ['short'], separator: 'dot', honorific: 'none'}), preview: l => 'Synthetic ' + l.parts.join('+'), part: p => p},
@@ -132,6 +133,11 @@ def test_what_is_hidden_is_said_and_tabs_move_with_the_keyboard(browser, live_se
         strip.get_by_role('button', name='Show all').click()
         expect(strip).to_be_hidden()
         assert page.evaluate('views.store.dirty') is False
+        # Values with a name of their own are one chip, and go as one.
+        page.evaluate("views.store.change(v => {v.filter = {match: 'all', conditions: [{field: 'service_ids', op: 'any', values: ['a', 'b']}]};})")
+        expect(page.locator('.wb-tool[data-page=filter]')).to_have_accessible_name('Filter: 2 services together')
+        strip.get_by_role('button', name='Remove 2 services together').click()
+        expect(strip).to_be_hidden()
         # A locked view can still show all of it, and is not changed by that; a cut to some days or to one's own says so.
         page.evaluate("(async () => {views.store.change(v => {v.weekdays = [0, 1, 2]; v.layers.mine = true; v.status = ['open'];}); await views.store.save(); await views.store.lock(true);})()")
         expect(strip.locator('.wb-chip')).to_have_text(['Open places', 'Only my duties', 'Without Sun, Thu, Fri, Sat'])

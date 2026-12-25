@@ -28,17 +28,24 @@ export const RULES_LAYOUTS:readonly {key:RulesView['layout'];label:string;icon:W
 /** Coverage counts places, which only people who plan may read. */
 export const layoutsFor=(page:'schedule'|'rules',planner:boolean)=>page==='rules'?RULES_LAYOUTS:SCHEDULE_LAYOUTS.filter(l=>planner||l.key!=='coverage');
 
+export type GroupWords=(field:string,values:string[])=>string|null;
 /** What a page gives the toolbar. */
 export interface ToolsHost{planner:boolean;
   search:{label:string;placeholder?:string;/** Why there is no search in this layout. */off?:()=>string;options?:Omit<SearchOptionsSpec,'value'|'set'>};
   fields:()=>ConditionField[];builder?:BuilderOptions;
+  /** A filter's values in one phrase ("Cohort 1, 16 people"), or null where each is said on its own. */groupWords?:GroupWords;
   /** How many are shown of how many there are in view, and what they are called. */counts:()=>{shown:number;of:number;noun:[string,string]}}
 
+/** Conditions in words, a group of people by its own name. */
+export function treeWords(tree:Conditions|null|undefined,fields:ConditionField[],group?:GroupWords):string{
+  const of=(k:string)=>fields.find(f=>f.key===k);
+  return (tree?.conditions||[]).map(c=>!('conditions' in c)&&(c.op||'any')==='any'&&c.value==null&&group?.(c.field,c.values)
+    ||conditionsText({match:'all',conditions:[c]},(k,x)=>of(k)?.choices.find(y=>y.value===x)?.label||'Unavailable',k=>of(k)?.label||k)).join(tree?.match==='any'?' or ':' · ');}
 /** What a filter says in a few words: the quick ones, then the rest. */
-export function filterWords(store:ViewStore<any>,fields:ConditionField[]):string{
-  const v=store.view as WbView,of=(k:string)=>fields.find(f=>f.key===k);
+export function filterWords(store:ViewStore<any>,fields:ConditionField[],group?:GroupWords):string{
+  const v=store.view as WbView;
   const quick=v.layout in {ladder:1,table:1,week:1}?(v as RulesView).quick.map(q=>QUICK_RULES.find(x=>x.key===q)!.name):(v as ScheduleView).status.map(s=>STATUS_FILTERS.find(x=>x.key===s)!.name);
-  return [...quick,v.filter?.conditions.length?conditionsText(v.filter,(k,x)=>of(k)?.choices.find(c=>c.value===x)?.label||'Unavailable',k=>of(k)?.label||k):''].filter(Boolean).join(', ');}
+  return [...quick,treeWords(v.filter,fields,group)].filter(Boolean).join(', ');}
 /** The weekdays a view leaves out, and the hours it is cut to, in words. */
 export const daysHidden=(v:ScheduleView)=>v.weekdays?weekOrder().filter(d=>!v.weekdays!.includes(d)).map(d=>WEEKDAYS[d].slice(0,3)).join(', '):'';
 export const QUICK_RULES:readonly {key:RulesView['quick'][number];name:string;icon:WbIcon}[]=[{key:'safety',name:'Safety',icon:'lock'},{key:'advisory',name:'Advisory and targets',icon:'target'},{key:'waiting',name:'Waiting for approval',icon:'hourglass'},{key:'recent',name:'Recently changed',icon:'history'}];
@@ -153,7 +160,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
         labelled('Show',el('div',{class:'wb-chips'},...props().filter(p=>offered(p.key)).map(p=>chipToggle(PROPERTY_NAMES[p.key].replace(/ \(.*\)$/,''),!!p.on,on=>toggleProp(p.key,on),{icon:PROP_ICONS[p.key]}))),wbIconButton('Order and style','sliders-horizontal',()=>go('details'),{size:14,cls:'small'})),el('hr',{}),
         labelled('Colour',colourChips(),wbIconButton('Icons, colours and colour rules','sliders-horizontal',()=>go('colour'),{size:14,cls:'small'})),
         labelled('Size',segmentRow<Density>('Size',DENSITY,v.size.density,k=>setS(x=>{x.size.density=k;})),wbIconButton('Text, columns and rows','sliders-horizontal',()=>go('size'),{size:14,cls:'small'})),el('hr',{}),
-        settingsRow('Filter','filter',filterWords(store,host.fields()),()=>go('filter')),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),
+        settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter')),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),
         ...(wide()?[]:[settingsRow('Groups','layers',v.group==='none'?'None':({all:'All open',trouble:'Trouble open',none:'All closed'} as const)[v.open],()=>go('group'))]),settingsRow('Headings','rows-3',`${headCount()} shown`,()=>go('heads')),
         ...(teams&&offered('supervisor')?[settingsRow('Supervision teams','network',!teams.on?'Off':v.teamRows===0?'Number':teams.form==='box'?'Joined':'List',()=>go('teams'))]:[]),...(host.totals&&people()?[settingsRow('Totals for each person','gauge',`${totalsOf(v.totals).filter(t=>t.on!==false).length} shown`,()=>go('totals'))]:[]),
         ...(v.layout==='list'&&host.columns?[settingsRow('Columns','columns-3',v.columnsShown.hidden.length?`${v.columnsShown.hidden.length} hidden`:'',()=>go('columns'))]:[]),
@@ -228,7 +235,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     columns:columnsPage};
   let iconsFor:WbDim='type';
   const personPicked=(v:ScheduleView)=>v.searchOptions?.reference?.kind==='people'||!!splitFilter(v.filter).filters.person_ids?.length;
-  const result=()=>{const {shown:n,of,noun}=host.counts(),on=!!filterWords(store,host.fields());
+  const result=()=>{const {shown:n,of,noun}=host.counts(),on=!!filterWords(store,host.fields(),host.groupWords);
     return el('div',{class:'wb-inline wb-result'},el('span',{role:'status'},`${n} of ${of} ${of===1?noun[0]:noun[1]}`),on?wbButton('Clear all',null,()=>store.change((v:any)=>{v.filter=null;if('status' in v)v.status=[];else v.quick=[];}),{kind:'link'}):null);};
   const colourChips=()=>{const v=S(),d=host.dims?.(),by:readonly ScheduleView['colour'][]=['type','service','part',...(host.planner?['rank','person',...(host.tags?.().length?['tag']:[])]:[])  as ScheduleView['colour'][],'none'];
     const onlyPeople='Only where each item is one person’s duty.',each=surfaceOf(v)!=='bar'&&surfaceOf(v)!=='agenda';
@@ -247,7 +254,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     from.addEventListener('change',send);to.addEventListener('change',send);return el('div',{class:'wb-inline'},from,el('span',{},'to'),to);};
   const RULES:Record<string,(b:HTMLElement)=>void>={
     main(b){const v=R();b.append(tiles('Layout',RULES_LAYOUTS as {key:RulesView['layout'];label:string;icon:WbIcon;tip:string}[],v.layout,k=>setR(x=>{x.layout=k;}),{cls:'three'}),labelled('Size',segmentRow<Density>('Size',DENSITY,v.size.density,k=>setR(x=>{x.size.density=k;})),wbIconButton('Text and widths','sliders-horizontal',()=>go('size'),{size:14,cls:'small'})),el('hr',{}),
-      settingsRow('Filter','filter',filterWords(store,host.fields()),()=>go('filter')),settingsRow('Group','layers',({topic:'Topic',family:'Family',strength:'Strength',state:'State',none:'None'} as const)[v.group],()=>go('group')),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),el('hr',{}),
+      settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter')),settingsRow('Group','layers',({topic:'Topic',family:'Family',strength:'Strength',state:'State',none:'None'} as const)[v.group],()=>go('group')),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),el('hr',{}),
       settingsRow('Details','eye',`${Object.values(v.show).filter(Boolean).length} shown`,()=>go('details')),...(v.layout==='ladder'?[settingsRow('Side list','list','',()=>go('nav'))]:[]),...(v.layout==='table'&&host.columns?[settingsRow('Columns','columns-3',v.columnsShown.hidden.length?`${v.columnsShown.hidden.length} hidden`:'',()=>go('columns'))]:[]),
       ...(v.layout==='week'?[]:[toggleRow('Which rule applies?','user-check',v.side.on,on=>setR(x=>{x.side.on=on;}))]));},
     filter(b){const v=R();b.append(el('div',{class:'wb-chips'},...QUICK_RULES.map(q=>chipToggle(q.name,v.quick.includes(q.key),on=>setR(x=>{x.quick=on?[...x.quick,q.key]:x.quick.filter(k=>k!==q.key);}),{icon:q.icon}))),filterPart(()=>R().filter,(x,next)=>{x.filter=next;}),result());},

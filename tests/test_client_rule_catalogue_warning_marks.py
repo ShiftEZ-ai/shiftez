@@ -34,7 +34,7 @@ def test_other_marks_keep_their_words_and_tones(client_modules):
     marks, from_other, from_own = out
     assert marks == [{'text': '⚠ Refused', 'tone': 'err'}, {'text': '⚠ Same line', 'tone': 'err'},
                      {'text': 'Both apply', 'tone': 'neutral'}, {'text': '⚠ Inherits a conflict', 'tone': 'err'},
-                     {'text': '⚠ Weaker', 'tone': 'warn'}]
+                     {'text': '⊘ Covered by another line', 'tone': 'neutral'}]
     assert (from_other, from_own) == ('b', 'a')
 
 
@@ -55,4 +55,4 @@ def test_a_line_weaker_than_two_broader_ones_is_counted_once(client_modules):
 def test_a_covered_line_always_names_what_covers_it(client_modules):
     """"Covered" alone is the Schedule's word for a session that has all its people."""
     assert run(client_modules, "[m.issueMark('no_effect','≤ 4 and ≥ 1').text,m.issueMark('no_effect').text]", {}) == [
-        '⚠ Covered by ≤ 4 and ≥ 1', '⚠ Covered by another line']
+        '⊘ Covered by at most 4 and at least 1', '⊘ Covered by another line']

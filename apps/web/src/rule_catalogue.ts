@@ -729,8 +729,8 @@ const RULE_MARKS={numbers:[()=>numbersEl([{text:'2 – 5 → 4'}]),'min – max 
   each:[eachMark,'counted for each'],tag:[()=>el('span',{class:'tag-chip lg-mark duty-teal'},'#tag'),'a tag, in its own colour'],not:[()=>el('span',{class:'rp all except lg-mark'},'not ...'),'everyone except these'],
   proposed:[()=>badge('Proposed','info','lg-mark',{icon:'clock'}),'a line waiting for approval'],starts_later:[()=>el('span',{class:'muted'},'Starts later'),'not in force yet'],ended:[()=>el('span',{class:'muted'},'Ended'),'no longer in force'],
   no_one:[()=>badge('No one','warn','lg-mark'),'reaches no active person today'],gives_way:[()=>badge('Gives way','warn','lg-mark'),'a more specific line wins for some people'],overlaps:[()=>badge('Overlaps','neutral','lg-mark'),'another line covers the same people'],
-  overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','neutral','lg-mark'),'two lines apply to the same people'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('Weaker','warn','lg-mark'),'weaker than another line'],
-  pool_shortfall:[()=>badge('Cannot be met','err','lg-mark'),'asks for more than there can be'],no_effect:[()=>badge(coveredBy('≤ 4'),'warn','lg-mark'),'a tighter line is always reached first'],
+  overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','neutral','lg-mark'),'two lines apply to the same people'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('⊘ '+coveredBy('≥ 11'),'neutral','lg-mark'),'a tighter line is always reached first'],
+  pool_shortfall:[()=>badge('Cannot be met','err','lg-mark'),'asks for more than there can be'],no_effect:[()=>badge('⊘ '+coveredBy('≤ 4'),'neutral','lg-mark'),'a tighter line is always reached first'],
   safety:[()=>el('span',{class:'rk-lockmark lg-mark','aria-hidden':'true'},icon('lock')),'protects safety: can only be made stricter'],waiting:[()=>badge(WAITING,'info','lg-mark',{icon:'clock'}),'read only until approved or declined'],attention:[()=>badge('Needs attention',statusTone('attention'),'lg-mark',{icon:'alert'}),'open the issues to fix'],must_fix:[()=>badge('Must fix','err','lg-mark'),'blocks the rule until fixed'],consolidate:[()=>badge('Consolidate','warn','lg-mark'),'could be merged with other lines'],off:[()=>el('span',{class:'lg-off lg-mark','aria-hidden':'true'}),'Off: not in force'],
   instead:[()=>badge('replaces','neutral'),'the line above, for its people'],also:[()=>el('span',{class:'rt-rel rt-also'},'also applies'),'with the line above'],applies:[()=>badge('applies','ok'),'what holds here'],replaced:[()=>el('span',{class:'rt-rel rt-also'},'replaced'),'a more specific line applies']} satisfies Record<string,[()=>HTMLElement,string]>;
 export type RuleMarkKey=keyof typeof RULE_MARKS;
@@ -831,7 +831,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:'',by:''})),
       ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||'',by:''})),
       ...actionableWarnings().filter(w=>w.line_id===id||w.other_id===id&&(w.kind==='both'||!Object.hasOwn(WARNING_TITLES,String(w.kind)))).map(w=>({kind:String(w.kind),
-        title:WARNING_TITLES[w.kind]||'Check these lines',message:words.warn(w),other:otherLineOf(w,id),by:w.kind==='no_effect'?coverOf(w):''}))];};
+        title:WARNING_TITLES[w.kind]||'Check these lines',message:words.warn(w),other:otherLineOf(w,id),by:w.kind==='no_effect'||w.kind==='weaker'?coverOf(w):''}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]
@@ -1055,7 +1055,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       return {id:l.id,asks:g.asks,says:g.says,who:l.who?.conditions?.length?scopeWords(l.who,'who',names,false,2):'',person:people.length>0&&people.every(x=>x.field==='person_ids'&&!negativeOp(x.op)),
         where:l.where?.conditions?.length?scopeWords(l.where,'where',names,false,2):'',at:l.where?.conditions?.length===2&&fields.length===2&&service.length===1&&duty.length===1?{place:names.label('service_ids',service[0].value),duty:names.label('assignment_type_ids',duty[0].value)}:null,
         days:(l.weekdays?.length||7)===7?null:[...l.weekdays!],hours,reach:reachOf(l),lock:lockedLine(e,l,inhOf(l.id)),more:st.facts.length>0||!!st.subject||!!displayLineNote(l.note,e.name)||!!dated,
-        idle:cover?coveredBy(coverOf(cover)):'',miss:miss?`${miss.need}, at most ${Math.min(...(miss.others||[]).map((x:Row)=>Number(x.limit)))}`:few?`${few.required}, only ${few.eligible_people} can`:''};});
+        idle:cover?coveredBy(coverOf(cover)):'',miss:miss?`${miss.need} needed, at most ${Math.min(...(miss.others||[]).map((x:Row)=>Number(x.limit)))}`:few?`${few.required} needed, only ${few.eligible_people} can`:''};});
     // An empty cell of the week grid: a line for that clinic, duty and day, its numbers still to be said. It is kept only
     // once someone keeps it (as Add a line does).
     const cellOf=(place:string,duty:string)=>shown.find((l,i)=>lines[i].at?.place===place&&lines[i].at?.duty===duty);
@@ -1067,7 +1067,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const picture=pictureOf(lines,weekOrder());wordOrder=shown.map(l=>l.id);
     const others=[...(later?[]:[[ahead.length,ahead.length===1?'line begins later':'lines begin later'] as const]),[draft.lines.filter(l=>at(l)==='ended').length,'ended'] as const].filter(([n])=>n>0).map(([n,w])=>`${n} ${w}`),waitingLines=proposedRows.length;
     pictureHost.replaceChildren(later?el('p',{class:'pic-from'},`From ${formatDate(from)}`):'',
-      lines.length?rulePicture(picture,{pointed,...(editable&&!later?{add:addAt}:{}),all:pictureAll||!!wordQuery,showAll:()=>{pictureAll=true;drawPicture();},open:(ids,from)=>{
+      lines.length?rulePicture(picture,{pointed,lockApart:base.some(l=>!lockedLine(e,l,inhOf(l.id))&&said.get(l.id)!.levels.some(x=>x.level==='mandatory')),...(editable&&!later?{add:addAt}:{}),all:pictureAll||!!wordQuery,showAll:()=>{pictureAll=true;drawPicture();},open:(ids,from)=>{
         if(ids.length===1){panel.open(ids[0].id,linePosition(ids[0].id));return;}
         // The same at several places: each has a line of its own, so one says which place is meant.
         popover(from,(pop,close)=>pop.append(whichPlace(ids.map(x=>({place:x.place,run:()=>{close();panel.open(x.id,linePosition(x.id));}})))),{label:'Which place'});}})
@@ -2289,13 +2289,13 @@ const hardSafetyNumber=(e:RuleCatalogueEntry,k:string,line?:RuleLine)=>{
  *  mandatory. A cover target alone is not: it stays advisory and says so. */
 /** What a safety rule's lock covers, in words: every line, some of them, or none (cover targets are preferences). */
 export function safetyMark(e:RuleCatalogueEntry,lines:readonly RuleLine[],inherited?:Record<string,Inherited>):HTMLElement{
-  const {text,tip,n}=safetyWords(e,lines,inherited);
-  return ruleMark(badge(text,'ok','rk-lockmark',{...(n||!lines.length?{icon:'lock' as const}:{}),tip,role:'img','aria-label':`${text}. ${tip}`}),'safety');
+  const {text,short,tip,n}=safetyWords(e,lines,inherited),locks=n>0||!lines.length;
+  return ruleMark(badge(short,'',locks?'rk-lockmark':'',{...(locks?{icon:'lock' as const}:{}),tip:`${text}. ${tip}`,role:'img','aria-label':`${text}. ${tip}`}),'safety');
 }
 /** How many of the lines are locked (`n`), as the lock says it. */
-export function safetyWords(e:RuleCatalogueEntry,lines:readonly RuleLine[],inherited?:Record<string,Inherited>):{text:string;tip:string;n:number}{
+export function safetyWords(e:RuleCatalogueEntry,lines:readonly RuleLine[],inherited?:Record<string,Inherited>):{text:string;/** As the dark badge shows it. */short:string;tip:string;n:number}{
   const n=lines.filter(l=>lockedLine(e,l,inherited?.[l.id])).length,all=n>0&&n===lines.length,some=n>0&&!all;
-  return {n,text:all?'Safety · always mandatory':some?`Safety · ${n} of ${lines.length} lines locked`:lines.length?'Safety · preferences only':'Safety',
+  return {n,short:some?plural(n,'line'):all||!lines.length?'Safety':'Safety · preferences only',text:all?'Safety · always mandatory':some?`Safety · ${n} of ${lines.length} lines locked`:lines.length?'Safety · preferences only':'Safety',
     tip:all||!lines.length?TERMS.safetyRuleProtection:some?`${TERMS.safetyRuleProtection} That holds for the ${plural(n,'locked line')}; the others are preferences.`:'Safety rule whose lines are all preferences today: the schedule may miss them. A mandatory number here would be locked.'};
 }
 /** `inh`: the numbers it takes from a broader line (the server's `inherited`): a safety number binds it all the same. */
@@ -2495,9 +2495,8 @@ export const issueMark=(kind:string,by=''):{text:string;tone:'warn'|'err'|'neutr
   :kind==='split_order'?{text:'⚠ Split order',tone:'warn'}
   :kind==='already_ended'?{text:'⚠ Already ended',tone:'warn'}
   :kind==='pool_shortfall'||kind==='impossible'?{text:'⚠ Cannot be met',tone:'err'}
-  :kind==='no_effect'?{text:'⚠ '+coveredBy(by),tone:'warn'}
-  :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
-    tone:kind==='weaker'?'warn':'err'};
+  :kind==='no_effect'||kind==='weaker'?{text:'⊘ '+coveredBy(by),tone:'neutral'}  // the same mark as its grey block
+  :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':'⚠ Inherits a conflict',tone:'err'};
 /** How many lines the warnings of a kind are about. A line weaker than two broader ones has two warnings and is one line. */
 export const warnedLines=(warnings:readonly Row[],of:(kind:string)=>boolean):number=>new Set(warnings.filter(w=>of(String(w.kind))).map(w=>w.line_id)).size;
 /** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */

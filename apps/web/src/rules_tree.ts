@@ -2,7 +2,7 @@
  *  (rule_catalogue.ts lineStatement), exceptions under the line they change. A rule opens to all its numbered lines with
  *  their tools: tri-state boxes rolling up line › rule › group › select-all, one selection bar. Every change goes into the
  *  rules' drafts and is proposed together ("Propose N changes"): one version per rule, each approved by another person. */
-import {el,orHeld,checkTarget,badge,CAPABILITY,iconButton,emptyLine,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,type IconName,popup} from './dom.js';
+import {el,helpButton,orHeld,checkTarget,badge,CAPABILITY,iconButton,emptyLine,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,type IconName,popup} from './dom.js';
 import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
 import {command,sessionKey,sessionChanged,type Undone} from './api.js';
 import {savingMark,failedMark,conflict} from './loading.js';
@@ -104,7 +104,7 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   counting_ends:{label:'Counting ends early',tone:'warn',level:'could',about:'a counting period ends before the line stops applying'},
   nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
   impossible:{label:'Cannot be met',tone:'err',level:'must',about:'lines in force ask for more than others allow'},
-  no_effect:{label:TERMS.covered,tone:'warn',level:'could',about:'a tighter line is always reached first'},
+  no_effect:{label:TERMS.covered,tone:'',level:'could',about:'a tighter line is always reached first'},
   blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
 const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};
@@ -658,8 +658,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** The lock on a rule's row. One that covers only some of its lines says how many: it never looks like all of them. */
   function lockMark(e:Entry,kept:RuleLine[]):HTMLElement{
-    const {text,tip,n}=safetyWords(e,kept,inhOf(e));
-    return ruleMark(el('span',{class:'rg-lock rk-lockmark',role:'img','aria-label':`${text}. ${tip}`,'data-tip':`${text}. ${tip}`},icon('lock'),n<kept.length?el('small',{'aria-hidden':'true'},`${n}/${kept.length}`):''),'safety');
+    const {text,short,tip}=safetyWords(e,kept,inhOf(e));
+    return ruleMark(el('span',{class:'rg-lock rk-lockmark',role:'img','aria-label':`${text}. ${tip}`,'data-tip':`${text}. ${tip}`},icon('lock'),el('span',{'aria-hidden':'true'},short)),'safety');
   }
   const placed=(x:Shown,only?:Shown['lines']):Placed[]=>{const flat=[s.sort,...s.then_sort].some(k=>!!k&&k[0] in LINE_SORT),items=only||x.lines;
     if(flat)return items.map(i=>({line:i.line,n:i.n,depth:0,except:false}));
@@ -1041,6 +1041,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       }
       return out;
     };
+    // When it counts again is a why: behind the "?" (DESIGN.md, Quiet screens).
+    const again=['no_effect','shadowed'].includes(shownKind(x))&&!a?`It can count again if people change group or ${otherLines(x)} changes.`:'';
     const bestLabel=isOverlap&&!best.ops.length&&x.kind==='both'?'Keep both':fixWords(x,best,true);
     const extraFixes=isOverlap?overlapChoices():can&&rest.length?rest.map(f=>button(fixWords(x,f,true),()=>fix(x,f),'',{class:'link-button'})):[];
     const acts=el('div',{class:a?'rt-acked':'rt-rec'},
@@ -1051,8 +1053,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         :extraFixes.length?el('div',{class:'rt-fixes'},...extraFixes):'');
     issueActs.set(x.id,[...(issueActs.get(x.id)||[]),acts]);
     return el('li',{class:'rt-issue','data-issue':x.id},el('div',{class:'rt-issue-say'},
-      e&&named?captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):'',x.lines.length?lineCell:'',el('p',{class:'rt-what-text'},description),
-      ['no_effect','shadowed'].includes(shownKind(x))&&!a?el('p',{class:'rt-what-text muted'},`It can count again if people change group or ${otherLines(x)} changes.`):''),acts);
+      e&&named?captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):'',x.lines.length?lineCell:'',el('p',{class:'rt-what-text'},description,...(again?[' ',helpButton(`More about this: ${again}`,again)]:[]))),acts);
   }
   /** A fix goes into the rule's draft (the same proposal as every other change); keeping is an acknowledgement. */
   function fix(x:Issue,f:Fix,say=true){

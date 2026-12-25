@@ -1,7 +1,7 @@
 /** Rules › To fix: what asks for a decision, as pictures. Issues that say the same about the same rule are one group (the
  *  same two limits at eleven clinics is one question, not eleven), drawn with the number blocks of the Rules list. The
  *  words, the fixes and who may use them stay with the page (rules_tree.ts); nothing here decides what a rule means. */
-import {el,button,plural,type Child} from './dom.js';
+import {el,button,icon,plural,type Child} from './dom.js';
 import type {Fix,Issue} from './rule_catalogue.js';
 import type {Ask} from './rule_glance.js';
 
@@ -49,7 +49,7 @@ const dots=(n:number)=>el('span',{class:'tf-dots','aria-hidden':'true'},...Array
 function block(l:FixLine,tint:number,idle:boolean,holds:boolean):HTMLElement{
   const pref=l.asks.length>0&&l.asks.every(a=>a.pref===true),unit=l.asks.length===1?l.asks[0].unit.trim():'';
   return el('span',{class:'rg-step tf-block'+(pref?' is-pref':'')+(idle?' is-idle':'')+(l.lock?' is-lock':''),...(tint&&!idle&&!pref?{'data-tint':String(tint)}:{})},
-    pref?el('small',{},'prefer'):'',el('b',{},l.asks.map(a=>a.text).join(' ')),unit?el('small',{},unit):'',el('span',{class:'rg-name'},[l.who||'everyone',l.when].filter(Boolean).join(' · ')),holds?el('small',{class:'tf-holds'},'holds'):'');
+    idle?icon('ban'):'',pref?el('small',{},'prefer'):'',el('b',{},l.asks.map(a=>a.text).join(' ')),unit?el('small',{},unit):'',el('span',{class:'rg-name'},[l.who||'everyone',l.when].filter(Boolean).join(' · ')),holds?el('small',{class:'tf-holds'},'holds'):'');
 }
 /** The tighter of two one-sided limits of one unit is dark. Anything else is flat: no order is claimed. */
 export function tints(lines:readonly FixLine[]):number[]{

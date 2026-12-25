@@ -3850,7 +3850,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-row-head:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .rk-row-text{flex:1;min-width:0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);line-height:1.45}
 .rk-status{color:var(--ink-2)}
-.rk-lockmark{flex:none;display:inline-flex;color:var(--muted)}
+.rk-lockmark,.badge.rk-lockmark{flex:none;display:inline-flex;align-items:center;gap:var(--space-1);padding:var(--space-0-5) var(--space-1);border-radius:var(--radius-sm);background:var(--ink);color:var(--surface)}  /* safety: one dark badge with a lock everywhere */
 .rk-lockmark svg{width:12px;height:12px}
 .rk-fold{display:block;margin:var(--space-2) var(--space-0-5) var(--space-1)}
 .rk-row.open>.rk-row-head{background:var(--subtle)}
@@ -5301,10 +5301,8 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-rule .rt-title{flex-wrap:nowrap}
 .rg-icon{display:inline-flex;flex:none;color:var(--muted)}
 .rg-icon .icon{width:16px;height:16px}
-.rg-lock{display:inline-flex;align-items:center;gap:var(--space-0-5);flex:none;color:var(--ok-text)}
-.rg-lock .icon{width:14px;height:14px}
+.rg-lock{font-size:var(--text-2xs);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .rt-lhead .icon-button{width:24px;height:24px;min-height:0}
-.rg-lock small{font-size:var(--text-2xs);font-weight:600;font-variant-numeric:tabular-nums}
 /* The numbers of a rule as steps, tight to loose. A must is a filled block, darker the tighter; a preference is round,
    outlined and says "prefer": the shape and the word tell them apart, never the colour alone. */
 .rg-steps{display:flex;align-items:center;gap:var(--space-0-5);min-width:0;overflow:hidden}
@@ -5351,7 +5349,6 @@ button.rg-mark{cursor:pointer;min-height:24px;min-width:24px;justify-content:cen
 }
 .rt-title{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-width:0;min-height:24px}
 .rt-title .rt-rule-link{font-size:var(--text-base);text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:is(.rt-title,.rc-crumb)>.rk-lockmark{gap:var(--space-1);color:var(--ok-text)}
 .rt-all-lines{margin:0;font-size:var(--text-xs)}
 .rs-lead{font-weight:600;color:var(--ink)}
 .same-lead :is(.rs-lead,.rs-colon){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -5601,9 +5598,12 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .pic-lanes .pic-block b{flex:0 1 auto;white-space:normal}
 .pic-block:hover{filter:brightness(.96)}
 .pic-block.is-pointed{outline:2px solid var(--accent);outline-offset:1px}
+.pic-block.is-lock{background:var(--ink);color:var(--surface)}
 .pic-block.is-idle{background:var(--sub);color:var(--muted)}
-.pic-block.is-lock{box-shadow:inset 0 0 0 1.5px currentColor}
 .pic-block.is-miss{border:1px solid var(--err);background:repeating-linear-gradient(135deg,var(--err-soft) 0 6px,var(--err-line) 6px 12px);color:var(--err-text)}
+/* In a day of the grid both numbers, or what covers it, take a second line before they are cut. */
+.pic-grid .pic-block:is(.is-miss,.is-idle){flex-wrap:wrap;justify-content:center;height:auto;min-height:27px;padding:var(--space-0-5) var(--space-1);white-space:normal}
+.pic-grid .pic-block.is-miss>b{flex:0 1 auto;white-space:normal}
 .pic-block.is-miss>b{padding:0 var(--space-1);border-radius:var(--radius-sm);background:var(--surface)}
 .pic-grid{width:100%;border-collapse:separate;border-spacing:var(--space-1) 3px;table-layout:fixed;font-size:var(--text-sm)}
 .pic-grid :is(th,td){position:static;padding:0;font-weight:500;text-align:center}
@@ -5652,6 +5652,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .tf-block{height:36px;flex:none;max-width:100%}
 .tf-block.is-idle{background:var(--sub);color:var(--muted)}
 .tf-block.is-idle b{font-weight:600}
+.tf-block>.icon{width:12px;height:12px}
 .tf-where{display:grid;gap:var(--space-1);margin-left:var(--space-3);font-size:var(--text-sm)}
 /* Said on the block that decides, for eyes that do not see its deeper green. */
 .tf-holds{padding:0 var(--space-1);border:1px solid currentColor;border-radius:var(--radius-sm)}

@@ -204,7 +204,7 @@ console.log(JSON.stringify(payload.cases.map(([id,lines,taken])=>{
   const says=lines.map(l=>{const st=ruleCatalogue.lineStatement(ctx,e,l,names,{},taken[l.id]);return {text:ruleCatalogue.statementText(st,l,names),facts:st.facts.map(f=>f.join(' ')).join(' '),levels:st.levels};});
   const glance=G&&G.glanceOf(lines.map((l,i)=>G.glanceLine(ruleCatalogue,e,l,ruleCatalogue.lineStatement(ctx,e,l,names,{},taken[l.id]),ruleCatalogue.lineStatement(ctx,e,G.plainLine(l),names),names,{})));
   const change=lines.map(l=>({kind:'changed',line:{...l,note:'new'},was:l})),proposal={...e,proposed:{inherited:taken,definition:e.rule.definition}};
-  return {says,lock:ruleCatalogue.safetyMark(e,lines,taken).textContent,locked:lines.map(l=>ruleCatalogue.lockedLine(e,l,taken[l.id])),
+  return {says,lock:ruleCatalogue.safetyMark(e,lines,taken).attrs['aria-label'].split('. ')[0],locked:lines.map(l=>ruleCatalogue.lockedLine(e,l,taken[l.id])),
     glance:glance&&{main:glance.main&&glance.main.text,lines:glance.mainLines.map(x=>x.line.id),chips:glance.chips.map(c=>[c.label,c.text,c.pref,c.lines.map(x=>x.line.id)]),rest:G.untold(G.stepsOf(glance),2,lines.length)},
     approval:ruleCatalogue.beforeAfter?change.map(c=>ruleCatalogue.beforeAfter(ctx,proposal,[c],names,{},{}).textContent):null};})));""",
                  [[entry['id'], policy['definition']['rule']['lines'], taken] for entry, policy, taken, _ in cases], slots=slots)

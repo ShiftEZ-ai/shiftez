@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import bar_action, flag, line, selection
 from .test_browser_rule_catalogue_v2 import v2_rule
 
@@ -341,6 +341,15 @@ def test_a_new_line_shows_what_it_still_needs_and_starts_applied_where_there_is_
         needs.get_by_role('button', name='Choose…', exact=True).click()
         expect(page.locator('.rc-settings')).to_contain_text('Duty types')
         page.keyboard.press('Escape')
+        # The line is not kept yet: going to another rule asks first, and it never comes along.
+        page.evaluate("location.hash='rules/weekend_shape'")
+        ask = page.get_by_role('alert').filter(has_text='Not saved.')
+        expect(ask).to_be_visible()
+        expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'consecutive_duty_days')
+        expect(needs).to_contain_text('Duty types')
+        ask.get_by_role('button', name='Discard changes', exact=True).click()
+        expect_loaded(page, 'rules/weekend_shape')
+        expect(page.locator('.rc-line-panel')).to_have_count(0)
         panel = new_line(page, 'weekend_shape')
         expect(panel.get_by_label('Applies', exact=True)).to_be_checked()
         expect(panel.get_by_role('button', name='Keep change', exact=True)).to_have_attribute('aria-disabled', 'false')

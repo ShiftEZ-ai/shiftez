@@ -446,13 +446,14 @@ def test_only_copies_are_removed_several_at_once_and_a_line_without_effect_says_
           const more = host.querySelectorAll('.tf-more').filter(b => b.getAttribute('aria-expanded') === 'false');
           more.forEach(b => b.click());
           const said = { group: host.querySelectorAll('.tf-acts').flatMap(n => n.querySelectorAll('button').map(b => b.textContent.trim())),
-            again: host.querySelectorAll('.rt-what-text').map(n => n.textContent).filter(t => t.startsWith('It can count again')) };
+            again: host.querySelectorAll('.rt-what-text').flatMap(n => n.querySelectorAll('button').map(b => b.getAttribute('data-tip'))).filter(t => t.startsWith('It can count again')),
+            atRest: host.querySelectorAll('.rt-what-text').some(n => n.textContent.includes('count again')) };
           host.remove();
           return said;
         };
         console.log(JSON.stringify(Object.fromEntries(['duplicate', 'shadowed', 'no_effect'].map(k => [k, several(k)]))));
         """)
-    assert got['duplicate'] == {'group': ['Propose to remove 2…', 'Keep all 2'], 'again': []}
+    assert got['duplicate'] == {'group': ['Propose to remove 2…', 'Keep all 2'], 'again': [], 'atRest': False}
     for kind in ('shadowed', 'no_effect'):
         assert not [b for b in got[kind]['group'] if 'remove' in b.lower()], (kind, got[kind])
-        assert got[kind]['again'] == ['It can count again if people change group or line 3 changes.'] * 2, kind
+        assert got[kind]['again'] == ['It can count again if people change group or line 3 changes.'] * 2 and not got[kind]['atRest'], kind

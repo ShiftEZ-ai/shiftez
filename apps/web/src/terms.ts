@@ -35,8 +35,8 @@ const safetyProtection = 'Rota adjustments may only tighten protection. Reducing
 /** A strength that differs by person or place, with its levels: "varies:mandatory,high" (rule_view.ts words it). */
 export const VARIES = 'varies';
 
-/** A covered line's mark names what covers it, by its numbers: "Covered by ≤ 4". */
-export const coveredBy = (numbers: string) => numbers ? `Covered by ${numbers}` : TERMS.covered;
+/** A covered line's mark names what covers it, by its numbers: "Covered by at most 4". */
+export const coveredBy = (numbers: string) => numbers ? `Covered by ${numbers.replaceAll('≤', 'at most').replaceAll('≥', 'at least')}` : TERMS.covered;
 
 export const TERMS = {
   // A line a tighter must always comes before (packages/domain/rule_no_effect.py, whose sentence is shown as it is). Never

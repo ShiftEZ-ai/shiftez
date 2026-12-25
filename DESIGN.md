@@ -855,7 +855,8 @@ and a desktop window narrowed below it gets the same rule at once.
       of blocks across the week for everything else. Clinics that say the same are drawn once ("Clinic 1–8, the same") and a
       block then asks which one is meant. Every line is in one part of the picture, by what it says itself. Which line
       counts is never worked out here: "covered" and "cannot be met" are the server's words. A covered line's mark always names
-      what covers it ("covered by ≤ 4"): "Covered" alone is a session that has all its people. A grid is one Tab stop:
+      what covers it ("covered by at most 4"): "Covered" alone is a session that has all its people. A block is drawn as safety
+      only where other lines of the rule must hold too; where every must is safety, the badge beside the rule's name says it. A grid is one Tab stop:
       arrows, Home and End move in it, Enter opens a line. Lines of other dates are counted below, never drawn as in force.
     - Search from nine lines; 200 lines are drawn,
     the rest counted behind one press. People on the list and the page are one figure, today's (`reach`).

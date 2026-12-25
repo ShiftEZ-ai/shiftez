@@ -46,6 +46,7 @@ const iconPaths = {
   chevronRight:'m9 5 7 7-7 7',
   edit:'M4 20h4L19 9l-4-4L4 16v4M13.5 6.5l4 4',
   lock:'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5z',
+  ban:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM5.7 5.7l12.6 12.6',
   check:'m4 12 5 5L20 6',
   play:'m7 4 14 8-14 8Z',
   pause:'M8 5v14M16 5v14',

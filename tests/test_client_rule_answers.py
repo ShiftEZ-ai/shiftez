@@ -94,12 +94,12 @@ def test_a_safety_rules_lock_says_which_lines_it_covers(client_modules):
     hard, wish = {'id': 'a', 'numbers': {'min': n(2)}}, {'id': 'b', 'numbers': {'target': n(3, 'medium')}, 'who': tree(any_of('category_ids', 'c-res'))}
     got = answers(client_modules, r"""
 const e=entry('people_per_session');
-console.log(JSON.stringify(payload.sets.map(ls=>ruleCatalogue.safetyMark(e,ls.map(full)).textContent)));""", {
+console.log(JSON.stringify(payload.sets.map(ls=>{const b=ruleCatalogue.safetyMark(e,ls.map(full));return [b.textContent,b.attrs['aria-label'].split('. ')[0]];})));""", {
         'sets': [[hard], [hard, wish], [wish]],
         # As the server sends the entry: each slot of a safety kind with its reason.
         'numbers': {'people_per_session': {k: [{**slot, 'mandatory_reason': reason} if (reason := _safety_reason(slot)) else slot for slot in slots]
                                            for k, slots in next(e for e in RULE_CATALOGUE_V2 if e['id'] == 'people_per_session')['numbers'].items()}}})
-    assert got == ['Safety · always mandatory', 'Safety · 1 of 2 lines locked', 'Safety · preferences only']
+    assert got == [['Safety', 'Safety · always mandatory'], ['1 line', 'Safety · 1 of 2 lines locked'], ['Safety · preferences only'] * 2]
 
 
 def test_a_line_for_other_dates_is_not_listed_as_a_fault(client_modules):

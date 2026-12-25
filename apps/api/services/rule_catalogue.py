@@ -623,7 +623,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     import uuid
     from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
-    from packages.domain.validation import within_dates
+    from packages.domain.validation import session_matches, within_dates
 
     data = {**data, 'policies': catalogue_display_policies(data.get('policies') or [], data)}
     workspace = data.get('workspace') or {}
@@ -644,6 +644,17 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     focus = set(data.get('focus_ids') or ())
     shifts = [shift for shift in data.get('shifts') or () if (not focus or shift['id'] in focus)
               and not shift.get('cancelled') and within_dates(shift, a, b, zone)]
+    selected = {}  # a line's where: the positions of the sessions it takes, once however many lines share it
+
+    def sessions_at(line):
+        """The sessions a line's where takes, whoever is asked. ``scope_applies`` needs the same of every person, so no
+        other session can count. The line's dates, days and hours take no part: they never compare with the session."""
+        key = json.dumps(line.get('where'), sort_keys=True, default=str)
+        if key not in selected:
+            place = scope_of({'where': line.get('where')})
+            selected[key] = {n for n, shift in enumerate(shifts) if session_matches(data, place, shift)}
+        return selected[key]
+
     conflicts = []
     for row in sorted(tagged, key=lambda item: item['id']):
         lines = row['definition']['rule'].get('lines') or []
@@ -663,9 +674,10 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
             if shifts:
                 (first_scope, first_people), (second_scope, second_people) = side(left), side(right)
                 shared = sorted(first_people & second_people)
-                sessions = sum(any(scope_applies(data, first_scope, person_id, shift, a, b)
-                                   and scope_applies(data, second_scope, person_id, shift, a, b)
-                                   for person_id in shared) for shift in shifts)
+                both = sorted(sessions_at(first_line) & sessions_at(second_line)) if shared else ()
+                sessions = sum(any(scope_applies(data, first_scope, person_id, shifts[n], a, b)
+                                   and scope_applies(data, second_scope, person_id, shifts[n], a, b)
+                                   for person_id in shared) for n in both)
             conflict_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
                                          'fmuc:why-conflict:' + ':'.join([row['id'], *line_ids])))
             conflicts.append({

@@ -841,7 +841,9 @@ def test_an_error_of_the_main_lane_never_throws_away_a_computed_check(h, two, mo
 
     def hold_until_the_stop():
         computed.set()
-        stops[0].asked.wait(10)
+        assert stops[0].asked.wait(10)
+        with stops[0]._lock:  # `ask` holds it until it has gone through every job
+            pass
 
     with when_computed(hold_until_the_stop):
         main_in_process(monkeypatch, engine, one_pass)

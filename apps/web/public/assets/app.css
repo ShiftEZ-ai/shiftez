@@ -3886,6 +3886,7 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:var(--space-1-5)}
 .rk-pin-btn svg{width:14px;height:14px}
 .wk-group-head{display:flex;align-items:center}
 .wk-group-head>.wk-toggle{flex:1;min-width:0}
+.wk-group-head:has(>.iss-mark){flex-wrap:wrap}.wk-group-head:has(>.iss-mark)>.wk-toggle{flex:1 0 100%}.wk-group-head>.iss-mark{margin-left:calc(var(--space-5) + var(--space-px))}  /* a folded group's issues stand under its name, never in its room */
 .wk-group-head:hover .rk-pin-btn,.wk-group-head:focus-within .rk-pin-btn{opacity:1}
 @media (hover:none){.rk-pin-btn{opacity:1}}
 .rule-on-planner svg{width:16px;height:16px}

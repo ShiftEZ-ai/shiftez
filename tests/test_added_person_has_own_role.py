@@ -164,11 +164,16 @@ def test_the_list_asks_no_supervisor_for_somebody_who_replaces_a_trainee(rota, n
     assert (row['status'], row['findings'], row.get('supervision')) == ('ok', [], None)
 
 
-def test_the_list_offers_a_trainee_who_replaces_a_trainee_with_the_supervisor_the_change_takes(rota):  # noqa: F811
+def test_a_trainee_in_the_place_of_a_trainee_keeps_the_supervisor_whom_the_list_proposes(rota):  # noqa: F811
     h = rota
     trainee, supervisor, person, publication_id, duty = paired(h, 'trainee')
     proposal = listed(h, publication_id, duty, person, trainee)['supervision']['proposal']
     assert (proposal['participation'], proposal['supervisor_person_id']) == ('trainee', supervisor)
+    kept = replace(h, publication_id, duty, trainee, person, {'workspace': h.get(
+        'coordinator', f'/api/publications/{publication_id}/pending-changes')['workspace']}, supervisor_person_id=proposal['supervisor_person_id'])
+    taken = seat(h, kept['workspace'], person)
+    assert (taken['participation'], taken['supervisor_person_id'], kept['change']['must_fix'], kept['validation']['valid']) == (
+        'trainee', supervisor, [], True)
 
 
 @pytest.mark.parametrize('joins', ['added', 'instead of the supervisor'])

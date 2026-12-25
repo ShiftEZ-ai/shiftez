@@ -19,6 +19,7 @@ def test_a_change_names_the_new_persons_role_unless_they_are_staff(client_module
     assert run(client_modules, "['trainee','supervisor','staff',null].map(role=>m.roleWords({role},id=>id)).concat(m.roleWords(undefined,id=>id))") == \
         [' · Trainee', ' · Supervisor', '', '', '']
     assert run(client_modules, "m.roleWords({role:'trainee',supervisor_person_id:'s1'},id=>id.toUpperCase())") == ' · Trainee · supervised by S1'
+    assert run(client_modules, "m.roleWords({role:'staff',overtime_left:true},id=>id)") == ' · as ordinary work, it was overtime before'
 
 
 def test_a_chosen_supervisor_goes_with_the_trainee_and_the_question_is_gone(client_modules):

@@ -613,6 +613,14 @@ def change_reach(db, actor, publication, workspace, changes, settings):
     return result
 
 
+def overtime_left(change):
+    """Whether somebody was replaced who worked overtime there, and the new person does not."""
+    if change['kind'] != 'replace':
+        return False
+    before, after = ({p['person_id']: p['overtime'] for sh in change[side] for p in sh['participants']} for side in ('before', 'after'))
+    return any(overtime for person, overtime in before.items() if person not in after) and not after.get(change['person_id'])
+
+
 def public_changes(row, validation=None, *, db=None, actor=None):
     from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
@@ -677,6 +685,8 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                      # The new person's role on this duty: decided here, so the coordinator reads it before sending.
                      'role': next((p['participation'] for sh in change['after'] for p in sh['participants']
                                    if p['person_id'] == change.get('person_id')), None),
+                     # Said before sending: the first person's overtime did not go along, so these hours count.
+                     'overtime_left': overtime_left(change),
                      'can_edit': editable, 'can_undo': editable, 'can_resubmit': editable,
                      'sessions': sessions, 'must_fix': [f for f in findings if f['severity'] == 'error'], 'findings': findings})
     return rows
@@ -834,7 +844,7 @@ def command(db, actor, command, settings):
         from apps.api.auth import person_access
         person_access(db, actor, value.person_id)
         require(value.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
-        # A role and a supervisor were decided for the person who was there: this one gets their own role on this duty, and
+        # Role, overtime and supervisor were decided for the person who was there: this one gets their own by `joining_fields`, and
         # a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
         from packages.domain.validation import joining_fields, trainee_intervals
         data = domain_snapshot(db, workspace)

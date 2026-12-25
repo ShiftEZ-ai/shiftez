@@ -917,6 +917,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     # A publication's change list takes no override (publication.change has no reason for one); a draft's reasoned
     # assign (planning.write_shift) accepts one for anything but eligibility, so its fill panel offers it (RUL-E04).
     change_list = bundle['change_list']
+    from packages.domain.validation import joining_overtime
     # Per expanded line and number, as the Fix list reads it (rota_summary.fix_list_context): a mixed rule's safety
     # number blocks, its other numbers keep the reasoned override.
     safety = bundle['safety']
@@ -929,7 +930,8 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     base = {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'shift_id': shift['id'],
             **({'assignment_stamp': stamp} if stamp else {}),
             'replace_assignment_id': value.replace_assignment_id, 'replace_refusal': fixed_refusal,
-            'slot': {**fill_slot(shift, replaced), **({'participation': 'staff'} if change_list else {})},
+            'slot': {**fill_slot(shift, replaced), **(
+                {'participation': 'staff', 'overtime': joining_overtime(shift, replaced)} if change_list else {})},
             'source_fingerprint': source['fingerprint'],
             'evaluated_at': m.now().isoformat(),
             'basis': 'Checked against every active rule for this session and each person’s neighbouring duties. '

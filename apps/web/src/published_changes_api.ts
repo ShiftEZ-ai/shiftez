@@ -21,6 +21,8 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   role?:'staff'|'trainee'|'supervisor'|null;
   /** Who supervises that person, when they are a trainee there. */
   supervisor_person_id?:string|null;
+  /** The person who left worked overtime there, and the new one does not. */
+  overtime_left?:boolean;
   /** The change's own Must fix: mandatory findings of the scoped check on its sessions or people (the finding shape). */
   must_fix?:Row[];
   /** How a submitted change was sent and when (maintenance); null once withdrawn, absent on older rows. */

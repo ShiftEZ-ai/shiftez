@@ -98,7 +98,7 @@ def test_the_finding_names_the_duty_of_the_other_rota(h, limit, first):
         stored = db.get(m.Workspace, w['id']).validation
         assert all('other_duty' not in (f['detail'] or {}) for f in stored['findings'])
         # A planner of another department is told nothing about the rota.
-        assert neighbour_duties(db, SimpleNamespace(department_id='other'), [found])(found) is None
+        assert neighbour_duties(db, SimpleNamespace(department_id='other'), [found], set())(found) is None
 
 
 @pytest.mark.parametrize('limit', LIMITS[:3])

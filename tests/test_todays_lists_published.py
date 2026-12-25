@@ -4,6 +4,7 @@ Today's lists let go of a limit after the draft was made, so the draft is clean 
 published rota afterwards must hear the same: nothing. The lists are kept with the publication, as they were then.
 """
 import copy
+import json
 
 import pytest
 
@@ -81,14 +82,23 @@ def read_everywhere(h, made, rules):
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, made['id'])
         again, operational = (evaluate(domain_snapshot(db, row, operational=flag)) for flag in (False, True))
-    causes = h.get('coordinator', f"/api/workspaces/{made['id']}/fix-list")['causes']
-    summary = h.get('coordinator', f"/api/workspaces/{made['id']}/summary")['fix_list']['causes']
+    report = h.client('coordinator').get(f"/api/workspaces/{made['id']}/quotas?format=json")
+    quotas = report.json()['rows'] if report.status_code == 200 else []
+    coverage = h.get('coordinator', f'/api/publications/{publication(h, made)[0]}/coverage')['evaluation']
     return {'stored check': errors(made['validation'], rules), 'check again': errors(again, rules), 'operational check': errors(operational, rules),
-            **{name: sorted(row['rule_id'] for row in rows if row['level'] == 'must' and row.get('rule_id') in rules)
-               for name, rows in (('fix list', causes), ('summary', summary))}}
+            'coverage page': errors(coverage, rules), **musts(h, made, rules),
+            'quotas page': sorted({row['policy_id'] for row in quotas if row['policy_id'] in rules and row['status'].startswith('above')})}
 
 
-NOTHING = dict.fromkeys(('stored check', 'check again', 'operational check', 'fix list', 'summary'), [])
+def musts(h, made, rules):
+    """The rules that the Fix list and the summary name in what must be fixed. A cause carries its rules inside, not on top."""
+    lists = {'fix list': h.get('coordinator', f"/api/workspaces/{made['id']}/fix-list")['causes'],
+             'summary': h.get('coordinator', f"/api/workspaces/{made['id']}/summary")['fix_list']['causes']}
+    return {name: sorted(rule for rule in rules if any(cause['level'] == 'must' and rule in json.dumps(cause) for cause in causes))
+            for name, causes in lists.items()}
+
+
+NOTHING = dict.fromkeys(('stored check', 'check again', 'operational check', 'coverage page', 'fix list', 'summary', 'quotas page'), [])
 
 
 @pytest.mark.parametrize('made_on', ['older lists', "today's lists"])
@@ -102,6 +112,7 @@ def test_a_published_rota_answers_with_the_lists_it_was_checked_on(h, about, lim
     if made_on == 'older lists':
         made = draft(h, 'Synthetic rota', DAYS)
         assert {rule for _, rule in errors(h.lifecycle(made, 'validate')['validation'], rules)} == rules
+        assert musts(h, made, rules) == {'fix list': sorted(rules), 'summary': sorted(rules)}  # these two readers do see a breach
         leave()
     else:
         leave()
@@ -118,13 +129,14 @@ def test_a_published_rota_answers_with_the_lists_it_was_checked_on(h, about, lim
     # The entry comes back after the publication: that is for later rotas.
     join()
     after = read_everywhere(h, made, rules)
-    assert {**after, 'operational check': []} == NOTHING
+    assert {**after, 'operational check': [], 'coverage page': []} == NOTHING  # these two read today's ranks and skills
     assert publication(h, made)[1] == snapshot
 
 
 def test_a_limit_that_todays_lists_put_on_somebody_still_holds_after_publishing(h):
     """The mirror: the draft did not know the person as one of the rank, today's list does, and one duty is allowed."""
     scope, leave, join = list_entry(h, 'rank')
+    quota = rule_for(h, LIMITS['quota'], scope)['id']
     rules = {rule_for(h, LIMITS['duties'], scope)['id']}
     leave()
     made = draft(h, 'Synthetic rota', DAYS[:1])
@@ -132,6 +144,8 @@ def test_a_limit_that_todays_lists_put_on_somebody_still_holds_after_publishing(
     join()
     assert 'MAX_DUTIES' in step(h, refused, 'submit')
     made = publish(h, made)
+    report = h.client('coordinator').get(f"/api/workspaces/{made['id']}/quotas?format=json").json()
+    assert [(row['person_id'], row['actual'], row['amount']) for row in report['rows'] if row['policy_id'] == quota] == [(h.seed['people'][0], 1, 1)]
     data = h.snapshot(made)
     first = data['shifts'][0]
     for day in ('06', '07'):  # what a later replacement on the published rota would add
@@ -215,16 +229,44 @@ def test_an_older_build_ignores_the_kept_lists_and_changes_nothing(h, monkeypatc
     assert publication(h, made) == before and read_everywhere(h, made, rules) == NOTHING
 
 
-def test_the_next_rota_counts_a_share_with_the_places_the_earlier_one_was_checked_on(h):
-    """The room left the area before the rota went out, so its duties were never inside it, whenever its draft was made."""
-    scope, leave, _ = list_entry(h, 'area')
+@pytest.mark.parametrize('engine', ['cp_sat', 'legacy'])
+@pytest.mark.parametrize('room_', ['left the area', 'entered the area'])
+def test_the_next_rota_counts_a_share_with_the_places_the_earlier_one_was_checked_on(h, room_, engine):
+    """The room moved before the rota went out, so its duties count where it was then, whenever their draft was made."""
+    from functools import partial
+    from apps.worker.main import process_one
+    from packages.domain.cp_sat import generate
+    from .test_template_scheduler_audit import use_cp_sat
+    if engine == 'cp_sat':
+        use_cp_sat(h)
+    scope, leave, join = list_entry(h, 'area')
+    person, *others = h.seed['people']
     rule = rule_for(h, {**SHARE, 'within': scope['conditions']}, {})['id']
+    if room_ == 'entered the area':
+        leave()
     made = draft(h, 'Synthetic rota', DAYS)
-    leave()
-    publish(h, made)
-    following = h.workspace('Synthetic next rota', '2026-10-18', '2026-11-01')
-    following = h.shift(following, '2026-10-19T08:00:00+02:00', '2026-10-19T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
-    assert not errors(h.lifecycle(following, 'validate')['validation'], {rule})
+    if room_ == 'left the area':
+        leave()
+        publish(h, made)
+    else:
+        h.command('approver', 'policy.retire', {'reason': 'The rota goes out before the cap'}, rule, catalogue(h, 'policies', rule)['revision'])
+        join()
+        publish(h, made)
+        rule = rule_for(h, {**SHARE, 'within': scope['conditions']}, {})['id']
+    duty = ('2026-10-19T08:00:00+02:00', '2026-10-19T12:00:00+02:00')
+    by_hand = h.shift(h.workspace('Synthetic next rota', '2026-10-18', '2026-11-01'), *duty, people=[person])['workspace']
+    assert bool(errors(h.lifecycle(by_hand, 'validate')['validation'], {rule})) == (room_ == 'entered the area')
+    for other in others:
+        h.command('coordinator', 'availability.record', {'person_id': other, 'kind': 'recorded_leave', 'private_reason': 'Synthetic leave',
+                                                         'start': '2026-10-18T00:00:00+02:00', 'end': '2026-11-01T00:00:00+02:00'})
+    planned = h.shift(h.workspace('Synthetic planned', '2026-10-18', '2026-11-01'), *duty, people=[])['workspace']
+    planned = h.detail(planned)['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': planned['id'], 'kind': 'generation',
+                    'generation_options': {'mode': 'fill_gaps'}}, revision=planned['revision'])['job']
+    options = {'scheduler': partial(generate, time_budget_seconds=5)} if engine == 'cp_sat' else {}
+    assert process_one(h.app.state.engine, settings=h.settings, **options)
+    job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert bool((job.get('result') or {}).get('additions')) == (room_ == 'left the area'), job.get('error_code')
 
 
 def test_undoing_a_new_entry_is_not_stopped_by_a_list_that_a_publication_kept(h):
@@ -303,3 +345,84 @@ def test_a_follow_up_published_by_an_older_build_and_the_earlier_publication_eac
     third = publish(h, third)
     assert publication(h, third)[1]['fairness_qualification'].get('checked_lists') is None
     assert read_everywhere(h, third, rules) == NOTHING
+
+
+def taken_over(h, ident, way):
+    """The first person takes one duty more from the second on the published rota: by a swap, or as a replacement."""
+    from datetime import timedelta
+    from .governance_support import identity
+    person, other = h.seed['people'][:2]
+    duty = next(row for row in h.get('coordinator', f'/api/publications/{ident}')['snapshot']['shifts'] if row['participants'][0]['person_id'] == other)
+    seat = duty['participants'][0]['id']
+
+    def said(reply):
+        found = (reply.get('error', {}).get('details') or {}).get('findings', [])
+        return sorted({row['code'] for row in found if row.get('severity') == 'error'}) or reply.get('error', {}).get('code', 'accepted')
+    if way == 'replacement':
+        reply = h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': duty['id'], 'assignment_id': seat, 'person_id': person,
+                                                                'reason': 'Synthetic'}, ident, status=(200, 409, 422))
+        if 'error' in reply:
+            return said(reply)
+        pending = h.get('coordinator', f'/api/publications/{ident}/pending-changes')['workspace']
+        return said(h.command('coordinator', 'publication.changes.submit', {'reason': 'Synthetic'}, ident, pending['revision'], status=(200, 409, 422)))
+    identity(h, 'staff_two', ['staff'], other)
+    offer = h.command('staff_two', 'swap.offer', {'publication_id': ident, 'assignment_id': seat, 'recipient_person_id': person, 'kind': 'give',
+                                                  'reason': 'Synthetic', 'expires_at': (m.now() + timedelta(days=1)).isoformat()}, status=(200, 409, 422))
+    if 'error' in offer:
+        return said(offer)
+    return said(h.command('staff', 'swap.accept', {'reason': 'Synthetic'}, offer['swap']['id'], offer['swap']['revision'], status=(200, 409, 422)))
+
+
+@pytest.mark.parametrize('made_on', ['older lists', "today's lists"])
+@pytest.mark.parametrize('way', ['swap', 'replacement'])
+@pytest.mark.parametrize('about', ['rank', 'date set', 'area'])
+def test_a_swap_or_replacement_on_the_published_rota_reads_todays_lists(h, about, way, made_on):
+    """Three duties and one more, at most three a week: allowed where today's lists let go, refused where they bind."""
+    scope, leave, join = list_entry(h, about)
+    rule_for(h, {'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, scope)
+
+    def rota(name):
+        made = draft(h, name, ('2026-10-05', '2026-10-06', '2026-10-08'))
+        return h.shift(made, '2026-10-09T13:00:00+02:00', '2026-10-09T17:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    made = rota('Synthetic rota') if made_on == 'older lists' else None
+    leave()
+    ident = publication(h, publish(h, made or rota('Synthetic rota')))[0]
+    join()
+    assert 'MAX_DUTIES' in taken_over(h, ident, way)
+    leave()
+    assert taken_over(h, ident, way) == 'accepted'
+
+
+@pytest.mark.parametrize('made_on', ['older lists', "today's lists"])
+def test_print_score_and_the_trial_of_a_rule_say_nothing_of_a_limit_that_was_let_go(h, made_on):
+    scope, leave, _ = list_entry(h, 'date set')
+    rules = {rule_for(h, LIMITS['duties'], scope)['id']}
+    made = draft(h, 'Synthetic rota', DAYS) if made_on == 'older lists' else None
+    leave()
+    made = publish(h, made or draft(h, 'Synthetic rota', DAYS))
+    ident = publication(h, made)[0]
+    for layout in ('day', 'week', 'month'):
+        page = h.client('coordinator').get(f'/api/reports/{ident}?format=print&layout={layout}&on=2026-10-05')
+        assert page.status_code == 200 and 'Synthetic limit' not in page.text
+    review = h.get('coordinator', f"/api/workspaces/{made['id']}/score-review")
+    assert not [rule for rule in rules if rule in json.dumps(review)] and review['score']['publishable']
+    # A new rule on the same list, tried on the published rota before anybody approves it.
+    trial = h.command('coordinator', 'policy.create', {
+        'name': 'Synthetic proposal', 'owner': 'Test policy owner', 'source': 'Constructed fixture', 'starts_on': '2020-01-01',
+        'definition': {'rule': LIMITS['days in a row'], 'scope': scope, 'severity': 'mandatory'}})['record']
+    impact = h.get('approver', f"/api/policies/{trial['id']}/impact")['impact']
+    assert [row['workspace_id'] for row in impact] and not [row for item in impact for row in item['findings'] if row.get('rule_id') == trial['id']]
+
+
+def test_a_neighbouring_rota_counts_a_published_duty_in_the_old_and_the_new_area(h):
+    """Known limit: only ever too strict. The room left the area; the area's places stay taken by the published duty."""
+    scope, leave, _ = list_entry(h, 'area')
+    [area] = scope['conditions']['conditions'][0]['values']
+    made = draft(h, 'Synthetic rota', DAYS)
+    leave()
+    publish(h, made)
+    duties = {row['id'] for row in h.detail(made)['shifts']}
+    beside = h.shift(h.workspace('Synthetic beside', '2026-10-18', '2026-11-01'), '2026-10-18T08:00:00+02:00', '2026-10-18T12:00:00+02:00',
+                     people=[h.seed['people'][1]])['workspace']
+    held = h.snapshot(beside)['place_capacity']['duties']
+    assert duties & held.keys() and all(area in held[ident]['resources'] for ident in duties & held.keys())

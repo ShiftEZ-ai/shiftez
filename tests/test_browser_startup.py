@@ -208,6 +208,31 @@ def test_service_worker_starts_the_whole_versioned_shell_offline(browser, live_s
         context.close()
 
 
+def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
+    """A release that changes no web file keeps the worker and its cache, so each visit must refresh the kept page."""
+    context = browser.new_context(service_workers='allow')
+    page = context.new_page()
+    try:
+        page.goto(live_server)
+        page.evaluate('''async () => {
+            await navigator.serviceWorker.ready;
+            if(!navigator.serviceWorker.controller)await new Promise(ok=>navigator.serviceWorker.addEventListener('controllerchange',ok,{once:true}));
+        }''')
+
+        def released(route):
+            reply = route.fetch()
+            route.fulfill(response=reply, body=reply.text().replace('name="rota-web-commit" content="', 'name="rota-web-commit" content="abcdef1'))
+        context.route(live_server + '/', released)
+        page.reload()
+        expect(page.locator('meta[name="rota-web-commit"][content^="abcdef1"]')).to_have_count(1)
+        kept = page.evaluate('''async () => {const cache = await caches.open((await caches.keys())[0]);
+            for(let i = 0; i < 100; i++){const text = await (await cache.match('/')).text(); if(text.includes('content="abcdef1'))return true; await new Promise(r=>setTimeout(r,50));}
+            return false;}''')
+        assert kept
+    finally:
+        context.close()
+
+
 def test_first_visit_downloads_the_bundle_into_the_worker_once(browser, live_server):
     """An install that fails on one file is retried from scratch by the next page load (Service Workers, Install step
     12); the retry fetches only that file, and later pages install nothing. Context routing sees the worker's own

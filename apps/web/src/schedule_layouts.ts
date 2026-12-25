@@ -33,11 +33,11 @@ export interface LayoutsInput{
   year?:{of:number;days:YearDays;drafts:readonly string[];create?:(month:string)=>void;checks:boolean}}
 
 /** "Heart failure": HF, "Room 12": R12. */
-export const initials=(name:string)=>{const words=name.match(/[\p{L}]+|\d+/gu)||[];return words.length===1?words[0].slice(0,2):words.slice(0,3).map(w=>/\d/.test(w)?w:w[0].toUpperCase()).join('').slice(0,3);};
+export const shortMark=(name:string)=>{const words=name.match(/[\p{L}]+|\d+/gu)||[];return words.length===1?words[0].slice(0,2):words.slice(0,3).map(w=>/\d/.test(w)?w:w[0].toUpperCase()).join('').slice(0,3);};
 export function boardOf(i:LayoutsInput):LayoutBoard{
   const {view:v,dims}=i,people=new Map((i.ctx.catalogues.people||[]).map(p=>[String(p.id),p])),names=new Map<string,string>();
   // A value without an icon of its own is told apart by its initials: the same icon on every row would say nothing.
-  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},initials(name)):null};};
+  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},shortMark(name)):null};};
   const duties=new Map<string,Shown>(),wishes=new Map<string,number>();
   for(const w of i.data.wishes||[])for(let d=String(w.first_day);d<=String(w.last_day);d=addDays(d,1))wishes.set(d,(wishes.get(d)||0)+1);
   // A colour rule may name a person: the session takes the first of its own duties'.

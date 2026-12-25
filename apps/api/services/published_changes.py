@@ -19,7 +19,7 @@ from apps.api.snapshots import (COVER_AUTHORITY_KEYS, COVER_EVIDENCE_FIELDS, COV
                                  workspace_content, workspace_shifts)
 from packages.contracts import schemas as s
 from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
-from packages.domain.participation import replaced_participants
+from packages.domain.participation import depends_on, hand_over, replaced_participants
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
@@ -763,6 +763,25 @@ def change_assignment_blockers(data, before, after):
     return findings
 
 
+def replaced_by(participants, leaving, person_id, handover):
+    """Somebody takes a seat. The lead and the trainees of whoever leaves go only to the people named for them, on this
+    duty; whether those may take them is for the check, as for any assignment."""
+    led, trainees = depends_on(participants, leaving)
+    seats = [{**p, 'team_lead': False} if p['id'] == leaving['id'] else p for p in
+             replaced_participants(participants, {leaving['id']: person_id}, redirect_supervision=False)]
+    require(handover is not None or not led and not trainees, 'HANDOVER_REQUIRED',
+            'Name who leads and who supervises the trainees after this change', 422,
+            {'team_lead': led, 'trainee_person_ids': trainees})
+    if handover is None:
+        return seats
+    lead, supervisors = handover.team_lead_person_id, {row.trainee_person_id: row.supervisor_person_id for row in handover.supervisors}
+    here = {p['person_id'] for p in seats} | {None}
+    require(lead in here and (led or lead is None) and sorted(supervisors) == trainees and len(handover.supervisors) == len(trainees)
+            and all(supervisor in here and supervisor != trainee for trainee, supervisor in supervisors.items()),
+            'HANDOVER_INVALID', 'Only somebody on this duty can take the lead or a trainee of the person who leaves', 422)
+    return hand_over(seats, lead, supervisors)
+
+
 def command(db, actor, command, settings):
     if command.kind == 'absence_report.settings':
         return save_report_settings(db, actor, command)
@@ -830,6 +849,7 @@ def command(db, actor, command, settings):
     selected = data = None
     require(value.supervisor_person_id is None or value.kind in {'replace', 'add'}, 'SUPERVISOR_SELECTION_INVALID',
             'Only Replace and Add name a supervisor', 422)
+    require(value.handover is None or value.kind == 'replace', 'HANDOVER_INVALID', 'Only Replace hands over a role', 422)
     if value.kind in {'replace', 'absence', 'move', 'swap'}:
         assignment = db.get(m.Assignment, value.assignment_id)
         require(assignment is not None and assignment.shift_id == issued['id'], 'NOT_FOUND', 'Choose a person on this session', 404)
@@ -854,7 +874,7 @@ def command(db, actor, command, settings):
         first = selected or next(iter(source['participants']), {})
         overtime = issued_type_definition(source).get('extra_cover', False) and first.get('overtime', False)
         if selected:
-            source['participants'] = replaced_participants(source['participants'], {selected['id']: value.person_id})
+            source['participants'] = replaced_by(source['participants'], selected, value.person_id, value.handover)
         else:
             source['participants'].append({
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
@@ -893,7 +913,7 @@ def command(db, actor, command, settings):
                 'A published change cannot assign someone during leave or an external rotation', 409,
                 {'findings': blockers})
     restore_rows(db, actor, workspace, changed)
-    if value.supervisor_person_id:
+    if value.supervisor_person_id or value.handover and value.handover.supervisors:
         planning.require_pairing_authority(db, actor, workspace, [
             row for row in workspace_shifts(db, workspace.id) if row['id'] == source['id']], planning.saved_sessions(before))
     absences = []

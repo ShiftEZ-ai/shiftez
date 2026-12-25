@@ -1,0 +1,234 @@
+"""Replacing the only team lead, or a trainee's supervisor, on a published duty is one step that says who takes over."""
+from datetime import date
+
+import pytest
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.domain.participation import depends_on, hand_over
+from packages.domain.time import aware
+from .test_fill_options import options
+from .test_governed_leadership import activate, line, proposal
+from .test_reason_stays_with_its_person import FIRST, issued, rota, seats as reasons, send, undo  # noqa: F401
+from .unit_seed import fast_publish, fast_shift, fast_workspace
+
+ROLES = ('team_lead', 'supervisor_person_id')
+
+
+def colleague(h, name, *, supervises=True, trainee=False):
+    with transaction(h.app.state.engine, write=True) as db:
+        person = m.Person(organisation_id=h.seed['organisation_id'], display_name=name)
+        db.add(person)
+        db.flush()
+        since = {'person_id': person.id, 'department_id': h.seed['department_id'], 'starts_on': date(2020, 1, 1)}
+        db.add(m.Membership(category_id=h.seed['trainee_category' if trainee else 'category'], **since))
+        db.add_all(m.Eligibility(service_id=service, **since) for service in h.seed['services'])
+        for skill in ('capability', *(('supervisor_capability',) if supervises else ())):
+            db.add(m.CapabilityGrant(capability_id=h.seed[skill], granted_by=h.seed['identities']['credentialer'],
+                                     evidence='Synthetic qualification', **since))
+        return person.id
+
+
+def duty_type(h, per_supervisor=None, rank=None, minimum=1):
+    supervision = {'supervision': {'trainee_category_ids': [rank or h.seed['trainee_category']],
+                   'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': per_supervisor,
+                   'require_pairing': True}} if per_supervisor else {}
+    return h.configure('assignment_types', {'name': 'Duty with roles', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': minimum}], **supervision}})['record']['id']
+
+
+def booked(person, **more):
+    return {'person_id': person, 'start': FIRST[0], 'end': FIRST[1], **more}
+
+
+def published(h, typ, *people):
+    w = fast_shift(h, fast_workspace(h), *FIRST, typ=typ, people=list(people))['workspace']
+    return issued(h, fast_publish(h, w)['publication_id'])
+
+
+def listed(h, publication_id, leaving, revision=None):
+    """The list for replacing this person, as the page asks for it: the hidden draft, then who may take the place."""
+    ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Prepare a change'}, target=publication_id, revision=revision)
+    [shift] = ready['shifts']
+    place = next(p['id'] for p in shift['participants'] if p['person_id'] == leaving)
+    rows = options(h, ready['workspace'], shift['id'], replace_assignment_id=place)['candidates']
+    return {row['person_id']: row for row in rows}, ready['workspace']
+
+
+def replace(h, publication_id, duty, leaving, coming, workspace, lead=None, pairs=None, status=200, **more):
+    named = {} if lead is None and pairs is None else {'handover': {'team_lead_person_id': lead or None, 'supervisors': [
+        {'trainee_person_id': trainee, 'supervisor_person_id': supervisor} for trainee, supervisor in (pairs or {}).items()]}}
+    return h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': duty['id'], 'person_id': coming,
+        'assignment_id': next(p['id'] for p in duty['participants'] if p['person_id'] == leaving),
+        'reason': 'Arrange cover for a published duty', **named, **more}, target=publication_id,
+        revision=workspace['revision'], status=status)
+
+
+def roles(h, workspace):
+    [shift] = h.detail(workspace)['shifts']
+    return {p['person_id']: tuple(p[key] for key in ROLES) for p in shift['participants']}
+
+
+def exactly(h, workspace):
+    [shift] = h.detail(workspace)['shifts']
+    return [{key: value for key, value in p.items() if key not in {'shift_id', 'revision'}} for p in shift['participants']]
+
+
+def publish(h, publication_id, reply):
+    sent = h.lifecycle(send(h, publication_id, reply)['workspace'], 'approve', 'approver')['workspace']
+    return issued(h, h.lifecycle(sent, 'publish')['publication_id'])
+
+
+def choices(row, role):
+    handed = row['handover'][role]
+    return ([c['person_id'] for c in handed['choices']], handed['person_id']) if role == 'team_lead' else [
+        (t['person_id'], [c['person_id'] for c in t['choices']], t['supervisor_person_id']) for t in handed]
+
+
+def test_what_a_duty_loses_with_a_person_goes_only_where_it_is_given():
+    rows = [{'id': 'a', 'person_id': 'old', 'team_lead': True}, {'id': 'b', 'person_id': 't', 'supervisor_person_id': 'old'},
+            {'id': 'c', 'person_id': 'x', 'supervisor_person_id': 'y', 'team_lead': False}]
+    assert depends_on(rows, rows[0]) == (True, ['t']) and depends_on(rows, rows[2]) == (False, [])
+    before = [dict(row) for row in rows]
+    assert hand_over(rows, 'x', {'t': 'x'}) == [rows[0], {**rows[1], 'supervisor_person_id': 'x'}, {**rows[2], 'team_lead': True}]
+    assert hand_over(rows, None, {}) == rows == before
+
+
+def test_the_only_team_lead_is_replaced_in_one_step_and_undo_gives_back_the_old_state(rota):  # noqa: F811
+    h = rota
+    lead, able, unable = h.seed['people']
+    activate(h, proposal(h, [line(h.seed['type'], [lead, able])]))
+    publication_id, duty = published(h, None, booked(lead, team_lead=True, overtime=False))
+    rows, workspace = listed(h, publication_id, lead)
+    before = exactly(h, workspace)
+    assert (rows[able]['status'], rows[able]['findings'], choices(rows[able], 'team_lead')) == ('ok', [], ([able], able))
+    assert (rows[unable]['status'], choices(rows[unable], 'team_lead')) == ('blocked', ([], None))
+    assert 'LEAD_GAP' in {f['code'] for f in rows[unable]['findings']}
+
+    asked = replace(h, publication_id, duty, lead, able, workspace, status=422)['error']
+    assert (asked['code'], asked['details']) == ('HANDOVER_REQUIRED', {'team_lead': True, 'trainee_person_ids': []})
+    assert exactly(h, workspace) == before, 'nothing changes without a word'
+
+    changed = replace(h, publication_id, duty, lead, able, workspace, lead=able)
+    assert roles(h, changed['workspace']) == {able: (True, None)} and not changed['change']['must_fix']
+    assert changed['change']['handover'] == {'team_lead_person_id': able, 'supervisors': []}
+    undone = undo(h, publication_id, changed, changed)
+    assert exactly(h, undone['workspace']) == before
+    again = replace(h, publication_id, duty, lead, able, undone['workspace'], lead=able)
+    _, after = publish(h, publication_id, again)
+    assert [(p['person_id'], p['team_lead']) for p in after['participants']] == [(able, True)]
+
+
+def test_somebody_already_there_leads_when_the_new_person_may_not(rota):  # noqa: F811
+    h = rota
+    lead, new, here = h.seed['people']
+    second = colleague(h, 'Synthetic second lead')
+    activate(h, proposal(h, [line(h.seed['type'], [lead, here, second])]))
+    publication_id, duty = published(h, None, booked(lead, team_lead=True), here, second)
+    rows, workspace = listed(h, publication_id, lead)
+    able, chosen = choices(rows[new], 'team_lead')
+    assert (rows[new]['status'], set(able), chosen) == ('ok', {here, second}, None), 'two may: the coordinator chooses'
+    changed = replace(h, publication_id, duty, lead, new, workspace, lead=second)
+    assert roles(h, changed['workspace']) == {new: (False, None), here: (False, None), second: (True, None)}
+    assert not changed['change']['must_fix'] and send(h, publication_id, changed)['workspace']['status'] == 'submitted'
+
+
+@pytest.mark.parametrize('named', ['somebody who may not', 'nobody'])
+def test_a_duty_that_needs_a_lead_is_never_sent_without_one(rota, named):  # noqa: F811
+    h = rota
+    lead, able, unable = h.seed['people']
+    activate(h, proposal(h, [line(h.seed['type'], [lead, able])]))
+    publication_id, duty = published(h, None, booked(lead, team_lead=True))
+    _, workspace = listed(h, publication_id, lead)
+    changed = replace(h, publication_id, duty, lead, unable, workspace, lead=unable if named != 'nobody' else '')
+    codes = {f['code'] for f in changed['change']['must_fix']}
+    assert codes & {'LEAD_GAP', 'LEAD_NOT_QUALIFIED'}
+    assert send(h, publication_id, changed, status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_the_trainees_follow_to_a_new_supervisor_who_may_take_them(rota):  # noqa: F811
+    h = rota
+    old, new, first = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': first, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    second = colleague(h, 'Synthetic second trainee', supervises=False, trainee=True)
+    publication_id, duty = published(h, duty_type(h, 2), old, booked(first, supervisor_person_id=old), booked(second, supervisor_person_id=old))
+    rows, workspace = listed(h, publication_id, old)
+    before = exactly(h, workspace)
+    assert (rows[new]['status'], rows[new]['findings']) == ('ok', [])
+    assert choices(rows[new], 'supervision') == [(ident, [new], new) for ident in sorted((first, second))]
+    changed = replace(h, publication_id, duty, old, new, workspace, pairs={first: new, second: new})
+    assert roles(h, changed['workspace']) == {new: (False, None), first: (False, new), second: (False, new)}
+    assert not changed['change']['must_fix']
+    assert exactly(h, undo(h, publication_id, changed, changed)['workspace']) == before
+    again = replace(h, publication_id, duty, old, new, h.get('coordinator', f'/api/publications/{publication_id}/pending-changes')[
+        'workspace'], pairs={first: new, second: new})
+    _, after = publish(h, publication_id, again)
+    assert {p['person_id']: p['supervisor_person_id'] for p in after['participants']} == {new: None, first: new, second: new}
+
+
+@pytest.mark.parametrize('per_supervisor, free', [(2, True), (1, False)], ids=['has room', 'has a trainee already'])
+def test_a_supervisor_already_there_takes_the_trainee_only_with_room(rota, per_supervisor, free):  # noqa: F811
+    h = rota
+    old, here, trainee = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    theirs = colleague(h, 'Synthetic other trainee', supervises=False, trainee=True)
+    new = colleague(h, 'Synthetic colleague', supervises=False)
+    publication_id, duty = published(h, duty_type(h, per_supervisor), old, here, booked(trainee, supervisor_person_id=old),
+                                     booked(theirs, supervisor_person_id=here))
+    rows, workspace = listed(h, publication_id, old)
+    assert choices(rows[new], 'supervision') == [(trainee, [here] if free else [], here if free else None)]
+    assert (rows[new]['status'] == 'ok') is free, rows[new]
+    changed = replace(h, publication_id, duty, old, new, workspace, pairs={trainee: here})
+    assert roles(h, changed['workspace'])[trainee] == (False, here)
+    assert bool(changed['change']['must_fix']) is not free
+    sent = send(h, publication_id, changed, status=200 if free else 422)
+    assert sent['workspace']['status'] == 'submitted' if free else sent['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_lead_and_trainee_can_go_to_different_people_in_the_same_step(rota):  # noqa: F811
+    h = rota
+    old, new, trainee = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    here = colleague(h, 'Synthetic colleague there', supervises=False)
+    typ = duty_type(h, 1)
+    activate(h, proposal(h, [line(typ, [old, here])]))
+    publication_id, duty = published(h, typ, booked(old, team_lead=True, overtime=False), here, booked(trainee, supervisor_person_id=old))
+    rows, workspace = listed(h, publication_id, old)
+    assert (rows[new]['status'], choices(rows[new], 'team_lead'), choices(rows[new], 'supervision')) == (
+        'ok', ([here], here), [(trainee, [new], new)])
+    changed = replace(h, publication_id, duty, old, new, workspace, lead=here, pairs={trainee: new})
+    assert roles(h, changed['workspace']) == {new: (False, None), here: (True, None), trainee: (False, new)}
+    assert not changed['change']['must_fix']
+
+
+def test_the_roles_go_only_to_people_on_the_duty_and_only_when_somebody_replaces(rota):  # noqa: F811
+    h = rota
+    old, new, trainee = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    away = colleague(h, 'Synthetic colleague elsewhere')
+    publication_id, duty = published(h, duty_type(h, 1), old, booked(trainee, supervisor_person_id=old))
+    _, workspace = listed(h, publication_id, old)
+    before = exactly(h, workspace)
+    for named in ({'pairs': {trainee: away}}, {'pairs': {trainee: old}}, {'pairs': {trainee: trainee}}, {'pairs': {}}, {'pairs': {new: new}},
+                  {'pairs': {trainee: new}, 'lead': new}):
+        assert replace(h, publication_id, duty, old, new, workspace, status=422, **named)['error']['code'] == 'HANDOVER_INVALID', named
+    assert replace(h, publication_id, duty, old, new, workspace, pairs={trainee: new}, kind='add', status=422)['error']['code'] == 'HANDOVER_INVALID'
+    assert exactly(h, workspace) == before
+    # Nobody depends on the trainee: they are replaced without a word about roles, and an empty one changes nothing.
+    replaced = replace(h, publication_id, duty, trainee, new, workspace, pairs={})
+    assert set(roles(h, replaced['workspace'])) == {old, new} and not roles(h, replaced['workspace'])[old][0]
+
+
+def test_whoever_comes_has_no_reason_of_the_person_who_leaves(rota):  # noqa: F811
+    """As for every replacement: the reason was given for the person who leaves."""
+    h = rota
+    lead, able, _ = h.seed['people']
+    activate(h, proposal(h, [line(h.seed['type'], [lead, able])]))
+    h.command('coordinator', 'availability.record', {'person_id': lead, 'start': FIRST[0], 'end': FIRST[1],
+              'kind': 'actual_absence', 'private_reason': 'Synthetic leave'})
+    publication_id, duty = published(h, None, booked(lead, team_lead=True))
+    _, workspace = listed(h, publication_id, lead)
+    held = reasons(h, workspace)
+    assert held[aware(FIRST[0]), lead][0]
+    changed = replace(h, publication_id, duty, lead, able, workspace, lead=able)
+    assert reasons(h, changed['workspace'])[aware(FIRST[0]), able][0] is None

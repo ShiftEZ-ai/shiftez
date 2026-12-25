@@ -77,3 +77,17 @@ def replaced_participants(participants, replacements, *, redirect_supervision=Tr
              'supervisor_person_id': people.get(p.get('supervisor_person_id'), p.get('supervisor_person_id')),
              **({'override_reason': None} if replacements.get(p['id'], p['person_id']) != p['person_id'] else {})}
             for p in participants]
+
+
+def depends_on(participants, leaving):
+    """What a duty loses with the person in the seat `leaving`: the lead, and the trainees who are named to them."""
+    return bool(leaving.get('team_lead')), sorted(p['person_id'] for p in participants if p['id'] != leaving['id']
+                                                  and p.get('supervisor_person_id') == leaving['person_id'])
+
+
+def hand_over(participants, team_lead, supervisors):
+    """The same people with the lead given to `team_lead` (None: to nobody) and each of these trainees to their new
+    supervisor (None: to nobody). Everybody else's role and pair stays."""
+    return [{**p, **({'team_lead': True} if p['person_id'] == team_lead else {}),
+             **({'supervisor_person_id': supervisors[p['person_id']]} if p['person_id'] in supervisors else {})}
+            for p in participants]

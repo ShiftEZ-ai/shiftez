@@ -21,6 +21,7 @@ from packages.domain.solver_summary import REASON_KIND  # reason tags shared wit
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.conditions import counting_key, counting_views, policy_rule_ids, reported_rule_id
 from packages.domain.fix_list_facts import candidate_reason_short
+from packages.domain.participation import depends_on, hand_over
 from packages.domain.quotas import quota_deviation_direction
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from .common import scoped, expected
@@ -1327,6 +1328,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     live, times, duties, rows_of = index['live'], index['times'], index['duties'], index['rows_of']
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
     slot = fill_slot(shift, replaced, own_role=own_role)
+    # Why compares the seat as it is, and Resolve issues hands over no role: neither asks who takes one.
+    led, trainees = depends_on(shift['participants'], replaced) if replaced and not best and not retain_assignment else (False, [])
     start, end = aware(shift['start']), aware(shift['end'])
     lead_data = dict(index['fast'])
     leadership.prepare(lead_data)
@@ -1614,6 +1617,41 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                         'start': lo.isoformat(), 'end': hi.isoformat()}
         return None
 
+    def handing_over(candidate):
+        """Who takes the lead and the trainees if this person comes: they do where they may, else somebody already here.
+
+        Returns the other seats and the candidate as they are then, and the answer for the list: per role everybody who
+        may take it, and the one it goes to unless the coordinator chooses (None: they have to, or nobody can)."""
+        pid = candidate['person_id']
+        def person(ident):
+            return {'person_id': ident, 'display_name': source['people'][ident]['display_name']}
+        def taker(able):
+            rows = [person(ident) for ident in sorted(able, key=lambda ident: (
+                ident != pid, source['people'][ident]['display_name'].casefold(), ident))]
+            return rows, pid if pid in able else rows[0]['person_id'] if len(rows) == 1 else None
+        seats, answer = kept, {}
+        if led:
+            able = set()
+            if any(rules for _, _, rules in leadership.segments(lead_data, shift, start, end)):
+                for seat in (candidate, *(p for p in kept if not p.get('team_lead'))):
+                    duty = {**shift, 'participants': [p for p in (*kept, candidate) if p is not seat]}
+                    if not leadership.nomination_failures(lead_data, duty, seat,
+                                                          boundaries=leadership.lead_order_boundaries(lead_data, duty)):
+                        able.add(seat['person_id'])
+            choices, chosen = taker(able)
+            answer['team_lead'] = {'choices': choices, 'person_id': chosen}
+            trial = chosen or next((row['person_id'] for row in choices), None)
+            seats, [candidate] = hand_over(seats, trial, {}), hand_over([candidate], trial, {})
+        for ident in trainees:
+            trainee = {**next(p for p in seats if p['person_id'] == ident), 'supervisor_person_id': None}
+            others = [p for p in seats if p['person_id'] != ident] + [candidate]
+            # The same choices as for a trainee who joins: grant, rank, capacity and pairing are the validator's.
+            plan = supervision_plan(index, shift, others, trainee, {}, choices_only=True)
+            choices, chosen = taker({row['supervisor_person_id'] for row in plan['supervision']['choices']} if plan else ())
+            answer.setdefault('supervision', []).append({**person(ident), 'choices': choices, 'supervisor_person_id': chosen})
+            seats = hand_over(seats, None, {ident: chosen or next((row['person_id'] for row in choices), None)})
+        return seats, candidate, answer
+
     def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
         def explained(row, report=None):
             if not include_reason_short:
@@ -1678,6 +1716,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                         or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
                        for f in failures]
             return explained({**info, 'status': 'blocked', 'fills': False, 'findings': reasons})
+        seats = kept
+        if led or trainees:
+            seats, candidate, info['handover'] = handing_over(candidate)
+            candidate_participants = seats + [candidate]
         before = [d[0]['id'] for d in mine if d[0]['start'] < shift['start']][-1:]
         after = [d[0]['id'] for d in mine if d[0]['start'] > shift['start']][:1]
         own = {d[0]['id'] for d in mine}
@@ -1685,7 +1727,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         people = {pid} | {p['person_id'] for row in keep for p in row['participants']}
         subjects = {pid} | outgoing
         quota_scope = {'quota_subjects': subjects, 'quota_dates': quota_dates, '_quota_cache': quota_cache}
-        planned = supervision_plan(index, shift, kept, candidate, info, selected=supervisor_person_id,
+        planned = supervision_plan(index, shift, seats, candidate, info, selected=supervisor_person_id,
                                    retain=retain_assignment, resolution_keys=resolution_keys, require_proposal=best,
                                    quota_scope=quota_scope, check_quota_baseline=quota_findings)
         if planned is not None:

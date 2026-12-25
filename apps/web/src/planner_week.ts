@@ -3,6 +3,7 @@ import type {LiveHost} from './autoschedule_live.js';
 import {onlyRotaCoordinator} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
+import {handedOver,handoverFields,handoverOpen,sameHandover} from './handover.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
 import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
@@ -1816,6 +1817,7 @@ const sameStringList=(a:string[],b:string[])=>a.length===b.length&&a.every((v,i)
 export function checkCandidateStillAdmissible(original:Row,fresh:Row|undefined,overrideReason=''):{ok:true}|{ok:false;message:string}{
   const who=nameOf(original)||'this person';
   if(!fresh)return {ok:false,message:`Who can work this session changed while you were working. Review the updated options for ${who}.`};
+  if(!sameHandover(original,fresh))return {ok:false,message:`Who can take over the lead or a trainee changed while you were working. Review the updated options for ${who}.`};
   const oldPlan=original.supervision as StaffingSupervisionPlan|null|undefined;
   const newPlan=fresh.supervision as StaffingSupervisionPlan|null|undefined;
   const hadProposal=Boolean(oldPlan?.proposal),hasProposal=Boolean(newPlan?.proposal);
@@ -1891,10 +1893,12 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
   const fingerprint=assignFingerprint(candidate,result);
   if(plan&&!fingerprint)throw new Error('Open the session again to check the named supervisor before assigning.');
   const leaving=(shift.participants as Row[]).find(p=>p.id===result.replace_assignment_id);
-  const added=plan?.proposal?{...plan.proposal}:{...result.slot,person_id:candidate.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(w,shift.id,candidate)};
+  const joining=(row:Row,duty:Row,slot:Row,proposal:object|null|undefined)=>handedOver([proposal?{...proposal}:{...slot,person_id:candidate.person_id,fixed:false,supervisor_person_id:null,team_lead:!candidate.handover?.team_lead&&joinsAsLead(row,duty.id,candidate)}] as Row[],candidate)[0]!;
+  if(handoverOpen(candidate))throw new Error(`Choose who takes over the roles on this session first.`);
+  const added=joining(w,shift,result.slot,plan?.proposal);
   const initialParticipants=result.replace_assignment_id
-    ?(shift.participants as Row[]).map(x=>x.id===result.replace_assignment_id?added:keep(x))
-    :[...(shift.participants as Row[]).map(keep),added];
+    ?handedOver((shift.participants as Row[]).map(x=>x.id===result.replace_assignment_id?added:keep(x)) as Row[],candidate)
+    :[...(shift.participants as Row[]).map(keep),added] as Row[];
   const finish=onGrid(shift,[...(leaving?[leaving.person_id]:[])],nameOf(candidate));
   return finish((async()=>{
     try{
@@ -1947,14 +1951,14 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
             throw new ReconcileRefusal('The rota changed again while retrying. Review the updated session and try again.');
           freshW={...freshW,validation:{...(freshW.validation||{}),findings:freshFindings}};
         }
-        const next=freshPlan?.proposal?{...freshPlan.proposal}:{...freshResult.slot,person_id:freshCandidate!.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(freshW,freshShift.id,freshCandidate!)};
+        const next=joining(freshW,freshShift,freshResult.slot,freshPlan?.proposal);
         if(Boolean(added.team_lead)!==Boolean(next.team_lead))
           throw new ReconcileRefusal(`The team lead role for ${nameOf(candidate)} on this session changed while you were working. Review the updated session before assigning.`);
         if(canonicalJson(added)!==canonicalJson(next))
           throw new ReconcileRefusal(`The assignment details for ${nameOf(candidate)} on this session changed while you were working. Review the updated session before assigning.`);
         const nextParticipants=freshResult.replace_assignment_id
-          ?freshParticipants.map(x=>x.id===freshResult.replace_assignment_id?next:keep(x))
-          :[...freshParticipants.map(keep),next];
+          ?handedOver(freshParticipants.map(x=>x.id===freshResult.replace_assignment_id?next:keep(x)) as Row[],candidate)
+          :[...freshParticipants.map(keep),next] as Row[];
         return await ownErrors(()=>saveParticipants(freshW,freshShift,nextParticipants,overrideReason,freshFingerprint));
       }catch(reconcileError){
         if(reconcileError instanceof ReconcileRefusal)throw reconcileError;
@@ -2326,15 +2330,15 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     const others=(c:Row)=>c.status==='warn'?reasonLines(c).length-1+reasonsCut(c):0;
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
-      const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
+      const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c),roles=handoverFields(c,render);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
-      const assign=choose?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
+      const assign=choose||handoverOpen(c)?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
         {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...warningLines(c,nameOf(c),({finding:f,text})=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?text:f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+text))),
-        choose?supervisorPick(c,plan!):'');
+        choose?supervisorPick(c,plan!):'',roles||'');
     };
     const limit=whole?Infinity:search.value?50:o.limit||8,shownBlocked=whole?Infinity:q?100:60;
     list.replaceChildren(
@@ -2374,8 +2378,8 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
               // The heading says the first reason, once for everyone under it (.wk-blocked-cause).
               // Where a rule can be broken, every other reason stands here in words, before the button (#4645); where
               // nothing can be broken, a "+N" opens them.
-              ...also),
-              f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)?anyway:null);})));}),
+              ...also,offered&&handoverFields(c,render)||''),
+              f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)&&!handoverOpen(c)?anyway:null);})));}),
         blocked.length>shownBlocked?moreButton('blocked',blocked.length,shownBlocked):''):'',
       '');
   };

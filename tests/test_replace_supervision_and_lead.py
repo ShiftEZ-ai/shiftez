@@ -103,15 +103,19 @@ def test_a_supervisor_is_not_replaced_by_somebody_who_may_not_supervise(h, named
 
 
 def test_a_trainee_follows_to_the_new_supervisor_only_when_the_edit_says_so(h):
-    """The new supervisor is qualified. The trainee is still named to the old one, who is no longer there."""
+    """The new supervisor is qualified: the list names them for the trainee. An edit that does not say so is refused."""
     trainee, old, new = h.seed['people']
     typ = supervised_type(h, [trainee], [old, new])
     w, shift = booked(h, [seat(trainee, supervisor_person_id=old), old], typ)
-    refused_everywhere(h, w, shift, old, new, 'SUPERVISION_PAIRING', trainee)
+    refused_everywhere(h, w, shift, old, new, 'SUPERVISION_PAIRING', trainee, listed_too=False)
 
+    row, result = listed(h, w, shift, old, new)
+    [pair] = row['handover'].pop('supervision')
+    assert (row['status'], row['findings'], row['handover']) == ('ok', [], {})
+    assert (pair['person_id'], pair['supervisor_person_id'], [c['person_id'] for c in pair['choices']]) == (trainee, new, [new])
     command = replacing(w, shift, old, new, **PLAIN)
     next(p for p in command['payload']['participants'] if p['person_id'] == trainee)['supervisor_person_id'] = new
-    _, after = saved_everywhere(h, w, shift, command)
+    _, after = saved_everywhere(h, w, shift, command, result['assignment_stamp'])
     assert {p['person_id']: p['supervisor_person_id'] for p in after['participants']} == {trainee: new, new: None}
 
 
@@ -131,10 +135,14 @@ def test_the_only_team_lead_is_replaced_only_by_somebody_named_lead_who_may_lead
     activate(h, proposal(h, [line(h.seed['type'], [lead, able])]))
     w, shift = booked(h, [seat(lead, team_lead=True)], later=later)
     assert not codes(full_check(h, w)['findings'])
-    # Taking the place is not taking the lead: the list says so for both of them, and who of them may lead.
+    # Taking the place is not taking the lead: an edit that does not say so is refused for both of them.
     for new in (able, unable):
-        assert listed(h, w, shift, lead, new)[0]['can_lead'] is (new == able)
-        refused_everywhere(h, w, shift, lead, new, 'LEAD_GAP')
+        refused_everywhere(h, w, shift, lead, new, 'LEAD_GAP', listed_too=new == unable)
+    # The list says who may: as team lead, in the same step.
+    row, _ = listed(h, w, shift, lead, able)
+    assert (row['status'], row['findings'], row['handover']['team_lead']['person_id']) == ('ok', [], able)
+    row, _ = listed(h, w, shift, lead, unable)
+    assert (row['can_lead'], row['handover']['team_lead']) == (False, {'choices': [], 'person_id': None})
     refused_everywhere(h, w, shift, lead, unable, 'LEAD_NOT_QUALIFIED', unable, listed_too=False, team_lead=True)
 
     _, after = saved_everywhere(h, w, shift, replacing(w, shift, lead, able, **{**PLAIN, 'team_lead': True}))

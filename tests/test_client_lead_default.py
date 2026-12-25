@@ -29,11 +29,11 @@ def test_lead_only_on_the_servers_lead_gap(client_modules):
     assert joins(client_modules, {'validation': {'findings': [too_many]}}, LEADER) is False
 
 
-def test_replacing_a_lead_keeps_the_role_only_on_a_lead_gap(client_modules):
-    # The leaving lead's flag is not a signal: with their lead in place the check shows no gap, so the newcomer does
-    # not lead (they may be made lead from the panel); assignCandidate reads only joinsAsLead for the flag.
+def test_replacing_a_lead_gives_the_role_only_where_the_list_says_who_takes_it(client_modules):
+    # The leaving lead's flag is not a signal: with their lead in place the check shows no gap. Who takes the lead is the
+    # server's answer (`handover`); without one the newcomer joins as anybody does.
     assert joins(client_modules, {'validation': {'findings': []}}, LEADER) is False
     from pathlib import Path
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/planner_week.ts').read_text(encoding='utf-8')
     body = source[source.index('export async function assignCandidate'):source.index('export function removeAssignment')]
-    assert 'team_lead:joinsAsLead(w,shift.id,candidate)' in body and 'leaving.team_lead' not in body
+    assert 'team_lead:!candidate.handover?.team_lead&&joinsAsLead(row,duty.id,candidate)' in body and 'leaving.team_lead' not in body

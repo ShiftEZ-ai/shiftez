@@ -39,7 +39,7 @@ export async function openSchedule(o:{planner:boolean;asked:string;state:PageSta
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
   const it=await opening;
   // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.
-  if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{if(o.link)o.address(false);it.settle(false,undefined,o.link);}}
+  if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{o.address(true);it.settle(false,undefined,o.link);}}
   return it;
 }
 /** A day with far fewer sessions than the busiest is half as wide, so the busy days have room for names. */

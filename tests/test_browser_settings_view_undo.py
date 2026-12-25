@@ -102,6 +102,7 @@ def test_saved_planner_view_delete_undo_reselects_its_layout_and_new_identity(br
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_saved_rules_view_update_and_delete_undo_restore_mode_search_and_reload(browser, live_server, h):
     flag(h)
     ending_rules(h)
@@ -185,6 +186,7 @@ def test_saved_fairness_view_update_and_delete_undo_restore_measure_and_recover_
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_saved_rules_filter_edits_keep_saved_definition_until_update_and_undo(browser, live_server, h):
     flag(h)
     ending_rules(h)

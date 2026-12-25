@@ -96,7 +96,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     }
   }
   if(o.totals&&groups.length)body.append(el('tr',{class:'wl-cover-all'},el('th',{scope:'row'},'All duties'),...o.columns.map(c=>total(inColumn.get(c.key),c.label,weak(c)?'weekend':'')),total(shown,'All duties')));
-  table.append(body);if(!o.still)columnSizing(table,{reorder:false});heads.forEach(f=>f());host.replaceChildren(el('div',{class:'wl-cover-scroll',tabindex:0,role:'region','aria-label':'Coverage'},table));
+  table.append(body);if(!o.still)columnSizing(table,{reorder:false,store:'coverage'});heads.forEach(f=>f());host.replaceChildren(el('div',{class:'wl-cover-scroll',tabindex:0,role:'region','aria-label':'Coverage'},table));
 }
 /** Columns of days, as every view names them. */
 export const dayColumns=(b:Pick<LayoutBoard,'days'|'zone'>):CoverColumn[]=>b.days.map(day=>({key:day,day,head:day,label:formatDate(day,b.zone)}));

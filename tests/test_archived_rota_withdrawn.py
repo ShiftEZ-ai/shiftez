@@ -9,6 +9,11 @@ from .test_archived_rota_counts import archive, archived_at, rest, rota, rotas, 
 from .governance_support import identity
 
 
+def publication_of(h, workspace):
+    with transaction(h.app.state.engine) as db:
+        return db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == workspace['id']))
+
+
 def deliver(h):
     """The worker's own delivery of every waiting notice, whatever its time."""
     with transaction(h.app.state.engine, write=True) as db:
@@ -64,19 +69,53 @@ def test_an_archive_undone_at_once_tells_nobody_and_the_first_notice_still_goes_
     h.lifecycle(archive(h, w), 'restore')
     deliver(h)
     assert [title for title, _ in inbox(h)] == ['October rota published']
+    # A second time is as quiet as the first.
+    h.lifecycle(archive(h, w), 'restore')
+    deliver(h)
+    assert [title for title, _ in inbox(h)] == ['October rota published']
 
 
-def test_restored_after_people_heard_of_the_withdrawal_they_hear_that_it_is_back(rotas):  # noqa: F811
+def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hear_it(rotas, monkeypatch):  # noqa: F811
+    """The withdrawal goes out seconds after the archive. Whoever read it must not stay at home (issue 4840)."""
+    from datetime import timedelta
+    from .clock_support import freeze_clock
+    h = rotas
+    a, b, w = two_people(h)
+    # C is on the rota too, with today's duty only: nothing of theirs is withdrawn.
+    c = next(p for p in h.seed['people'] if p not in (a, b))
+    identity(h, 'staff_c', ['staff'], person=c)
+    change = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-03', 'ends_on': '2026-10-10',
+                       'base_publication_id': publication_of(h, w)})['workspace']
+    w = h.publish(h.shift(change, '2026-10-03T14:00:00+02:00', '2026-10-03T16:00:00+02:00', people=[c])['workspace'])['workspace']
+    deliver(h)
+    known = {role: len(inbox(h, role)) for role in ('staff', 'staff_b', 'staff_c')}
+    archived = archive(h, w)
+    deliver(h)
+    assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 1, 'staff_b': 1, 'staff_c': 0}
+    minute = m.now() + timedelta(minutes=1)
+    freeze_clock(monkeypatch, lambda: minute)
+    h.lifecycle(archived, 'restore')
+    minute += timedelta(minutes=1)
+    deliver(h)
+    deliver(h)
+    assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 2, 'staff_b': 2, 'staff_c': 0}
+    for role, date in (('staff', '05 Oct'), ('staff_b', '06 Oct')):
+        title, message = inbox(h, role)[0]
+        assert title == 'Your duties in October rota changed' and message.startswith('Was: No duty') and date in message
+
+
+def test_back_before_the_worker_sent_anything_nobody_hears_of_it_however_late(rotas):  # noqa: F811
+    from datetime import timedelta
     h = rotas
     _, _, w = two_people(h)
     deliver(h)
+    known = len(inbox(h)), len(inbox(h, 'staff_b'))
     archived = archive(h, w)
-    deliver(h)
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1  # something moved meanwhile
+    with transaction(h.app.state.engine, write=True) as db:  # an hour ago, while the worker stood still
+        db.get(m.Workspace, w['id']).archived_at = m.now() - timedelta(hours=1)
     h.lifecycle(archived, 'restore')
     deliver(h)
-    assert [title for title, _ in inbox(h)] == ['October rota published', 'Your duties in October rota changed', 'October rota published']
+    assert (len(inbox(h)), len(inbox(h, 'staff_b'))) == known
 
 
 def test_a_rota_that_was_not_worked_counts_nowhere_and_the_history_says_who_said_so(rest):  # noqa: F811
@@ -139,3 +178,51 @@ def test_home_does_not_ask_about_a_rota_that_nothing_open_reads(rotas):  # noqa:
     archived_at(h, over, '2026-10-03T06:00:00+00:00')
     rota(h, 'December rota', '12-01', '12-08')
     assert [i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'archived_worked'] == []
+
+
+def test_the_archive_is_final_when_its_undo_ends_and_until_then_nothing_on_the_rota_changes(rotas):  # noqa: F811
+    from datetime import timedelta
+    from apps.api.services import archive_effect
+    from apps.api.services.common import UNDO_GRACE_SECONDS
+    from packages.domain.time import aware
+    h = rotas
+    _, b, w = two_people(h)
+    pid = publication_of(h, w)
+    duty = sorted(h.get('coordinator', '/api/publications/' + pid)['snapshot']['shifts'], key=lambda s: s['start'])[1]
+    h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': duty['id'], 'assignment_id': duty['participants'][0]['id'],
+              'person_id': b, 'reason': 'Waits for its approval'}, pid)
+    waiting = lambda: h.get('coordinator', f'/api/publications/{pid}/pending-changes')['changes']
+    before = waiting()
+    assert len(before) == 1
+    archived = archive(h, w)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, w['id'])
+        final = archive_effect.final_at(row)
+        assert final == aware(row.archived_at) + timedelta(seconds=UNDO_GRACE_SECONDS)
+        assert not archive_effect.is_final(row)
+        row.archived_at -= timedelta(seconds=UNDO_GRACE_SECONDS)
+        assert archive_effect.is_final(row)
+        db.rollback()
+        notice = db.scalar(select(m.Outbox).where(m.Outbox.event_key.startswith(archive_effect.withdrawn_key(pid))))
+        assert aware(notice.next_attempt_at) == final  # people are told at that moment, not before
+    h.lifecycle(archived, 'restore')
+    assert waiting() == before
+
+
+def test_a_back_notice_lost_to_a_second_archive_is_made_up_for(rotas, monkeypatch):  # noqa: F811
+    """Told of the withdrawal, restored, archived again before the worker sent "back", undone: the last word stays right."""
+    from .clock_support import freeze_clock
+    h = rotas
+    _, _, w = two_people(h)
+    deliver(h)
+    freeze_clock(monkeypatch)  # the second withdrawal is never due by itself, however slow the machine is
+    archived = archive(h, w)
+    deliver(h)
+    restored = h.lifecycle(archived, 'restore')['workspace']
+    again = archive(h, restored)
+    with transaction(h.app.state.engine, write=True) as db:
+        dispatch_batch(db)  # only what is due: "back" is, and dropped; the second withdrawal is not yet
+    h.lifecycle(again, 'restore')
+    deliver(h)
+    heard = [message for title, message in inbox(h) if title == 'Your duties in October rota changed']
+    assert len(heard) == 2 and heard[0].startswith('Was: No duty') and 'Now: No duty' in heard[1]

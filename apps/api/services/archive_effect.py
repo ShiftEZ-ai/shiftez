@@ -7,7 +7,7 @@ fairness goal looks back further. Of an archived rota it reads only the days tha
 
 Checks in other departments change too where somebody works in both. Neither those rotas nor that fact is said here: a
 planner is shown the memberships of their own department only, so it would tell them who works elsewhere."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
@@ -20,7 +20,7 @@ from packages.domain.fairness import balance_goals
 from packages.domain.patterns import duty_alternation_policies
 from packages.domain.time import aware, local_midnight
 from . import schedule
-from .common import neutral_rota_name, outbox, rota_names
+from .common import UNDO_GRACE_SECONDS, neutral_rota_name, outbox, rota_names
 from .fairness import history_start
 from .workspace_access import visible_ids
 
@@ -57,13 +57,23 @@ def extent(db, workspace):
     return {'worked': len(rows) - len(coming), 'coming': len(coming), 'people': len(set(coming))}
 
 
+def final_at(workspace):
+    """The archive is final from here on. Before this moment an Undo brings the rota back with everything that hangs on it
+    as it was, and nobody has heard of the archive. From it on people are told, and what cannot outlive the rota ends."""
+    return aware(workspace.archived_at) + timedelta(seconds=UNDO_GRACE_SECONDS)
+
+
+def is_final(workspace):
+    return m.now() >= final_at(workspace)
+
+
 def withdrawn_key(publication_id):
     return f'publication:{publication_id}:withdrawn:'
 
 
 def tell_withdrawn(db, actor, workspace):
-    """The people whose duties to come are withdrawn hear it once, as for any change of their published duties. Waits
-    like every notice that can be undone, so an Undo at once tells nobody."""
+    """The people whose duties to come are withdrawn hear it once, as for any change of their published duties, when the
+    archive is final (`final_at`): an Undo before that tells nobody."""
     from .published_changes import personal_shift_changes
     publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
     if publication is None:
@@ -77,7 +87,7 @@ def tell_withdrawn(db, actor, workspace):
     return outbox(db, actor, withdrawn_key(publication.id) + str(workspace.revision), 'publication', {
         'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
         # Only the people named here are told, not everybody on the rota.
-        'supersedes_id': publication.id, 'person_changes': changes, 'withdrawn': True}, undoable=True)
+        'supersedes_id': publication.id, 'person_changes': changes, 'withdrawn': True}, at=final_at(workspace))
 
 
 def withheld(db, event):

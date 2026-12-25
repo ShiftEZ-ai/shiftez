@@ -290,9 +290,7 @@ def archive(db, actor, command):
         if restored is not None:
             # Back in force at once: the rule of Publish, for what changed while no check counted its duties.
             from . import restore_check
-            found = restore_check.require_solved(db, actor, workspace, restored,
-                                                 {a.cause_id: a.reason for a in value.acknowledgements})
-            quietly = found['unchanged'] and m.now() - aware(workspace.archived_at) < restore_check.QUICK_UNDO
+            restore_check.require_solved(db, actor, workspace, restored, {a.cause_id: a.reason for a in value.acknowledgements})
         workspace.status = state.get('status', 'draft')
         workspace.content_revision = state.get('content_revision', workspace.content_revision)
         workspace.submitted_fingerprint = state.get('submitted_fingerprint')
@@ -311,7 +309,7 @@ def archive(db, actor, command):
             # Later publications rebuilt while this rota was archived left it out of their goal receipts.
             from .fairness import restore_later_goals
             restore_later_goals(db, restored)
-            restore_check.tell(db, actor, workspace, restored, quietly=quietly)
+            restore_check.tell(db, actor, workspace, restored)
         if workspace.status == 'draft':
             from apps.api.workspace_baselines import capture_draft_baseline, latest as latest_baseline
             if latest_baseline(db, workspace.id) is None:

@@ -47,7 +47,7 @@ def notices(h, publication_id):
 def archived_long_ago(h, archived):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, archived['id']).archived_at = m.now() - timedelta(hours=2)
-        db.execute(m.Outbox.__table__.update().values(state='sent'))
+        db.execute(m.Outbox.__table__.update().values(state='available_in_app'))
 
 
 def test_undoing_an_archive_at_once_is_one_press_and_tells_nobody(rotas):  # noqa: F811
@@ -60,7 +60,7 @@ def test_undoing_an_archive_at_once_is_one_press_and_tells_nobody(rotas):  # noq
     assert len(notices(h, publication['publication_id'])) == 1  # its own publication, nothing since
 
 
-def test_restored_later_its_people_are_told_once(rotas):  # noqa: F811
+def test_restored_later_whoever_was_told_of_the_withdrawal_is_told_once(rotas):  # noqa: F811
     h = rotas
     publication = with_night(h)
     archived = archive(h, publication)

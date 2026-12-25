@@ -6,10 +6,9 @@ may excuse needs one, and a second person: only somebody who could approve their
 else is solved first, in the other rota or in a draft that takes this one's place (`schedule.takes_over`) and is checked,
 approved and published like any other. Nothing here writes, except the audit of the reasons."""
 import json
-from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import defer
 
 from apps.api import models as m
@@ -20,12 +19,11 @@ from packages.domain.assignment_override import assignment_reason_allowed
 from packages.domain.finding_causes import COVERAGE_CODES
 from packages.domain.proposal_reconciliation import comparison
 from packages.domain.rota_summary import fix_list_context, normalized_check
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from . import archive_effect, independence, reviews, schedule
 from .common import neutral_rota_name
 from .planning_preparation import command_compute
 
-QUICK_UNDO = timedelta(minutes=10)  # An archive undone this soon, with nothing changed, never reached anybody.
 REASONED = 'Restored with a reason'  # Stands in for the reasons while the rest of the rota is judged as excused.
 
 
@@ -207,21 +205,41 @@ def require_solved(db, actor, workspace, publication, reasons):
     return found
 
 
-def tell(db, actor, workspace, publication, *, quietly):
-    """The notice of a publication, once: not for a rota that is over, nor while the first one still waits to be sent.
-    People who never heard that their duties were withdrawn need not hear that they are back."""
+def tell(db, actor, workspace, publication):
+    """Who hears that a restored rota is back: exactly the people who were sent that their duties are withdrawn, however
+    soon it came back. It depends on that notice alone, never on a time: whoever was not sent it hears nothing.
+
+    One more case: the first notice of this publication still waited when the rota was archived, and the worker dropped it.
+    Then nobody knows of the rota yet, and it goes out now."""
     from .archive_effect import withdrawn_key
-    from .common import outbox, supersede_outbox
-    unheard = supersede_outbox(db, actor, (), prefixes=(withdrawn_key(publication.id),))
-    today = m.now().astimezone(ZoneInfo(schedule.zone_of(db, workspace.department_id))).date()
-    waiting = db.scalar(select(m.Outbox.id).where(m.Outbox.department_id == workspace.department_id, m.Outbox.state == 'queued',
-        m.Outbox.event_key == 'publication:' + publication.id).limit(1))
-    # A publication notice that waited while the rota was archived was dropped (worker), so its people know nothing yet.
-    dropped = db.scalar(select(m.Outbox.id).where(m.Outbox.department_id == workspace.department_id, m.Outbox.state == 'superseded',
-        m.Outbox.event_key == 'publication:' + publication.id).limit(1))
-    if waiting or schedule.until(publication) <= today or (quietly or unheard) and not dropped:
+    from .common import outbox
+    known = 'publication:' + publication.id
+    back_key, O = known + ':restored:', m.Outbox
+    # Every word about this archive, newest first. Locked: a delivery under way ends first, so its people count as told.
+    said = list(db.scalars(select(O).where(O.department_id == workspace.department_id,
+        or_(O.event_key.startswith(withdrawn_key(publication.id)), O.event_key.startswith(back_key)))
+        .order_by(O.created_at.desc(), O.seq.desc()).with_for_update().execution_options(populate_existing=True)))
+    for event in said:
+        if event.state in ('queued', 'retry'):
+            event.state = 'superseded'
+    # What counts is the last thing they were sent, not what was written: a "back" the worker dropped told nobody.
+    last = next((event for event in said if event.state == 'available_in_app'), None)
+    sent = last is not None and not last.event_key.startswith(back_key)
+    now, end = m.now(), local_midnight(schedule.until(publication), schedule.zone_of(db, workspace.department_id))
+    announced = db.scalar(select(m.Outbox.state).where(m.Outbox.department_id == workspace.department_id,
+        or_(m.Outbox.event_key == known, m.Outbox.event_key.startswith(known + ':announced:')))
+        .order_by(m.Outbox.created_at.desc(), m.Outbox.seq.desc()).limit(1))
+    payload = {'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name)}
+    if announced == 'superseded' and now < end:
+        outbox(db, actor, f'{known}:announced:{workspace.revision}', 'publication', {**payload, 'supersedes_id': None, 'person_changes': {}})
+        return True
+    if not sent:
         return False
-    outbox(db, actor, f'publication:{publication.id}:restored:{workspace.revision}', 'publication', {
-        'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
-        'supersedes_id': None, 'person_changes': {}})
+    # The duties each of them was told are gone, as far as they are back and still to come.
+    back = {pid: {'removed': [], 'added': duties} for pid, change in last.payload['person_changes'].items()
+            if (duties := [duty for duty in change['removed'] if now < aware(duty['start']) < end])}
+    if not back:
+        return False
+    # Only the people named here are told, not everybody on the rota.
+    outbox(db, actor, f'{back_key}{workspace.revision}', 'publication', {**payload, 'supersedes_id': publication.id, 'person_changes': back})
     return True

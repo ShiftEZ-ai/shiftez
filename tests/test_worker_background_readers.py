@@ -8,14 +8,19 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
+from apps.api.services import published_changes
 from apps.api.services.read_projection_warming import warm_all, warm_process
 from apps.worker import main as worker, score_check
 from packages.contracts.tenancy import JOB_PAYLOADS
 from packages.domain import cp_sat
+from packages.domain.time import aware
 from . import test_catalogue_proof_jobs_rc12 as proof, test_generation_sequence as sequence, test_score_check_ai as reading
 from .background_readers import READERS, opens_the_database, watched
+from .clock_support import freeze_clock
+from .governance_support import transition
 from .test_current_label_in_answers import start_job
 from .test_postgres_roles import runtime  # noqa: F401 (the worker's own connection)
+from .test_open_offer_continuation import change_published_by_a_person, give
 from .test_staff_swaps import _build_source_pair
 
 
@@ -139,3 +144,45 @@ def test_starting_up_names_an_organisation_first(h, runtime):  # noqa: F811
         warm_process(runtime.worker_engine)
         assert warm_all(runtime.worker_engine, settings=h.settings) == 1
     seen.check('start')
+
+
+def agreed_give_away(h):
+    """The first person's duty for the second one, agreed and in review, and the duty of a third person."""
+    publication, first, _, source = _build_source_pair(h, third=True)
+    row = give(h, publication, first, recipient=h.seed['people'][1])
+    row = transition(h, transition(h, row, 'accept', 'staff_two')['swap'], 'confirm')['swap']
+    assert row['status'] == 'reviewing'
+    duties = sorted(source['shifts'], key=lambda shift: shift['start'])
+    return publication, row, duties
+
+
+@pytest.mark.postgres
+def test_an_agreed_swap_is_carried_on_and_watched_in_its_organisation(h, runtime, monkeypatch):  # noqa: F811
+    """The worker's own login checks it, prepares its change again and reminds its approver."""
+    engine = runtime.worker_engine
+    publication, row, duties = agreed_give_away(h)
+    work(h, engine)
+    change_published_by_a_person(h, publication, duties[2]['participants'][0]['id'], person_id=h.seed['people'][0])
+    soon = aware(duties[0]['start']) - timedelta(hours=1)
+    with watched(engine) as seen:
+        work(h, engine)
+        freeze_clock(monkeypatch, lambda: soon)
+        worker._agreed_swaps_watched.pop(engine, None)
+        assert worker.watch_agreed_swaps(engine) == 1
+    seen.check('agreed swaps')
+    with transaction(h.app.state.engine) as db:
+        again = db.scalar(select(m.SwapRequest).where(m.SwapRequest.reopened_from_id == row['id']))
+        assert again.status == 'reviewing' and db.get(m.Workspace, again.workspace_id).status == 'submitted'
+
+
+@pytest.mark.postgres
+def test_swaps_that_ended_earlier_are_told_in_their_organisation(h, runtime, monkeypatch):  # noqa: F811
+    engine = runtime.worker_engine
+    publication, _, duties = agreed_give_away(h)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(published_changes, 'continue_swaps', lambda *_args: None)
+        change_published_by_a_person(h, publication, duties[2]['participants'][0]['id'], person_id=h.seed['people'][0])
+    with watched(engine) as seen:
+        worker._ended_earlier_due[engine] = 0
+        assert worker.tell_swaps_ended_earlier(engine) == 2
+    seen.check('swaps ended earlier')

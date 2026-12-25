@@ -57,10 +57,12 @@ def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
     """Apply the leave disclosure shape to leave-bearing nodes and their details."""
     fields = {'type', 'starts_on', 'ends_on'} | ({'note'} if mode == 'details' else set())
 
+    # A department's check holds several plain values for each object or list: only the latter are visited.
     def walk(node, detail=False):
         if isinstance(node, list):
             for child in node:
-                walk(child, detail)
+                if isinstance(child, (dict, list)):
+                    walk(child, detail)
         elif isinstance(node, dict):
             leave_node = detail or node.get('code') in LEAVE_CODES or 'availability_id' in node
             if leave_node and 'leave' in node:
@@ -70,7 +72,7 @@ def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
                 else:
                     with_leave(node, {key: shown[key] for key in fields if key in shown} or None)
             for key, child in node.items():
-                if key not in opaque_fields:
+                if isinstance(child, (dict, list)) and key not in opaque_fields:
                     walk(child, leave_node and key == 'detail')
 
     walk(body)
@@ -149,7 +151,8 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
     def walk(node, person, start, end):
         if isinstance(node, list):
             for child in node:
-                walk(child, person, start, end)
+                if isinstance(child, (dict, list)):
+                    walk(child, person, start, end)
             return
         if not isinstance(node, dict):
             return

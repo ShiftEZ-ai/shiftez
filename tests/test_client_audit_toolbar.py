@@ -124,7 +124,7 @@ const datePickerModule = await loadModule('date_picker.js');
 const personLabelModule = await loadModule('person_label.js');
 
 const { AUDIT_ACTION_CATALOGUE } = generatedModule;
-const { el, button, select, field, footerStatus, empty, notify, alive, badge, iconButton, isolate, formatDate, formatTime, plural, rovingList, collator, byLabel } = domModule;
+const { aOrAn, el, button, select, field, footerStatus, empty, notify, alive, badge, iconButton, isolate, formatDate, formatTime, plural, rovingList, collator, byLabel } = domModule;
 const { sessionChanged, newest, clearSessionState } = apiModule;
 const { collectionToolbar, savedViewItems, fetchViews, openingView, renderPager, clearTableViews, TOOLBAR_SLOTS } = tableModule;
 const { normalSearch, serverCapability } = searchModule;

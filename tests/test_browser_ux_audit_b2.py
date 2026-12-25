@@ -139,6 +139,14 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
         # The selection bar never calls a staffed session "open"; Lock there is instant too.
         page.locator('.wk-check').first.check()
         expect(bar).not_to_contain_text('open')
+        # A menu of one entry is a needless step: Lock alone stands in the bar.
+        expect(bar.get_by_role('button', name='Lock', exact=True)).to_be_visible()
+        expect(bar.get_by_role('button', name='More actions', exact=True)).to_have_count(0)
+        # With a locked session picked too, Lock and Unlock share the menu.
+        page.locator(DRAFT_CHIP).nth(1).click(button='right')
+        page.get_by_role('menuitem', name=re.compile('^Lock this session')).click()
+        wait_until(page, lambda: locked(h, w) == [False, True], 'The second session must be locked')
+        page.locator('.wk-check').nth(1).check()
         # A refresh already in flight when More opens replaces its bar. The same selected session stays actionable.
         draft = re.compile(rf"/api/workspaces/{w['id']}(\?.*)?$")
         more = bar.get_by_role('button', name=re.compile('More'))
@@ -176,7 +184,7 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
             > +getComputedStyle(document.getElementById('toast-tray')).zIndex""")
         item.click()
         expect(lock_mark).to_be_visible()
-        assert locked(h, w) == [True, False]
+        assert locked(h, w) == [True, True]
         expect(page.locator('dialog.dialog')).to_have_count(0)
     finally:
         context.close()
@@ -913,13 +921,17 @@ def test_auto_schedule_settings_keep_priorities_apart_from_advanced(browser, liv
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        # How it decides holds the score weights auto-schedule optimises; search tuning is under Advanced.
-        expect(pane.get_by_role('tab', name='How it decides', exact=True)).to_have_attribute('aria-selected', 'true')
+        # Main choices holds what matters most, by name; the five weights show for a mix of the department's own. Search
+        # tuning is under Fine tuning.
+        expect(pane.get_by_role('tab', name='Main choices', exact=True)).to_have_attribute('aria-selected', 'true')
+        expect(pane.get_by_label('Coverage weight', exact=True)).to_be_hidden()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_be_visible()
+        expect(pane.get_by_role('region', name='Unsaved changes')).to_be_hidden()  # looking at the numbers changes nothing
         expect(pane.get_by_label('People tried first for each place', exact=True)).to_be_hidden()
         expect(pane).not_to_contain_text('Tolerance')
         expect(pane.get_by_label('First priority', exact=True)).to_have_count(0)
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(pane.get_by_label('People tried first for each place', exact=True)).to_be_visible()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_be_hidden()
         assert page.evaluate('location.hash') == '#configuration/auto_schedule'

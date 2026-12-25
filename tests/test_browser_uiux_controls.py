@@ -120,7 +120,7 @@ def test_planner_view_settings_belong_to_the_renderer_and_keep_hidden_choices(br
                 calendar_filters = page.get_by_role('dialog', name='Filter')
                 filter_pick(calendar_filters, 'Consultation mode', label)  # The last field must be reachable.
                 expect(calendar_filters.get_by_role('button', name=f'Consultation mode: {label}', exact=True)).to_be_visible()
-                expect(page.get_by_role('button', name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+                expect(page.get_by_role('button', name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
                 press_escape(page)  # Dismiss pointer help before sending one Escape to the Filter popover.
                 expect(page.get_by_role('tooltip')).to_have_count(0)
                 expect(calendar_filters).to_have_count(0)

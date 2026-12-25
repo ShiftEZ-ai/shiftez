@@ -126,3 +126,5 @@ export function requestKindWord(r: RequestRowLike): string {
 /** Two different "ending" windows on Rules, on purpose (RUL-03): a rule's list flag warns 30 days ahead (time to renew
  *  it before rotas are planned past it); a line's Valid filter groups lines ending within 60 days (two planning months). */
 export const RULE_ENDING_DAYS = 30, LINE_ENDING_DAYS = 60;
+/** Why a safety rule can never be retired by one person: said wherever retirement is set or done. */
+export const SAFETY_RETIREMENT_NOTICE='Retiring a safety rule needs approval from at least two different people because it can reduce protection.';

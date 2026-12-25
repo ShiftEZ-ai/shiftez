@@ -2822,6 +2822,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-table td.dt-wrap :is(.badge,.link-button){white-space:normal}  /* a wrapped column wraps its badge or link too */
 .dt-wrap .rule-scope{min-inline-size:240px}
 .which-rule td.dt-wrap:nth-child(n+5){min-inline-size:240px}
+.which-rule .notice{margin-top:var(--space-2)}
 .plain-table tr:has(.dt-wrap .rule-scope)>td{vertical-align:top}
 .dt-column-cell.dt-wrap :is(.truncate,.badge,.rp){white-space:normal;overflow-wrap:break-word;height:auto}
 .dt-column-cell:not(.dt-wrap) :is(.truncate,.badge,.rp){white-space:nowrap}

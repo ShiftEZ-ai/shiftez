@@ -330,7 +330,8 @@ def department_schedule_overlaps(h, monkeypatch):
 
 def test_department_scale_schedule_flags_use_batched_queries(department_schedule_overlaps):
     shifts, queries, windows, boundary, preceding, hydrated, _ = department_schedule_overlaps
-    assert len(shifts) == 497 and len(queries) < 50
+    # 497 of the month, and the duty of the rota before it that still runs on its first morning.
+    assert len(shifts) == 498 and preceding in {row['id'] for row in shifts} and len(queries) < 50
     assert len(hydrated) <= len(shifts) + 5, len(hydrated)
     assert windows
     visible = next(row for row in shifts if row['id'] == boundary)
@@ -371,7 +372,7 @@ def test_filtered_published_schedule_keeps_hidden_peer_overlap_flags(h, role):
 @pytest.mark.parametrize('role', ['coordinator', 'staff'])
 @pytest.mark.parametrize(('separate_publications', 'read_day'), [
     (False, '2026-10-05'), (True, '2026-10-05'), (True, '2026-10-06')])
-def test_day_limited_schedule_flags_overnight_peers_without_returning_them(h, role, separate_publications, read_day):
+def test_day_limited_schedule_flags_overnight_peers_and_returns_only_what_runs_that_day(h, role, separate_publications, read_day):
     own, other = h.seed['people'][:2]
     created = h.shift(h.workspace('Synthetic overnight', '2026-10-05', '2026-10-07'),
         '2026-10-05T22:00:00+02:00', '2026-10-06T06:00:00+02:00', people=[own, other])
@@ -393,8 +394,10 @@ def test_day_limited_schedule_flags_overnight_peers_without_returning_them(h, ro
     read_end = '2026-10-06' if read_day == '2026-10-05' else '2026-10-07'
     path = f'/api/schedule/sessions?start={read_day}&end={read_end}'
     result = h.get(role, path)
-    assert [row['id'] for row in result['shifts']] == [visible_id]
-    flags = result['shifts'][0]['double_booking_conflicts']
+    # The night of the rota that ended is shown on the morning it still runs, as a night inside one rota is.
+    running = [peer_id] if read_day == '2026-10-06' else []
+    assert [row['id'] for row in result['shifts']] == [*running, visible_id]
+    flags = result['shifts'][-1]['double_booking_conflicts']
     assert {flag['other_shift_id'] for flag in flags} == {peer_id}
     assert {flag['person_id'] for flag in flags} == ({own, other} if role == 'coordinator' else {own})
     assert all(flag['other_clinic_names'] for flag in flags)

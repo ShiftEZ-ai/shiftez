@@ -1,9 +1,12 @@
 """The last night of a replaced rota stays with that rota, and is shown until it ends: once, to the people who see it on
 any other night. Rota A holds a night from 7 to 8 Oct; rota B replaces A from 8 Oct."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from apps.api.db import transaction
+from apps.api.services.published_changes import absence_attention
 from packages.domain import time as clock
 
 NIGHT = ('2026-10-07T20:00:00+02:00', '2026-10-08T08:00:00+02:00')
@@ -58,17 +61,25 @@ def test_a_night_closed_in_the_old_rota_brings_nothing_back(h, at):
     first = h.publish(w)['publication_id']
     b = h.command('coordinator', 'workspace.create', {'name': 'Rota B', 'starts_on': '2026-10-08', 'ends_on': '2026-10-15',
                                                       'replaces_publication_id': first})['workspace']
+    b = h.shift(b, '2026-10-09T13:00:00+02:00', '2026-10-09T17:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     second = h.publish(b)['publication_id']
     body = h.get('coordinator', '/api/schedule/sessions?start=2026-10-08&end=2026-10-15')
-    assert body['shifts'] == [] and [s['id'] for s in body['sources']] == [second]
+    assert [r['publication_id'] for r in body['shifts']] == [second] and [s['id'] for s in body['sources']] == [second]
 
 
 def test_a_reported_absence_stays_with_the_coordinator_until_the_night_ends(h, rotas, at):
     first, _, night = rotas
     h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': first,
         'assignment_id': night['participants'][0]['id'], 'reason': 'Synthetic report', 'category': 'sick'})
-    seen = {}
-    for moment in ('2026-10-07T21:00:00+00:00', '2026-10-07T22:30:00+00:00', '2026-10-08T05:59:00+00:00', '2026-10-08T06:01:00+00:00'):
+    def reported():
+        """Home stores its answer until something changes or the day turns, for every duty: the end is asked of the reader."""
+        with transaction(h.app.state.engine) as db:
+            actor = SimpleNamespace(department_id=h.seed['department_id'], permits=lambda *roles: 'coordinator' in roles)
+            return absence_attention(db, actor) is not None
+
+    for moment, running in (('2026-10-07T21:00:00+00:00', True), ('2026-10-07T22:30:00+00:00', True),
+                            ('2026-10-08T05:59:00+00:00', True), ('2026-10-08T06:01:00+00:00', False)):
         at(moment)
-        seen[moment[8:16]] = 'absence_reported' in json.dumps(h.get('coordinator', '/api/home'))
-    assert seen == {'07T21:00': True, '07T22:30': True, '08T05:59': True, '08T06:01': False}
+        assert reported() is running, moment
+        if running:
+            assert 'absence_reported' in json.dumps(h.get('coordinator', '/api/home')), moment

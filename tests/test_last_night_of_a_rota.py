@@ -122,3 +122,95 @@ def test_a_usual_assignee_booked_on_the_morning_after_is_left_out_and_named(h):
     [night] = h.detail(w)['shifts']
     assert night['occurrence_on'] == '2026-10-10' and night['participants'] == []
     assert [(r['person_id'], r['code']) for r in saved['template_skipped']] == [(own, 'TIME_OVERLAP')]
+
+
+@pytest.mark.parametrize('duty,breaks', [(('2026-10-12T20:00:00+02:00', '2026-10-12T23:00:00+02:00'), True),
+                                         (('2026-10-13T08:00:00+02:00', '2026-10-13T12:00:00+02:00'), False)])
+def test_rest_after_a_run_of_nights_holds_into_the_next_rota(h, duty, breaks):
+    """The run is in rota A, its last night the last of the rota; the next duty is in rota B, 36 or 48 hours later."""
+    own = h.seed['people'][0]
+    night = h.configure('assignment_types', {'name': 'Night', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [night], 'run_days': 2, 'hours': 48})
+    a = h.shift(h.workspace('Rota A', *A), '2026-10-09T20:00:00+02:00', '2026-10-10T08:00:00+02:00', people=[own], typ=night)['workspace']
+    h.publish(h.shift(a, *LAST_NIGHT, people=[own], typ=night)['workspace'])
+    b = h.shift(h.workspace('Rota B', *B), *duty, people=[own], seed_restricted=True)['workspace']
+    assert ('REST_AFTER_DUTY_RUN' in codes(h, b, own)) is breaks
+
+
+def test_auto_schedule_fills_the_last_night_with_someone_rested(h):
+    own, *others = h.seed['people']
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    h.publish(h.shift(h.workspace('Rota B', *B), '2026-10-11T16:00:00+02:00', '2026-10-11T20:00:00+02:00', people=[own])['workspace'])
+    w = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT)['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, w['id'], w['revision'])['job']
+    assert h.process_jobs(solver_workers=1)
+    finished = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert finished['status'] == 'succeeded' and finished['result']['validation']['valid'], finished
+    chosen = [row['participant']['person_id'] for row in finished['result']['additions']]
+    assert len(chosen) == 1 and chosen[0] in others
+
+
+@pytest.fixture
+def published_night(h):
+    from .governance_support import identity
+    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
+    w = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[h.seed['people'][0]])['workspace']
+    first = h.publish(w)['publication_id']
+    h.publish(h.shift(h.workspace('Rota B', *B), '2026-10-14T08:00:00+02:00', '2026-10-14T12:00:00+02:00',
+                      people=[h.seed['people'][1]])['workspace'])
+    [night] = h.get('coordinator', f'/api/publications/{first}')['snapshot']['shifts']
+    return first, night
+
+
+def test_giving_the_last_night_away_changes_the_first_rota_only(h, published_night):
+    from .governance_support import swap_automation, transition
+    from .test_staff_swaps import offered
+    first, night = published_night
+    swap_automation(h, prepare=False, publish=False)
+    row = offered(h, first, night['participants'][0]['id'], kind='give')
+    row = transition(h, row, 'accept', 'staff_two')['swap']
+    row = transition(h, row, 'confirm')['swap']
+    prepared = transition(h, row, 'prepare', 'coordinator')
+    change = prepared['workspace']
+    assert prepared['validation']['valid'] and change['base_publication_id'] == first
+    [moved] = h.detail(change)['shifts']
+    assert [p['person_id'] for p in moved['participants']] == [h.seed['people'][1]] and moved['end'].startswith('2026-10-11T06')
+
+
+def test_an_absence_and_a_cover_alert_for_the_last_night_belong_to_the_first_rota(h, published_night):
+    import json
+    from apps.api.db import transaction
+    from apps.api.services.published_cover_alerts import current_duties
+    first, night = published_night
+    h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': first,
+        'assignment_id': night['participants'][0]['id'], 'reason': 'Synthetic report', 'category': 'sick'})
+    [item] = [i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'absence_reported']
+    assert item['count'] == 1 and first in json.dumps(item)
+    with transaction(h.app.state.engine) as db:
+        found = current_duties(db, h.seed['department_id'], {(first, night['id'])})
+    assert [duty.publication_id for duty in found.values()] == [first]
+
+
+def test_an_imported_and_a_moved_night_may_end_after_the_rota(h):
+    from .test_operations import batch, csv_source, mappings
+    w = h.workspace('Rota A', *A)
+    source = batch(h, w, csv_source([['type', 'location', 'service', 'person', *LAST_NIGHT, 'false']]))
+    w = h.command('coordinator', 'import.apply', {'workspace_id': w['id'], 'batch_id': source['id'], 'reason': REASON,
+        'mappings': mappings(h, [h.seed['people'][0]])}, revision=w['revision'])['workspace']
+    assert starts(h, w) == ['2026-10-10T18']
+    other = h.shift(h.workspace('Rota C', '2026-10-18', '2026-10-25'), '2026-10-18T20:00:00+02:00', '2026-10-19T08:00:00+02:00')
+    row, = h.detail(other['workspace'])['shifts']
+    moved = h.command('coordinator', 'shift.update', {'workspace_id': other['workspace']['id'], 'shift_id': row['id'],
+        'assignment_type_id': row['assignment_type_id'], 'location_id': row['location_id'], 'service_ids': row['service_ids'],
+        'attributes': {}, 'participants': [], 'start': '2026-10-24T20:00:00+02:00', 'end': '2026-10-25T08:00:00+02:00'},
+        revision=other['workspace']['revision'])['workspace']
+    assert starts(h, moved) == ['2026-10-24T18']
+
+
+def test_replacing_the_person_on_the_published_last_night_is_a_change_to_the_first_rota(h, published_night):
+    first, night = published_night
+    reply = h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': night['id'],
+        'assignment_id': night['participants'][0]['id'], 'person_id': h.seed['people'][2], 'reason': REASON}, target=first)
+    assert reply['workspace']['base_publication_id'] == first
+    [changed] = h.detail(reply['workspace'])['shifts']
+    assert [p['person_id'] for p in changed['participants']] == [h.seed['people'][2]]

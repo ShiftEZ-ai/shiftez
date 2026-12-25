@@ -51,9 +51,10 @@ if (moduleFiles) {
   }).join(''))));
 } else await build({...bundle, entryPoints: ['app.js']});
 
-// A classic script of its own, before the module graph (issue 3273).
-if (await fs.stat(path.join(compiled, 'startup.js')).catch(() => null))
-  await build({...common, format: 'iife', entryPoints: ['startup.js']});
+// Whole in one file each, apart from the app's: the classic script before the module graph (issue 3273), and the program
+// a saved schedule page carries (page_file.ts).
+for (const [name, format] of [['startup.js', 'iife'], ['schedule_page.js', 'esm']])
+  if (await fs.stat(path.join(compiled, name)).catch(() => null)) await build({...common, format, entryPoints: [name]});
 const styles = (await fs.readdir(assets)).filter(n => n.endsWith('.css')).map(n => path.join(assets, n));
 await build({...common, bundle: false, allowOverwrite: true, entryPoints: styles});
 

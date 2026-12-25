@@ -10,6 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from packages.contracts import schemas as s
+from packages.web_assets import WEB, bundle_directory
 
 from .export_layout_support import days, people, run, schedule, session
 from .governance_support import identity
@@ -145,14 +146,14 @@ def test_each_role_is_offered_and_given_only_what_its_schedule_shows(browser, li
 
 # ---- The page alone: a file made from made-up sessions by the app's own writer, opened from disk ----
 STYLE = Path(__file__).resolve().parents[1] / 'apps/web/public/assets/schedule_page.css'
-WRITE = """const read = f => readFileSync(new URL(f, input.modules), 'utf8'), {page} = pageData({...input.src, name: pageNames(input.src.schedule)}, PAGE_PARTS, true);
-    return pageFile(page, 'Schedule', {css: input.css, tokens: '', font: '', program: joined(read('csv_text.js'), read('schedule_page.js'))}, 'organisation department').then(file => ({file, store: file.match(/"store":"([^"]+)"/)[1]}));"""
+WRITE = """const {page} = pageData({...input.src, name: pageNames(input.src.schedule)}, PAGE_PARTS, true);
+    return pageFile(page, 'Schedule', {css: input.css, tokens: '', font: '', program: input.program}, 'organisation department').then(file => ({file, store: file.match(/"store":"([^"]+)"/)[1]}));"""
 
 
 def made(client_modules, tmp_path, data, **more):
     src = {'schedule': data, 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'filters': [], 'made': '7 Dec 2026, 03:00', 'revision': 14, **more}
-    out = run(client_modules, WRITE, {'src': src, 'css': STYLE.read_text(encoding='utf-8'), 'modules': (client_modules / 'x').as_uri()},
-              pageData='page_data', pageNames='page_data', PAGE_PARTS='page_data', pageFile='page_file', joined='page_file')
+    out = run(client_modules, WRITE, {'src': src, 'css': STYLE.read_text(encoding='utf-8'), 'program': (bundle_directory(WEB) / 'schedule_page.js').read_text(encoding='utf-8')},
+              pageData='page_data', pageNames='page_data', PAGE_PARTS='page_data', pageFile='page_file')
     path = tmp_path / 'page.html'
     path.write_text(out['file'], encoding='utf-8')
     return path.as_uri(), out['store']

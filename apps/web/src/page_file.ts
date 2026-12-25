@@ -1,11 +1,9 @@
 /** Writes the interactive schedule page as one file that needs nothing else: its data (page_data.ts), the one program that
- *  draws it (schedule_page.ts with csv_text.ts), its stylesheet on the app's own tokens, and the font. The file's policy
+ *  draws it (schedule_page.ts, bundled whole by scripts/bundle_web.mjs), its stylesheet on the app's own tokens, and the font. The file's policy
  *  refuses every address and every script but that one, by its hash, so nothing in a name can ever run. */
 import {embedded,type PageData} from './page_data.js';
 
 export interface PageAssets{css:string;tokens:string;program:string;font:string}
-/** Two modules joined as one script: what they import from each other is there already, and they export to no one. */
-export const joined=(...modules:string[])=>modules.map(m=>m.replace(/^import\b[^;]*;[ \t]*$/gm,'').replace(/^export \{[^}]*\};?[ \t]*$/gm,'').replace(/^export (?=(?:const|let|function|async|class)\b)/gm,'')).join('\n');
 const escaped=(v:string)=>v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const base64=(bytes:Uint8Array)=>{let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);};
 
@@ -52,6 +50,6 @@ let held:Promise<PageAssets>|null=null;
 /** The program, stylesheet and font, read once from the app itself; a failed read is tried again next time. */
 export const pageAssets=():Promise<PageAssets>=>held??=(async()=>{
   const get=async(path:string)=>{const r=await fetch(new URL(path,import.meta.url));if(!r.ok)throw new Error('The page could not be prepared. Try again.');return r;};
-  const [css,guard,program,font]=await Promise.all([get('./schedule_page.css').then(r=>r.text()),get('./csv_text.js').then(r=>r.text()),get('./schedule_page.js').then(r=>r.text()),get('./fonts/Geist-Variable.woff2').then(r=>r.arrayBuffer())]);
-  return {css,tokens:pageTokens(css),program:joined(guard,program),font:base64(new Uint8Array(font))};
+  const [css,program,font]=await Promise.all([get('./schedule_page.css').then(r=>r.text()),get('./schedule_page.js').then(r=>r.text()),get('./fonts/Geist-Variable.woff2').then(r=>r.arrayBuffer())]);
+  return {css,tokens:pageTokens(css),program,font:base64(new Uint8Array(font))};
 })().catch(e=>{held=null;throw e;});

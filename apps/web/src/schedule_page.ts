@@ -1,6 +1,6 @@
 /** The interactive schedule page: the program inside the exported file. It reads the one object beside it (page_data.ts)
- *  and draws it, with no other source: nothing is fetched, and every name is put in as text. The file carries this module
- *  and csv_text.ts joined as one script (page_file.ts), so it imports values from there alone. What is not in the object is
+ *  and draws it, with no other source: nothing is fetched, and every name is put in as text. The build bundles this
+ *  module and csv_text.ts into the one script the file carries, so it imports values from there alone. What is not in the object is
  *  not offered: no people, no Staff; no places counted, no Coverage. */
 import type {PageData,PageSession,PageSeat} from './page_data.js';
 import {csvText} from './csv_text.js';

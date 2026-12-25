@@ -102,15 +102,15 @@ def test_every_session_stands_under_its_own_day(client_modules):
 
 FILE = """const {page} = pageData({...input.src, name: id => input.src.schedule.people[id].display_name}, PAGE_PARTS, true);
     const read = f => readFileSync(new URL(f, input.modules), 'utf8');
-    return pageFile(page, input.title, {css: '.x{}', tokens: '', font: '', program: joined(read('csv_text.js'), read('schedule_page.js'))}).then(file => ({file, holds: pageHolds(page)}));"""
+    return pageFile(page, input.title, {css: '.x{}', tokens: '', font: '', program: read('csv_text.js') + read('schedule_page.js')}).then(file => ({file, holds: pageHolds(page)}));"""
 
 
 def test_the_file_is_closed_and_runs_only_its_own_program(client_modules):
-    """One script by its hash and no address at all; the program imports nothing at run time and writes no markup from data."""
+    """One script by its hash and no address at all; the program imports its CSV guard alone and writes no markup from data."""
     hostile = '</title><script>alert(1)</script>'
     who = people(1); who['p000']['display_name'] = hostile
     data = schedule([session(0, '2026-12-07', ['p000'])], who, ['2026-12-07'])
-    out = run(client_modules, FILE, {**source(schedule=data), 'title': hostile, 'modules': (client_modules / 'x').as_uri()}, pageData='page_data', pageHolds='page_data', PAGE_PARTS='page_data', pageFile='page_file', joined='page_file')
+    out = run(client_modules, FILE, {**source(schedule=data), 'title': hostile, 'modules': (client_modules / 'x').as_uri()}, pageData='page_data', pageHolds='page_data', PAGE_PARTS='page_data', pageFile='page_file')
     file = out['file']
     scripts = re.findall(r'<script type="([^"]+)"[^>]*>(.*?)</script>', file, re.S)
     assert [kind for kind, _ in scripts] == ['application/json', 'module'] and file.count('<script') == 2 and file.count('</script') == 2
@@ -118,7 +118,7 @@ def test_the_file_is_closed_and_runs_only_its_own_program(client_modules):
     digest = base64.b64encode(hashlib.sha256(program.encode()).digest()).decode()
     policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', file)[1]
     assert policy == f"default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'"
-    assert not re.search(r'(?m)^\s*(import|export)\b|\bimport\(', program) and 'csvText' in program
+    assert re.findall(r'(?m)^\s*import\b.*| import\(', program) == ["import { csvText } from './csv_text.js';"]  # the build takes it in
     assert not re.search(r'innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b|new Function|\bfetch\b|XMLHttpRequest|WebSocket|sendBeacon|\.src\s*=|importScripts', program)
     assert [u for u in re.findall(r'https?://[^\s"\'`<>)]+', file) if u != 'http://www.w3.org/2000/svg'] == []
     assert out['holds']['counts'] == ['1 person', '1 session', '1 day'] and 'names' in out['holds']['holds']

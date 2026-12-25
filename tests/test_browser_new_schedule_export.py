@@ -437,6 +437,8 @@ def test_a_session_outside_the_hours_or_days_shown_is_counted_where_the_sheet_do
             page.keyboard.press('Escape')
             expect(dialog).to_have_count(0)
         assert not errors, errors
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('shared', ['the first', 'the second'])

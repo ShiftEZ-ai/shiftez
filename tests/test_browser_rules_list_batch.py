@@ -89,8 +89,11 @@ def test_without_a_clear_answer_nothing_more_is_sent(browser, live_server, h):
             sent.append(route.request.post_data_json['payload']['catalogue_id'])
             route.fulfill(status=503, json={'error': {'code': 'BUSY_FOR_TEST', 'message': 'The server is busy.'}})
         page.route('**/api/commands', busy)
-        dialog.get_by_role('button', name='Propose', exact=True).click()
-        page.wait_for_timeout(3000)
+        asks = lambda request: (request.post_data or '').find('"rule.propose"') >= 0
+        with page.expect_request(asks):
+            dialog.get_by_role('button', name='Propose', exact=True).click()
+        with page.expect_request(asks):  # the client asks again for the same rule, never for the next one
+            pass
         assert len(set(sent)) == 1, sent
         assert entry(h, 'duties_per_week')['proposed'] is None and entry(h, 'duties_per_month')['proposed'] is None
         expect(toast(page, 'proposed')).to_have_count(0)

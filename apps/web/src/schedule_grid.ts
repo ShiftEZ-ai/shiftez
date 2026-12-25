@@ -3,7 +3,7 @@
  *  Timeline and every Counts layout; its items are the one item renderer's (schedule_item.ts), as every layout's are.
  *  Dimensions: schedule_dimensions.ts. */
 import {el,legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
-import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu} from './planner_week.js';
+import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu,openPlaces,markOpen} from './planner_week.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer,personBreaches,breachTag} from './planner_people.js';
 import {tag,addsToSelection} from './planner_rules.js';
@@ -241,6 +241,24 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     heads.set(id,{keys,count:t.querySelector<HTMLElement>('.gt-count')!});
     grid.append(el('div',{class:'pg-row pg-group'+(level?' sg-sub':''),role:'row','data-group':id},el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t)));
     return shut;};
+  // The places still open each day, above the people: a count opens its sessions (as People's row says, today's look).
+  const openCells=new Map<string,HTMLElement>(),openOf=new Map<string,number>();
+  const drawOpen=(day:string)=>{
+    const node=openCells.get(day);if(!node)return;
+    const own=shown.filter(s=>!s.context&&dayOf(s)===day&&openOf.get(s.id)),n=own.reduce((sum,s)=>sum+openOf.get(s.id)!,0);
+    if(!n){node.replaceChildren();node.setAttribute('aria-label',`${formatDate(day,'UTC')}: no open places`);return;}
+    const b=el('button',{type:'button',class:'pg-chip pg-open','data-open':n,'aria-label':`${formatDate(day,'UTC')}: ${plural(n,'open place')}`},el('b',{},'+'+n));
+    b.addEventListener('click',e=>{e.stopPropagation();popover(b,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},'Open places'),el('small',{},formatDate(day,'UTC'))),
+      el('ul',{class:'tl-day'},...own.map(s=>{const go=el('button',{type:'button',class:'link-button grow'},`${s.type_snapshot.name} · ${labelOf((ctx.catalogues.services||[]).find(x=>x.id===s.service_ids?.[0]))||shiftPlace(ctx,s)}`);go.addEventListener('click',()=>openSession(s));
+        return el('li',{},go,el('span',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`),el('b',{},'+'+openOf.get(s.id)));}))),{label:'Open places, '+formatDate(day,'UTC'),placement:'below'});});
+    markOpen(key,b,el('span',{class:'pg-chip pg-open lg-mark','aria-hidden':'true'},el('b',{},'+1')));
+    node.replaceChildren(b);node.setAttribute('aria-label',b.getAttribute('aria-label')!);};
+  if(table&&axes.rows==='person'&&time&&axes.columns==='day'&&!counts){
+    for(const s of shown)if(!s.context){const n=openPlaces(cover.get(s.id));if(n)openOf.set(s.id,n);}
+    if(openOf.size){
+      grid.append(el('div',{class:'pg-row pg-open-row',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('strong',{class:'truncate'},'Open places')),
+        ...columns.map(c=>{const n=shade(el('div',{class:'pg-cell'+ctxCls(c),role:'gridcell','data-day':c.key}),c);openCells.set(c.key,n);return n;}),el('div',{class:'pg-hours',role:'gridcell'})));
+      for(const c of columns)drawOpen(c.key);}}
   // The live auto-schedule view (below) finds a row by its group and key; its last cell carries what it adds up.
   const rowAt=new Map<string,HTMLElement>();
   /** A person's name opens their details, and with Ctrl, Shift or Select joins the selection; their breach of a rule of their own is said on it. */
@@ -285,6 +303,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // The auto-schedule live view's map of this layout (autoschedule_live.ts LiveGrid): the cells a person's duty is drawn
   // in; their first duty in a group adds their row (people rows only).
   (grid as LiveHost).live={cover:id=>checked?cover.get(id):undefined,more:moreKey,
+    ...(openCells.size?{open:(id:string,n:number)=>{const s=sessions.get(id);if(s){openOf.set(id,n);drawOpen(dayOf(s));}}}:{}),
     ...(totals?{totals:(cell:HTMLElement,duties:number,hours:number)=>{const at=totalsAt.get(cell);if(!at)return;
       if('duties' in at.n)at.n.duties+=duties;if('hours' in at.n)at.n.hours+=hours;drawTotals(cell,at.pid,at.n);}}:{}),
     name:(id,cell,n,chip)=>{const s=sessions.get(id),label=cellLabel.get(cell)||'';if(!s)return label;

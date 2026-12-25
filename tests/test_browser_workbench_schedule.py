@@ -280,6 +280,10 @@ def test_people_by_rank_names_each_duty_and_everybody(browser, live_server, h):
         expect(chip.locator('.wb-icon')).to_be_attached()
         expect(chip.locator('.wg-at')).to_be_visible()
         expect(grid.locator('.pg-day .wk-cov').first).to_have_text(re.compile(r'^\d+/\d+$'))
+        # The places still open stand above the people, and open their sessions.
+        grid.locator('.pg-open-row .pg-open').first.click()
+        expect(page.locator('.popover').get_by_role('button').first).to_be_visible()
+        page.keyboard.press('Escape')
         # A row ends in the view's own totals; a name opens that person, and is selected with the modifier.
         row = grid.locator('[data-row-person]').filter(has=page.locator('.pg-chip')).first
         expect(row.locator('.pg-hours')).to_contain_text(re.compile(r'^\d+ · \d+.* h'))

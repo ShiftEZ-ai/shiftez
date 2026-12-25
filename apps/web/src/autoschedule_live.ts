@@ -236,7 +236,8 @@ export type LiveGrid={
    *  type's key entry (every mark drawn has one). */
   name:(shift:string,cell:HTMLElement,n:number,chip:HTMLElement)=>string;
   /** Stamps a "+N" it draws with the key's entry. */more:(node:HTMLElement)=>void;
-  /** The view's own totals at the end of a person's row, moved by so many duties and hours. */totals?:(cell:HTMLElement,duties:number,hours:number)=>void};
+  /** The view's own totals at the end of a person's row, moved by so many duties and hours. */totals?:(cell:HTMLElement,duties:number,hours:number)=>void;
+  /** A session's places still open, as the row of open places counts them. */open?:(shift:string,places:number)=>void};
 /** A grid the live view animates: `live` (the codes/counts grid's map), `stamp` (Week and People × Days: draws a chip
  *  through the grid's own key; `s` null: an open place). */
 export type LiveHost=HTMLElement&{live?:LiveGrid;stamp?:(node:Element,s:string|null,p:string)=>void;
@@ -259,7 +260,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
   const number=(n:HTMLElement,to:string,style:Style,m:Motion)=>{if(n.textContent===to)return;n.textContent=to;enter(n,style==='fade'?style:style==='none'?style:'roll',m);};
   const said=(n:HTMLElement,words:string)=>{const l=n.getAttribute('aria-label');if(l)n.setAttribute('aria-label',l.replace(/: [^:]*$/,': '+words));};
   // Places filled / needed (Staffed / needed, a duty's cells): each session's places follow its live duties.
-  const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,Math.max(0,(avail.get(s)??v.available)+sign));
+  const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,Math.max(0,(avail.get(s)??v.available)+sign));g.open?.(s,Math.max(0,v.required-avail.get(s)!));
     for(const n of tallies.get(s)||[]){
       const t=staffingTally(ids(n).map(x=>{const y=g.cover(x);return y?{required:y.required,available:avail.get(x)??y.available}:undefined;}));
       n.classList.toggle('short',t.short);n.classList.toggle('over',!t.short&&t.over);
@@ -307,6 +308,12 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
       const write=()=>{for(const [s,p] of removes)change(s,p,-1,st,m);for(const [s,p] of adds)change(s,p,1,st,m);};
       const moves=counts||style!=='fly'?[]:op.t==='person'?[{s:op.s,p:op.from}]:op.t==='swap'?[{s:op.s1,p:op.a},{s:op.s2,p:op.b}]:[];
       const go=moves.map(x=>{const cells=g.cells(x.s,x.p,false),chip=cells.length===1?chipOf(cells[0],x.s):null;return chip?{s:x.s,chip:frozen(chip)!}:null;});
+      // A place filled comes from the row of open places, as in People.
+      const from=!counts&&style==='fly'&&op.t==='fill'?grid.querySelector<HTMLElement>(`:scope>.pg-open-row>[data-day="${c.day(op.s)}"]>.pg-open`):null;
+      if(from&&op.t==='fill'){let first:DOMRect,last:DOMRect,chip:HTMLElement|null=null;
+        f.add({first:()=>{first=from.getBoundingClientRect();},write,
+          last:()=>{const cells=g.cells(op.s,op.p,false);chip=cells.length===1?chipOf(cells[0],op.s):null;if(chip){chip.getAnimations().forEach(a=>a.cancel());last=chip.getBoundingClientRect();}},
+          play:()=>{if(chip)glide(chip,first,last,1,m);else flying--;}});return 1;}
       if(!go.length||go.some(x=>!x)){f.add({write});return 0;}
       const list=go as {s:string;chip:HTMLElement}[],firsts:DOMRect[]=[],lasts:(DOMRect|null)[]=[];
       f.add({first:()=>list.forEach((x,i)=>{firsts[i]=x.chip.getBoundingClientRect();}),

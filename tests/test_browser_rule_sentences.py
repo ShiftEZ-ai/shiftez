@@ -31,7 +31,7 @@ SENTENCES = [
     ({'kind': 'maximum_participants', 'maximum': 3, 'aggregation': 'assignment'}, scope(category_ids=['c-res'], service_ids=['s-phys']),
      'At most 3 people with rank Resident at Physical ZZ per session.'),
     ({'kind': 'maximum_participants', 'maximum': '0–3', 'aggregation': 'assignment'}, scope(category_ids=['c-r1', 'c-r2'], service_ids=['s-phys']),
-     'At most 0–3 people at Physical ZZ per session.'),
+     'At most 0–3 people with rank Resident · R1 & R2 at Physical ZZ per session.'),
     ({'kind': 'maximum_participants', 'maximum': 2, 'aggregation': 'service', 'overflow_maximum': 1}, scope(service_ids=['s-fm']),
      'Normally at most 2 people at AA Clinic per clinic at a time.'),
     ({'kind': 'maximum_participants', 'maximum': 1, 'aggregation': 'assignment'}, scope(location_ids=['l-a']), 'At most 1 person in Main building per session.'),

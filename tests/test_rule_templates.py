@@ -230,6 +230,18 @@ def test_overriding_rule_wins_for_its_people_and_everyone_else_is_unchanged(h):
     h.get('staff', f'/api/policies/applies?person_id={a}', status=403)
 
 
+def test_the_rules_for_a_person_say_whom_they_are_for_as_written(h):
+    person = h.seed['people'][0]
+    tag = h.configure('tags', {'name': 'Fictional senior', 'labels': ['people'], 'colour': 'violet'})['record']
+    h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': person}], 'reason': 'Synthetic tag'}, tag['id'], tag['revision'])
+    everyone = h.policy({'kind': 'max_hours', 'hours': 40, 'window': 'week'})
+    tagged = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, {'conditions': tree(line('person_ids', tag['id']))})
+    rows = {r['policy_id']: r for r in h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-04')['rules']}
+    # The tag itself, not the people it holds today.
+    assert [c['values'] for c in rows[tagged['id']]['scope']['conditions']['conditions']] == [[tag['id']]]
+    assert not (rows[everyone['id']]['scope'].get('conditions') or {}).get('conditions')
+
+
 def test_which_rule_applies_shows_the_persons_own_template_number(h):
     a, b, _ = h.seed['people']
     rule = activate(h, propose(h, {'kind': 'max_hours', 'hours': 40}, per_person=[{'person_id': a, 'amount': 30}]))

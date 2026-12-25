@@ -503,7 +503,8 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
     to try. A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
-    names the rules with such a line. A reader who does not know that field never takes a part for the whole."""
+    names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
+    says whom and where the deciding line is for, as written."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
@@ -523,7 +524,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
-    policies = [p for p in with_tags(data)["policies"] if p['status'] == 'active']
+    policies = [p for p in with_tags(data, explain=True)["policies"] if p['status'] == 'active']
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
@@ -545,6 +546,8 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
         return answers[key]
     def unknown(copies):
         return any(answers.get(id(c), False) is None for c in copies)
+    def authored(copy):  # whom and where as written: a tag by its id, not its members
+        return copy.get('_authored_scope') or copy['definition'].get('scope') or {}
     def night(copy):
         end = until.get(id(copy))
         return ({}, '') if end is None else ({'until': end.isoformat()}, f'For a duty that runs until {end:%a %H:%M}. ')
@@ -559,7 +562,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
                 safety = s.safety_rule(c['definition'])
                 line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
-                               "applies": True, "rule": c["definition"]["rule"], "own_line": line, "overridden_by": [], "overrides": [],
+                               "applies": True, "rule": c["definition"]["rule"], "scope": authored(c), "own_line": line, "overridden_by": [], "overrides": [],
                                **extra, "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
             if unknown(mine):
@@ -584,7 +587,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
-                       "applies": hit is not None, "rule": base["definition"]["rule"], "own_line": line,
+                       "applies": hit is not None, "rule": base["definition"]["rule"], "scope": authored(base), "own_line": line,
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
                        **extra, "why": why})
     return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}

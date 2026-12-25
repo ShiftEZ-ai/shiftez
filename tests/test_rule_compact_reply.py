@@ -107,18 +107,15 @@ def test_a_proposal_keeps_its_full_reply_unless_the_compact_one_is_asked_for(h, 
     for reply in ('full', 'compact'):
         key = str(uuid4())
         body = payload if reply == 'full' else {**payload, 'reply': 'compact'}
-        before = len(asked)
         answer = h.command('coordinator', 'rule.propose', body, key=key)
-        assert (len(asked) > before) is (reply == 'full')
+        assert not asked  # whom each line reaches is the editor's preview, never worked out while saving
         with transaction(h.app.state.engine) as db:
             stored = db.get(m.CommandReceipt, answer['receipt_id']).result
         # Sent again, the same command answers from its receipt: as it was stored, with nothing worked out again.
-        before = len(asked)
         assert h.command('coordinator', 'rule.propose', body, key=key) == stored == answer
-        assert len(asked) == before
         saved[reply] = answer
         h.command('coordinator', 'policy.decline', {'reason': 'Synthetic withdrawal'}, answer['record']['id'], answer['record']['revision'])
-    assert saved['full']['check']['reach_details']['lines'] and 'check' not in saved['compact']
+    assert saved['full']['check']['lines'] and 'check' not in saved['compact']
     assert saved['full'].keys() - saved['compact'].keys() == {'check'}
     assert saved['full']['record']['definition'] == saved['compact']['record']['definition']
     assert 'reply' not in saved['compact']['record']['definition']['rule']
@@ -133,7 +130,7 @@ def test_lines_added_in_bulk_are_checked_without_working_out_their_reach(h, monk
         'reason': 'Synthetic bulk line', 'items': [{'item_kind': 'rule.propose', 'target_id': policy['id'],
                                                     'expected_revision': policy['revision'], 'payload': {'add_lines': [added]}}]}})
     assert preview.status_code == 200, preview.text
-    assert asked.count(True) <= 1 < len(asked)  # the proposal itself keeps its full reply; the checks before it do not
+    assert len(asked) > 1 and not any(asked)
 
 
 def test_a_deep_link_reads_the_department_once(h, monkeypatch):

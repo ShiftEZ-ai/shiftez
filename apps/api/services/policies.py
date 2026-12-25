@@ -808,7 +808,8 @@ def create_policy(db, actor, command, catalogue=False):
     # Catalogue rules are proposed through the catalogue (one waiting version each, its checks): rule.propose.
     require(catalogue or value.definition.rule.kind != "catalogue", "USE_RULE_CATALOGUE", "Propose catalogue rules from the rule catalogue", 422)
     require_policy_version(db, actor, value.definition.model_dump(mode='json'))
-    checked = check_policy(db, actor, value.definition)
+    # The writer is held here: only what admits the rule, never the editor's preview of whom it reaches.
+    checked = check_policy(db, actor, value.definition, preview=False)
     require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
             "Adjust the highlighted rule settings before saving", 422, checked['issues'])
     values = value.model_dump()

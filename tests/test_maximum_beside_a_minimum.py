@@ -498,6 +498,22 @@ def test_the_totals_show_what_the_check_counts(measure, here, more, away, week):
         assert {x['detail'].get('elsewhere') for x in said if x['start'][:10] == WINTER} <= {more if away else None}
 
 
+@pytest.mark.parametrize('week', [True, False], ids=['a calendar week', 'any 7 days'])
+@pytest.mark.parametrize('away', ['recorded', 'another department'])
+@pytest.mark.parametrize('measure,count,most', [('scheduled_hours', 48, 44), ('duties', 6, 5)])
+def test_the_totals_tell_nothing_of_work_elsewhere_where_the_check_does_not(measure, count, most, away, week):
+    """Too much work elsewhere, and no duty here in that week: 0 of 44, and no word of the rest. With a duty here both say 48 of 44."""
+    policy = weekly(maximum(most, 7, {'min': 0}, measure), week)
+    for here in (False, True):
+        data = known(rota(WINTER, (15, '08:00', '16:00'), *([(5, '08:00', '16:00')] if here else [])))
+        for day in range(5 if here else 6):
+            work_elsewhere(data, day, '08:00', '16:00', away)
+        rows, said = shown_maximum(data, policy)
+        row, told = rows[WINTER], [x for x in said if x['start'][:10] == WINTER]
+        assert (row['actual'], row['amount'], row['status'], bool(told)) == ((count, most, 'above_maximum', True) if here else (0, most, 'met', False))
+        assert ('elsewhere' in row) == here
+
+
 @MEASURES
 @pytest.mark.parametrize('days,week', [(7, True), (7, False), (2, False), (1, False)], ids=['a calendar week', 'any 7 days', 'any 2 days', 'one day'])
 def test_the_totals_and_the_check_agree_on_random_rotas(days, week, measure):
@@ -520,7 +536,8 @@ def test_the_totals_and_the_check_agree_on_random_rotas(days, week, measure):
             assert (row['status'] == 'above_maximum') == (row['actual'] > most), (seed, begins)
             told = [x['detail']['actual'] for x in said if str(aware(x['start']).astimezone(ZoneInfo(ZONE)).date()) == begins]
             if week or days == 1:
-                assert not told or told == [row['actual']], (seed, begins)
+                assert told == ([row['actual']] if row['actual'] > most else []), (seed, begins)
+        assert said or all(row['status'] == 'met' for row in rows.values()), seed
         broken += bool(said)
     assert broken > 5
 

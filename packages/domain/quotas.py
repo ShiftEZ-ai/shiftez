@@ -314,7 +314,8 @@ def _limits_beside(active, quotas):
 def _limit_counts(data, person_shifts=None):
     """(limit, person, a, b) → (amount, its window, its part elsewhere): what the check counts for a limit in one period of the
     report. These are the check's own functions over the check's own list of a person's duties, so the page never names a
-    second amount. A rolling window belongs to the period that begins on the day on which the window begins."""
+    second amount. A rolling window belongs to the period that begins on the day on which the window begins. Without a duty of
+    this rota in the period the check says nothing of the person, so the page shows 0 and nothing of their work elsewhere."""
     from .validation import _focal_workload_windows, limit_context, policy_applies, workload_actual, workload_selected, workload_windows
     zone, week_start = data['organisation']['timezone'], data['organisation']['week_start']
     focus, everyone, known = set(data.get('focus_ids') or ()), {}, {}
@@ -337,14 +338,17 @@ def _limit_counts(data, person_shifts=None):
             selected, _ = workload_selected(data, limit, pid, entries)
             focal = [row for row in entries if row[0]['id'] in focus and policy_applies(data, limit, pid, row[0], row[2], row[3])
                      and (rule.get('include_overtime', True) or not row[1]['overtime'])]
-            known[id(limit), pid] = selected, list(_focal_workload_windows(data, rule, selected, focal, zone))
-        selected, windows = known[id(limit), pid]
+            known[id(limit), pid] = selected, list(_focal_workload_windows(data, rule, selected, focal, zone)), [row[2:] for row in focal]
+        selected, windows, here = known[id(limit), pid]
         if rule['window'] == 'rolling':
             a = a.astimezone(timezone.utc)
             next_day = local_midnight(a.astimezone(zone_info(zone)).date() + timedelta(days=1), zone)
             near = [(a, a + timedelta(days=rule['window_days'])), *(w for w in windows if a <= w[0] < next_day)]
         else:
             near = workload_windows(a, b, rule, zone, week_start)
+        near = [w for w in near if any(overlaps(*w, *duty) for duty in here)]
+        if not near:
+            return 0, (a, b), None
         amount, a, b = max((workload_actual(rule, selected, a, b, zone)[0][1], a, b) for a, b in near)
         return amount, (a, b), limit_context(data, rule, selected, a, b, zone).get('elsewhere')
     return counted

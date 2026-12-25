@@ -2387,7 +2387,7 @@ button.tag-chip.suggest:hover{border-color:var(--accent)}
 .rc-panel-body{overflow-x:hidden}
 .rc-issue .issue-text{min-width:0;overflow-wrap:anywhere}
 /* every page uses the full width; long text stays readable */
-.page{max-width:none}
+.page{max-width:none;overflow-wrap:break-word}  /* a word longer than its place breaks: it never makes the page wider */
 .page p:not(.panel){max-width:110ch}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 tr.empty-row td{color:var(--muted);text-align:center;padding:var(--space-4-5) var(--space-3)}
@@ -4261,7 +4261,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--space-4);align-items:start}
 @container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}}  /* SW3-C-14: a doctor's Home is a short main column; Coming up gets the room to keep each clinic on one line */
 .home-main,.home-side{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}
-.home-main>.panel,.home-side>.panel{margin:0}
+.home-main>.panel,.home-side>.panel{margin:0;overflow-x:clip}  /* whatever a card holds, it never widens the page */
 .home-card{padding:var(--space-3-5) var(--space-4)}
 .home-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);min-height:24px;margin-bottom:var(--space-2-5);min-width:0}  /* every card head one height: cards with links line up with cards without */
 .home-head h2{margin:0;font-size:var(--text-base);font-weight:600}
@@ -4337,10 +4337,15 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-away-list small{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);white-space:nowrap}
 .home-dot{flex:none;width:8px;height:8px;border-radius:var(--r-full);background:var(--duty)}
 .home-notice-list li+li{margin-top:var(--space-3);padding-top:var(--space-3);border-top:1px solid var(--line-soft)}
-.home-notice-list strong{display:flex;align-items:center;gap:var(--space-2);font-weight:500;font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
+.home-notice-list strong{display:block;overflow-wrap:anywhere;font-weight:500;font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
 .home-notice-list p{margin:var(--space-1) 0 0;font-size:var(--text-sm);color:var(--muted)}
-.home-notice-list a{display:inline-block;margin-top:var(--space-1);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
-.home-notice-list .home-notice-ack{display:flex;width:max-content;margin-top:var(--space-2)}
+.home-notice-list strong>.badge{margin-inline-end:var(--space-2)}
+.home-notice-list .home-notice-text{white-space:pre-line;overflow-wrap:anywhere}
+.home-notice-text.folded{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-clamp:4;overflow:hidden}
+.home-notice-acts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.home-notice-acts:has(>:not([hidden])){margin-top:var(--space-2)}
+.home-notice-list li>a{display:inline-block;margin-top:var(--space-1);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.home-notice-list .home-notice-ack{display:flex;width:max-content}
 .home-hero{background:var(--accent-soft);border-color:var(--accent-ring);padding:var(--space-4)}
 .home-hero-when{display:block;font-size:var(--text-xs);letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
 .home-hero h2{margin:var(--space-1-5) 0 var(--space-1);font-size:var(--text-3xl);font-weight:600;letter-spacing:-.3px}

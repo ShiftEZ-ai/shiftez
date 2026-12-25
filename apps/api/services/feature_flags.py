@@ -16,8 +16,8 @@ from apps.api.auth import has_installation_admin
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
-from .access import can_edit_organisation_settings
 from .audit_log import record_event
+from .organisation_settings import require_editor
 
 
 def is_feature_enabled(db, organisation_id: str, flag_key: str) -> bool:
@@ -91,8 +91,7 @@ def listing(db, actor):
 
 def change(db, actor, flag_key, value, correlation_id):
     """Set one flag. The last write wins, so a stale page can never block switching a feature off."""
-    require(can_edit_organisation_settings(db, actor), "ORGANISATION_ADMIN_REQUIRED",
-            f"Changing organisation-wide settings requires the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role", 403)
+    require_editor(db, actor)
     s.check_feature_flag_key(flag_key)
     F = m.OrganisationFeatureFlag
     row = db.scalar(select(F).where(F.organisation_id == actor.organisation_id, F.flag_key == flag_key))

@@ -819,9 +819,14 @@
     "sha256": "b4b19d2d73b46a7254c0f12d56389f7e58fe5589737852b74925e3a18921765f",
     "review": "Adds two nullable organisation columns, paused_at and paused_reason. Existing organisation records are preserved and stay active."
   },
-  "0181_releases_and_rollouts": {
+  "0181_organisation_settings": {
+    "class": "destructive",
+    "sha256": "1ca9b2a96ec8e25b0bc6d9fc7ff3d89741446923cf72b593cc1350b9969fa5e8",
+    "review": "Creates the empty organisation-owned organisation_settings relation and, on PostgreSQL, enables and forces row-level security on that new table only, with an organisation_owner policy keyed on rota.organisation_id. No existing table, column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
+  },
+  "0182_releases_and_rollouts": {
     "class": "additive",
-    "sha256": "bc115abbe05673d4464141f313c1e66e3706aa9146f04e9702f15b92a575a3da",
+    "sha256": "fc8b715384b34be0d488ed8d90914f64b3902a4af69c6da6682d82052c41c652",
     "review": "Creates the empty platform-owned release_notes and feature_rollouts relations. No existing table, column or row changes."
   }
 }

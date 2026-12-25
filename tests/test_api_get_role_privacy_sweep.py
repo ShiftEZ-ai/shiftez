@@ -94,6 +94,8 @@ class GetSpec:
 
 # Routes whose rightful role gets no 200 here, each with its reason. They still run through the sweep.
 UNEXERCISED_GET_ROUTES: dict[str, str] = {
+    "/api/organisation": "Needs an organisation-wide grant beside the admin role, which no single role holds; test_organisation_settings.py reads it.",
+    "/api/organisation/members": "Needs an organisation-wide grant beside the admin role, which no single role holds; test_organisation_settings.py reads it.",
     "/api/email/microsoft/callback": "Consumes a one-use sign-in state from Microsoft; test_mailboxes.py covers it with one",
 }
 
@@ -206,6 +208,9 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
     "/api/feature-rollouts": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/releases": GetSpec(ALL, installation_scoped=True),
+    # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.
+    "/api/organisation": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
+    "/api/organisation/members": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
     "/api/platform/organisations": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
@@ -497,7 +502,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     failures.append(f"NONMEMBER_LEAK GET {template}: leaked {marker}")
 
             # 3. The neighbours, each with a role this route admits: only the record's scope can refuse them.
-            role = next(role for role in ("coordinator", "admin", *s.ROLE_NAMES) if spec.expected_status(role) == 200 or not spec.exercised)
+            # A route that no single role opens is tried as an admin, and must refuse them too.
+            role = next((role for role in ("coordinator", "admin", *s.ROLE_NAMES) if spec.expected_status(role) == 200 or not spec.exercised), "admin")
             for scope, foreign in (("sibling", org2_markers), ("org2", (*sibling_markers, h.seed["department_id"], h.seed["organisation_id"]))):
                 resp = neighbours[scope, role].get(path, params=params)
                 body = text_body(resp)
@@ -505,7 +511,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     code = resp.json()["error"]["code"] if resp.status_code >= 400 else None
                     if (resp.status_code, code) != spec.foreign:
                         failures.append(f"{scope} OBJ GET {template} as {role}: got {resp.status_code} {code}")
-                elif resp.status_code != 200 and spec.exercised:
+                elif spec.exercised and resp.status_code != spec.expected_status(role):
                     failures.append(f"{scope} GET {template} as {role}: got {resp.status_code} {body[:120]}")
                 for marker in {*local_private_markers, *local_object_markers, *foreign} - named:
                     if marker in body:

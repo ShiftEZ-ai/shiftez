@@ -3,7 +3,7 @@ step is pressed or field is reached (#4569). Synthetic data only."""
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, reads_settled, sign_in, wait_until  # noqa: F401
+from .test_browser import browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 FORMS = {'Add rule': ('coordinator', 'rules', 'Add rule'),
@@ -20,16 +20,16 @@ STATE = """() => {const d = [...document.querySelectorAll('dialog[open]')].at(-1
         focus: !inside || f.bottom > steps.bottom - 1 && f.top < foot.top + 1, on: now?.name || now?.textContent?.trim().slice(0, 30)};}"""
 
 
+# At rest once the content stood at one place for ten frames in a row (a step scrolls smoothly).
+AT_REST = """() => {const at = [...document.querySelectorAll('dialog[open]')].at(-1).querySelector('.dialog-body').scrollTop, was = window.stepRest;
+    window.stepRest = {at, frames: was?.at === at ? was.frames + 1 : 0}; return window.stepRest.frames >= 10;}"""
+
+
 def still(page):
     """The state once the smooth scroll to a step has ended."""
-    seen = []
-
-    def same():
-        seen.append(page.evaluate(STATE))
-        page.wait_for_timeout(60)
-        return len(seen) > 3 and len({s['at'] for s in seen[-4:]}) == 1
-    wait_until(page, same, 'the form never came to rest')
-    return seen[-1]
+    page.evaluate('() => {window.stepRest = null;}')
+    page.wait_for_function(AT_REST, polling='raf')
+    return page.evaluate(STATE)
 
 
 @pytest.mark.parametrize('name', FORMS)
@@ -38,7 +38,7 @@ def test_only_the_content_of_a_stepped_form_scrolls(browser, live_server, h, nam
     context, page = sign_in(browser, live_server, role, viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, address)
-        page.locator('#main').get_by_role('button', name=press, exact=True).first.click()
+        page.locator('.topbar, #main').get_by_role('button', name=press, exact=True).first.click()
         form = page.get_by_role('dialog', name=name, exact=True)
         expect(form.locator('.stepper-head')).to_be_visible()
         reads_settled(page)

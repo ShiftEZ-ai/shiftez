@@ -9,7 +9,7 @@ from itertools import combinations
 import json
 from zoneinfo import ZoneInfo
 
-from hypothesis import event, given
+from hypothesis import assume, event, given
 from hypothesis import strategies as st
 import pytest
 from pydantic import ValidationError
@@ -19,13 +19,15 @@ from packages.domain import validation
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate
 from packages.domain.finding_causes import DIAGNOSTIC_VERSION
+from packages.domain.generation import generate as generate_bounded
 from packages.domain.input_manifest import manifest
 from packages.domain.rota_summary import fix_list_context
 from packages.domain.score import schedule_score
 from packages.domain.validation import evaluate
 from packages.domain.validation_scope import bounded_assignment_scope
-from tests.rota_strategies import (CLINIC, TYPES, ZONE_DAYS, cases, duty_times, instant, participant, people_of,
-                                   places_of, policy, profile, snapshot, uid)
+from tests.rota_strategies import (CLINIC, TYPES, ZONE_DAYS, border_pairs, cases, duty_times, instant, participant, people_of,
+                                   places_of, narrowing, own_shifts, policy, profile, snapshot, uid, ROTA,
+                                   ROTA_DAYS)
 
 pytestmark = [pytest.mark.unit, pytest.mark.invariant(guards=(
     'tests/rota_strategies.py', 'tests/conftest.py', 'requirements/', 'pyproject.toml', 'packages/domain/', 'packages/contracts/'))]
@@ -42,43 +44,73 @@ def ends_run(days, last, length):
     return all(last - DAY * n in days for n in range(length))
 
 
-def breaks_rule(case, rule, worked):
-    """Whether one person's duties, as (start, end, kind) in UTC order, break a personal rule."""
+def breaks_rule(case, rule, worked, limit):
+    """Whether one person's duties, as (start, end, kind, in this rota) in UTC order, break a personal rule here.
+
+    `limit` narrows the rule to one duty type and to some days. The duties it names are the ones that need the rest, the
+    day off or the hours; a breach belongs to this rota when a duty of this rota is part of it."""
     zone, kind = ZoneInfo(case['zone']), rule['kind']
-    local = [(a.astimezone(zone).date(), a, b, name) for a, b, name in worked]
+    opening = date.fromisoformat(case['first'])
+    since, until = (None if limit.get(key) is None else opening + DAY * limit[key] for key in ('from', 'until'))
+    lo, hi = (None if on is None else instant(on, '00:00', case['zone']) for on in (since, until))
+
+    def of_type(name):
+        return limit.get('type') in (None, name)
+
+    def named(a, b, name):
+        return of_type(name) and (lo is None or lo < b and a < hi)
+
+    local = [(a.astimezone(zone).date(), a, b, name, here) for a, b, name, here in worked]
     if kind == 'min_rest':
         latest = None
-        for a, b, _ in worked:
-            if latest is not None and a - latest < rule['hours'] * HOUR:
-                return True
-            latest = b if latest is None else max(latest, b)
+        for duty in worked:
+            if latest is not None and duty[0] - latest[1] < rule['hours'] * HOUR:
+                if (duty[3] or latest[3]) and (named(*duty[:3]) or named(*latest[:3])):
+                    return True
+            latest = duty if latest is None or duty[1] >= latest[1] else latest
         return False
     if kind == 'forbidden_transition':
-        return any(one in rule['from_type_ids'] and two in rule['to_type_ids'] and later == earlier + DAY
-                   for earlier, _, _, one in local for later, _, _, two in local)
+        return any(one[3] in rule['from_type_ids'] and two[3] in rule['to_type_ids'] and two[0] == one[0] + DAY
+                   and (one[4] or two[4]) and (named(*one[1:4]) or named(*two[1:4]))
+                   for one in local for two in local)
     if kind == 'restriction':
         # A restricted day is midnight to midnight there, however long the clocks make it.
-        return any(on.weekday() in rule['weekdays'] and instant(on, '00:00', case['zone']) < b
-                   and a < instant(on + DAY, '00:00', case['zone'])
-                   for first, a, b, _ in local for on in (first, first + DAY))
+        return any(here and of_type(name) and on.weekday() in rule['weekdays'] and (since is None or since <= on < until)
+                   and instant(on, '00:00', case['zone']) < b and a < instant(on + DAY, '00:00', case['zone'])
+                   for first, a, b, name, here in local for on in (first, first + DAY))
     if kind == 'max_hours':
-        hours = {}
-        for first, a, b, _ in local:
+        hours, asked = {}, set()
+        for first, a, b, name, here in local:
             for monday in {on - DAY * on.weekday() for on in (first, first + DAY)}:
-                lo, hi = instant(monday, '00:00', case['zone']), instant(monday + 7 * DAY, '00:00', case['zone'])
-                hours.setdefault(monday, []).append((max(a, lo), min(b, hi)))
-        return any(_covered(spans) > rule['hours'] * HOUR for spans in hours.values())
+                start, end = instant(monday, '00:00', case['zone']), instant(monday + 7 * DAY, '00:00', case['zone'])
+                if of_type(name) and a < end and start < b:
+                    hours.setdefault(monday, []).append((max(a, start), min(b, end)))
+                    if here and named(a, b, name):
+                        asked.add(monday)
+        return any(_covered(hours[monday]) > rule['hours'] * HOUR for monday in asked)
     selected = {}
-    for first, _, b, name in local:
-        if name in rule['assignment_type_ids']:
-            selected[first] = max(b, selected.get(first, b))
+    for first, a, b, name, here in local:
+        if name in rule['assignment_type_ids'] and named(a, b, name):
+            selected.setdefault(first, []).append((b, here))
     if kind == 'max_consecutive_duty_days':
-        return any(ends_run(selected, last, rule['maximum'] + 1) for last in selected)
+        length = rule['maximum'] + 1
+        return any(ends_run(selected, last, length) and any(here for n in range(length) for _, here in selected[last - DAY * n])
+                   for last in selected)
     assert kind == 'rest_after_duty_run'
     # The clock starts when the run's last duty ends; a run that carries on tomorrow has not ended.
-    return any(ends_run(selected, last, rule['run_days']) and last + DAY not in selected
-               and any(timedelta(0) <= a - end < rule['hours'] * HOUR for a, _, _ in worked)
-               for last, end in selected.items())
+    closing, midnight = opening + DAY * ROTA_DAYS, instant(opening, '00:00', case['zone'])
+    for last, duties in selected.items():
+        if not ends_run(selected, last, rule['run_days']) or last + DAY in selected:
+            continue
+        end = max(b for b, _ in duties)
+        run = [here for b, here in duties if b == end] + [
+            here for n in range(1, rule['run_days']) for _, here in selected[last - DAY * n]]
+        early = [(b, here) for a, b, _, here in worked if timedelta(0) <= a - end < rule['hours'] * HOUR]
+        # Between two duties of other rotas it is reported here too while a duty of this rota could still prolong the run.
+        if early and (any(run) or any(here for _, here in early)
+                      or last < closing and (last + DAY >= opening or early[0][0] > midnight)):
+            return True
+    return False
 
 
 def _covered(spans):
@@ -98,15 +130,16 @@ def breaches(case, places):
     found = set()
     for person in range(case['people']):
         name = f'p{person}'
-        worked = sorted((*times[duty], kinds[duty]) for duty, who in places if who == person)
-        if any(b > c for (_, b, _), (c, _, _) in combinations(worked, 2)):
+        worked = sorted([(*times[duty], kinds[duty], True) for duty, who in places if who == person]
+                        + [(*duty_times(case, duty), duty[1], False) for *duty, who in case.get('neighbours', ()) if who == person])
+        if any(one[1] > two[0] and (one[3] or two[3]) for one, two in combinations(worked, 2)):
             found.add(('TIME_OVERLAP', name))
         for who, day in case['leave']:
             away = [instant(first + DAY * (day + n), '00:00', case['zone']) for n in (0, 1)]
-            if who == person and any(a < away[1] and away[0] < b for a, b, _ in worked):
+            if who == person and any(here and a < away[1] and away[0] < b for a, b, _, here in worked):
                 found.add(('UNAVAILABLE', name))
-        found.update((RULE_CODES[rule['kind']], name) for rule, who in case['rules']
-                     if rule['kind'] in RULE_CODES and who in (None, name) and breaks_rule(case, rule, worked))
+        found.update((RULE_CODES[rule['kind']], name) for n, (rule, who) in enumerate(case['rules'])
+                     if rule['kind'] in RULE_CODES and who in (None, name) and breaks_rule(case, rule, worked, narrowing(case, n)))
     for duty, kind in enumerate(kinds):
         count = sum(d == duty for d, _ in places)
         minimum, maximum = case['cover'][kind]
@@ -157,6 +190,35 @@ def test_solver_verdict_agrees_with_the_validator_and_every_possible_rota(case):
         draft = applied(data, result)
         assert errors(evaluate(draft)) == []
         assert breaches(case, numbered(case, draft)) == set()
+
+
+@profile(120)
+@given(border_pairs() | cases(max_duties=2, max_people=2, max_rules=2, borders=True))
+def test_solver_verdict_holds_beside_the_rotas_before_and_after(case):
+    """The duties around the rota stay as they are: the solver keeps every limit that a duty here shares with them."""
+    # Breaches that stand without any duty here are not this rota's to solve.
+    assume(not any(person for _, person in breaches(case, set())))
+    data = snapshot(case)
+    result = generate(data, 5, deterministic=True, feasibility_only=True)
+    slots = [(duty, person) for duty in range(len(case['duties'])) for person in range(case['people'])]
+    possible = any(not breaches(case, chosen) for size in range(len(slots) + 1) for chosen in combinations(slots, size))
+    event(result['solver_status'])
+    assert result['solver_status'] == ('FEASIBLE' if possible else 'INFEASIBLE'), result.get('issues')
+    if possible:
+        draft = applied(data, result)
+        assert errors(evaluate(draft)) == []
+        assert breaches(case, numbered(case, draft)) == set()
+
+
+@profile(80)
+@given(border_pairs(placed=False) | cases(max_duties=2, max_people=2, max_rules=2, borders=True, placed=False))
+def test_the_basic_scheduler_breaks_no_limit_beside_other_rotas(case):
+    """It may leave places open. What it adds never breaks a personal limit, also not together with another rota."""
+    before = {row for row in breaches(case, set()) if row[1]}
+    result = generate_bounded(snapshot(case), 5, deterministic=True)
+    event(f"{result['status']} {len(result['additions'])}")
+    draft = applied(snapshot(case), result)
+    assert {row for row in breaches(case, numbered(case, draft)) if row[1]} <= before
 
 
 @profile(20)
@@ -283,11 +345,11 @@ ASSIGNMENT_EDITS = {'place', 'remove', 'overtime', 'clear'}
 def edit(case, data, change, serial):
     """A copy of the rota with one edit; untouched duties stay the same objects, as they do between trials."""
     action, duty, other = change
-    shifts = list(data['shifts'])
+    shifts, around = own_shifts(data), [row for row in data['shifts'] if row['workspace_id'] != ROTA]
     if action == 'create':
         kind = sorted(case['cover'])[duty % len(case['cover'])]
         start, end = (t.isoformat() for t in duty_times(case, (other, kind)))
-        [template] = snapshot({**case, 'duties': [[other, kind]], 'placed': []})['shifts']
+        [template] = snapshot({**case, 'duties': [[other, kind]], 'placed': [], 'neighbours': []})['shifts']
         shifts.append({**template, 'id': uid(f'new-{serial}'), 'start': start, 'end': end})
     elif shifts:
         index = duty % len(shifts)
@@ -313,7 +375,7 @@ def edit(case, data, change, serial):
             row['cancelled'] = action == 'cancel'
         elif action == 'delete':
             shifts.pop(index)
-    return stamped({**data, 'shifts': shifts, 'focus_ids': [s['id'] for s in shifts]})
+    return stamped({**data, 'shifts': shifts + around, 'focus_ids': [s['id'] for s in shifts]})
 
 
 def stamped(data):
@@ -345,7 +407,7 @@ def without_leave_list(check):
 
 
 @profile(60)
-@given(cases(busy=True, max_people=2, max_duties=5), st.sets(st.sampled_from(range(len(ADVISORY)))).map(sorted), edits())
+@given(cases(busy=True, max_people=2, max_duties=5) | cases(busy=True, borders=True, max_people=2, max_duties=4), st.sets(st.sampled_from(range(len(ADVISORY)))).map(sorted), edits())
 def test_reused_checks_equal_a_fresh_check_after_every_edit(case, extra, changes):
     data = snapshot(case)
     data['policies'] += [ADVISORY[n] for n in extra]
@@ -396,7 +458,7 @@ def unordered(result):
 
 
 @profile(60)
-@given(cases(busy=True, max_people=2), st.randoms(use_true_random=False))
+@given(cases(busy=True, max_people=2) | cases(busy=True, borders=True, max_people=2), st.randoms(use_true_random=False))
 def test_checks_do_not_depend_on_row_order(case, random):
     data = snapshot(case)
     shuffled = copy.deepcopy(data)
@@ -410,7 +472,7 @@ def test_checks_do_not_depend_on_row_order(case, random):
 
 
 @profile(25)
-@given(cases(max_duties=3, max_people=2))
+@given(cases(max_duties=3, max_people=2) | cases(max_duties=3, max_people=2, borders=True))
 def test_evaluators_and_solver_never_change_their_input(case):
     data = stamped(snapshot(case))
     data['policies'] = [*data['policies'], *ADVISORY]
@@ -439,6 +501,23 @@ def test_validator_agrees_with_an_independent_reading_of_every_rule(case):
     personal = {(f['code'], names[f['person_id']]) for f in errors(result) if f['code'] in PERSONAL_CODES}
     assert personal == {row for row in expected if row[1]}
     assert result['valid'] is (not expected)
+
+
+@profile(250)
+@given(border_pairs() | cases(busy=True, borders=True, max_people=2, max_duties=5, max_rules=2)
+       | cases(borders=True, max_people=2, max_rules=2))
+def test_limits_hold_between_this_rota_and_the_ones_around_it(case):
+    """Duties of the rotas before and after, rules in force on some days, and rules that name one duty type."""
+    result = evaluate(snapshot(case), explain_findings=False)
+    names = {pid: f'p{n}' for n, pid in enumerate(people_of(case))}
+    expected = {row for row in breaches(case, {tuple(place) for place in case['placed']}) if row[1]}
+    found = [f for f in errors(result) if f['code'] in PERSONAL_CODES]
+    for code, _ in expected:
+        event(code)
+    assert {(f['code'], names[f['person_id']]) for f in found} == expected
+    own = {uid(f'd{n}') for n in range(len(case['duties']))}
+    # A breach stands on a duty of this rota; only rest after a run can stand between two other rotas' duties.
+    assert all(f['shift_id'] in own or f['code'] == 'REST_AFTER_DUTY_RUN' and f['shift_id'] is None for f in found)
 
 
 @profile(40)

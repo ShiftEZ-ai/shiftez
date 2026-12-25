@@ -115,3 +115,32 @@ def test_people_panel_folds_and_sizes_from_the_keyboard(browser, live_server, h)
         expect(page.locator('.wg-bench').get_by_role('gridcell').first).to_be_visible()
     finally:
         context.close()
+
+
+def test_cover_all_shows_who_takes_each_duty_then_saves_them_together(browser, live_server, h):
+    """Someone away keeps two duties: the panel says who would take each, saves nothing until asked, then both at once."""
+    from .test_browser_schedule import show
+    from .test_resolve_issues import issues, leave_rota
+    w = leave_rota(h)
+    away = {f['shift_id']: f['person_id'] for f in issues(h, w, 'UNAVAILABLE')}
+    assert len(away) == 2
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/week/2026-10-04?edit={w['id']}&look=new")
+        bench = page.locator('.wg-bench')
+        expect(bench.get_by_role('rowheader', name=re.compile('Away but on duty 1'))).to_be_visible()
+        before = h.snapshot(w)
+        bench.get_by_role('button', name=re.compile('^Cover all 2: ')).click()
+        cover = bench.get_by_role('button', name='Cover 2 of 2', exact=True)
+        expect(cover).to_be_visible(timeout=30000)
+        expect(bench.locator('.wg-put')).to_have_count(2)
+        assert h.snapshot(w) == before
+        cover.click()
+        expect(page.locator('.toast').filter(has_text='2 duties covered')).to_be_visible(timeout=30000)
+        expect(page.locator('.wg-bench').get_by_text('Away but on duty')).to_have_count(0)
+        saved = {s['id']: [p['person_id'] for p in s['participants']] for s in h.detail(w)['shifts']}
+        assert all(person not in saved[shift] and saved[shift] for shift, person in away.items())
+        page.locator('.toast').get_by_role('button', name='Undo').click()
+        expect(page.locator('.wg-bench').get_by_text('Away but on duty')).to_be_visible(timeout=30000)
+    finally:
+        context.close()

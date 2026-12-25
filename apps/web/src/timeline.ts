@@ -1,5 +1,5 @@
 import {opens,opensForm,shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
-import {spokenName} from './person_label.js';
+import {describePerson,spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
 import {segment} from './view_settings.js';
 import {markOpen} from './side_panel.js';
@@ -41,6 +41,7 @@ export type TimelineRow={id:string;name:string;
   /** Short marks after the name (EXT: an external rotator; a notes count), each with its words; `key`: its legend entry (a mark tag). */tags?:{text:string;tip:string;icon?:IconName;class?:string;key?:NonNullable<Bar['keys']>[number]}[];
   /** Duty density per day (yyyy-mm-dd → 0–3); `errors` are days that conflict (a duty on leave). */heat?:{levels:Record<string,number>;errors?:string[]};
   /** What the row draws besides its bars (its heat strip) for the view's key, as `Bar.keys`. */keys?:Bar['keys'];
+  /** The row is a person: their name shows the shared person card on hover and focus (person_label.ts). */person?:boolean;
   open?:()=>void};
 export type TimelineGroup={key:string;name:string;rows:TimelineRow[];summary?:{text:string;tone?:'error'|'warn'}[]};
 export type TimelineSpec={label:string;start:string;end:string;zoom:Zoom;groups:TimelineGroup[];corner?:Child;
@@ -247,6 +248,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       el('span',{class:'tl-nm'},el('b',{'data-tip':r.label&&r.label!==r.name?r.name:undefined,'data-ctip':!r.label||r.label===r.name?r.name:undefined},r.label||r.name,!r.open&&spokenName(r.label||r.name,r.name)!==(r.label||r.name)?el('span',{class:'sr-only'},', '+r.name):''),r.sub?' ':null,r.sub?el('small',{},r.sub):null),...tags.flatMap(t=>{const n=el('abbr',{class:t.class||'wk-tag ext','data-tip':t.tip,'aria-label':t.tip},t.icon?icon(t.icon):null,t.text);stamp(n,t.key&&[t.key]);return [' ',n];}),
       r.flag?(m=>(m&&stamp(m,[ZONE_KEYS.error]),m))(issueMarker([{severity:'error',words:r.flag}],{title:r.name})):null);  // its key: the row's conflict
     if(r.open)who.addEventListener('click',r.open);
+    if(r.person){describePerson(who,r.id,r.name);describePerson(who.querySelector<HTMLElement>('.tl-nm b')!,r.id,r.name);}
     const lane=el('div',{class:'tl-lane','data-main':String(lay.main)});
     if(spec.oneLine){lay.placed.forEach((p,i)=>lane.append(lineBar(p,i===0)));return el('div',{class:'tl-row','data-row':r.id},who,lane);}
     for(const p of lay.placed){const b=p.bar,away=AWAY.includes(b.style),tiny=p.px<34||p.mode==='side'&&away;

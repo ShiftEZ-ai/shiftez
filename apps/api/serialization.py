@@ -271,6 +271,9 @@ def _finish_record(table, value, row=None):
                 if row.archived_by:
                     from .models import Identity
                     archived_by_name = db.scalar(select(Identity.display_name).where(Identity.id == row.archived_by))
+                if value.get('return_note'):
+                    from .services.former_staff import return_note
+                    value['return_note'] = return_note(db, value['return_note'])
         value['archived_by_name'] = archived_by_name
         # The durable pre-archive snapshot can contain review/check evidence;
         # expose only lifecycle metadata and keep the full state server-side.

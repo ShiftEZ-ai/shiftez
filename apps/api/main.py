@@ -1701,6 +1701,9 @@ def create_app(settings: Settings | None = None, engine=None):
             from packages.domain.people import person_aliases
             current = current_people(db, actor, today, people={row['id']: row for row in out})['people']
             aliases = imported_aliases(db, actor, current)
+            from .services.former_staff import left
+            gone = left(db, aliases)
+            aliases = {pid: names for pid, names in aliases.items() if pid not in gone}
             employee_number_redacted = not actor.permits('admin', 'coordinator')
             for person in out:
                 person['aliases'] = person_aliases(person, aliases.get(person['id'], ()))
@@ -2178,8 +2181,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     query = query.where(scope)
             versions = [record(r) for r in db.scalars(query.order_by(m.DefinitionHistory.object_revision))]
             if kind == 'people':
+                from .services.former_staff import person_versions
                 from .services.people import visible_person
-                versions = [{**version, 'snapshot': visible_person(actor, version['snapshot'])} for version in versions]
+                versions = [{**version, 'snapshot': visible_person(actor, version['snapshot'])}
+                            for version in person_versions(db, object_id, versions)]
             return {"versions": versions}
 
     @app.get("/api/review-routes")
@@ -4549,8 +4554,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Job.input_snapshot['audit_watermark']).where(m.Job.id == job.id)).one()
             current = domain_snapshot(db, workspace)
             from .input_changes import changed_facts
+            from .services.former_staff import of_run
             rows = changed_facts(db, {'input_manifest': frozen}, current, actor.department_id, 0 if since is None else since)
-            return {'changes': rows[offset:offset + limit], 'total': len(rows), 'offset': offset, 'limit': limit,
+            return {'changes': of_run(db, actor, job.id, rows[offset:offset + limit]), 'total': len(rows), 'offset': offset, 'limit': limit,
                     'has_more': offset + limit < len(rows), 'current_fingerprint': current['fingerprint'],
                     'attribution_complete': bool(frozen) and all(r['attribution_complete'] for r in rows)}
 

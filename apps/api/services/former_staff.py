@@ -9,9 +9,11 @@ from sqlalchemy import select
 from apps.api import models as m
 from .audit_log import erased_people, former_staff_label
 
-# Recorded on a person's row beside the name; each describes them.
-DETAILS = ('given_name', 'family_name', 'title', 'work_email', 'work_phone', 'work_extension', 'staff_number', 'pager',
-           'directory_section', 'short_code', 'rota_name', 'colour')
+# Recorded on a person's row beside the name, by this release or an earlier one; each describes them.
+DETAILS = ('given_name', 'family_name', 'title', 'display_title', 'work_email', 'work_phone', 'work_extension', 'staff_number',
+           'employee_number', 'pager', 'contacts', 'directory_section', 'short_code', 'rota_name', 'rota_aliases', 'aliases',
+           'tags', 'colour')
+SIGN_IN = ('username', 'email', 'subject')  # of their account, in the reply of a command about it
 
 # Beside words, a record holds codes and references. They are never rewritten, whatever they contain.
 NOT_WORDS = ('id', 'ids', 'code', 'key', 'keys', 'kind', 'status', 'hash', 'fingerprint', 'token', 'at', 'on')
@@ -40,6 +42,30 @@ def of_publication(db, publication):
     if publication.id not in held:
         held[publication.id] = left(db, publication.snapshot.get('people') or ())
     return held[publication.id]
+
+
+def emptied(row, name, fields=DETAILS):
+    """A row recorded about a person who left: the name they carry now and none of their details. Everything else stays."""
+    return {**row, **{key: name for key in ('display_name', 'person_name') if row.get(key)},
+            **{key: type(row[key])() for key in fields if row.get(key)}}
+
+
+def person_versions(db, person_id, versions):
+    """The saved versions of one person for a reader. The stored ones keep what they recorded."""
+    name = left(db, [person_id]).get(person_id)
+    return [{**row, 'snapshot': emptied(row['snapshot'], name)} for row in versions] if name else versions
+
+
+def return_note(db, note):
+    """Why a rota was returned. An author who left since is named as they are now."""
+    if not note or not note.get('by_name') or not note.get('by'):
+        return note
+    P, I = m.Person, m.Identity
+    organisation = select(P.organisation_id).join(I, I.person_id == P.id).where(I.id == note['by']).scalar_subquery()
+    with db.no_autoflush:
+        name = db.scalar(select(P.display_name).join(I, I.person_id == P.id).where(
+            I.id == note['by'], P.id.in_(erased_people(organisation))))
+    return {**note, 'by_name': name} if name else note
 
 
 def _name(recorded):
@@ -106,7 +132,7 @@ def with_current_labels(db, value, people, *, gone=None):
     def person(pid, row):
         if not isinstance(row, dict):
             return gone[pid]
-        return {**row, 'display_name': gone[pid], **{key: '' for key in DETAILS if row.get(key)}}
+        return emptied(row, gone[pid])
 
     def entry(item, key, owner=()):
         return shown(item, words_of({*owner, *_mentioned(item, names.keys())}), key)
@@ -118,14 +144,15 @@ def with_current_labels(db, value, people, *, gone=None):
         if isinstance(item, dict):
             if words is None and key == 'sources':
                 return {name: entry(child, key) for name, child in item.items()}
-            result = {name: person(name, child) if name in gone and names[name] and _name(child) == names[name]
+            result = {name: child if name == 'undo'  # its command is accepted only as it was saved
+                      else person(name, child) if name in gone and names[name] and _name(child) == names[name]
                       else shown(child, words, _field(key, name, item), (name,) if name in names else owner)
                       for name, child in item.items() if name != 'lean_patch'}  # as without_patches
             pid = next((item[name] for name in ('person_id', 'id') if isinstance(item.get(name), str) and item[name] in gone), None)
             for name in ('display_name', 'person_name', *(('name',) if pid and item.get('id') == pid else ())):
                 if pid and result.get(name):
                     result[name] = gone[pid]
-            return result
+            return emptied(result, gone[pid]) if pid and item.get('id') == pid else result
         if isinstance(item, list):
             return [entry(child, key, owner) if words is None else shown(child, words, key) for child in item]
         if words and isinstance(item, str) and key.rpartition('_')[2] not in NOT_WORDS and not _of_something_else(key):
@@ -140,9 +167,24 @@ def checked(db, validation, people=None):
     return with_current_labels(db, validation, people or ((validation or {}).get('fix_list_context') or {}).get('people'))
 
 
+def _without_earlier_names(db, organisation_id, answer, gone):
+    """An `answer` that recorded nobody's name beside their id: each name that those who left have had is taken for theirs."""
+    P, H = m.Person, m.DefinitionHistory
+    people = dict(db.execute(select(P.id, P.display_name).where(P.organisation_id == organisation_id)).all())
+    names = {pid: {} for pid in gone}
+    for pid, name in db.execute(select(H.object_id, H.snapshot['display_name'].as_string()).where(
+            H.kind == 'people', H.object_id.in_(gone)).order_by(H.object_id, H.object_revision)):
+        if name and name != gone[pid]:
+            names[pid][name] = True
+    for turn in range(max(1, *map(len, names.values()))):
+        now = {pid: [*had][turn] if turn < len(had) else gone[pid] for pid, had in names.items()}
+        answer = with_current_labels(db, answer, {**people, **now}, gone=gone)
+    return answer
+
+
 def of_run(db, actor, job_id, answer):
     """A job's answer for a reader. The people it recorded are read only where the answer is about one who left."""
-    P, H, organisation = m.Person, m.DefinitionHistory, actor.organisation_id
+    organisation = actor.organisation_id
     erased = set(db.scalars(erased_people(organisation)))
     if not erased:
         return answer
@@ -150,20 +192,10 @@ def of_run(db, actor, job_id, answer):
     gone = left(db, _mentioned(answer, erased))
     if not gone:
         return answer
-    people = db.scalar(select(m.Job.input_snapshot['people']).where(m.Job.id == job_id))
-    if people:
-        answer = with_current_labels(db, answer, people, gone=gone)
-    else:
-        # Only an Auto-schedule run records its people beside its answer. Of any other job, take each name they have had.
-        people = dict(db.execute(select(P.id, P.display_name).where(P.organisation_id == organisation)).all())
-        names = {}
-        for pid, name in db.execute(select(H.object_id, H.snapshot['display_name'].as_string()).where(
-                H.kind == 'people', H.object_id.in_(gone)).order_by(H.object_id, H.object_revision)):
-            if name and name != gone[pid]:
-                names.setdefault(pid, {})[name] = True
-        for turn in range(max(map(len, names.values()), default=0)):
-            now = {pid: [*had][turn] for pid, had in names.items() if turn < len(had)}
-            answer = with_current_labels(db, answer, {**people, **now}, gone={pid: gone[pid] for pid in now})
+    # Only an Auto-schedule run records its people beside its answer.
+    people = db.scalar(select(m.Job.input_snapshot['people']).where(m.Job.id == job_id)) if job_id else None
+    answer = (with_current_labels(db, answer, people, gone=gone) if people
+              else _without_earlier_names(db, organisation, answer, gone))
     result = answer.get('result') if isinstance(answer, dict) else None
     if isinstance(result, dict) and result.get('changes_by_cause'):
         # A row here has its cause's sentence and id, and only the cause names its people by id.
@@ -179,6 +211,60 @@ def of_job_reply(db, actor, reply):
     ident = job.get('id') if isinstance(job, dict) else None
     return {**reply, **({'job': of_run(db, actor, ident, job)} if ident else {}),
             **({'reconciliation': of_run(db, actor, ident, since)} if since else {})} if ident or since else reply
+
+
+def _of_people(db, organisation_id, value):
+    """The people in `value` who left, by their own id and by that of their accounts."""
+    erased, I = set(db.scalars(erased_people(organisation_id))), m.Identity
+    if not erased:
+        return {}, {}
+    accounts = dict(db.execute(select(I.id, I.person_id).where(I.person_id.in_(erased_people(organisation_id)))).all())
+    found = _mentioned(value, erased | accounts.keys())
+    gone = left(db, {accounts.get(ident, ident) for ident in found})
+    return gone, {**{pid: pid for pid in gone}, **{ident: pid for ident, pid in accounts.items() if pid in gone}}
+
+
+def _own_values_emptied(value, gone, person_of):
+    """A copy of a kept reply, its Undo too, in which the values saved from the rows of those who left are empty."""
+    from .contacts import reply_person
+
+    def whose(node, owner):
+        row = node['record'] if isinstance(node.get('record'), dict) else node
+        # A leave or a fact of theirs has words and tags too, which are not on their row.
+        found = reply_person(node, owner) if 'display_name' in row or not row.get('person_id') else None
+        return found if isinstance(found, str) else None  # free fields of a record can have any shape
+
+    def own(node, owner=None):
+        if isinstance(node, list):
+            return [own(part, owner) for part in node]
+        if not isinstance(node, dict):
+            return node
+        owner, values, saved = whose(node, owner), node.get('previous_values'), node.get('records')
+        result = {key: own(part, owner) for key, part in node.items()}
+        if isinstance(values, list) and isinstance(saved, list) and len(values) == len(saved):
+            result['previous_values'] = [own(part, whose(row, owner) if isinstance(row, dict) else owner) for part, row in zip(values, saved)]
+        pid = person_of.get(owner)
+        return emptied(result, gone[pid], (*DETAILS, *SIGN_IN)) if pid else result
+    return own(value)
+
+
+def of_reply(db, actor, reply):
+    """A command's kept reply for a reader."""
+    gone, person_of = _of_people(db, actor.organisation_id, reply)
+    if not gone:
+        return reply
+    result = _own_values_emptied(reply, gone, person_of)
+    # Each row of a list is about the people it mentions; whatever else the reply says is about all of them.
+    lists = {key: value for key, value in result.items() if isinstance(value, list)}
+    rest = {**{key: value for key, value in result.items() if key not in lists}, '_people': [*gone]}
+    shown = _without_earlier_names(db, actor.organisation_id, {**lists, '': [rest]}, gone)
+    shown.update(shown.pop('')[0])
+    return {key: shown[key] for key in reply if key in shown}
+
+
+def of_reports(db, actor, reports):
+    """Saved comparisons of rotas for a reader, all in one read."""
+    return [*of_run(db, actor, None, {str(index): report for index, report in enumerate(reports)}).values()]
 
 
 def of_publications(db, publication_ids):

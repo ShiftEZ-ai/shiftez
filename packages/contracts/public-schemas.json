@@ -33294,6 +33294,19 @@
         "default": null,
         "title": "Ends On"
       },
+      "department_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Department Id"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -122370,6 +122383,311 @@
       "has_more"
     ],
     "title": "AgentCallList",
+    "type": "object"
+  },
+  "OrganisationSettings": {
+    "additionalProperties": false,
+    "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
+    "properties": {
+      "invitation_days": {
+        "default": 3,
+        "maximum": 30,
+        "minimum": 1,
+        "title": "Invitation Days",
+        "type": "integer"
+      },
+      "password_reset_hours": {
+        "default": 24,
+        "maximum": 72,
+        "minimum": 1,
+        "title": "Password Reset Hours",
+        "type": "integer"
+      },
+      "invitation_email_domains": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 50,
+        "title": "Invitation Email Domains",
+        "type": "array"
+      }
+    },
+    "title": "OrganisationSettings",
+    "type": "object"
+  },
+  "OrganisationSettingsInput": {
+    "additionalProperties": false,
+    "description": "A partial save: what is left out stays. A null setting goes back to its default.",
+    "properties": {
+      "organisation_name": {
+        "anyOf": [
+          {
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Organisation Name"
+      },
+      "timezone": {
+        "anyOf": [
+          {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Timezone"
+      },
+      "week_start": {
+        "anyOf": [
+          {
+            "maximum": 6,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Week Start"
+      },
+      "share_people_between_departments": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Share People Between Departments"
+      },
+      "settings": {
+        "additionalProperties": true,
+        "title": "Settings",
+        "type": "object"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "reason"
+    ],
+    "title": "OrganisationSettingsInput",
+    "type": "object"
+  },
+  "OrganisationOverview": {
+    "$defs": {
+      "OrganisationDepartment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "people": {
+            "title": "People",
+            "type": "integer"
+          },
+          "admins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Admins",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "people",
+          "admins"
+        ],
+        "title": "OrganisationDepartment",
+        "type": "object"
+      },
+      "OrganisationSettings": {
+        "additionalProperties": false,
+        "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
+        "properties": {
+          "invitation_days": {
+            "default": 3,
+            "maximum": 30,
+            "minimum": 1,
+            "title": "Invitation Days",
+            "type": "integer"
+          },
+          "password_reset_hours": {
+            "default": 24,
+            "maximum": 72,
+            "minimum": 1,
+            "title": "Password Reset Hours",
+            "type": "integer"
+          },
+          "invitation_email_domains": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Invitation Email Domains",
+            "type": "array"
+          }
+        },
+        "title": "OrganisationSettings",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "settings": {
+        "$ref": "#/$defs/OrganisationSettings"
+      },
+      "departments": {
+        "items": {
+          "$ref": "#/$defs/OrganisationDepartment"
+        },
+        "title": "Departments",
+        "type": "array"
+      }
+    },
+    "required": [
+      "settings",
+      "departments"
+    ],
+    "title": "OrganisationOverview",
+    "type": "object"
+  },
+  "OrganisationMembers": {
+    "$defs": {
+      "OrganisationMember": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "disabled": {
+            "title": "Disabled",
+            "type": "boolean"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/$defs/OrganisationMemberRole"
+            },
+            "title": "Roles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "disabled",
+          "roles"
+        ],
+        "title": "OrganisationMember",
+        "type": "object"
+      },
+      "OrganisationMemberRole": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "staff",
+              "coordinator",
+              "approver",
+              "credentialer",
+              "admin",
+              "auditor",
+              "programme_lead",
+              "operator",
+              "installation_admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "department_id",
+          "role",
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "OrganisationMemberRole",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "members": {
+        "items": {
+          "$ref": "#/$defs/OrganisationMember"
+        },
+        "title": "Members",
+        "type": "array"
+      }
+    },
+    "required": [
+      "members"
+    ],
+    "title": "OrganisationMembers",
     "type": "object"
   },
   "FeatureFlagUpdate": {

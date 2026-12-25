@@ -21,7 +21,7 @@ from .display_settings import STORED_BEFORE_DEFAULTS
 COMMANDS = {
     **dict.fromkeys(('auto_schedule', 'swaps', 'changes', 'reminders', 'department', 'ai'), 'department.settings'),
     **dict.fromkeys(('names', 'times_of_day', 'display'), 'department.display'),
-    'sign_in_sessions': 'department.sessions', 'scheduling_groups': 'planning.settings',
+    'organisation': 'organisation.settings', 'sign_in_sessions': 'department.sessions', 'scheduling_groups': 'planning.settings',
     'notifications': 'notification.policy.update', 'branding': 'branding.update',
     'ai_provider': 'ai_provider.enabled', 'integrations': 'integration.github.connect',
 }
@@ -73,7 +73,7 @@ AI_FIELDS = {'ai_provider.enabled': 'ai_enabled', 'ai_provider.save': 'provider'
 GITHUB_FIELDS = {'integration.github.connect': 'github_connected', 'integration.github.disconnect': 'github_disconnected'}
 SIGN_IN_ACTIONS = ('auth.config.update', 'auth.config.undo', 'auth.config.reset')
 SECTIONS = ('auto_schedule', 'scheduling_groups', 'swaps', 'changes', 'names', 'times_of_day', 'notifications', 'reminders',
-            'department', 'branding', 'display', 'sign_in', 'sign_in_sessions', 'integrations', 'ai', 'ai_provider')
+            'organisation', 'department', 'branding', 'display', 'sign_in', 'sign_in_sessions', 'integrations', 'ai', 'ai_provider')
 # One request looks at this many saves at most; the cursor goes on from there, so a long history stays quick.
 SCAN, BATCH = 300, 50
 _ABSENT = object()
@@ -317,16 +317,20 @@ def _elsewhere(actor, row):
 
 
 def _organisation(db, actor, sections, start):
-    if 'department' not in sections or not can_edit_organisation_settings(db, actor):
+    if 'organisation' not in sections or not can_edit_organisation_settings(db, actor):
         return
     for spot, row, older in _by_revision(db, m.DefinitionHistory, actor, start, kinds=('organisation_settings',),
                                          object_id=actor.organisation_id, shared=True):
         if older is None or older.object_revision != row.object_revision - 1:
             # The save before was not kept: what this one changed is not known.
-            changes = _changed('department', 'organisation')
+            changes = _changed('organisation', 'organisation')
         else:
-            changes = _changes('department', *({key: source.snapshot[name] for key, name in ORGANISATION_FIELDS.items()
-                                                if name in source.snapshot} for source in (older, row)))
+            changes = _changes('organisation', *({key: source.snapshot[name] for key, name in ORGANISATION_FIELDS.items()
+                                                  if name in source.snapshot} for source in (older, row)))
+            # Each save keeps its own before: the save beside it may come from a release that did not know these settings.
+            before, after = (row.snapshot.get(name) for name in ('settings_before', 'settings'))
+            if after is not None:
+                changes += _changes('organisation', before or {}, after, s.OrganisationSettings().model_dump(mode='json'))
         yield spot, _entry(row, changes, department=_elsewhere(actor, row))
 
 

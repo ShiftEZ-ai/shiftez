@@ -151,11 +151,16 @@ def test_maximum_duration_peer_survives_a_publication_replaced_two_dates_before_
     following = h.shift(h.workspace(start='2026-10-05', end='2026-10-07'),
         '2026-10-06T02:00:00+02:00', '2026-10-06T05:00:00+02:00')
     second = imported_publication(h, following['workspace'])
-    expected = flags(h.get(role, '/api/schedule/sessions?start=2026-10-06&end=2026-10-07')['shifts'])
-    assert set(expected) == {following['shift_id']}
-    assert {row['other_shift_id'] for row in expected[following['shift_id']]} == {created['shift_id']}
+    shown = h.get(role, '/api/schedule/sessions?start=2026-10-06&end=2026-10-07')['shifts']
+    # The duty from 4 Oct 22:00 runs 36 hours, until 10:00 on 6 Oct, so this window shows it too (#4681). Before, the
+    # clash named a duty that was running and that nobody could see.
+    assert [row['id'] for row in shown] == [created['shift_id'], following['shift_id']]
+    expected = flags(shown)
+    assert {sid: {row['other_shift_id'] for row in rows} for sid, rows in expected.items()} == {
+        created['shift_id']: {following['shift_id']}, following['shift_id']: {created['shift_id']}}
+    # The new rota's publication holds its own session only, with the same clash as the window.
     actual = flags(h.get(role, '/api/publications/' + second)['snapshot']['shifts'])
-    assert actual == expected
+    assert actual == {following['shift_id']: expected[following['shift_id']]}
 
 
 def test_superseded_publication_does_not_clash_with_its_replacement(h):

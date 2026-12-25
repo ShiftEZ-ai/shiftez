@@ -479,10 +479,12 @@ and a desktop window narrowed below it gets the same rule at once.
   says "Couldn’t sign you out. You may still be signed in on this device." with Try again, the data still hidden.
 - Configuration (admin) is grouped by what someone is trying to do, never by where a setting is stored: the Setup guide,
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
-  Messages & alerts, Department, Access & connections. The area of the section on screen is open; the others fold to
+  Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
   all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
+  organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
   Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
   search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
@@ -1157,6 +1159,13 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
+    the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
+    opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced
+    or cleared, a value on a row not drawn yet, or a line or column left out, which the bar and Preview count. Values
+    pasted into empty, drawn cells keep "Save N changes". Ctrl V fills every row of the list as it is filtered and
+    sorted, drawn or not; Ctrl A then Ctrl C copies them all and says how many ("240 rows copied"). Pasted lines that give
+    one record different values are listed as "Same record" with both values, and none of them is staged.
   - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the

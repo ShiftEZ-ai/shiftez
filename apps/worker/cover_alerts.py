@@ -84,11 +84,15 @@ def enqueue(db, checks, *, kind=cover.KIND):
         db.execute(insert(table).on_conflict_do_nothing(index_elements=[table.c.event_key]), [{
             'department_id': department_id, 'kind': kind, 'event_key': check['event_key'],
             'next_attempt_at': check['next_attempt_at'],
+            # Every key is written out, here and in _collect, so each source of a message can be read from the code.
             'payload': {'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
                         'duty_start': check['duty_start'], 'delivery_at_enqueue': switches[department_id],
-                        **({'lead_hours': check['lead_hours'], 'duty_date': check['duty_date'], EVERY_RULE: True}
-                           if kind == cover.KIND else {'lead_minutes': check['lead_minutes'],
-                               'recipient_id': check['recipient_id'], 'person_id': check['person_id']})},
+                        'lead_hours': check['lead_hours'], 'duty_date': check['duty_date'], 'every_rule': True}
+                       if kind == cover.KIND else
+                       {'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
+                        'duty_start': check['duty_start'], 'delivery_at_enqueue': switches[department_id],
+                        'lead_minutes': check['lead_minutes'], 'recipient_id': check['recipient_id'],
+                        'person_id': check['person_id']},
         }])
         if kind != cover.KIND:
             # A reminder suppressed before any Inbox row (lead change, restored assignment) may run again. The
@@ -169,9 +173,12 @@ def _collect(db, department_id, dropped, now):
             ahead[duty.shift.id] = _listed(duty, hours)
     if ahead:
         listed = sorted(ahead.values(), key=lambda row: (row['duty_start'], row['shift_id']))
+        first = listed[0]
         db.add(m.Outbox(department_id=department_id, kind=cover.KIND, next_attempt_at=now,
                         event_key=f'{cover.KIND}:{CAUGHT_UP}:{dropped[0].id}',
-                        payload={**listed[0], EVERY_RULE: True, CAUGHT_UP: listed}))
+                        payload={'publication_id': first['publication_id'], 'shift_id': first['shift_id'],
+                                 'duty_date': first['duty_date'], 'lead_hours': first['lead_hours'],
+                                 'duty_start': first['duty_start'], 'every_rule': True, 'caught_up': listed}))
     return bool(ahead)
 
 

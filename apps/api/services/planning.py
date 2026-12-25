@@ -283,7 +283,8 @@ def archive(db, actor, command):
         workspace.validation = state.get('validation')
         workspace.return_note = state.get('return_note')
         if workspace.base_publication_id and workspace.status in {'submitted', 'approved'}:
-            from .published_changes import on_reviewed
+            from .published_changes import on_reviewed, require_none_taken_back
+            require_none_taken_back(db, workspace)
             on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
@@ -4412,6 +4413,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         require_role(actor, "coordinator")
     if action in {'submit', 'approve', 'publish'}:
         require_official_context(db, workspace)
+        from .published_changes import require_none_taken_back
+        require_none_taken_back(db, workspace)
     if action == "reopen":
         require(workspace.status in {"submitted", "approved"}, "WORKFLOW_STATE", "Only a reviewed candidate can be reopened", 409)
         return_note = workspace.return_note

@@ -768,6 +768,12 @@ def command(db, actor, command, settings):
         db.flush()
     else:
         workspace = planning.draft(db, actor, row.workspace_id, command.expected_revision)
+    if command.kind in {'publication.changes.submit', 'publication.changes.withdraw'}:
+        undone = taken_back(db, row)
+        if any(c['status'] == 'draft' and c['id'] in undone for c in row.changes):
+            # Sending its old draft again could once make a taken-back change unsent again.
+            row.changes = [{**c, 'status': 'withdrawn', 'return_note': None} if c['status'] == 'draft' and c['id'] in undone
+                           else c for c in row.changes]
     if command.kind == 'publication.changes.prepare':
         s.Decision.model_validate(command.payload)
         return {**pending(db, actor, publication.id), 'shifts': workspace_shifts(db, workspace.id)}
@@ -785,7 +791,7 @@ def command(db, actor, command, settings):
         candidate.revision += 1  # also when it was already returned, and so not reopened above
         row.changes = [{**c, 'status': 'draft', 'workspace_id': workspace.id, 'urgency': None, 'submitted_at': None,
                         'return_note': None}
-                       if c['workspace_id'] == candidate.id else c for c in row.changes]
+                       if c['workspace_id'] == candidate.id and active_change(c) else c for c in row.changes]
         row.revision += 1
         workspace.revision += 1
         history(db, actor, 'publication_change_lists', row, value.reason)
@@ -970,8 +976,9 @@ def on_reviewed(db, actor, workspace, reason):
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
     if row and any(c['workspace_id'] == workspace.id for c in row.changes):
         note = workspace.return_note if workspace.status == 'draft' else None
-        row.changes = [{**c, 'status': workspace.status,
-                        'return_note': note}
+        undone = taken_back(db, row, workspace.id)
+        row.changes = [{**c, 'status': 'withdrawn' if c['id'] in undone else workspace.status,
+                        'return_note': None if c['id'] in undone else note}
                        if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
@@ -991,6 +998,33 @@ def absences_by_person(row, workspace, status=None):
             for absence in change.get('absences', []):
                 spans.setdefault(absence['person_id'], []).append({'start': str(absence['start']), 'end': str(absence['end'])})
     return {person: sorted(rows, key=lambda r: r['start']) for person, rows in spans.items()}
+
+
+def taken_back(db, row, workspace_id=None):
+    """Ids of the changes that Undo took back; with `workspace_id`, only those that this draft was sent with.
+
+    The list's history counts too: an older version marked a taken-back change as sent again with its reopened draft."""
+    versions = [row.changes, *(snapshot['changes'] for snapshot in db.scalars(select(m.DefinitionHistory.snapshot).where(
+        m.DefinitionHistory.department_id == row.department_id, m.DefinitionHistory.kind == 'publication_change_lists',
+        m.DefinitionHistory.object_id == row.id)))]
+    changes = [c for version in versions for c in version]
+    undone = {c['id'] for c in changes if c['status'] == 'withdrawn'}
+    if workspace_id is None:
+        return undone
+    return {c['id'] for c in changes if c['workspace_id'] == workspace_id and c['id'] in undone}
+
+
+def require_none_taken_back(db, workspace):
+    """Undo takes a change out of the list's own draft, not out of the reopened one, which must not send it again."""
+    row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
+    if row is None or row.workspace_id == workspace.id:
+        return
+    way = ('Leave it archived. The changes you kept are in the list of changes: send them from there.' if workspace.archived_at
+           else 'Archive this draft. The changes you kept are in the list of changes: send them from there.'
+           if workspace.status == 'draft' else
+           'Return or withdraw it. The changes that were kept can then be sent again from the list of changes.')
+    require(not taken_back(db, row, workspace.id), 'CHANGE_TAKEN_BACK',
+            f'This rota still holds a change that was taken back. {way}', 409)
 
 
 def materialize_absences(db, actor, workspace, row, reason):

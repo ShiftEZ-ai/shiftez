@@ -4473,8 +4473,11 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             data = acquired[0]
         else:
             result, data = validation
-        require(reviews.inputs_match(workspace, data), "STALE_INPUTS",
-                "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.", 409)
+        if not reviews.inputs_match(workspace, data):
+            swap_id = db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id))
+            raise Problem(409, "STALE_INPUTS", swaps.BEING_PREPARED if swap_id else
+                          "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.",
+                          {"swap_id": swap_id} if swap_id else None)
         # This check save stamps a settled rota's wish reservation at flush; keep that own
         # advance after the input lock so the lock compares only other writers' changes.
         with db.no_autoflush:

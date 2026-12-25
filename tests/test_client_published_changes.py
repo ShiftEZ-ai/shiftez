@@ -229,3 +229,13 @@ assert.match(taken,/Staff T → Staff X/);
 assert.match(taken,/Staff X: supervised by Staff A/);
 assert.doesNotMatch(words([seat('A')],[seat('B')]),/supervised/);
 """)
+
+
+def test_the_approver_of_an_outdated_swap_reads_that_it_is_being_prepared_again(client_modules):
+    """The same words beside the review and as the server's answer: never the advice to decline what comes back by itself."""
+    from apps.api.services.swaps import BEING_PREPARED
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('governance.js');
+assert.equal(m.SWAP_BEING_PREPARED,%s);
+""" % __import__('json').dumps(BEING_PREPARED))

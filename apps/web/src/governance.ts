@@ -656,12 +656,12 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
 const declineSwap=(ctx:Context,row:Row)=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
   await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap');
 /** Issue 2740: a swap's rota change whose review went out of date (approved leave, say) is said in words, not only in
- *  the "?" help, with its one way out beside it for those who may decline it. A coordinator may still reopen and resubmit
- *  it unchanged when it still fits; any edit stops it matching what both people agreed. */
+ *  the "?" help. The worker makes it anew within minutes, or ends the swap (issue 4801); declining it stays possible. */
+export const SWAP_BEING_PREPARED='Something changed after this swap was sent, such as approved leave. Its rota change is being prepared again: look again in a few minutes. If the swap no longer fits, it ends and both people are told.';
 function outdatedSwap(ctx:Context,swapId:string):HTMLElement{
   const decline=permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
     ?formButton('Decline swap',async()=>declineSwap(ctx,(await get<{swap:Row}>('/api/swaps/'+encodeURIComponent(swapId))).swap),'secondary small'):null;
-  const said=note('Something changed after this swap was sent, such as approved leave, so it can’t be approved as it is. Decline the swap to close it and archive this change; both duties stay as published and the two people can agree a new swap.','warning');
+  const said=note(SWAP_BEING_PREPARED,'warning');
   if(decline)said.append(' ',decline);
   return said;
 }

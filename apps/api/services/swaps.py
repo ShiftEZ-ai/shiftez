@@ -67,6 +67,8 @@ ENDED_WORDS = {COLLEAGUE_NOT_FREE: ONE_NOT_FREE, "MAX_HOURS": TOO_MANY_HOURS, **
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
 NOT_DECIDED = "It was not approved and published before its first duty began."
 STILL_WAITS = "Both people agreed. It waits for approval until its first duty begins."
+BEING_PREPARED = ("Something changed after this swap was sent, such as approved leave. Its rota change is being prepared again: "
+                  "look again in a few minutes. If the swap no longer fits, it ends and both people are told.")
 NOT_CHECKED = "The agreed swap could not be checked against the new version of the rota."
 AUDIENCE_FAILED_TITLE = "Your open offer reached no colleagues"
 AUDIENCE_FAILED_MESSAGE = ("Nobody can take it as it is. Open Requests to withdraw it, then offer the duty again or ask your "

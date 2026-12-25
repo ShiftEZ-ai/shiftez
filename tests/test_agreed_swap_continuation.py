@@ -1062,7 +1062,10 @@ def test_a_change_that_no_longer_fits_the_rules_and_people_is_made_anew_or_ends_
     row = agree(h, publication, first, None, 'give')  # 4 Oct for the second person, who has 5 Oct: 20 hours of rest
     audience_ready(h)
     CHANGED[what](h)
-    assert approve(h, row, status=409)['error']['code'] == 'STALE_INPUTS'
+    # The page of the approver says so beside the review, by this answer; pressing Approve all the same says it too.
+    assert h.get('approver', '/api/workspaces/' + row['workspace_id'])['review_progress']['stale_inputs']
+    refused = approve(h, row, status=409)['error']
+    assert (refused['code'], refused['message']) == ('STALE_INPUTS', swaps.BEING_PREPARED)
     told = {role: len(notices(h, role)) for role in READERS}
     if late:
         due = begins(h, first) - timedelta(hours=20)

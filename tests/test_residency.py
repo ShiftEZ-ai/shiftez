@@ -342,7 +342,7 @@ def test_board_scopes_people_and_shows_leave_and_external(r):
     external = h.seed["people"][2]
     h.configure("programme_memberships", {"person_id": external, "programme_id": p["id"], "starts_on": "2026-10-01",
                                           "ends_on": "2026-12-01", "external": True, "home_programme": "Fictional visiting programme"},
-                role="programme_lead")
+                role="coordinator")
     h.command("staff", "request.create", {"person_id": people[0], "start": "2026-10-20T00:00:00+02:00",
                                           "end": "2026-10-22T00:00:00+02:00", "private_reason": "Fictional private reason",
                                           "leave_type_id": h.get("staff", "/api/leave-types")["leave_types"][0]["id"]})
@@ -1287,7 +1287,7 @@ def test_owned_programme_clear_revokes_trainee_scope_and_cached_reads(h, active)
         "starts_on": "2026-07-01", "ends_on": "2027-07-01"}, role="programme_owner")["record"]
     pid = h.seed["people"][0]
     h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"],
-        "starts_on": "2026-07-01", "ends_on": "2027-07-01"}, role="programme_owner")
+        "starts_on": "2026-07-01", "ends_on": "2027-07-01"}, role="coordinator")
     rotation_value = {"person_id": pid, "cohort_id": c["id"], "service_id": h.seed["services"][0],
         "starts_on": "2026-10-01", "ends_on": "2026-11-01"}
     rotation = h.configure("rotations", rotation_value, role="programme_owner")["record"]
@@ -1352,7 +1352,7 @@ def test_programme_owner_loses_reads_writes_and_receipts_when_lead_binding_is_re
     p = h.command("programme_owner", "catalogue.create", payload, key=key)["record"]
     trainee = h.seed["people"][0]
     h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"],
-        "starts_on": "2026-01-01", "ends_on": "2027-01-01"}, role="programme_owner")
+        "starts_on": "2026-01-01", "ends_on": "2027-01-01"}, role="coordinator")
     note = h.command("programme_owner", "trainee_note.create", {"person_id": trainee, "body": "Owned private note"})["record"]
     fact = propose(h, person=trainee)
     for path in ("/api/catalogues", "/api/catalogues?boot=true", "/api/catalogues?known="):

@@ -298,7 +298,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       {label:'Rotation templates',icon:'layers',run:()=>ctx.navigate('programmes/rotation_templates'),hint:'Prebuilt plans to reuse'}],{placement:'below-end'})),'menu');
     // Plan rotations needs trainees: until then it says why (and the empty board holds the one primary). A missing
     // cohort is said in the dialog itself, which every Plan action opens, with the step that creates one.
-    const why=!board.people.length?'Add programme members first':'';
+    const why=!board.people.length?board.can_enrol?'Add programme members first':'Ask a coordinator to add programme members first':'';
     // aria-disabled (not disabled): it keeps focus and its tooltip, and pressing it says why.
     const plan=button('Plan rotations',()=>why?notify(why+'.','info'):planDialog(),why?'secondary':'primary',why?{'aria-disabled':'true','data-tip':why}:{});
     return [why?plan:opensForm(plan),more];

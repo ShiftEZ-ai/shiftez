@@ -2800,15 +2800,13 @@ console.log(JSON.stringify({{
 }}));
 """
     got = node(script)
-    for permitted_key in ('asAdmin', 'asCoord', 'asOwnerLead'):
+    for permitted_key in ('asAdmin', 'asCoord'):
         assert got[permitted_key] == {
             'catWarn': True, 'catButtons': ['Add members'], 'catClass': 'link-button',
             'bandWarn': True, 'bandButtons': ['Add members'],
         }, (permitted_key, got[permitted_key])
-    # A programme lead whose own current membership is in prog-a (active on today=2026-10-01, ending before the Oct 5 block) leads prog-a.
-    assert got['asMemberLead']['catButtons'] == ['Add members'] and got['asMemberLead']['bandButtons'] == ['Add members'], got['asMemberLead']
-    # Unauthorized viewers never receive Add members, even when the warning badge is shown.
-    for denied_key in ('asLeadOtherProg', 'asApprover', 'asAuditor'):
+    # Unauthorized viewers, a programme's own lead among them, never receive Add members, even when the warning badge is shown.
+    for denied_key in ('asOwnerLead', 'asMemberLead', 'asLeadOtherProg', 'asApprover', 'asAuditor'):
         assert got[denied_key] == {
             'catWarn': True, 'catButtons': [], 'catClass': '',
             'bandWarn': True, 'bandButtons': [],

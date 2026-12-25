@@ -101,7 +101,8 @@ function readSchedule(d:Partial<TableViewDefinition>):ScheduleView{
   const columns=p.columns||'day';v.columns=columns;v.cells=p.cells==='counts'?'counts':'names';
   v.group=p.group_by||'service';v.then=p.subgroup||'none';
   if(mode==='year'){v.layout='year';v.range='year';}
-  else if(mode==='list'){v.layout='list';v.group=v.then='none';}  // today's List has a group and sort of its own, which no view keeps
+  // Today's List has a group and sort of its own, which no view keeps: the group saved with it is the grid's.
+  else if(mode==='list'){if(v.group!=='none'||v.then!=='none')v.axes.grid={rows:v.rows,columns:v.columns,group:v.group,then:v.then,cells:v.cells,range:'week'} as Axes;v.layout='list';v.group=v.then='none';}
   else if(mode==='coverage'){v.layout='coverage';v.cells='counts';v.rows=p.coverage?.rows||p.rows||'type';v.columns=p.coverage?.columns||p.columns||'day';}
   else if(mode==='person'){v.layout='people';v.rows='person';v.group=['rank','tag','team','none'].includes(p.group_by||'')?p.group_by!:'rank';}
   else if(mode==='timeline'){v.rows=isDim(p.rows)?p.rows:'person';v.layout=v.rows==='person'?'people':'grid';if(v.cells!=='counts')v.cells='codes';}
@@ -135,8 +136,9 @@ function writeSchedule(v:ScheduleView):Partial<TableViewDefinition>{
   // Rows, a category as columns, the group and Then by are different dimensions (the server refuses a repeat).
   const taken=new Set<string>([...(rows?[rows]:[]),columns]),free=(x:string)=>x!=='none'&&!taken.has(x);
   const allowed=mode==='person'?['rank','tag','team']:[...DIMENSIONS.map(d=>d.key as string),'team'];
-  const group=(free(v.group)&&allowed.includes(v.group)?v.group:'none') as NonNullable<Planner['group_by']>;taken.add(group);
-  const then=dim(v.then)&&free(v.then)?v.then as Dim:null;
+  const by=v.layout==='list'&&v.group==='none'&&v.then==='none'&&v.axes.grid||v;
+  const group=(free(by.group)&&allowed.includes(by.group)?by.group:'none') as NonNullable<Planner['group_by']>;taken.add(group);
+  const then=dim(by.then)&&free(by.then)?by.then as Dim:null;
   const sorted=([...(v.groupDir==='desc'&&isDim(group)?[[group,'desc']]:[]),...(v.thenDir==='desc'&&then?[[then,'desc']]:[])]) as NonNullable<Planner['group_sort']>;
   const sort=people?'time':first?.key==='type'?'type':first?.key==='location'?'place':first?.key==='code'?'code':'time';
   const peopleSort=mode==='person'&&first?(Object.keys(PEOPLE_SORT) as NonNullable<Planner['people_sort']>[]).find(k=>PEOPLE_SORT[k].key===first.key&&PEOPLE_SORT[k].dir===first.dir):undefined;

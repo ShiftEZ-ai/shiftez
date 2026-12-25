@@ -16,7 +16,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
-from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, show_names, route_fetch  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, planner_tool, view_settings, close_popover, show_names, route_fetch  # noqa: F401
 from .test_browser_qa_planner import settled
 from .test_browser_schedule_cards import paired
 from .test_browser_export_display import format_as
@@ -635,5 +635,58 @@ def test_a_published_sheet_counts_who_fills_no_place_and_marks_nobody(browser, l
             dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name=layout, exact=True).click()
             expect(preview.locator('.export-page').first).to_contain_text(re.compile('open'))
             expect(preview).not_to_contain_text('not counted')
+    finally:
+        context.close()
+
+
+def test_published_paper_waits_for_todays_cover_and_says_when_it_has_none(browser, live_server, h):
+    """The Schedule draws published days first and today's cover when it lands. Paper is kept, so it waits for that read; when
+    the read fails, every sheet says it shows the check from publication, as the screen does, and counts no places filled.
+    With Status off that is still said, and the switch for closed sessions, which then draws nothing, is gone."""
+    from .test_browser_published_changes import published
+    day, _ = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        held, answer = [], {'how': 'hold'}
+        def cover(route):
+            if answer['how'] == 'hold':
+                held.append(route)
+            elif answer['how'] == 'fail':
+                route.fulfill(status=500, json={'error': {'code': 'INTERNAL_ERROR', 'message': 'Not now'}})
+            else:
+                route.continue_()
+        page.route(re.compile(r'/api/publications/[^/]+/coverage$'), cover)
+        navigate(page, f'schedule/week/{day.isoformat()}?edit=none')
+        settled(page)
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        planner_tool(page, 'Export…')
+        preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
+        expect(preview.get_by_text('Drawing…', exact=True)).to_be_visible()
+        assert held and preview.locator('.export-page').count() == 0
+        answer['how'] = 'pass'
+        for route in held:
+            route.continue_()
+        layouts = dialog.get_by_role('radiogroup', name='Layout', exact=True)
+        layouts.get_by_role('radio', name='Services by day', exact=True).click()
+        expect(preview.locator('.xl-cover').first).to_be_visible()
+        expect(preview).not_to_contain_text('check from publication')
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        answer['how'] = 'fail'
+        page.reload()
+        expect(page.locator('#schedule-view[data-live-unavailable]')).to_be_visible()
+        dialog, preview = open_export(page)
+        layouts = dialog.get_by_role('radiogroup', name='Layout', exact=True)
+        for layout in ('As on screen', 'Services by day', 'Coverage bars'):
+            layouts.get_by_role('radio', name=layout, exact=True).click()
+            expect(preview.locator('.export-page').first).to_contain_text('Showing the check from publication')
+            expect(preview.locator('.xl-cover')).to_have_count(0)
+            assert not re.search(r'\d+/\d+|places filled', preview.locator('.export-page').first.inner_text()), layout
+        dialog.locator('.export-custom summary').click()
+        expect(dialog.get_by_role('checkbox', name='Closed sessions', exact=True)).to_be_visible()
+        dialog.get_by_role('checkbox', name='Status', exact=True).uncheck()
+        expect(dialog.get_by_role('checkbox', name='Closed sessions', exact=True)).to_have_count(0)
+        expect(dialog.get_by_role('checkbox', name='Status', exact=True)).to_be_focused()
+        expect(preview.locator('.export-page').first).to_contain_text('Showing the check from publication')
     finally:
         context.close()

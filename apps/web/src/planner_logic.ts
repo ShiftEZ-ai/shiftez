@@ -259,6 +259,9 @@ export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||
 
 export type StaffingSlot={required:number;available:number;open?:number};
 export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number};
+/** What a session with its headcount met still lacks (planner_week.ts roleGap), in the words of every view and sheet. */
+export const ROLE_GAP_WORDS={lead:'Needs a team lead',role:'Needs a skill or supervisor'} as const;
+export type RoleGap=keyof typeof ROLE_GAP_WORDS;
 /** Totals staffing across sessions: `have` is the uncapped count of assigned/available people (so 7 on a session
  *  needing 2 reads 7/2), while `filled` and `open` keep per-session shortfalls intact so an overfilled session never
  *  hides an underfilled one on the same day. `pct` is clamped to [0, 100] so progress bars never overflow. */

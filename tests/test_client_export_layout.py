@@ -721,6 +721,105 @@ def test_a_trainee_without_a_supervisor_says_so_on_every_sheet(client_modules):
         assert 'Needs supervisor' not in bare + bare_rows, key
 
 
+def test_a_team_lead_or_a_skill_nobody_has_is_said_wherever_an_open_place_is(client_modules):
+    """Every place is filled on Monday and Tuesday, but Monday lacks a team lead and Tuesday a skill. Each sheet says so as it
+    says an open place: at the session, as a row over people and bars, in the day's figure and in the data, whatever the view
+    on screen shows, and never a tick. With Open places off none says it, and still none calls the day full. On published
+    paper the one who does not count as a lead has no lead's mark beside those words."""
+    def duty(day, who):
+        at = {'start': f'2026-10-0{day}T08:00:00Z', 'end': f'2026-10-0{day}T16:00:00Z'}
+        return {'id': f's{day}', **at, 'assignment_type_id': 't', 'service_ids': ['v'], 'location_id': 'l', 'type_snapshot': {'name': 'Clinic', 'definition': {}},
+                'participants': [{'id': f's{day}{p}', 'person_id': p, 'team_lead': p == 'a', **at} for p in who]}
+    rota = [duty(5, 'ab'), duty(6, 'ab'), duty(7, 'ab'), duty(8, 'a')]
+    def cover(day, status, filled=2): return {'shift_id': f's{day}', 'status': status, 'required': 2, 'scheduled': filled, 'available_eligible': filled, 'places_needed': 2, 'places_filled': filled, 'places_open': 2 - filled}
+    def finding(code, day, person=None): return {'code': code, 'severity': 'error', 'shift_id': f's{day}', 'person_id': person, 'message': 'x'}
+    check = {'coverage': [cover(5, 'gap'), cover(6, 'gap'), cover(7, 'covered'), cover(8, 'gap', 1)], 'findings': [finding('LEAD_GAP', 5), finding('LEAD_NOT_QUALIFIED', 5, 'a'), finding('CAPABILITY_GAP', 6)]}
+    got = run(client_modules, """
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: [['a', 'Alpha'], ['b', 'Beta']].map(([id, n]) => ({id, display_name: n + ' Sample'})),
+            services: [{id: 'v', name: 'Ward'}], locations: [{id: 'l', name: 'Room'}], assignment_types: [{id: 't', name: 'Clinic'}], categories: [], memberships: [], tags: [], tag_members: []}};
+        weekView.props = propertiesOf(null).map(p => ({...p, on: p.key !== 'open'}));
+        const all = d => [d.root.textContent, ...d.root.querySelectorAll('[aria-label]').map(n => n.getAttribute('aria-label')), d.legend.textContent].join('\\n');
+        const sheet = (data, l, off) => { const d = r.renderLayout(x.buildLayout(data, l), undefined, off);
+            return {text: all(d), full: d.root.querySelectorAll('.xl-full,.xl-filled').length, figures: d.root.querySelectorAll('.xl-cover').map(n => n.textContent), heads: d.root.querySelectorAll('.xl-head').map(n => n.textContent),
+                leads: d.root.querySelectorAll('[data-shift]').filter(n => /Alpha.*L/.test(n.textContent)).map(n => n.dataset.shift), rows: x.layoutRows(x.buildLayout(data, x.csvForm(l)), r.markWords).map(z => z.join(' | ')), facts: x.sheetFacts(x.buildLayout(data, l))}; };
+        return Object.fromEntries(['draft', 'published'].map(status => { const data = buildPrintData(ctx, {workspace: {id: 'w', status, validation: input.check}, shifts: input.rota},
+                {mode: 'week', days: ['2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true});
+            return [status, {...Object.fromEntries(input.keys.map(k => [k, sheet(data, layout(k))])), counts: sheet(data, layout('services', {cells: 'counts'})), nokey: sheet(data, layout('services', {cells: 'counts'}), {key: true}),
+                plainbars: sheet(data, layout('bars', {group_by: 'none'})), shutbars: sheet(data, layout('bars', {group_by: 'none', properties: [{key: 'open', on: false}]})), quiet: sheet(data, layout('services', {properties: [{key: 'people', on: true}, {key: 'open', on: false}]}))}]; }));""",
+              {'rota': rota, 'check': check, 'keys': LAYOUTS}, buildPrintData='schedule_print', weekView='planner_week', propertiesOf='schedule_item')
+    lead, skill = 'Needs a team lead', 'Needs a skill or supervisor'
+    for status, sheets in got.items():
+        for key, seen in sheets.items():
+            if key in ('quiet', 'shutbars'):
+                assert lead not in seen['text'] + '\n'.join(seen['rows']) and skill not in seen['text'] and 'pen place' not in seen['text'] and seen['full'] == 1, (status, seen)
+                continue
+            data = '\n'.join(seen['rows'])
+            assert lead in seen['text'] and skill in seen['text'], (status, key, seen['text'])
+            assert re.search('(?i)needs? a team lead', data) and re.search('(?i)needs? a skill or supervisor', data), (status, key, data)
+            # Wednesday alone is full, where a sheet has a figure for each day.
+            assert seen['full'] == (1 if key in ('services', 'people', 'bars', 'plainbars') else 0), (status, key, seen)
+            assert '1 needs a team lead · 1 needs a skill or supervisor' in seen['facts'], seen['facts']
+    draft = got['draft']
+    assert draft['services']['figures'] == ['2/2 !', '2/2 !', '✓2 of 2 places filled', '1/2 1 open'] and draft['bars']['figures'] == ['!', '!', '', '1']
+    assert draft['counts']['figures'] == [] and draft['nokey']['text'].count(lead) >= 1
+    for key in ('people', 'bars', 'totals'):
+        assert {'Open places', lead, skill} <= set(draft[key]['heads']), (key, draft[key]['heads'])
+    # The band counts what is open, and is called that.
+    assert draft['plainbars']['heads'][0] == 'Open places by day' and draft['people']['heads'][0] == 'Places filled / needed'
+    assert 's5' in draft['services']['leads'] and 's5' not in got['published']['services']['leads'] and 's6' in got['published']['services']['leads']
+
+
+def test_bars_as_they_come_say_what_is_wrong_with_who_supervises(client_modules):
+    """With no field touched, as with another one switched, a bar says the supervisor a trainee lacks, the one who names nobody,
+    the one over their limit and the one who is not here; only Supervision switched off itself takes that away."""
+    names = {'a': 'Needs supervisor', 'b': 'Unpaired', 'c': '3 · limit 2', 'd': 'Not on this session'}
+    data = schedule([session(i, day, [p]) for i, (p, day) in enumerate(zip(names, days('2026-10-05', 4)))], {p: {'id': p, 'display_name': f'Person {p}', 'short_code': p, 'tags': []} for p in names}, days('2026-10-05', 4))
+    for s_ in data['sessions']:
+        for p in s_['participants']:
+            p['team_problem'] = {'words': names[p['person_id']], 'open': p['person_id'] == 'a'}
+    got = run(client_modules, """
+        const say = l => { const m = x.buildLayout(input.data, l), d = r.renderLayout(m); return [d.root.querySelectorAll('.xl-bar').map(n => n.getAttribute('aria-label')).join('\\n') + d.legend.textContent, x.layoutRows(x.buildLayout(input.data, x.csvForm(l)), r.markWords).map(z => z.join(' | ')).join('\\n')]; };
+        const l = layout('bars'), flip = (l, k) => ({...l, properties: x.chosenFields(l, x.fieldsOf(l).map(f => f.key === k ? {...f, on: !f.on} : f), k, false)});
+        return {asis: say(l), other: say(flip(l, 'code')), off: say(flip(l, 'supervisor'))};""", {'data': data})
+    for words in names.values():
+        assert all(words in text for text in got['asis'] + got['other']), (words, got)
+        assert all(words not in text for text in got['off']), (words, got)
+
+
+def test_only_switches_and_fields_that_change_something_are_offered(client_modules):
+    """Closed sessions says nothing while Status is off; as data, a person's marks have no tags, their cells no compact form,
+    bars no totals, and people's counts no places filled."""
+    got = run(client_modules, """return Object.fromEntries(input.keys.map(k => [k, [[false, true], [false, false], [true, true]].map(([data, status]) => x.flagsOf(layout(k), data, status)).concat([[false, true].map(d => x.usefulFields(layout(k), d).some(f => f.key === 'tags'))])]));""", {'keys': LAYOUTS})
+    assert got == {
+        'services': [['coverage', 'closed', 'compact'], ['coverage', 'compact'], ['coverage', 'closed', 'compact'], [True, True]],
+        'days': [['closed', 'compact'], ['compact'], ['closed', 'compact'], [True, True]],
+        'calendar': [['closed', 'compact'], ['compact'], ['closed', 'compact'], [True, True]],
+        'people': [['coverage', 'totals', 'closed', 'compact'], ['coverage', 'totals', 'compact'], ['coverage', 'totals', 'closed'], [True, False]],
+        'bars': [['coverage', 'totals', 'closed', 'overnight'], ['coverage', 'totals', 'overnight'], ['coverage', 'closed', 'overnight'], [True, False]],
+        'totals': [['coverage', 'totals', 'closed'], ['coverage', 'totals'], ['totals', 'closed'], [False, False]],
+        'list': [['closed'], [], ['closed'], [True, True]]}
+
+
+def test_the_next_person_starts_without_the_last_ones_title_and_sheet(client_modules):
+    """Signing out, or into another department, forgets the print settings of this session."""
+    assert run(client_modules, """
+        globalThis.window ??= globalThis; globalThis.dispatchEvent ??= () => true;
+        session.last = {id: 'builtin:standard', print: normalise({layout: {...x.LAYOUTS[0].layout, title: 'Private words'}})};
+        const kept = openingPrint(null, session.last).print.layout.title; clearSessionState();
+        return [kept, session.last, openingPrint(null, session.last)];""", session='print_presets', normalise='print_presets', openingPrint='print_presets', clearSessionState='api') == ['Private words', None, None]
+
+
+def test_published_cover_that_is_not_of_today_is_said_at_the_head_of_every_page(client_modules):
+    """Its live cover could not be read: the sheet says whose check it shows, whatever is switched off, and never that it is a draft."""
+    got = run(client_modules, """
+        const of = {check: r.PUBLICATION_CHECK}, head = {title: 'T', department: 'D', period: 'P', draft: false, filters: [], printed: ''}, text = n => n && n.textContent;
+        const part = {period: 'P1', root: document.createElement('p'), legend: null};
+        return [text(r.masthead({...head, status: 'Published', of}, true)), text(r.masthead({...head, title: '', department: '', period: '', status: '', of}, true)), text(r.runningHead([], false, false, of)), text(r.runningHead([], false, false, null)),
+            text(r.webPage({...head, status: 'Published', of}, [part, {...part, period: 'P2'}], {grey: false, text: 'normal', sign: false}))];""")
+    said = 'Showing the check from publication'
+    assert got[0].endswith('Published' + said) and got[1] == got[2] == said and got[3] is None and got[4].count(said) == 3 and 'raft' not in ''.join(map(str, got[:3] + got[4:]))
+
+
 def test_a_name_the_count_leaves_out_says_so_and_never_why(client_modules):
     """The check lets some people on a session fill no place, and the screen marks them. A draft that counts places says so at
     the name, for that duty alone: "NC" on paper, in full in the data; "absent" instead where they are absent. Published
@@ -828,13 +927,13 @@ def test_a_part_of_the_dates_lists_who_works_in_it_and_counts_the_rest(client_mo
     period = days('2026-12-07', 14)
     data = schedule([session(0, period[0], ['p018', 'p019'], cover='short'), session(1, period[1], ['p018']), session(2, period[9], ['p020'])], people(21), period)
     got = run(client_modules, """return ['people', 'bars'].map(k => { const m = x.buildLayout(input, layout(k, {group_by: 'none'})), keys = m.columns.map(c => c.key);
-        return [undefined, keys.slice(0, 7), keys.slice(7)].map(only => { const {root, drawn} = r.renderLayout(m, only); return {text: root.textContent, heads: root.querySelectorAll('.xl-total').map(n => n.textContent)[0], hours: root.querySelectorAll('.xl-total').map(n => n.textContent).filter(Boolean), notes: root.querySelectorAll('.xl-note').map(n => n.textContent), drawn: [...drawn]}; }); });""", data)
+        return [undefined, keys.slice(0, 7), keys.slice(7)].map(only => { const {root, drawn} = r.renderLayout(m, only); return {text: root.textContent, rows: root.querySelectorAll('.xl-head').map(n => n.textContent), heads: root.querySelectorAll('.xl-total').map(n => n.textContent)[0], hours: root.querySelectorAll('.xl-total').map(n => n.textContent).filter(Boolean), notes: root.querySelectorAll('.xl-note').map(n => n.textContent), drawn: [...drawn]}; }); });""", data)
     for whole, first, second in got:
         assert whole['heads'] == 'Hours' and whole['notes'] == [] and all(f'Person 0{n} Sample' in whole['text'] for n in (18, 19, 20))
         assert first['heads'] == second['heads'] == 'Hours whole range'
         assert 'Person 018' in first['text'] and 'Person 019' in first['text'] and 'Person 020' not in first['text']
         assert 'Person 020' in second['text'] and 'Person 018' not in second['text']
-        assert 'Open places' in first['text'] and 'Open places' not in second['text']  # no row for what this part does not have
+        assert 'Open places' in first['rows'] and 'Open places' not in second['rows']  # no row for what this part does not have
         assert first['notes'] == ['1 person without a duty on these days is not listed.'] and second['notes'] == ['2 people without a duty on these days are not listed.']
         assert first['hours'][1:] == ['16', '8'] and second['hours'][1:2] == ['8']  # Person 018 works on two days, 019 and 020 on one
         assert {*first['drawn'], *second['drawn']} == {*whole['drawn']} == {'s0', 's1', 's2'}
@@ -1007,10 +1106,10 @@ def test_the_bars_as_data_have_their_times_until_switched_off(client_modules):
         const list = x.fieldsOf(l, true), moved = {...l, properties: x.chosenFields(l, [list.find(f => f.key === "time"), ...list.filter(f => f.key !== "time")], "time", true)};
         return {plain: both(l), off: both(off), again: both(flip(off, "time", true)), page: both(page), other: both(other), kept: both(flip(off, "location", false)), data: both(data), moved: order(moved)[0],
             places: [order(l), order(other)], heads: [head(l), head(off)], people: [on(layout("people"), false), on(layout("people"), true)]};""", schedule([session(0, period[0], ['p001'])], who, period))
-    assert out['plain'] == [['open'], ['open', 'time']] == out['again']
-    assert out['off'] == [['open'], ['open']] and out['page'] == [['open', 'time'], ['open', 'time']]
-    assert out['other'] == [['open', 'location'], ['open', 'time', 'location']] and out['kept'] == [['open', 'location']] * 2
-    assert out['data'] == [['open', 'duty'], ['open', 'time', 'duty']] and out['moved'] == 'time' and out['places'][0] == out['places'][1]
+    assert out['plain'] == [['supervisor', 'open'], ['supervisor', 'open', 'time']] == out['again']
+    assert out['off'] == [['supervisor', 'open'], ['supervisor', 'open']] and out['page'] == [['supervisor', 'open', 'time'], ['supervisor', 'open', 'time']]
+    assert out['other'] == [['supervisor', 'open', 'location'], ['supervisor', 'open', 'time', 'location']] and out['kept'] == [['supervisor', 'open', 'location']] * 2
+    assert out['data'] == [['supervisor', 'open', 'duty'], ['supervisor', 'open', 'time', 'duty']] and out['moved'] == 'time' and out['places'][0] == out['places'][1]
     assert out['people'][0] == out['people'][1]
     assert out['heads'][0][:6] == ['Person', 'Service', 'Start date', 'Start', 'End date', 'End'] and 'Duty type' not in out['heads'][0]
     assert 'Start' not in out['heads'][1] and 'Date' in out['heads'][1]

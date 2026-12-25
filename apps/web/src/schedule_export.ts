@@ -8,7 +8,7 @@
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
 import {el,button,withIcon,select,check,field,notify,showDialog,popover,menu as openMenu,menuSource,opens,refreshMenu,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine,departmentDateTime} from './dom.js';
 import {rotaVisit} from './rota_visit.js';
-import {ApiError,downloadBlob,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
+import {ApiError,downloadBlob,onSessionReset,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {orderRows,segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
@@ -19,15 +19,16 @@ import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPr
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
-import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
-import {DRAFT,draftLine,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,usedCss,webPage} from './export_render.js';
+import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
+import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
   title:string;period:string;department:string;
   /** "Published", a published version, or the draft's name and stage; a draft is marked "Draft, not published". */
   status:string;draft:boolean;
-  /** The draft's own name, and what its check is worth (export_render.ts checkWorth): '' where it holds, or this reader sees no checks. */
+  /** The draft's own name, and what its check is worth (export_render.ts checkWorth), or that published cover is not of today
+   *  (PUBLICATION_CHECK): '' where it holds, or this reader sees no checks. */
   draft_name?:string;check?:string;
   /** Who exports, for "Printed by … on …". */
   by:string;
@@ -905,10 +906,10 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   };
   const isSplit=!!subtitle;
   const head=src.layout?masthead({title:inc('title')?src.title:'',department:inc('title')?src.department:'',period:inc('period')?period:'',part:slice.part,facts:inc('period')?slice.facts:'',
-    status:src.draft?DRAFT:inc('status')?src.status:'',draft:src.draft,of:draftOf(src,s),filters:inc('filters')?src.filters:[]},true):isSplit||inc('title')||inc('period')||inc('status')||inc('filters')||src.draft?el('header',{class:'export-head'},
+    status:src.draft?DRAFT:inc('status')?src.status:'',draft:src.draft,of:draftOf(src,s),filters:inc('filters')?src.filters:[]},true):isSplit||inc('title')||inc('period')||inc('status')||inc('filters')||src.draft||src.check?el('header',{class:'export-head'},
     el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},src.title):'',
       el('span',{},[inc('title')?src.department:'',!isSplit&&inc('period')?period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
-      src.draft?draftLine(draftOf(src,s)):inc('status')?el('span',{class:'export-status'},src.status):''),
+      standing(src.draft,inc('status')?src.status:'',draftOf(src,s))||''),
     isSplit?el('div',{class:'export-subtitle'},subtitle):'',
     inc('filters')&&src.filters.length?el('div',{class:'export-filters'},'Filtered: '+src.filters.join(' · ')):''):null;
   const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
@@ -1328,8 +1329,9 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
     status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,of:draftOf(z,s),filters:inc('filters')?z.filters:[],printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
     warning:srcs.some(x=>x.leavePartial)&&!z.layout?TERMS.leaveIncomplete:undefined},inc('period')?parts:parts.map(p=>({...p,period:''})),{grey:s.colour==='greyscale',text:s.text_size,sign:inc('signature')});
 }
-/** Its name goes with *Status*; an old or missing check is said whatever is off, as the draft's mark is. */
-const draftOf=(src:ExportSource,s:Pick<Print,'include'>)=>src.draft?{name:s.include.includes('status')?src.draft_name:'',check:src.check}:null;
+/** Its name goes with *Status*; an old or missing check, and published cover that is not of today, is said whatever is
+ *  off, as the draft's mark is. */
+const draftOf=(src:ExportSource,s:Pick<Print,'include'>)=>src.draft?{name:s.include.includes('status')?src.draft_name:'',check:src.check}:src.check?{check:src.check}:null;
 /** What a file is called, by its name and in its tab: the title and dates where the page shows them, and always a draft. */
 export const fileTitle=(src:Pick<ExportSource,'title'|'period'|'draft'>,s:Pick<Print,'include'>,between=' ')=>
   ([s.include.includes('title')?src.title:'',s.include.includes('period')?src.period:''].filter(Boolean).join(between)||'Schedule')+(src.draft?' (draft, not published)':'');
@@ -1343,7 +1345,8 @@ const LONG_DRAW_MS=2000;
 const DATES='dates',CURRENT='current';
 /** The views and dates chosen, kept for the session beside the print settings (a preset keeps how pages look, not which
  *  views or dates); Choose dates sets Page break to Each week once a session. */
-const chosen={views:[] as (string|null)[],dates:[] as [string,string][],datesOn:false,weekOnce:false};
+const noneChosen=()=>({views:[] as (string|null)[],dates:[] as [string,string][],datesOn:false,weekOnce:false}),chosen=noneChosen();
+onSessionReset(()=>{Object.assign(chosen,noneChosen());});  // the next person on this page starts from their own defaults
 type View=SavedView<TableViewDefinition>&{is_personal_default?:boolean;is_department_default?:boolean};
 const RANGES:[Print['range'],string][]=[['view','As on screen'],['week','This week'],['2weeks','2 weeks'],['month','This month'],['rota','This rota']];
 const BREAKS:[Print['page_break'],string][]=[['none','None'],['group','Each group'],['week','Each week'],['month','Each month']];
@@ -1611,7 +1614,9 @@ export function exportDialog(host:ExportHost){
       // Data has a name and rows, but no page: only what those can say. Title and period name the file.
       const data=exportFormat==='csv';statusBox=null;
       const includes=INCLUDES.filter(([k])=>data?['title','period','status'].includes(k):k!=='page_numbers'||exportFormat!=='html').map(([k,label])=>{const c=check(label,s.include.includes(k));
-        c.input.addEventListener('change',()=>change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)}));if(data&&k==='status')statusBox=c.wrap;return c.wrap;});
+        c.input.addEventListener('change',()=>{change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)});
+          // Without Status no closed session is drawn, so its own switch has nothing to do.
+          if(k==='status'&&s.layout){build();body.querySelector<HTMLElement>('input[name="Status"]')?.focus();}});if(data&&k==='status')statusBox=c.wrap;return c.wrap;});
       const repeat=check('Repeat column headers on every page',s.repeat_headers);repeat.input.addEventListener('change',()=>change({repeat_headers:repeat.input.checked}));
       const people=host.people,each=grouped();
       const imagesFor=groupable()?segment('Images for',[['view','This view'],['groups','Each group']],each?'groups':'view',k=>setGroups(k==='groups'?keptGroups:null)):[];
@@ -1692,9 +1697,10 @@ export function exportDialog(host:ExportHost){
       out.push(el('div',{class:'export-pair'},pick('Group by','group_by',[{value:'none',label:'No groups'},...groups]),
         l.kind==='grid'&&isTimeAxis(l.rows)?'':pick('Sort by','sort',sorts.map(([value,label])=>({value,label:value==='name'&&l.rows!=='person'?'Name A–Z':label})))));
       if(l.kind!=='bars'&&l.cells!=='counts')out.push(pick('Colour by','colour_by',Object.entries(PRINT_COLOUR_LABELS).map(([value,label])=>({value,label}))));
-      const data=exportFormat==='csv',fields=fieldsOf(l,data).filter(f=>f.key!=='places'||L!.coverage),keys=fields.map(f=>f.key),isOn=(k:FieldKey)=>fields.find(f=>f.key===k)!.on;
+      const data=exportFormat==='csv',all=fieldsOf(l,data),useful=usefulFields(l,data),fields=all.filter(f=>useful.some(u=>u.key===f.key)&&(f.key!=='places'||L!.coverage)),keys=fields.map(f=>f.key),isOn=(k:FieldKey)=>fields.find(f=>f.key===k)!.on;
       if(fields.length){
-        const save=(next:{key:FieldKey;on:boolean}[],focus:string,chosen:FieldKey)=>set({properties:chosenFields(l,next,chosen,data)},focus);
+        // One with no use here keeps its choice for where it has.
+        const save=(next:{key:FieldKey;on:boolean}[],focus:string,chosen:FieldKey)=>set({properties:chosenFields(l,[...next,...all.filter(f=>!keys.includes(f.key))],chosen,data)},focus);
         const rowsBox=el('div',{class:'vs-sec export-fields'});
         orderRows(rowsBox,keys,{on:isOn,name:fieldName,example:()=>null,locked:()=>false,
           move:(k,to,focus)=>{const list=fields.filter(f=>f.key!==k);list.splice(to,0,fields.find(f=>f.key===k)!);save(list,focus,k);},
@@ -1705,9 +1711,9 @@ export function exportDialog(host:ExportHost){
       const names=select('Names',NAMES.map(([value,label])=>({value,label})),NAMES.find(([,,v])=>JSON.stringify(v?.parts)===JSON.stringify(l.label?.parts))?.[0]??'');
       names.input.addEventListener('change',()=>set({label:NAMES.find(([k])=>k===names.input.value)![2]},'select[name="Names"]'));
       const flag=(label:string,k:'coverage'|'closed'|'totals'|'compact'|'overnight',hint='')=>{const c=check(label,l[k],hint);c.input.addEventListener('change',()=>set({[k]:c.input.checked} as Partial<Layout>,`input[name="${label}"]`));return c.wrap;};
-      const covers=L!.coverage&&l.kind!=='list'&&!(l.kind==='grid'&&(isPersonDim(l.columns)||isTimeAxis(l.rows))),unchecked=!!sources[0]?.schedule&&!sources[0].schedule.checked;
+      const flags=flagsOf(l,data,s.include.includes('status')),covers=L!.coverage&&flags.includes('coverage'),unchecked=!!sources[0]?.schedule&&!sources[0].schedule.checked;
       out.push(names.wrap,el('div',{class:'export-flags'},covers?flag('Places filled / needed','coverage',unchecked?'Shown once the rota is checked':''):'',
-        l.kind!=='list'&&(l.rows==='person'||l.cells==='counts')?flag('Totals','totals'):'',flag('Closed sessions','closed'),l.kind==='grid'&&l.cells==='cards'?flag('Compact cells','compact'):'',l.kind==='bars'?flag('Overnight','overnight'):''));
+        ...([['Totals','totals'],['Closed sessions','closed'],['Compact cells','compact'],['Overnight','overnight']] as const).map(([label,k])=>flags.includes(k)?flag(label,k):'')));
       const title=field('Title','text',l.title||'',{maxlength:160,placeholder:layoutTitle({...l,title:null})});
       title.input.addEventListener('change',()=>set({title:title.input.value.trim()||null},'input[name="Title"]'));
       out.push(title.wrap);

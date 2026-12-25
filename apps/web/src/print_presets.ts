@@ -2,6 +2,7 @@
  *  of the collection "schedule_print" with `definition.print`. The one
  *  place that resolves them; table_view.ts reads and saves them, schedule_export.ts draws the dialog and the pages. */
 import {PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,PRINT_SETS_LIMIT,type PrintGroups,type PrintSettings,type TableViewDefaults} from './generated.js';
+import {onSessionReset} from './api.js';
 import {ownDefault} from './dom.js';
 import {normaliseLayout,sameLayout,type Layout} from './export_layout.js';
 
@@ -84,6 +85,7 @@ export function startingPreset(views:Preset[],defaults:TableViewDefaults|undefin
 
 /** Settings chosen in this session (any preset, changed or not): the next dialog opens with them. */
 export const session:{last:{id:string;print:Print}|null}={last:null};
+onSessionReset(()=>{session.last=null;});  // a title or sheet one person chose is never the next one's
 
 /** What a dialog opens with before the saved presets are read: the print settings last used from the saved view on
  *  screen, else this session's; `null` leaves it to the defaults (startingPreset). The preset named is a built-in with

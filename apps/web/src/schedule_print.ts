@@ -8,7 +8,7 @@ import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {NC,NO_PLACE_CODES,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,absentFrom,addDays,isClosed,staffingTally} from './planner_logic.js';
+import {NC,NO_PLACE_CODES,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,absentFrom,addDays,isClosed,staffingTally,type RoleGap} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
@@ -90,7 +90,9 @@ export interface PrintSession{
   context?:boolean;
   open_places?:number;
   open_form?:'chip'|'count'|'text';
-  role_gap?:'lead'|'role'|null;
+  role_gap?:RoleGap|null;
+  /** The same as the check says, whether or not the view on screen shows it; `role_said`: its people's own words say it (team_problem). */
+  role_known?:RoleGap|null;role_said?:boolean;
   proposed_additions?:{person_id:string}[];
   required?:number;
   /** Everyone who counts towards `required`, also past it, as the check says and the screen counts. */
@@ -730,7 +732,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const errs=errsByShift.get(s.id)||[];
     const boxTells=showPairs&&errs.length>0&&errs.every(f=>BOX_CODES.has(String(f.code)))&&teams.some(t=>!!problemIn(t));
     const open=openProp?.on?Math.max(0,openBeside(c,boxShortfall)-adds.length+removed.size):0;
-    const rg=openProp?.on&&!open&&!adds.length&&!boxTells?(roleGap(data,s.id,c)||null):null;
+    const lacks=!adds.length&&roleGap(data,s.id,c)||null,rg=openProp?.on&&!open&&!boxTells?lacks:null;
     const h=(Date.parse(s.end)-Date.parse(s.start))/36e5;
     const def=(s.type_snapshot?.definition||{}) as Row;
     const rawUnits=def.session_units??s.session_units;
@@ -768,7 +770,8 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           supervisor_absent:!!p.supervisor_person_id&&absent.has(String(p.supervisor_person_id)),
           team_problem:problems.get(p),
           uncounted:marks&&!published&&!s.context&&!absent.has(String(p.person_id))&&fillsNone(s,p),
-          team_lead:!!p.team_lead,
+          // Beside "Needs a team lead" on published paper, a mark at the one who does not count as one would point at them.
+          team_lead:!!p.team_lead&&!(published&&lacks==='lead'&&(errsByPerson.get(s.id+'|'+p.person_id)||[]).some(f=>f.code==='LEAD_NOT_QUALIFIED')),
           overtime:!!p.overtime,
           external:!!p.external,
           absent:absent.has(String(p.person_id)),
@@ -786,6 +789,8 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       open_places:open,
       open_form:openProp?.form as PrintSession['open_form'],
       role_gap:rg,
+      role_known:lacks,
+      role_said:!!lacks&&problems.size>0&&errs.length>0&&errs.every(f=>BOX_CODES.has(String(f.code))),
       proposed_additions:adds.map(a=>({person_id:String(a.participant.person_id)})),
       required:c?.required||0,
       available:c&&Number.isFinite(c.available)?c.available:0,

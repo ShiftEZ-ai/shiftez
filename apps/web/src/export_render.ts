@@ -4,9 +4,9 @@
  *  link, no request). */
 import {bidi,el,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
 import {PRINT_DIMENSIONS} from './generated.js';
-import {NC,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
+import {NC,OVER_KEY,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY,type RoleGap} from './planner_logic.js';
 import {PROBLEM_KEY} from './team_view.js';
-import {axisName,barColumns,countWords,coverOfCell,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
+import {axisName,barColumns,countWords,coverOfCell,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lackWords,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
   type Bar,type Column,type Cover,type FieldKey,type Group,type Item,type LayoutModel,type Line,type Person} from './export_layout.js';
 
 const EXTERNAL:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
@@ -106,6 +106,10 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const named=<T extends Element>(n:T,p:{id:string;name:string;full:string}):T=>nameless&&p.name!==p.full?key.mark(n,entry('p',p.id),el('b',{},p.name),p.full,LEGEND_ORDER.layer):n;
   const weekend=<T extends Element>(n:T,c:Column):T=>{if(c.weekend)key.mark(n,'weekend','lg-weekend','Weekend',LEGEND_ORDER.day);return n;};
   const open=<T extends Element>(n:T):T=>key.mark(n,'open',el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'1'),'Open place',LEGEND_ORDER.state);
+  // A team lead or a skill nobody here has: in words at the session, a "!" where only numbers fit (words again without a key).
+  const lacking=(r:RoleGap)=>el('span',{class:'xl-open'},ROLE_GAP_WORDS[r]);
+  const lackMark=(r:RoleGap):HTMLElement=>without.key?lacking(r):key.mark(el('span',{class:'xl-open xl-lacks','aria-label':ROLE_GAP_WORDS[r]},'!'),'role-'+r,el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'!'),ROLE_GAP_WORDS[r],LEGEND_ORDER.state);
+  const lacksIn=(c:Cover|null)=>(c?.roles||[]).flatMap(r=>[' ',lackMark(r)]);
   const closed=<T extends Element>(n:T):T=>key.mark(n,'closed',bars?el('span',{class:'xl-bar xl-off lg-mark','aria-hidden':'true'}):el('span',{class:'xl-closed lg-mark','aria-hidden':'true'},'Closed'),'Closed session',LEGEND_ORDER.state);
   const context=<T extends Element>(n:T):T=>key.mark(n,'ctx',bars?el('span',{class:'xl-bar xl-context lg-mark','aria-hidden':'true'}):el('span',{class:'xl-context lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
 
@@ -128,6 +132,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     if(i.self){for(const n of i.self.marks.map(mark))if(n)say(n);const s=state(i.self),out=uncounted(i.self),missing=need(i.self);if(s)say(s);if(out)say(out);if(missing)say(missing);for(const t of i.self.tags)say(el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));}
     if(i.lead)say(el('span',{class:'xl-fact'},'with ',words(i.lead)));
     const left=openLeft(i);if(left)say(open(dense&&bars||l.compact&&!bars?el('span',{class:'xl-open','aria-label':openWords(left)},String(left)):el('span',{class:'xl-open'},bars?`${left} open`:openWords(left))));
+    else if(i.role){if(!i.role_said)say(lacking(i.role));}
     else if(i.state==='none'&&(!m.personRows||list))say(el('span',{class:'xl-muted'},m.none));
     if(i.state==='closed')say(closed(el('span',{class:'xl-closed'},'Closed')));
     // Never an empty block of colour: with every field off it still says what it is.
@@ -145,7 +150,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     if(c.need>0&&c.have===c.need&&c.full){n.append(el('span',{class:'xl-full','aria-hidden':'true'},'✓'),el('span',{class:'sr-only'},`${c.have} of ${c.need} places filled`),...outOf(c.out));
       return key.mark(n,'cover-full',el('span',{class:'xl-full lg-mark','aria-hidden':'true'},'✓'),'All places filled',LEGEND_ORDER.state);}
     // Narrow days break "300/312" after its stroke, and leave the open count to the numbers.
-    const [have,need]=coverWords(c).split('/');n.append(el('b',{},have+'/',el('wbr'),need),...(c.open&&!dense?[' ',el('small',{},`${c.open} open`)]:!c.open&&c.have>c.need&&!dense?[' ',el('small',{},'over')]:[]),...outOf(c.out));if(c.have>c.need)key.mark(n,'cover-over',el('b',{class:'lg-mark','aria-hidden':'true'},'5/2'),OVER_KEY,LEGEND_ORDER.state);if(c.open)n.setAttribute('aria-label',`${c.have} of ${c.need} places filled, ${c.open} open`);
+    const [have,need]=coverWords(c).split('/');n.append(el('b',{},have+'/',el('wbr'),need),...(c.open&&!dense?[' ',el('small',{},`${c.open} open`)]:!c.open&&c.have>c.need&&!dense?[' ',el('small',{},'over')]:[]),...outOf(c.out));if(c.have>c.need)key.mark(n,'cover-over',el('b',{class:'lg-mark','aria-hidden':'true'},'5/2'),OVER_KEY,LEGEND_ORDER.state);n.append(...lacksIn(c));
+    if(c.open||c.roles.length)n.setAttribute('aria-label',[`${c.have} of ${c.need} places filled`,c.open?`${c.open} open`:'',...lackWords(c)].filter(Boolean).join(', '));
     return key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);};
 
   // ---- Bars ----
@@ -164,12 +170,12 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const tip=(items:readonly Item[],days:readonly string[]):string=>{
     const said=new Map<string,string[]>();for(const i of items){const own=i.self?[...i.self.marks.map(k=>markItem(k)?.label||''),...saidOf(i.self),...i.self.tags.map(t=>'#'+t.name)].filter(Boolean):[];
       const facts=i.facts.filter(f=>f.key!=='date').map(f=>f.text);
-      const k=[...new Set([covers(i),...facts,i.state==='closed'?'Closed':i.context?'Published':i.open?openWords(i.open):i.state==='none'?m.none:''])].filter(Boolean).concat(own,i.lead?'with '+i.lead:[]).join(' · ');said.set(k,[...(said.get(k)||[]),i.date]);}
+      const k=[...new Set([covers(i),...facts,i.state==='closed'?'Closed':i.context?'Published':i.open?openWords(i.open):i.role?ROLE_GAP_WORDS[i.role]:i.state==='none'?m.none:''])].filter(Boolean).concat(own,i.lead?'with '+i.lead:[]).join(' · ');said.set(k,[...(said.get(k)||[]),i.date]);}
     return said.size===1?`${[...said.keys()][0]} · ${spanWords(days)}`:[...said].map(([k,on])=>`${on.map(dayWords).join(', ')}: ${k}`).join('\n');};
   const barNode=(items:Item[],days:string[],at:{from:number;span:number;lane:number;share:number},overnight:boolean):HTMLElement=>{
     const i=items[0],off=i.state==='closed'||i.context,all=<T>(f:(x:Item)=>T|undefined|'')=>{const v=f(i);return v&&items.every(x=>f(x)===v)?v:undefined;},words=tip(items,days);
     for(const x of items)drawn.add(x.id);
-    const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'?' xl-gap':i.state==='none'?' xl-none':''}${overnight&&l.overnight&&!off&&i.state==='duty'?' xl-night':''}${i.self?.state?' xl-'+i.self.state:''}${i.self?.problem?' xl-alone':''}${i.self?.uncounted?' xl-hollow':''}`,
+    const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'||i.state==='role'?' xl-gap':i.state==='none'?' xl-none':''}${overnight&&l.overnight&&!off&&i.state==='duty'?' xl-night':''}${i.self?.state?' xl-'+i.self.state:''}${i.self?.problem?' xl-alone':''}${i.self?.uncounted?' xl-hollow':''}`,
       'data-shift':items.map(x=>x.id).join(' '),role:'img',title:words,'aria-label':words},el('i',{class:'xl-strut'}));
     n.style.setProperty('--from',String(Math.round(at.from*1e4)/1e4));n.style.setProperty('--span',String(Math.round(at.span*1e4)/1e4));n.style.setProperty('--lane',String(at.lane));n.style.setProperty('--share',String(at.share));
     const say=(x:Child|undefined)=>{if(x)n.append(x as Node);};
@@ -179,6 +185,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     if(i.state==='closed')closed(n);else if(i.context)context(n);
     const open_=items.reduce((a,x)=>a+x.open,0)/days.length;
     if(i.state==='open'||open_>0){key.mark(n,'gap',el('span',{class:'xl-bar xl-gap lg-mark','aria-hidden':'true'}),'Open places',LEGEND_ORDER.state);if(open_>1)say(el('b',{},String(open_)));}
+    if(i.state==='role'&&i.role)say(lackMark(i.role));
     if(i.self?.state)say(el('em',{},STATE_WORDS[i.self.state]));
     // Hollow, for the mark seldom has room in a bar.
     if(i.self?.uncounted){key.mark(n,'nc-bar',el('span',{class:`xl-bar xl-hollow duty-${i.hue} lg-mark`,'aria-hidden':'true'}),NC.label,LEGEND_ORDER.state);say(el('span',{},NC.short));}
@@ -189,7 +196,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
       if(k==='code'){const c=codes&&!(typed&&!grouped)&&all(x=>x.code);if(c)say(codeMark(el('span',{},c),i));continue;}
       if(k==='time'){say(all(x=>timeWords(x.start,x.end,m.zone))&&el('span',{},timeWords(i.start,i.end,m.zone)));continue;}
       const t=all(x=>x.facts.find(f=>f.key===k)?.text);if(t)say(el('span',{},t));}
-    if(i.self&&all(x=>JSON.stringify([x.self?.marks,x.self?.tags,x.lead,x.self?.uncounted]))){for(const k of i.self.marks)say(mark(k)||undefined);for(const t of i.self.tags)say(el('span',{},'#'+t.name));if(i.lead)say(el('span',{},'with '+i.lead));}
+    if(i.self&&all(x=>JSON.stringify([x.self?.marks,x.self?.tags,x.self?.uncounted]))){for(const k of i.self.marks)if(k!=='sup'&&k!=='tr')say(mark(k)||undefined);for(const t of i.self.tags)say(el('span',{},'#'+t.name));}  // who supervises whom is in the tip and the data: a bar says what is wrong with it
     return n;};
   /** A row's bars by the column each starts in. */
   const lineBars=(line:Line):{high:number;by:Map<string,HTMLElement[]>}=>{
@@ -203,8 +210,9 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const bandCell=(c:Cover|null,col:Column):HTMLElement=>{
     const n=weekend(el('td',{class:'xl-cover xl-band'+(col.weekend?' weekend':'')}),col);if(!c)return n;
     if(!c.known){n.append(el('span',{'aria-label':'Cover not known'},'?'));return key.mark(n,'cover-unknown',el('b',{class:'lg-mark','aria-hidden':'true'},'?'),'Cover not known',LEGEND_ORDER.state);}
-    const words=`${c.have} of ${c.need} places filled${c.open?`, ${c.open} open`:''}`;
+    const words=`${c.have} of ${c.need} places filled${c.open?`, ${c.open} open`:''}${lackWords(c).map(w=>', '+w).join('')}`;
     if(c.open){n.append(el('b',{class:'xl-lack','aria-label':words,title:words},String(c.open)),...outOf(c.out,true));return key.mark(n,'lack',el('b',{class:'xl-lack lg-mark','aria-hidden':'true'},'2'),'Places open that day',LEGEND_ORDER.state);}
+    if(c.roles.length){n.append(...lacksIn(c).slice(1),...outOf(c.out,true));n.title=words;n.setAttribute('aria-label',words);return n;}
     if(c.known<c.sessions){n.append(el('span',{'aria-label':words+', the rest not known'},'?'));return key.mark(n,'cover-unknown',el('b',{class:'lg-mark','aria-hidden':'true'},'?'),'Cover not known',LEGEND_ORDER.state);}
     if(!c.full)return coverCell(c,col);  // open places are off: the figure that Places filled gives, and no count of what is open
     // Too many is not "all filled": how many more than needed, as the Schedule's own "over".
@@ -247,8 +255,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
         if(n%25===24)yield;
         drawn.add(i.id);const said=new Map(i.facts.map(f=>[f.key,f.text]));
         const cell=(k:typeof cols[number]):Child[]=>k==='date'?[dayWords(i.date)]
-          :k==='person'?i.self?[personNode(i.self),...(i.lead?[' ',el('small',{class:'xl-muted'},'with ',words(i.lead))]:[])]:[...(i.people?.length?[el('ul',{class:'xl-people'},...i.people.map(p=>personNode(p,'li')))]:i.state==='none'||i.state==='open'&&people?[el('span',{class:'xl-muted'},m.none)]:[]),i.others?el('span',{class:'xl-muted'},'+'+plural(i.others,'other')):null,...outOf(i.out,false)]
-          :k==='open'?i.open?[open(el('span',{class:'xl-open'},String(i.open)))]:[]
+          :k==='person'?i.self?[personNode(i.self),...(i.lead?[' ',el('small',{class:'xl-muted'},'with ',words(i.lead))]:[])]:[...(i.people?.length?[el('ul',{class:'xl-people'},...i.people.map(p=>personNode(p,'li')))]:i.role&&!people?[]:i.state==='none'||i.state==='open'&&people?[el('span',{class:'xl-muted'},m.none)]:[]),i.others?el('span',{class:'xl-muted'},'+'+plural(i.others,'other')):null,...outOf(i.out,false)]
+          :k==='open'?i.open?[open(el('span',{class:'xl-open'},String(i.open)))]:i.role?[lacking(i.role)]:[]
           :k==='code'?said.has('code')?[code(i)]:[]
           :k==='duty'?[colour(el('span',{class:`xl-chip ${i.state==='closed'?'xl-off':'duty-'+i.hue}`},words(i.typeName)),i)]
           :k==='status'?[i.state==='closed'?closed(el('span',{class:'xl-closed'},'Closed')):i.context?context(el('span',{class:'xl-context'},'Published')):i.state==='none'&&!cols.includes('person')?m.none:'']
@@ -263,7 +271,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
         ticks?el('span',{class:'xl-ticks','aria-hidden':'true'},...['06','12','18'].map(t=>el('i',{},t))):null),c)),
       // A part of the dates still adds up all of them.
       ...totals.map(t=>el('th',{scope:'col',class:'xl-col xl-total'},t,...(picked.length<m.columns.length?[' ',el('small',{},'whole range')]:[]))))),body);
-    if(m.cover)body.append(el('tr',{class:'xl-row xl-cover-row'},el('th',{scope:'row',class:'xl-head'},bars?'Places filled':'Places filled / needed'),...columns.map(c=>(bars?bandCell:coverCell)(c.tail?null:m.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cell xl-total'}))));
+    if(m.cover)body.append(el('tr',{class:'xl-row xl-cover-row'},el('th',{scope:'row',class:'xl-head'},bars&&field.has('open')?'Open places by day':'Places filled / needed'),...columns.map(c=>(bars?bandCell:coverCell)(c.tail?null:m.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cell xl-total'}))));
     for(const all of m.groups){const g=idle?{...all,lines:all.lines.filter(x=>!idle(x))}:all;if(!g.lines.length&&all.lines.length)continue;
       if(m.groupHead&&!(bars&&g.lines.every(x=>x.pseudo&&x.name===g.name)))body.append(groupRow(g));
       for(const [n,line] of g.lines.entries()){if(n%25===24)yield;body.append(lineRow(line));}
@@ -292,7 +300,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     return el('tr',{class:'xl-row'+(line.pseudo?' xl-pseudo':'')},head,...runs.map(({c,last:end,days:over})=>{
       const list=line.cells.get(c.key)||[],n=weekend(el('td',{class:'xl-cell'+(c.weekend?' weekend':'')+(c.tail?' xl-tail':''),'data-h':c.brief||c.label}),c);
       if(strip){const own=strip.by.get(c.key);if(own){const box=el('div',{class:'xl-strip'},...own);box.style.setProperty('--high',String(strip.high));n.append(box);}return n;}
-      if(counts){for(const i of list)drawn.add(i.id);n.textContent=countWords(line,c.key,list);n.append(...outOf(coverOfCell(line,c.key)?.out||0,true));if(list.length&&n.textContent.includes('/'))key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);return n;}
+      if(counts){for(const i of list)drawn.add(i.id);n.textContent=countWords(line,c.key,list);const own=coverOfCell(line,c.key);n.append(...outOf(own?.out||0,true),...lacksIn(own));if(list.length&&n.textContent.includes('/'))key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);return n;}
       const date=isTimeAxis(l.rows)&&isTimeAxis(l.columns)?calendarDate(l.rows,l.columns,line.key,c.key,m.weekStart):null;
       if(date){const inside=m.days.has(date.day),first=!inside||date.day.slice(8)==='01'||date.day===firstDay;n.append(el('div',{class:'xl-day-num'},first?date.words:String(Number(date.day.slice(8)))));if(!inside)n.classList.add('xl-outside');}
       n.append(...list.map(itemNode));
@@ -405,19 +413,26 @@ export const draftMark=()=>el('span',{class:'export-status draft'},DRAFT);
 export interface DraftOf{name?:string;check?:string}
 /** What a draft's check is worth, said beside the mark: '' while it is of the draft as it is now. */
 export const checkWorth=(checked:boolean,current:boolean):string=>!checked?'Not checked':current?'':'Check out of date';
+/** Said of published days whose live cover could not be read, on screen and on paper: their open places are the stored check's. */
+export const PUBLICATION_CHECK='Showing the check from publication';
+const checkSaid=(d:DraftOf|null|undefined)=>d?.check?el('strong',{class:'export-check'},d.check):null;
 /** The mark with its draft's name before it and the state of its check after it. */
 export const draftLine=(d:DraftOf|null|undefined):HTMLElement=>!d?.name&&!d?.check?draftMark():el('span',{class:'export-draft'},
-  d.name?el('span',{class:'export-draft-name'},words(d.name)):null,draftMark(),d.check?el('strong',{class:'export-check'},d.check):null);
+  d.name?el('span',{class:'export-draft-name'},words(d.name)):null,draftMark(),checkSaid(d));
+/** What a sheet says of its rota: which draft and what its check is worth, or its status and a check that is not of today. */
+export const standing=(draft:boolean,status:string,of?:DraftOf|null):HTMLElement|null=>{
+  if(draft)return draftLine(of);const check=checkSaid(of),is=status?el('span',{class:'export-status'},status):null;
+  return is&&check?el('span',{class:'export-draft'},is,check):is||check;};
 /** The slim head of a later page or part, which may be hung up alone: what it is and when, as far as they are on, and at
  *  the right that it is a draft. Nothing where there is nothing to say. */
 export function runningHead(said:string[],draft:boolean,heading=false,of?:DraftOf|null):HTMLElement|null{
-  const name=said.filter(Boolean).join(' · ');
-  return name||draft?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,draft?draftLine(of):null):null;
+  const name=said.filter(Boolean).join(' · '),is=standing(draft,'',of);
+  return name||is?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,is):null;
 }
 /** A sheet's masthead, on paper and in the file: what it is and when, large; whose it is, what is on it and whether it is
  *  published, beside it. */
 export function masthead(h:Omit<WebHead,'printed'|'warning'>&{part?:string},paper=false):HTMLElement|null{
-  const side=[h.department?el('span',{class:'xl-mast-place'},words(h.department)):null,h.facts?el('span',{},h.facts):null,h.draft&&h.of?draftLine(h.of):h.status?el('span',{class:'export-status'+(h.draft?' draft':'')},h.status):null].filter(Boolean) as HTMLElement[];
+  const side=[h.department?el('span',{class:'xl-mast-place'},words(h.department)):null,h.facts?el('span',{},h.facts):null,h.draft&&!h.of&&h.status?el('span',{class:'export-status draft'},h.status):standing(h.draft&&!!h.of,h.status,h.of)].filter(Boolean) as HTMLElement[];
   const when=[h.period,h.part].filter(Boolean).join(' · ');
   if(!h.title&&!when&&!side.length&&!h.filters.length)return null;
   return el('header',{class:'export-head xl-mast'},
@@ -432,7 +447,7 @@ export function webPage(head:WebHead,parts:{period:string;root:HTMLElement;legen
     masthead(head),
     // The key leads its table, unless it is so long that the table would start off the screen: then it follows.
     ...parts.map((p,i)=>{const n=p.legend?.querySelectorAll('li').length||0,key=n?el('div',{class:'xl-web-key'},p.legend!):null;
-      return el('section',{class:'xl-web-part'},parts.length>1?runningHead([i?head.title:'',p.period],!!p.draft,true,p.draft?head.of:null):null,...(n>LONG_KEY?[p.root,key]:[key,p.root]));}),
+      return el('section',{class:'xl-web-part'},parts.length>1?runningHead([i?head.title:'',p.period],!!p.draft,true,p.draft||!head.draft?head.of:null):null,...(n>LONG_KEY?[p.root,key]:[key,p.root]));}),
     o.sign?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null,
     head.printed||head.warning?el('footer',{class:'xl-web-foot'},head.warning?el('strong',{},head.warning):null,head.warning&&head.printed?' ':null,head.printed):null);
 }

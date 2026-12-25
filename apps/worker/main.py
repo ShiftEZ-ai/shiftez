@@ -554,7 +554,8 @@ def recipients_of(db, event, publication, roles, identities=None):
         staff_cache = {m.Identity: identities, m.Department: {department.id: department}, "roles": roles,
                        "today": _local_today(db, department.id),
                        m.Person: {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people)))}}
-    return {iid for iid, identity in identities.items() if roles[iid] & {"coordinator", "approver"}
+    planners = set() if event.kind == "swap" and event.payload.get("people_only") else {"coordinator", "approver"}
+    return {iid for iid, identity in identities.items() if roles[iid] & planners
             or ((event.kind == "review" or event.payload.get("review_route")) and "programme_lead" in roles[iid])
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or

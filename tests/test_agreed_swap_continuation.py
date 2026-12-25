@@ -453,7 +453,8 @@ def test_a_check_that_fails_leaves_the_agreement_with_the_coordinator(h, monkeyp
     assert transition(h, swap, 'prepare', 'coordinator')['swap']['status'] == 'reviewing'
 
 
-def test_a_colleagues_change_in_the_same_session_leaves_the_duty_as_it_was(h):  # noqa: F811
+@pytest.mark.parametrize('under_way', ['open offer', 'agreed swap'])  # one duty is never in both (issue 4834)
+def test_a_colleagues_change_in_the_same_session_leaves_the_duty_as_it_was(h, under_way):  # noqa: F811
     """A second person joins the first session: the first one's own part in it is what it was."""
     _base_source_pair(h)
     people = h.seed['people']
@@ -463,16 +464,15 @@ def test_a_colleagues_change_in_the_same_session_leaves_the_duty_as_it_was(h):  
     publication = fast_publish(h, w)['publication_id']
     shared, other = sorted(published_shifts(h, publication), key=lambda shift: shift['start'])
     duty = shared['participants'][0]['id']
-    offer = give(h, publication, duty)
-    named = agree(h, publication, duty, other['participants'][0]['id'])
+    row = give(h, publication, duty) if under_way == 'open offer' else agree(h, publication, duty, other['participants'][0]['id'])
     staged = h.command('coordinator', 'publication.change', {'kind': 'add', 'shift_id': shared['id'], 'person_id': people[2],
                                                             'reason': 'A second person helps'}, target=publication)
     sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review'}, target=publication,
                      revision=staged['workspace']['revision'])
     h.lifecycle(h.lifecycle(sent['workspace'], 'approve', 'approver')['workspace'], 'publish')
     audience_ready(h)
-    assert newest(h, named['id'])['status'] == 'reviewing'
-    assert newest(h, offer['id'])['effective_status'] == 'offered' and newest(h, offer['id'])['id'] != offer['id']
+    assert newest(h, row['id'])['effective_status'] == ('offered' if under_way == 'open offer' else 'reviewing')
+    assert newest(h, row['id'])['id'] != row['id']
 
 
 @pytest.mark.parametrize('case', ['same duties', 'without them', 'one in each rota'])
@@ -893,6 +893,7 @@ def test_of_two_agreements_for_one_duty_the_published_one_ends_the_other(both, m
     publication, first, second, _ = _base_source_pair(h)
     with monkeypatch.context() as earlier:
         agreed_by_an_earlier_release(earlier)
+        earlier.setattr(swaps, 'promised_duties', lambda *_args, **_kwargs: set())  # it offered such a duty in return, too
         if duty == 'given twice':  # the first person's duty, for the second and for the third
             winner = agree(h, publication, first, None, 'give')
             row = give(h, publication, first, recipient=h.seed['people'][2])

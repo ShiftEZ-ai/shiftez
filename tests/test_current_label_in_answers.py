@@ -600,6 +600,8 @@ WRITTEN = (
     ('give', 'withdraw', 'The give-away from {a} to {b} was withdrawn.'),
     ('give', 'reject', 'The give-away from {a} to {b} was closed without changes.'),
     ('give', 'reopened', 'A step on the give-away from {a} to {b} was undone; the give-away is open again where it was before.'),
+    ('exchange', 'superseded', 'The swap between {a} and {b} ended because one of its duties is now part of another agreed swap. The published duties have not changed.'),
+    ('give', 'superseded', 'The give-away from {a} to {b} ended because the duty is now part of another agreed swap. The published duties have not changed.'),
     ('give', 'another', 'A swap between {a} and {b} changed.'))
 
 

@@ -66,6 +66,7 @@ def test_declined_swap_notification_matches_request_status_wording():
     ('published', 'Give-away published', 'The duty transfer from Dr A to Dr B is now in the published rota.'),
     ('withdraw', 'Give-away withdrawn', 'The give-away from Dr A to Dr B was withdrawn.'),
     ('reject', 'Give-away declined', 'The give-away from Dr A to Dr B was closed without changes.'),
+    ('superseded', 'Give-away ended', 'The give-away from Dr A to Dr B ended because the duty is now part of another agreed swap. The published duties have not changed.'),
     ('reopened', 'Give-away step undone', 'A step on the give-away from Dr A to Dr B was undone; the give-away is open again where it was before.'),
 ])
 def test_give_away_notifications_name_the_single_duty_transfer(step, title, message):

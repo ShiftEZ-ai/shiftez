@@ -34,6 +34,7 @@ from .schedule import current_ids, current_publications, is_current
 
 OPEN_STATES = {"offered", "counteroffered", "accepted", "reviewing"}
 AGREED_STATES = {"accepted", "reviewing"}
+DUTY_PROMISED = "This duty is already part of another agreed swap."
 # Validator findings that depend only on the person and the duty they would take, never on other duties.
 RECIPIENT_DUTY_CODES = {"NOT_ELIGIBLE", "UNAVAILABLE", "RESTRICTION", "EXTERNAL_ROTATION"}
 PRIVATE_TIME_WORDS = {
@@ -376,6 +377,44 @@ def require_unique_offer(db, department_id, assignment_id, recipient_person_id, 
             "SWAP_DUPLICATE", "This duty is already offered to this colleague", 409)
 
 
+def promised_duties(db, department_id, publication_ids, exclude_id=None):
+    """The duties of these publications that a swap both people agreed already moves. It
+    holds them until it ends: past the offer's deadline, up to the start of its first duty (live_until)."""
+    S = m.SwapRequest
+    query = select(S.first_assignment_id, S.second_assignment_id).where(
+        S.department_id == department_id, S.publication_id.in_(publication_ids), S.status.in_(AGREED_STATES),
+        live_until_clause() > m.now())
+    if exclude_id:
+        query = query.where(S.id != exclude_id)
+    return {duty for pair in db.execute(query) for duty in pair if duty}
+
+
+def require_unpromised(db, department_id, publication_id, *duties, exclude_id=None):
+    """One agreed swap per duty. Every command holds the database's one writer lock, so of two confirmations at the same
+    moment the second reads the first here. The refusal names nobody."""
+    require(not promised_duties(db, department_id, [publication_id], exclude_id) & set(duties),
+            "SWAP_DUTY_PROMISED", DUTY_PROMISED, 409)
+
+
+def end_others(db, agreed):
+    """An agreed swap ends every other open or half-answered swap for either of its duties, each with one notice.
+
+    The department's automation ends them: the people of an ended swap must not read who agreed the other one."""
+    S, duties = m.SwapRequest, [d for d in (agreed.first_assignment_id, agreed.second_assignment_id) if d]
+    others = list(db.scalars(select(S).where(
+        S.department_id == agreed.department_id, S.publication_id == agreed.publication_id, S.id != agreed.id,
+        S.status.in_(OPEN_STATES - AGREED_STATES), S.expires_at > m.now(),
+        or_(S.first_assignment_id.in_(duties), S.second_assignment_id.in_(duties))).order_by(S.created_at, S.seq)))
+    if not others:
+        return 0
+    actor = system_actor(db, agreed.department_id)
+    for row in others:
+        drop_unsent(db, row)  # an answer still held back for its Undo would ask for a confirmation that is no longer possible
+        row.status, row.revision = "withdrawn", row.revision + 1
+        event(db, actor, row, "superseded", "Another swap for one of these duties was agreed.")
+    return len(others)
+
+
 def require_offer_capacity(db, department_id, proposer_id):
     query = select(func.count()).select_from(m.SwapRequest).where(
         m.SwapRequest.department_id == department_id, m.SwapRequest.proposer_id == proposer_id,
@@ -688,6 +727,7 @@ class Eligibility:
         self.by_person = {pid: {s["id"] for s, _, _, _ in duties} for pid, duties in self.index["duties"].items()}
         self.near = {}
         self.row_contexts = {}
+        self.promised = promised_duties(db, publication.department_id, [publication.id])
         # Unchanged peers' session checks, shared by trials with the same people and focus (see `pair`).
         self.peer_checks = {}
 
@@ -849,7 +889,7 @@ class Eligibility:
             if shift_id == one["id"] or inactive(shift) or shift["locked"]:
                 continue
             for p in shift["participants"]:
-                if p["person_id"] == person_id and aware(p["start"]) > m.now():
+                if p["person_id"] == person_id and aware(p["start"]) > m.now() and p["id"] not in self.promised:
                     result = self.pair(first_id, p["id"], expires_at, public_only=True)
                     if result["eligible"]:
                         return result
@@ -1231,9 +1271,7 @@ def can_offer(db, row, person_id):
             continue  # a closed session can stand beside the duty, with the same person on it
     else:
         return False
-    R = m.SwapRequest
-    return db.scalar(select(R.id).where(R.department_id == row.department_id, R.status.in_(AGREED_STATES), live_until_clause() > m.now(),
-                                        or_(R.first_assignment_id == now, R.second_assignment_id == now)).limit(1)) is None
+    return now not in promised_duties(db, row.department_id, [publication.id])
 
 
 def ending(db, row, reason):
@@ -1637,7 +1675,8 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
     # Apply the command's eligibility predicate before limiting; one role/identity read for the whole department.
     people = list({person.id: person for identity, person in bindings
                    if staff_identity(db, identity.id, person.id, actor.department_id, cache)}.values())[:501]
-    entries = [(a, pub) for a, pub in entries if in_force(db, pub, a)]
+    promised = promised_duties(db, actor.department_id, list(publications), swap_id) if publications else set()
+    entries = [(a, pub) for a, pub in entries if in_force(db, pub, a) and a.id not in promised]
     # The unqualified read is used by Home and to open the offer sheet. It only needs the
     # person's duties and the linked staff directory; eligibility is specific to a selected
     # duty and is checked by the command, so do not run one validator trial per colleague here.
@@ -1692,6 +1731,7 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
                                                          as_query=True)) if shift else None
             require(publication is not None, "SWAP_ASSIGNMENT_NOT_FOUND", "Choose your own current published duty", 404)
             assignment(db, publication, assignment_id, person_id)
+            require(assignment_id not in promised, "SWAP_DUTY_PROMISED", DUTY_PROMISED, 409)
         elif entries:
             participant, publication = entries[0]
             assignment_id = participant.id
@@ -1774,6 +1814,8 @@ def event(db, actor, row, action, reason, detail=None, *, notify=True, repeated=
         audience = set(db.scalars(select(m.SwapOfferAudience.person_id).where(m.SwapOfferAudience.swap_id == row.id)))
         payload.update(person_ids=sorted(set(payload["person_ids"]) | audience),
                        open_offer_step="taken")
+    if action == "superseded":
+        payload["people_only"] = True  # nothing for a planner to do
     if action == "reopened":
         payload["person_ids"] = [pid for pid in payload["person_ids"] if pid != actor.person_id]
     notice = outbox(db, actor, key, "swap", payload, undoable=action in UNDOABLE)
@@ -2076,6 +2118,7 @@ def swap_command(db, actor, command):
                 and (value.expires_at - moment).total_seconds() <= department.swap_offer_window_days * 86400,
                 "SWAP_EXPIRY", f"Consent expires within {department.swap_offer_window_days} days and before the offered assignment begins")
         require_unique_offer(db, actor.department_id, first.id, value.recipient_person_id)
+        require_unpromised(db, actor.department_id, publication.id, first.id)
         if value.recipient_person_id:
             require_eligible(actor, Eligibility(db, publication).recipient(first.id, value.recipient_person_id, value.expires_at, value.kind))
         else:
@@ -2128,6 +2171,7 @@ def swap_command(db, actor, command):
             value = s.SwapNote.model_validate(command.payload)
             require(row.kind == "give", "SWAP_KIND", "An exchange requires a duty in return", 409)
             require(row.status == "offered", "SWAP_STATE", "Only an unanswered give-away can be accepted", 409)
+            require_unpromised(db, row.department_id, row.publication_id, row.first_assignment_id, exclude_id=row.id)
             require_eligible(actor, Eligibility(db, publication).recipient(row.first_assignment_id, person_id, row.expires_at, row.kind))
             require_unique_offer(db, row.department_id, row.first_assignment_id, person_id, row.id)
             row.recipient_person_id, row.recipient_id = person_id, actor.identity_id
@@ -2140,6 +2184,7 @@ def swap_command(db, actor, command):
             first = db.get(m.Assignment, row.first_assignment_id)
             require(shift.id != first.shift_id, "INVALID_SWAP", "Choose a different session")
             require(aware(row.expires_at) <= aware(second.start), "SWAP_EXPIRY", "The proposed expiry must precede both assignments")
+            require_unpromised(db, row.department_id, row.publication_id, first.id, second.id, exclude_id=row.id)
             require_eligible(actor, Eligibility(db, publication).pair(row.first_assignment_id, second.id))
             require_unique_offer(db, row.department_id, row.first_assignment_id, person_id, row.id)
             row.second_assignment_id, row.recipient_id, row.recipient_person_id = second.id, actor.identity_id, person_id
@@ -2149,6 +2194,8 @@ def swap_command(db, actor, command):
             value = s.SwapNote.model_validate(command.payload)
             require(row.status == "counteroffered", "SWAP_STATE", "The recipient must acknowledge the offer before confirmation", 409)
             require(actor.identity_id == row.proposer_id, "FORBIDDEN", "Only the original proposer can confirm this swap", 403)
+            require_unpromised(db, row.department_id, row.publication_id, row.first_assignment_id, row.second_assignment_id,
+                               exclude_id=row.id)
             require_eligible(actor, Eligibility(db, publication).pair(row.first_assignment_id, row.second_assignment_id,
                                                            recipient_id=row.recipient_person_id))
             row.confirmed_at, row.status = m.now(), "accepted"
@@ -2164,6 +2211,8 @@ def swap_command(db, actor, command):
         archive_amendment(db, row)  # after the revision: the swap row's guard takes status and revision in one write
     reason = optional_swap_note(kind, value.reason) if kind in OPTIONAL_NOTE_COMMANDS else value.reason
     event(db, actor, row, kind.removeprefix("swap."), reason)
+    if kind == "swap.confirm" and (ended := end_others(db, row)):
+        result["ended_offers"] = ended  # an Undo does not bring them back: its message says so
     if kind == "swap.confirm" and db.get(m.Department, actor.department_id).swap_auto_prepare:
         automatically_prepare(db, row)
     return {**result, "swap": projection(db, row)}
@@ -2207,6 +2256,8 @@ def undo(db, actor, row, reason):
                           confirmed_at=row.confirmed_at if stage == "accepted" else None, reopened_from_id=row.id)
     publication = assert_live(db, again)  # unexpired, current publication, both people still on staff, both duties still offerable
     require_unique_offer(db, row.department_id, row.first_assignment_id, recipient_person_id, row.id)
+    require_unpromised(db, row.department_id, row.publication_id, again.first_assignment_id, again.second_assignment_id,
+                       exclude_id=row.id)
     if row.status not in OPEN_STATES:
         require_offer_capacity(db, row.department_id, row.proposer_id)
     if recipient_person_id is not None:
@@ -2223,6 +2274,8 @@ def undo(db, actor, row, reason):
     db.add(again)
     db.flush()
     event(db, actor, again, "reopened", reason, notify=not supersede_outbox(db, actor, notice_key))
+    if stage == "accepted":  # offers made since it was withdrawn
+        end_others(db, again)
     return again
 
 

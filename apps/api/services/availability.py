@@ -1860,7 +1860,7 @@ def _decision_time(source):
         from . import swaps
         S, E = m.SwapRequest, m.SwapEvent
         event = select(func.max(E.created_at)).where(E.swap_id == S.id,
-            E.action.in_(("published", "reject", "withdraw", "ended"))).correlate(S).scalar_subquery()
+            E.action.in_(("published", "reject", "withdraw", "ended", "superseded"))).correlate(S).scalar_subquery()
         undone = select(func.max(E.created_at)).where(E.swap_id == S.id, E.action == "undo").correlate(S).scalar_subquery()
         event = case((S.status == "withdrawn", func.coalesce(event, undone)), else_=event)
         return case((S.status.in_(("published", "rejected", "withdrawn")), event),

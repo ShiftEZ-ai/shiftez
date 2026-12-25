@@ -229,7 +229,8 @@ def score_summary(db, workspace, *, current=None):
     score = (normalized_check(workspace.validation) or {}).get("score")
     if not score or score['score'] is None:
         return None
-    return {"score": score["score"], "publishable": score["publishable"],
+    return {"score": score["score"], "uncapped_score": score.get("uncapped_score"), "blocking_count": score.get("blocking_count"),
+            "publishable": score["publishable"],
             "components": {c: v["value"] for c, v in score["components"].items()},
             # A published rota is frozen: its score is the one it was published with, whatever changed since.
             "fresh": workspace.status in ("published", "superseded") or saved_check_fresh(

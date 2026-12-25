@@ -92,7 +92,7 @@
 .wl-hours.compact .wl-lanes{gap:var(--space-0-5);padding-block:var(--space-0-5);min-height:var(--space-8)}
 .wl-hours.roomy .wl-lanes{gap:var(--space-2);padding-block:var(--space-2-5)}
 .wl-lane{display:grid;align-items:start}
-.wl-session{grid-area:1/1;display:flex;align-items:flex-start;gap:var(--space-1);min-width:0;margin-inline-start:var(--at);width:var(--long);padding:var(--space-0-5);border:1px solid color-mix(in srgb,var(--duty) 28%,var(--surface));border-radius:var(--r);background:color-mix(in srgb,var(--duty-bg) 55%,var(--surface));color:var(--duty-ink)}
+.wl-session{grid-area:1/1;display:flex;flex-wrap:wrap;align-items:center;align-content:flex-start;gap:var(--space-1);min-width:0;margin-inline-start:var(--at);width:var(--long);padding:var(--space-0-5);border:1px solid color-mix(in srgb,var(--duty) 28%,var(--surface));border-radius:var(--r);background:color-mix(in srgb,var(--duty-bg) 55%,var(--surface));color:var(--duty-ink)}
 .wl-session.bad{border-color:var(--err);box-shadow:inset 0 0 0 .5px var(--err)}
 .wl-session.under{border-style:dashed;background:var(--surface);opacity:.85}
 .wl-session.closed{border-color:var(--line);background:var(--sub);color:var(--muted)}
@@ -101,13 +101,15 @@
 .wl-bar-open:hover{background:var(--duty-bg)}
 .wl-bar-open .wl-ico{background:transparent}
 .wl-bar-open time{display:grid;font-size:var(--text-3xs);line-height:1.1;font-variant-numeric:tabular-nums}
-.wl-bar-people{display:flex;flex:1;flex-wrap:wrap;align-items:center;gap:var(--space-1);min-width:0;min-height:var(--space-6);font-size:var(--pill-fs)}
+/* names start beside the time and go on under it, over the bar's whole length */
+.wl-bar-people{display:contents;font-size:var(--pill-fs)}
 .wl-bar-word{flex:0 1 auto;color:var(--ink-2);font-size:var(--text-xs)}
 .wl-rh-n{margin-inline-start:auto;color:var(--muted);font-size:var(--text-xs);font-variant-numeric:tabular-nums}
 .wl-day-list{display:grid;gap:var(--space-2);margin:0 0 var(--space-4);padding:0;list-style:none}
 .wl-day-list li{display:grid;gap:var(--space-0-5)}
 .wl-day-list small{color:var(--muted)}
-.wl-session.spill .wl-bar-people{flex:none;width:max-content;max-width:var(--room)}
+.wl-session.spill{flex-wrap:nowrap}
+.wl-session.spill .wl-bar-people{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:var(--space-1);width:max-content;max-width:var(--room)}
 .wl-bar-people>*{max-width:100%}
 .wl-bar-people :is(.team-box.row,.team-box.row>.tm-kids){flex-wrap:wrap}
 .wl-bar-people .team-box.row{flex:0 1 auto;border-color:color-mix(in srgb,var(--duty) 28%,var(--surface));background:var(--surface)}
@@ -202,6 +204,7 @@
 .wl-card-open{display:flex;align-items:center;gap:var(--space-1-5);min-width:0;min-height:var(--space-6);padding:0;border:0;background:transparent;color:inherit;text-align:start;font-size:var(--text-sm)}
 .wl-card-open:hover b{text-decoration:underline}
 .wl-card-open b{flex:1 1 auto;min-width:0;font-weight:600}
+.wl-card-place{color:var(--ink-2)}
 .wl-card-when{flex:none;color:var(--muted);font-size:var(--text-xs);font-variant-numeric:tabular-nums}
 .wl-card-people{display:flex;flex-wrap:wrap;gap:var(--space-1)}
 .wl-card-people .team-box.row,.wl-card-people .team-box.row>.tm-kids{flex-wrap:wrap}
@@ -209,12 +212,13 @@
 /* paper: a name is never cut, and nothing scrolls */
 .wl-paper .wl-hours-scroll{overflow:visible}
 .wl-paper :is(.pchip,.pchip-name,.wl-bar-word){overflow:visible;min-width:0;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
-.wl-paper .wl-session{flex-wrap:wrap}
-.wl-paper .wl-session time{display:flex;gap:var(--space-1)}
-.wl-paper .wl-bar-people{flex:1 1 min-content}
+.wl-paper .wl-session time{display:flex}
+.wl-paper .wl-session time span+span::before{content:'–'}
+.wl-paper .wl-hr{--wl-head:10.5rem}
+.wl-paper .wl-lanes{gap:var(--space-0-5);padding-block:var(--space-1);min-height:0}
 .wl-paper .wl-year{grid-template-columns:repeat(auto-fit,minmax(11.5rem,1fr))}
 .wl-paper .wl-yc{white-space:nowrap}
-.wl-paper .wl-rh b{flex:1 1 60%;display:block;overflow:visible}
+.wl-paper .wl-rh b{flex:1 1 45%;min-width:min-content;display:block;overflow:visible}
 .wl-paper .wl-year-show{display:none}
 /* two drafts */
 .wl-two{margin-bottom:var(--space-6)}

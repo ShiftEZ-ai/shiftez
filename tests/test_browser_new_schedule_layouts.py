@@ -125,3 +125,16 @@ def test_a_month_prints_by_name_or_as_a_calendar_and_a_day_has_one_tab_stop(brow
         assert not errors, errors
     finally:
         context.close()
+
+
+def test_a_board_card_says_where_its_session_is(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.get_by_role('button', name='New view').click()
+        page.get_by_role('dialog', name='New view').get_by_role('button', name='Board').click()
+        expect(page.locator('.wl-board .wl-card .wl-card-place').first).not_to_be_empty()
+    finally:
+        context.close()

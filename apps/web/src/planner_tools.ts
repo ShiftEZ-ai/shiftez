@@ -331,8 +331,12 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // The List's cells a phone's card draws too: the duty, who is on it and how it stands.
     const dutyCell=(s:Row)=>hue(el('span',{class:'lane-name'},el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),el('span',{class:'truncate'},s.type_snapshot.name)),s);
     const hoursOf=(s:Row)=>`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
-    const peopleCell=(s:Row)=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted','data-tip':usualAbsenceWords(s)},el('span',{class:'sr-only'},usualAbsenceWords(s)),el('span',{'aria-hidden':'true'},usualAbsenceWords(s,true))):'');
-    const statusCell=(s:Row)=>{const said=state(s),n=said==='Covered'?el('span',{class:'dt-ok',role:'img','aria-label':said,'data-tip':said},icon('check')):badge(said,toneOf(said));return s.locked?el('span',{class:'tag-row'},n,badge('Locked')):n;};
+    const peopleCell=(s:Row)=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted ses-away','data-tip':usualAbsenceWords(s)},el('span',{class:'sr-only'},usualAbsenceWords(s)),el('span',{'aria-hidden':'true'},usualAbsenceWords(s,true))):'');
+    // A gap in the words Week and Coverage use ("1 open · Role gap"); the full state is read out, searched, exported and its tip.
+    const cover=coverOf(data),shortState=(s:Row,said:string)=>{if(said!==coverageText(coverage(s))||said==='Covered'||said==='Unknown')return said;
+      const c=coverageCell(staffingTally([cover.get(s.id)]),coverage(s).labels,1);return [c.lead,c.note].filter(Boolean).join(' · ')||said;};
+    const statusCell=(s:Row)=>{const said=state(s),seen=shortState(s,said),n=said==='Covered'?el('span',{class:'dt-ok',role:'img','aria-label':said,'data-tip':said},icon('check')):badge(seen,toneOf(said),'',seen===said?{}:{tip:said});
+      if(seen!==said)n.replaceChildren(el('span',{class:'sr-only'},said),el('span',{'aria-hidden':'true'},seen));return s.locked?el('span',{class:'tag-row'},n,badge('Locked')):n;};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,
@@ -432,7 +436,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       if(!items.length){td.append(state(el('span',{class:'cov-cell none','aria-label':`${row.name}, ${formatDate(day,zone)}: no sessions`})));}
       else{
         const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${shown}, ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},
-          says.lead?el('strong',{},says.lead):mark,extra?el('span',{},extra):null,issue?issueGlyph('error'):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
+          says.lead?el('strong',{},says.lead):mark,issue?issueGlyph('error'):'',extra?el('span',{},extra):null),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
         const open=items.filter(s=>gapIds.has(s.id));
         cell.addEventListener('click',()=>{if(open.length===1&&fill){fill(open[0]);return;}popover(cell,(panel,close)=>{panel.classList.add('cov-popover');panel.append(el('div',{class:'popover-head'},el('strong',{},row.name),el('small',{},formatDate(day,zone)+' · '+what)),
           ...(fill&&open.length?[el('div',{class:'cov-fill'},...open.map(s=>button(`Fill ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,()=>{close();fill(s);},'primary small')))]:[]),

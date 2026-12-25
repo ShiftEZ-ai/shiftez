@@ -51,10 +51,12 @@ export function scoreWhy(score:Row,nameOf:(personId:string)=>string,openShift?:(
   const lines:Row[]=(score.why||[]).filter((w:Row)=>w.component!=='gate'||score.uncapped_score==null);
   // Each part's points stand beside its bar: a reason says its own only when that part has several, or has no bar.
   const points=(w:Row)=>lines.filter(x=>x.component===w.component).length>1||!parts.some(([name])=>name===w.component)?` · −${w.points.toFixed(1)}`:'';
-  const why=el('div',{class:'popover-section'},el('span',{class:'popover-label'},'Why this score'),lines.length?el('ul',{class:'menu-list score-why'},...lines.map(w=>{
-    const text=el('span',{class:'issue-text'},el('strong',{},(COMPONENT_LABELS[w.component]||w.component)+points(w)),el('small',{},w.text));
+  const why=el('div',{class:'popover-section'},el('span',{class:'popover-label'},'Why this score'),lines.length?el('ul',{class:'menu-list score-why'},...lines.map((w,i)=>{
+    // Reasons of one part in a row name it once; a reader hears it with each.
+    const part=COMPONENT_LABELS[w.component]||w.component,again=lines[i-1]?.component===w.component;
+    const text=el('span',{class:'issue-text'},el('strong',{},el('span',{class:again?'sr-only':''},part+(again?' · ':'')),again?points(w).replace(' · ',''):points(w)),el('small',{},w.text));
     if(!w.shift_id||!openShift)return el('li',{class:'score-line'},text);
-    const row=el('button',{type:'button',class:'menu-item issue-item'},text,el('span',{class:'hint'},'Open'));row.addEventListener('click',()=>openShift(w.shift_id));
+    const row=el('button',{type:'button',class:'menu-item issue-item'},text,el('span',{class:'sr-only'},'Open'),icon('chevronRight'));row.addEventListener('click',()=>openShift(w.shift_id));
     return el('li',{},row);
   })):emptyLine('Nothing lost. Every scored part is at its best.'));
   // A save's reply carries only these five (serialization.score_summary).

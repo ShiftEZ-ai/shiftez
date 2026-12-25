@@ -226,6 +226,8 @@ def test_the_year_starts_this_month_and_leads_to_each_rota(browser, live_server,
         # The first month with nothing planned offers to start it; the later ones say so quietly.
         expect(page.get_by_role('button', name='Plan this month: December 2026', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name=re.compile('^Plan this month'))).to_have_count(1)
+        expect(page.get_by_role('button', name='Not planned: start a rota for January 2027', exact=True)).to_be_visible()
+        expect(months.nth(3)).not_to_contain_text('Not planned')
         november.get_by_role('button', name='November plan Draft').click()
         expect(page).to_have_url(re.compile(rf"#schedule/month/2026-11-01\?edit={later['id']}"))
     finally:

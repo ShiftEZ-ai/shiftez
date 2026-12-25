@@ -192,6 +192,11 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
             if expect_away:
                 expect(row).to_contain_text('1 usual team member away')
 
+        # On the page a gap is said in the words Week and Coverage use; the full state is read out and is its tip.
+        gap_badge = page.locator(f'tr[data-session="{s_both["id"]}"] td[data-col="status"] .badge')
+        expect(gap_badge.locator('[aria-hidden]')).to_have_text(re.compile(r'^\d+ open · Role gap$'))
+        expect(gap_badge).to_have_attribute('data-tip', 'Mandatory headcount gap | Mandatory qualification gap')
+
         dialog, _ = open_export(page)
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
         with page.expect_download() as dl:

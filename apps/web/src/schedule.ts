@@ -1,7 +1,7 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {type Legend,grants,type Capability,announce,departmentToday,moreWords,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {type Legend,grants,type Capability,announce,departmentToday,moreWords,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,iconButton,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
@@ -499,19 +499,23 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
       const words=[key.mark(sample(),'s:'+kind,sample(),kind?'Draft':'Published',LEGEND_ORDER.state+(kind?0.1:0)),el('span',{class:'truncate','data-ctip':s.name},s.name),' ',el('small',{},state)];
       if(!o.openRota)return el('span',{class:'sd-rota'},...words);
       const b=el('button',{type:'button',class:'sd-rota'},...words);b.addEventListener('click',()=>o.openRota!(s.id,s.kind,day));return b;};
-    let planned=false;
+    // Only as many months keep room for a line as share a row with one that has it, so the days stay level (four in a row).
+    const lined=(m:number)=>{const s=monthStart(first,m),n=monthStart(s,1);return !!rotasIn(s,n).length;};
+    const nextUp=o.plan?Array.from({length:12},(_,m)=>m).find(m=>!lined(m)&&monthStart(first,m+1)>o.today)??-1:-1;
+    const last=Math.max(nextUp,...Array.from({length:12},(_,m)=>lined(m)?m:-1)),room=Math.ceil((last+1)/4)*4;
     for(let m=0;m<12;m++){
       const start=monthStart(first,m),next=monthStart(start,1),title=`${MONTHS[Number(start.slice(5,7))-1]} ${start.slice(0,4)}`,lead=(new Date(start+'T12:00:00Z').getUTCDay()-((ws+1)%7)+7)%7;
       const grid=el('div',{class:'sd-yd',role:'group','aria-label':title},...weekdays.map(w=>el('span',{'aria-hidden':'true'},w)),...Array.from({length:lead},()=>el('span',{'aria-hidden':'true'})));
       for(let d=start;d<next;d=addDays(d,1))grid.append(dayButton(d,'sd-yday',el('span',{class:'sd-num','aria-hidden':'true'},String(Number(d.slice(8)))),dot(entriesOf(d))||el('span',{class:'sd-dot none','aria-hidden':'true','data-lg-self':''})));  // an invisible placeholder that keeps the numbers in line
       const draftStarts=edit&&edit.starts_on.slice(0,7)===start.slice(0,7);
       const rotas=rotasIn(start,next),open=next>o.today;
-      // The next month to plan says so; the ones after it only that nothing is there yet. Either starts a rota for it.
-      const plan=()=>{const next1=!planned,words=next1?'Plan this month':'Not planned',b=el('button',{type:'button',class:'sd-rota plan'+(next1?'':' later')},icon('plus'),el('span',{},words));planned=true;
-        b.setAttribute('aria-label',next1?`Plan this month: ${title}`:`Not planned: start a rota for ${title}`);b.addEventListener('click',()=>void o.plan!(start,next));return b;};
-      const lines=el('div',{class:'sd-rotas'},...rotas.slice(0,2).map(s=>rotaLine(s,start)),rotas.length>2?el('small',{class:'muted'},moreWords(rotas.length-2)):null,
-        !rotas.length?(open&&o.plan?plan():el('small',{class:'muted'},'Not planned')):null);
-      body.append(el('section',{class:'sd-ym'+(rotas.length?'':' unplanned'),'aria-label':title},el('div',{class:'sd-ym-head'},el('h2',{},MONTHS[Number(start.slice(5,7))-1],' ',el('span',{class:'muted'},start.slice(0,4))),draftStarts?key.mark(el('small',{class:'sd-flag'},'Draft starts '+Number(edit!.starts_on.slice(8))),'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',LEGEND_ORDER.layer):null),lines,grid));
+      // The next month to plan says so in words; the ones after it only offer the same plus beside their name.
+      const begin=()=>void o.plan!(start,next);
+      const plan=m===nextUp?el('button',{type:'button',class:'sd-rota plan','aria-label':`Plan this month: ${title}`,onclick:begin},icon('plus'),el('span',{},'Plan this month')):null;
+      const later=!rotas.length&&open&&o.plan&&!plan?iconButton(`Not planned: start a rota for ${title}`,'plus',begin,{class:'bare sd-later'}):null;
+      const lines=el('div',{class:'sd-rotas'},...rotas.slice(0,2).map(s=>rotaLine(s,start)),rotas.length>2?el('small',{class:'muted'},moreWords(rotas.length-2)):null,plan,!rotas.length&&!plan&&!later?el('span',{class:'sr-only'},'Not planned'):null);
+      if(m>=room)lines.classList.add('none');
+      body.append(el('section',{class:'sd-ym'+(rotas.length?'':' unplanned'),'aria-label':title},el('div',{class:'sd-ym-head'},el('h2',{},MONTHS[Number(start.slice(5,7))-1],m&&!start.endsWith('-01-01')?null:' ',m&&!start.endsWith('-01-01')?null:el('span',{class:'muted'},start.slice(0,4))),later,draftStarts?key.mark(el('small',{class:'sd-flag'},'Draft starts '+Number(edit!.starts_on.slice(8))),'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',LEGEND_ORDER.layer):null),lines,grid));
     }
   }else{
     body=el('div',{class:'sd-month',role:'group','aria-label':periodLabel('month',{days:[monthStart(o.anchor)]} as Period)},...weekdays.map(w=>el('span',{class:'rc-head','aria-hidden':'true'},w)));

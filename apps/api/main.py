@@ -2933,7 +2933,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator")
-            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(defer(m.Workspace.validation),))
             access = require_edit(db, actor, workspace)
             require_open_draft(workspace)
             require(unrestricted(db, actor, access), 'SESSION_DEFINITION_AUTHORITY',
@@ -3185,8 +3185,9 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
-            workspace = scoped(db, m.Workspace, workspace_id, actor)
-            baseline = latest_baseline(db, workspace.id)
+            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+            baseline = latest_baseline(db, workspace.id, include_payload=False)
             require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
             return {'workspace_id': workspace.id, 'revision': workspace.revision,
                     'baseline': baseline_projection(baseline), 'snapshot_hash': baseline.payload_hash}
@@ -3204,8 +3205,9 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
-            workspace = scoped(db, m.Workspace, workspace_id, actor)
-            baseline = latest_baseline(db, workspace.id)
+            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+            baseline = latest_baseline(db, workspace.id, include_payload=False)
             require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
             return dependencies_page(db, actor, baseline.id, limit=limit, offset=offset,
                                      source_family=source_family, mode=mode)

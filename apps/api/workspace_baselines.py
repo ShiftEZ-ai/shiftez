@@ -2849,7 +2849,9 @@ def _refresh_comparison(db, actor, command, *, applying=False):
     from .services.training import catalogue_scope
     from .services.workspace_access import require_edit
 
-    workspace = scoped(db, m.Workspace, command.target_id, actor)
+    # A preview needs neither the saved check nor the review evidence, which grow with the rota.
+    workspace = scoped(db, m.Workspace, command.target_id, actor, options=() if applying else (
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     if applying:
         require_edit(db, actor, workspace)
     require(workspace.status == "draft" and workspace.archived_at is None, "WORKFLOW_STATE",

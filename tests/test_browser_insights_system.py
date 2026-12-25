@@ -362,7 +362,7 @@ def test_admin_gives_a_role_and_role_history_shows_it(browser, live_server, h, g
 
 
 def test_a_developer_without_admin_manages_only_developer_and_auditor(browser, live_server, h):
-    # A Developer opens People & roles to give Developer, Auditor or Installation admin; department roles,
+    # A Developer opens People & roles to give Developer, Auditor, Billing manager or Installation admin; department roles,
     # sign-ins and accounts stay with admins.
     identity(h, 'devonly', ['operator'])
     target = next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == h.seed['identities']['staff'])
@@ -379,7 +379,7 @@ def test_a_developer_without_admin_manages_only_developer_and_auditor(browser, l
         expect(page.get_by_role('menuitem', name='Password reset link', exact=True)).to_have_count(0)
         page.get_by_role('menuitem', name='Give a role', exact=True).click()
         form = page.get_by_role('dialog')
-        expect(form.get_by_label('Role', exact=True).locator('option:not([disabled])')).to_have_text(['Auditor', 'Installation admin', 'Developer'])
+        expect(form.get_by_label('Role', exact=True).locator('option:not([disabled])')).to_have_text(['Auditor', 'Billing manager', 'Installation admin', 'Developer'])
         expect(form.get_by_label('Role', exact=True).locator('option', has_text='Coordinator')).to_have_attribute('data-hint', 'Only an Admin can grant this')
         form.get_by_label('Role', exact=True).select_option('auditor')
         form.get_by_label('Reason', exact=True).fill('Fictional audit cover')

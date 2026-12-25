@@ -239,3 +239,23 @@ def test_what_a_publication_takes_for_good_is_said_before_it_and_the_archived_ro
     listed = {p['id']: p for p in h.get('coordinator', '/api/publications')['publications']}
     assert old['publication_id'] in listed
     assert len(h.get('coordinator', '/api/publications/' + old['publication_id'])['snapshot']['shifts']) == 2
+
+
+def test_with_both_rotas_archived_every_worked_day_still_counts_once(rotas):  # noqa: F811
+    """On main the month fell to 0. The second rota takes over from 2 October; both are archived on the 3rd."""
+    h = rotas
+    person = h.seed['people'][A]
+    first = running(h, (A, 1, '08:00', '12:00'), (A, 2, '08:00', '12:00'), (A, 5, '08:00', '12:00'))
+    second = h.command('coordinator', 'workspace.create', {'name': 'Second half', 'starts_on': '2026-10-02', 'ends_on': '2026-10-14',
+                       'replaces_publication_id': first['publication_id']})['workspace']
+    for when in ((2, '14:00', '18:00'), (6, '08:00', '12:00')):
+        second = h.shift(second, *day(*when), people=[person])['workspace']
+    second = h.publish(second)
+    totals = lambda: next(p for p in h.get('coordinator', f'/api/people/{person}/workload')['periods'] if p['key'] == 'this_month')['totals']
+    assert (totals()['duties'], totals()['hours']) == (3, 12)
+    archive(h, first['workspace'])
+    assert (totals()['duties'], totals()['hours']) == (3, 12)  # 1 October from the first rota
+    archive(h, second['workspace'])
+    assert (totals()['duties'], totals()['hours']) == (2, 8)  # 1 and 2 October were worked, 6 October is withdrawn
+    later = h.workspace('Later rota', '2026-10-20', '2026-10-27')
+    assert sorted(s['start'][5:10] for s in h.snapshot(later)['shifts']) == ['10-01', '10-02']

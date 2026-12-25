@@ -1,6 +1,5 @@
 """What archiving a published rota does to its people (issue 4840): they hear once that their duties to come are withdrawn,
 never that an archived rota was published, and a coordinator can say that a rota was not worked, so it counts nowhere."""
-import pytest
 from sqlalchemy import select
 
 from apps.api import models as m

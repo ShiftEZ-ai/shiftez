@@ -620,6 +620,16 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
             if value is not None:
                 limits.append(f'{direction} {value:g} {_singular("team leads", value)}')
         return ' and '.join(limits) or 'the team-lead requirement applies'
+    if kind in {'run_length', 'days_off_run'}:
+        # This copy's own bounds: a line's other number can belong to another rule kind and level.
+        unit, low, high = _KIND_LABELS[kind][0], rule.get('minimum'), rule.get('maximum')
+        if low is not None and high is not None:
+            return (f'exactly {low:g} {_singular(unit, low)}' if low == high
+                    else f'between {low:g} and {high:g} {_singular(unit, high)}')
+        if low is not None:
+            return f'at least {low:g} {_singular(unit, low)}'
+        if high is not None:
+            return f'at most {high:g} {_singular(unit, high)}'
     number = rule_number(rule) or {}
     value = number.get('value')
     if complete and kind in {'balance_goal', 'allocation_preference'}:
@@ -745,6 +755,7 @@ def _singular(unit, value):
         return unit
     return {'duties': 'duty', 'people': 'person', 'hours': 'hour', 'minutes': 'minute', 'trainees': 'trainee',
             'team leads': 'team lead', 'days in a row': 'day in a row',
+            'working days in a row': 'working day in a row',
             'weekends in a row': 'weekend in a row', 'session units': 'session unit'}.get(unit, unit)
 
 
@@ -759,7 +770,7 @@ def _person_noun(who, *, singular=False):
     if text.casefold().startswith('fellow'):
         return 'fellow or above' if text.casefold() == 'fellow and above' else text[0].lower() + text[1:]
     if text.casefold().startswith('everyone'):
-        return 'person'
+        return 'person' if singular else 'people'
     return f"{'person' if singular else 'people'} from {text}"
 
 
@@ -778,7 +789,7 @@ def _text(copy, who, where, when, number, *, condition='', level='mandatory', we
         phrase = number if kind == 'forbidden_transition' else f'must follow {number}'
     elif kind == 'minimum_cover':
         cover_number = number.removesuffix(' person').removesuffix(' people')
-        singular = cover_number.startswith(('at least 1', 'at most 1'))
+        singular = number.endswith(' person')  # _number_text already counted
         phrase = f'{cover_number} {_person_noun(who, singular=singular)} per session'
         subject = f'{who} across all clinics and duties' if where == 'All clinics and duties' else where
     elif kind in {'supervision_limit', 'team_lead_requirement'}:
@@ -795,7 +806,8 @@ def _text(copy, who, where, when, number, *, condition='', level='mandatory', we
 
 def _summary_short(sentence):
     """Keep the rule's core wording while dropping dates and preference qualifiers."""
-    core = sentence['text'].removesuffix('.').rsplit(' (', 1)[0]
+    # Cut at the dates themselves: the condition after them can hold brackets of its own.
+    core = sentence['text'].removesuffix('.').rsplit(f" ({sentence['when']}", 1)[0]
     core = re.sub(r'\s+\(preference, [^)]+\)', '', core).replace('(', '').replace(')', '')
     number, cell = sentence.get('number'), sentence.get('cell')
     if number and cell and number in cell:

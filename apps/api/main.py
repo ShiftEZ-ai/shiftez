@@ -47,7 +47,8 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
-                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
+                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
+                   session_actor)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -63,7 +64,7 @@ from .services.leave_disclosure import disclose_leave, with_leave_wording
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
 from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
-from .schema import supported_revision
+from .schema import accepts_schema, supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
@@ -222,7 +223,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def schema_ready(db):
         db.execute(text("SELECT 1"))
-        return list(db.scalars(text("SELECT version_num FROM alembic_version"))) == [schema_revision]
+        return accepts_schema(db)
 
     def warm_worker():
         with transaction(engine) as db:
@@ -286,11 +287,12 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
                 "Too many reports or exports in a short time; wait a minute and try again")
 
-    def actor_for(request, db, write=False):
+    def actor_for(request, db, write=False, *, paused_too=False):
         actor = agent_transport.read_actor(request, write)
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
-                                 settings=settings, expected_session_id=request.headers.get(session_header))
+                                 settings=settings, expected_session_id=request.headers.get(session_header),
+                                 paused_too=paused_too)
         else:
             from .services import workspace_access  # register shared graph visibility as in session authentication
             from .db import bind_organisation
@@ -693,7 +695,7 @@ def create_app(settings: Settings | None = None, engine=None):
             enforce(engine, 'commands', [session_identity(engine, request.cookies.get(cookie_name))],
                     settings.rate_commands_per_minute, 60, 'Too many changes; wait a minute and try again')
             with transaction(engine) as db:
-                branding.require_editor(actor_for(request, db, write=True))
+                branding.require_editor(db, actor_for(request, db, write=True))
 
         await run_in_threadpool(authorize)
         content = await request.body()
@@ -778,13 +780,22 @@ def create_app(settings: Settings | None = None, engine=None):
     def logout(request: Request, background_tasks: BackgroundTasks):
         request.state.database.write_intent = True
         def revoke(db):
-            actor = actor_for(request, db, write=True)
-            session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
-            revoke_session(session, cleanup=False)
-            session_event(db, session, actor.person_id, "auth.sign_out",
-                          correlation_id=request.state.correlation_id)
+            try:
+                # A pause keeps sessions for later, so this one must end now or it would return with the organisation.
+                actor = actor_for(request, db, write=True, paused_too=True)
+            except Problem as refused:
+                # A session an administrator ended still signs out here: its browser must ask the provider for fresh sign-in.
+                session = refused.status == 401 and ended_session(db, request.cookies.get(cookie_name),
+                    request.headers.get("x-csrf-token"), request.headers.get(session_header))
+                if not session:
+                    raise
+            else:
+                session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
+                revoke_session(session, cleanup=False)
+                session_event(db, session, actor.person_id, "auth.sign_out",
+                              correlation_id=request.state.correlation_id)
             configured = auth_configuration.effective(db, settings)
-            identity = db.get(m.Identity, actor.identity_id)
+            identity = db.get(m.Identity, session.identity_id)
             institutional = bool(session.auth_method == "oidc" or
                                  session.auth_method is None and configured.oidc_issuer
                                  and identity.issuer == configured.oidc_issuer)
@@ -1036,7 +1047,7 @@ def create_app(settings: Settings | None = None, engine=None):
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
-                    "department": record(department), "organisation": record(org),
+                    "department": record(department, exclude=("email_settings",)), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,
@@ -1406,7 +1417,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db)
             require_role(actor, 'admin', 'coordinator')
-            mailboxes.prune(db, settings)
+            mailboxes.prune(db, settings, [actor.department_id])
             return mailboxes.status(db, actor, settings)
 
     @app.get('/api/email/microsoft/callback')
@@ -1791,7 +1802,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v4", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v5", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name, actor.is_test,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
@@ -2799,70 +2810,16 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/workspaces/{workspace_id}/shifts/{shift_id}/history")
     def shift_history(workspace_id: str, shift_id: str, request: Request):
         """What changed on one session, newest first, from the rota's own change sets (last 60 edits)."""
-        from .snapshots import workspace_content
+        from .services import session_history
         with transaction(engine) as db:
-            actor = actor_for(request, db)
-            require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            workspace = scoped(db, m.Workspace, workspace_id, actor)
-            sets = list(db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == workspace.id)
-                                   .order_by(m.ChangeSet.created_at.desc(), m.ChangeSet.seq.desc()).limit(60)))
-            after = next((s for s in workspace_content(db, workspace)["shifts"] if s["id"] == shift_id), None)
-            names = {}
+            return session_history.of_session(db, actor_for(request, db), workspace_id, shift_id)
 
-            def who(identity_id):
-                if identity_id not in names:
-                    row = db.get(m.Identity, identity_id)
-                    names[identity_id] = row.display_name if row else "Unknown"
-                return names[identity_id]
-            people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
-                department_person(actor.organisation_id, actor.department_id))).all())
-
-            def view(shift):
-                if shift is None:
-                    return None
-                return {"start": shift["start"], "end": shift["end"], "cancelled": bool(shift.get("cancelled")), "locked": bool(shift.get("locked")),
-                        "location_id": shift.get("location_id"), "people": {p["person_id"]: {
-                            "start": p.get("start", shift["start"]), "end": p.get("end", shift["end"]),
-                            "participation": p.get("participation", "staff"), "fixed": bool(p.get("fixed")),
-                            "overtime": bool(p.get("overtime")), "team_lead": bool(p.get("team_lead")),
-                            "supervisor_person_id": p.get("supervisor_person_id"), "segments": p.get("segments") or []}
-                            for p in shift.get("participants", [])}}
-            entries = []
-            for cs in sets:
-                before = next((s for s in cs.before_snapshot.get("shifts", []) if s["id"] == shift_id), None)
-                a, b = view(before), view(after)
-                if a != b:
-                    changes = []
-                    if a is None:
-                        changes.append("Session created")
-                    elif b is None:
-                        changes.append("Session removed")
-                    else:
-                        added = [people.get(p, "Unknown") for p in sorted(b["people"]) if p not in a["people"]]
-                        removed = [people.get(p, "Unknown") for p in sorted(a["people"]) if p not in b["people"]]
-                        if added:
-                            changes.append("Added " + ", ".join(added))
-                        if removed:
-                            changes.append("Removed " + ", ".join(removed))
-                        for person_id in sorted(a["people"].keys() & b["people"].keys()):
-                            for field, label in (("start", "Assignment start"), ("end", "Assignment end"),
-                                    ("participation", "Participation"), ("fixed", "Fixed assignment"),
-                                    ("overtime", "Overtime"), ("team_lead", "Team lead"),
-                                    ("supervisor_person_id", "Supervision"), ("segments", "Assignment segments")):
-                                if a["people"][person_id][field] != b["people"][person_id][field]:
-                                    changes.append(f"{label} changed for {people.get(person_id, 'Unknown')}")
-                        if (a["start"], a["end"]) != (b["start"], b["end"]):
-                            changes.append("Time changed")
-                        if a["location_id"] != b["location_id"]:
-                            changes.append("Location changed")
-                        if a["cancelled"] != b["cancelled"]:
-                            changes.append("Closed" if b["cancelled"] else "Reopened")
-                        if a["locked"] != b["locked"]:
-                            changes.append("Locked" if b["locked"] else "Unlocked")
-                    entries.append({"at": cs.created_at.isoformat(), "by": who(cs.actor_id), "reason": cs.reason,
-                                    "undone": cs.undone, "changes": changes or ["Details changed"]})
-                after = before
-            return {"shift_id": shift_id, "entries": entries, "partial": len(sets) == 60}
+    @app.get("/api/workspaces/{workspace_id}/days/{day}/history")
+    def day_history(workspace_id: str, day: date, request: Request):
+        """What changed on one day's sessions, newest first, from the rota's own change sets (last 60 edits)."""
+        from .services import session_history
+        with transaction(engine) as db:
+            return session_history.of_day(db, actor_for(request, db), workspace_id, day)
 
     @app.get("/api/workspaces/{workspace_id}/shifts/{shift_id}/rules")
     def shift_rules(workspace_id: str, shift_id: str, request: Request):
@@ -3379,6 +3336,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                   **undo,
                                   "name": visible_rota_name(db, actor, workspace.id, workspace.name),
                                   "publication_id": publication_id,
+                                  # The working copy behind the changes of its published rota, which a link opens instead.
+                                  "published_change_copy": etag_meta.get('change_lists', True),
                                   "allowed_actions": allowed_actions(db, actor, workspace, historical=historical,
                                                                       published=publication_id is not None)},
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,
@@ -3477,21 +3436,20 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
-            # Only the name and report availability are read from each snapshot (megabytes for big rotas); staff see the ones they are on,
-            # found through the publication_people index rather than by reading every snapshot.
-            query = select(m.Publication, m.Publication.snapshot["workspace"]["name"].as_string(),
-                           m.Publication.snapshot["quota_report"].as_string().is_not(None)).where(
+            # Staff see the ones they are on, found through the publication_people index rather than by reading every snapshot.
+            query = select(m.Publication).where(
                 m.Publication.department_id == actor.department_id).options(
                 defer(m.Publication.snapshot), defer(m.Publication.validation)).order_by(m.Publication.sequence.desc()).limit(100)
             if not actor.permits(*s.PERMISSIONS['publications.read_team']):
                 query = query.join(m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
                     m.Workspace.archived_at.is_(None), m.Publication.id.in_(select(m.PublicationPerson.publication_id).where(
                     m.PublicationPerson.person_id == (actor.person_id or ""))))
-            rows = list(db.execute(query))
-            from .services.common import rota_names
-            names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: n for p, n, _ in rows})
+            rows = list(db.scalars(query))
+            from .services.common import publication_labels, rota_names
+            labels = publication_labels(db, actor.department_id, [p.id for p in rows])
+            names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: labels[p.id][0] for p in rows})
             return {"publications": [{**record(p, exclude=("snapshot", "validation",)), "name": names[p.workspace_id],
-                                      "has_quota_report": has_quotas} for p, n, has_quotas in rows]}
+                                      "has_quota_report": labels[p.id][1]} for p in rows]}
 
     def public_projection(actor, publication, db):
         owner_workspace = db.get(m.Workspace, publication.workspace_id)
@@ -5136,6 +5094,18 @@ def create_app(settings: Settings | None = None, engine=None):
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
 
+    @app.get("/api/organisation", response_model=s.OrganisationOverview)
+    def organisation_overview(request: Request):
+        from .services import organisation_settings
+        with transaction(engine) as db:
+            return organisation_settings.overview(db, actor_for(request, db))
+
+    @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
+    def organisation_members(request: Request):
+        from .services import organisation_settings
+        with transaction(engine) as db:
+            return organisation_settings.members(db, actor_for(request, db))
+
     @app.get("/api/organisation/feature-flags", response_model=s.FeatureFlagList)
     def organisation_feature_flags(request: Request):
         from .services import feature_flags
@@ -5151,6 +5121,52 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: feature_flags.change(
             db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
+
+    @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
+    def platform_organisation_list(request: Request):
+        from .services import platform_organisations
+        with transaction(engine) as db:
+            return platform_organisations.listing(db, actor_for(request, db))
+
+    @app.get("/api/platform/organisations/{organisation_id}", response_model=s.PlatformOrganisationDetail)
+    def platform_organisation(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        with transaction(engine) as db:
+            return platform_organisations.detail(db, actor_for(request, db), organisation_id, settings)
+
+    def platform_writer(request):
+        """Refuse anyone but the operator here, and return the check that each change repeats under the writer lock."""
+        from .services import platform_organisations
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        with transaction(engine) as db:
+            require_permission(actor_for(request, db, write=True), platform_organisations.PERMISSION)
+        token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
+        return lambda db: session_actor(db, token, csrf, settings)
+
+    @app.post("/api/platform/organisations", response_model=s.PlatformOrganisationChanged)
+    def create_platform_organisation(data: s.PlatformOrganisationCreate, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.create(engine, platform_writer(request), data, settings, request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/pause", response_model=s.PlatformOrganisationChanged)
+    def pause_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, True, data.reason,
+                                                 request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/reactivate", response_model=s.PlatformOrganisationChanged)
+    def reactivate_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
+                                                 request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/invitation", response_model=s.PlatformOrganisationChanged)
+    def reissue_platform_invitation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.reissue_invitation(engine, platform_writer(request), organisation_id, data.reason,
+                                                         settings, request.state.correlation_id)
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),
@@ -5216,32 +5232,56 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_filters(start: s.date | None = Query(None, alias="from"), end: s.date | None = Query(None, alias="to"),
                       actor_id: str | None = Query(None, max_length=36), action: list[str] = Query([], max_length=40),
                       self_approved: bool = False, q: str | None = Query(None, max_length=200), person_id: s.ID | None = None,
-                      target_id: s.ID | None = None,
+                      target_id: s.ID | None = None, group: s.AuditGroup | None = None,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("audit"))):
-        """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive."""
+        """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive.
+        `group=organisation` reads the events that change the whole organisation, from any of its departments."""
         from .services.audit_log import validate_dates
         validate_dates(start, end)
         require(all(re.fullmatch(r"[a-z_]{1,40}", a) for a in action), "INVALID_ACTION", "Unknown kind of change")
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
-                "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "collection_filter": collection_filter}
+                "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "group": group, "collection_filter": collection_filter}
 
-    def audit_query(db, actor, f):
-        from datetime import datetime, time as clock, timedelta, timezone
-        from zoneinfo import ZoneInfo
+    def audit_events(actor, group):
+        """Every event this reader may see, newest first, with the name and person to show for its actor."""
         from sqlalchemy.orm import aliased
         from .services import audit_log
-        zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
         actor_person = aliased(m.Person)
         display_name = audit_log.actor_display_name(e, actor_person).label("actor_display_name")
         actor_pid = audit_log.actor_person_id(e, actor_person).label("actor_person_id")
-        person_acted = audit_log.system_role_grant_source(e).is_(None)
         query = (select(e, display_name, actor_pid).outerjoin(m.Identity, m.Identity.id == e.actor_id)
                  .outerjoin(actor_person, and_(
                      actor_person.id == m.Identity.person_id,
                      department_person(actor.organisation_id, actor.department_id, person=actor_person)))
-                 .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
-        query = query.where(audit_log.read_scope(actor))
+                 .where(audit_log.event_scope(actor, group)).order_by(e.created_at.desc(), e.seq.desc()))
+        return query.where(audit_log.read_scope(actor)), display_name
+
+    def chosen_audit_events(db, actor, ids, group):
+        """The chosen events (ids, or a select of them) as this reader may see them, and their shown reason.
+
+        The reader's scope applies again, with the group's departments; the filters that chose the ids do not. Events
+        never change, and a filter beside the ids can mislead PostgreSQL into scanning everything it matches for each batch."""
+        from .services import audit_log
+        return audit_log.with_displayed_reason(db, actor, audit_events(actor, group)[0].where(m.AuditEvent.id.in_(ids)))
+
+    def reads_reason(f):
+        """Whether a search, condition or sort needs the shown reason of every event."""
+        collection = f['collection_filter']
+        return bool(f["q"]) or collection.search_options is not None or 'reason' in {
+            *(field for field, _ in filter(None, (collection.sort, *collection.then_sort))),
+            *(collection.conditions.fields() if collection.conditions else ())}
+
+    def audit_query(db, actor, f, *, ids_only=False):
+        """The matching events. `ids_only` is for choosing a page of them (then read with chosen_audit_events): it leaves
+        out the shown reason unless a search, condition or sort reads it, so its order follows the newest-first index."""
+        from datetime import datetime, time as clock, timedelta, timezone
+        from zoneinfo import ZoneInfo
+        from .services import audit_log
+        zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
+        e = m.AuditEvent
+        person_acted = audit_log.system_role_grant_source(e).is_(None)
+        query, display_name = audit_events(actor, f["group"])
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -5257,7 +5297,11 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        query, masked = audit_log.with_displayed_reason(db, actor, query)
+        collection = f['collection_filter']
+        if ids_only and not reads_reason(f):
+            masked = audit_log.masked_reason(e)
+        else:
+            query, masked = audit_log.with_displayed_reason(db, actor, query)
         shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
@@ -5274,7 +5318,7 @@ def create_app(settings: Settings | None = None, engine=None):
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
-        return query, zone, masked
+        return (query.with_only_columns(e.id) if ids_only else query), zone, masked
 
     @app.get("/api/audit")
     def audit(request: Request, offset: int = 0, limit: int = Query(100, ge=1, le=100), people: bool = True,
@@ -5298,17 +5342,26 @@ def create_app(settings: Settings | None = None, engine=None):
             if own:
                 require(f["self_approved"], "FORBIDDEN", "Your current role does not permit this action", 403)
                 f, people = {**f, "actor_id": actor.identity_id}, False
-            query, zone, reason = audit_query(db, actor, f)
+            # A read of every reason gains nothing from a growing window: it would only repeat that work, one inside the other.
+            whole = fold and reads_reason(f)
+            ids, zone, reason = audit_query(db, actor, f, ids_only=not whole)
             if run_id:
-                query = audit_log.expand(query, run_id)
+                ids = audit_log.expand(ids, run_id)
             if before_at is not None:
                 from packages.domain.time import aware
                 instant = aware(before_at).astimezone(timezone.utc)
-                query = query.where(audit_log._older(query, instant, before_id))
+                ids = ids.where(audit_log._older(ids, instant, before_id))
             if fold:
-                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason, actor=actor)
+                if whole:
+                    page = audit_log.folded(db, ids, zone, limit, cursor, reason=reason, actor=actor)
+                else:
+                    page = audit_log.folded_recent(db, ids, lambda chosen: chosen_audit_events(db, actor, chosen, f["group"]),
+                                                   zone, limit, cursor, actor=actor)
             else:
-                events = list(db.execute(query.add_columns(reason).offset(offset).limit(limit + 1)))
+                chosen = list(db.scalars(ids.offset(offset).limit(limit + 1)))
+                query, reason = chosen_audit_events(db, actor, chosen, f["group"])
+                position = {ident: index for index, ident in enumerate(chosen)}
+                events = sorted(db.execute(query.add_columns(reason)), key=lambda row: position[row[0].id]) if chosen else []
                 last = events[limit - 1][0] if len(events) > limit else None
                 page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
                                     "actor_display_name": display_name, "actor_person_id": actor_pid}
@@ -5324,12 +5377,13 @@ def create_app(settings: Settings | None = None, engine=None):
                     department_person(actor.organisation_id, actor.department_id, person=actor_person)))
                 .where(
                     m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
-                        m.AuditEvent.department_id == actor.department_id,
+                        audit_log.event_scope(actor, f["group"]),
                         audit_log.system_role_grant_source(m.AuditEvent).is_(None),
                         m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
                 .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
-            return {**page, "events": audit_log.subjects(db, actor.department_id, page['events']),
+            audit_log.mask_absence_category(db, actor, page['events'])
+            return {**page, "events": audit_log.subjects(db, actor.department_id, audit_log.name_departments(db, actor, page['events'])),
                     "offset": offset, "limit": limit,
                     "people": [{"id": i, "display_name": n, "person_id": pid} for i, n, pid in actors[:2000]],
                     "people_has_more": len(actors) > 2000, "person_id": f["person_id"], "target_id": f['target_id']}
@@ -5339,15 +5393,17 @@ def create_app(settings: Settings | None = None, engine=None):
         limit_exports(request)
         from .streaming import ClosingStreamingResponse as StreamingResponse
         from packages.domain.reports import CsvWriter
+        from zoneinfo import ZoneInfo
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
             cap = AUDIT_EXPORT_MAX
             # Fix the bounded row set and its order up front: later batches read these ids in short transactions,
             # so changes arriving mid-download can neither shift a page (duplicate/drop) nor alter the truncation note.
-            selected = list(db.scalars(audit_query(db, actor, f)[0].with_only_columns(m.AuditEvent.id).limit(cap + 1)))
+            selected = list(db.scalars(audit_query(db, actor, f, ids_only=True)[0].limit(cap + 1)))
             total, selected = len(selected), selected[:cap]
             department = db.get(m.Department, actor.department_id).name
+            zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
 
@@ -5355,23 +5411,24 @@ def create_app(settings: Settings | None = None, engine=None):
             writer = CsvWriter()
             if total > cap:
                 writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
-            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
-            from .services.audit_log import subjects
+            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference", "values", "department"])
+            from .services.audit_log import name_departments, subjects, values_text
             for start in range(0, len(selected), AUDIT_EXPORT_BATCH):
                 ids = selected[start:start + AUDIT_EXPORT_BATCH]
                 position = {ident: index for index, ident in enumerate(ids)}
                 with transaction(engine) as db:
                     allow_long_idle(db, 30)
-                    query, zone, reason = audit_query(db, actor, f)
-                    batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
+                    query, reason = chosen_audit_events(db, actor, ids, f["group"])
+                    batch = sorted(db.execute(query.add_columns(reason)),
                                    key=lambda row: position[row[0].id])
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
+                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, name_departments(db, actor, [
                             {'id': e.id, 'actor_id': e.actor_id, 'actor_display_name': name, 'kind': e.action.split('.', 1)[0],
-                             'action': e.action, 'detail': dict(e.detail or {}), 'target_id': e.target_id}
-                            for e, name, _, _ in batch])):
+                             'action': e.action, 'detail': dict(e.detail or {}), 'target_id': e.target_id, 'department_id': e.department_id}
+                            for e, name, _, _ in batch]))):
                         writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), event['actor_display_name'] or "Account not available",
-                                    e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id))
+                                    e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id,
+                                    values_text(event['detail']), event.get('department') or department))
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
                 yield writer.take()
@@ -5399,7 +5456,7 @@ def create_app(settings: Settings | None = None, engine=None):
                             if cursor is not None else None)
             poll_now = m.now()
             cap = AUDIT_EXPORT_MAX
-            query = audit_query(db, actor, f)[0]
+            query = audit_query(db, actor, f, ids_only=True)[0]
             if use_cursor:
                 query = audit_log.apply_export_cursor(query, cursor_state)
             selected = list(db.execute(query.with_only_columns(m.AuditEvent.id, m.AuditEvent.created_at)
@@ -5428,8 +5485,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 with transaction(engine) as db:
                     bind_organisation(db, actor.organisation_id)
                     allow_long_idle(db, 30)
-                    query, _, reason = audit_query(db, actor, f)
-                    batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
+                    query, reason = chosen_audit_events(db, actor, ids, f["group"])
+                    batch = sorted(db.execute(query.add_columns(reason)),
                                    key=lambda row: position[row[0].id])
                     lines = audit_log.siem_lines(db, actor, batch)
                 if lines:

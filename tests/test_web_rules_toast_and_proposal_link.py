@@ -183,7 +183,7 @@ console.log(JSON.stringify({desktopRules, phoneRules, shortPageLegend, panelOwne
 
 
 def test_inbox_pulse_names_rule_proposal_and_links_directly_to_proposal(client_modules):
-    """Compiled app.js inboxPulse names the rule in rule-proposal toasts (and tab alerts), opens that specific
+    """Compiled app.js inboxPulse names the rule in rule-proposal toasts (a background tab's alert has the server's words), opens that specific
     proposal directly for permitted roles instead of generic Inbox, and preserves permissions and non-rule toasts."""
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
     routes_uri = (client_modules / 'routes.js').as_uri()
@@ -227,9 +227,10 @@ const runShown = () => false;
 const notify = (title, tone, action) => toasts.push({title, tone, label: action?.label, run: action?.run});
 const location = {origin:'https://example.org'};
 const brand = () => ({short_name:'Schedule'});
-const alertNotification = async url => ({'/n/n-6':{tab_alert:'Open the app.'},'/n/n-8':{reminder_due:true},
+const LEAST_ALERT = 'You have a rota update.';
+const alertNotification = async url => ({'/n/n-6':{tab_alert:'Open the app.'},'/n/n-11':{tab_alert:'2099-01-05 · Open the app.',tab_alert_title:'Rota review'},'/n/n-8':{reminder_due:true},
   '/n/n-9':{reminder_due:false}})[url.pathname] ?? null;
-const worker = { showNotification: async (title,options) => desktop.push(options.data?[title,options.body,options.data.url]:title) };
+const sent = [], worker = { showNotification: async (title,options) => { sent.push({title,...options}); desktop.push(options.data?[title,options.body,options.data.url]:title); } };
 const navigator = { serviceWorker: { getRegistration: async () => worker } };
 let nextBatch = [];
 const freshBackground = async () => ({ notifications: nextBatch });
@@ -261,26 +262,28 @@ const staffActions = toasts.map(t => ({title: t.title, label: t.label}));
 toasts[0].run();
 const staffNav = [...navigated];
 
-// 3. Background tab desktop alert also names the rule:
+// 3. A background tab's alert has the server's words, or the generic ones when there are none.
 hidden = true; permitted = true;
 nextBatch = [
   {id: 'n-5', kind: 'rule', title: 'Rule proposal or decision', message: 'Open Rules', link: {policy_id: 'p-sent', policy_name: 'Night cap'}},
 ];
 await inboxPulse(5, true);
+nextBatch = [{id: 'n-11', kind: 'returned', title: 'June rota returned', message: 'Two shifts overlap', link: {}}];
+await inboxPulse(6, true);
 
 // Only a fresh, authorized reminder can surface on the lock screen. Never use its Inbox text.
 nextBatch = ['n-6','n-7'].map(id=>({id,kind:DUTY_REMINDER_EVENT_ID,title:'Duty reminder',message:'Private time'}));
-await inboxPulse(7, true);
+await inboxPulse(8, true);
 
 // 4. A visible tab toasts only a reminder the server still finds due, and its action opens that reminder's duty.
 hidden = false; toasts = []; acked = [];
 nextBatch = ['n-8','n-9','n-10'].map(id=>({id,kind:DUTY_REMINDER_EVENT_ID,title:'Duty reminder',message:'Private time'}));
-await inboxPulse(10, true);
+await inboxPulse(11, true);
 const reminderToasts = toasts.map(t => ({title: t.title, label: t.label}));
 toasts.forEach(t => t.run());
 const reminderAck = [...acked];
 
-console.log(JSON.stringify({firstActions, firstNav, firstAck, staffActions, staffNav, desktop, reminderToasts, reminderAck}));
+console.log(JSON.stringify({firstActions, firstNav, firstAck, staffActions, staffNav, desktop, sent, reminderToasts, reminderAck}));
 """)
     assert got['firstActions'] == [
         {'title': 'Department briefing', 'label': 'Open inbox'},
@@ -291,7 +294,13 @@ console.log(JSON.stringify({firstActions, firstNav, firstAck, staffActions, staf
     assert got['firstAck'] == ['n-2', 'n-1']
     assert got['staffActions'] == [{'title': 'A proposal or decision on a rule', 'label': 'Open inbox'}]
     assert got['staffNav'] == ['inbox']
-    assert got['desktop'] == ['A proposal or decision on Night cap', ['Schedule', 'Open the app.', 'https://example.org/n/n-6']]
+    assert got['desktop'] == [
+        ['Schedule', 'You have a rota update.', 'https://example.org/n/n-5'],
+        ['Rota review', '2099-01-05 · Open the app.', 'https://example.org/n/n-11'],
+        ['Schedule', 'Open the app.', 'https://example.org/n/n-6']]
+    # An alert is made of the server's words only, in every field: title, text, tag, link and the rest.
+    assert len(got['sent']) == 3 and not [word for word in ('June rota', 'Two shifts overlap', 'Night cap', 'Rule proposal', 'Duty reminder', 'Private time')
+                                         if word in json.dumps(got['sent'])]
     assert got['reminderToasts'] == [{'title': 'Duty reminder', 'label': 'Open duty'}]
     assert got['reminderAck'] == ['n-8']
 
@@ -304,9 +313,9 @@ def test_rule_proposal_submission_toasts_name_rule_and_link_to_proposal(client_m
     score = (client_modules / 'score_review.js').read_text(encoding='utf-8')
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
 
-    assert 'Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.' in tree
+    assert 'Proposed 1 rule (${done[0].name}); it applies once another authorised person approves it.' in tree
     assert "label: 'Open proposal'" in tree
-    assert 'ruleNotice(proposedId, () => rules[0], rules[0].name).hash' in tree
+    assert 'ruleNotice(proposedId, () => done[0], done[0].name).hash' in tree
 
     assert 'Proposed; ${e.name} applies once another authorised person approves it.' in cat
     assert 'Proposed change to ${e.name}. It applies once another person approves it.' in cat

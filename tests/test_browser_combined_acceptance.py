@@ -93,6 +93,7 @@ def test_people_search_exact_tokens_saved_view_and_keyboard(browser, live_server
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rule_level_tag_reference_matches_the_real_rules_tree(browser, live_server, h):
     flag(h, legacy=False)
     record = v2_rule(h, 'workload_limit', [line({'max': {'value': 5, 'level': 'mandatory'}},

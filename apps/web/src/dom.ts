@@ -9,7 +9,7 @@ import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,siz
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
-import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
@@ -290,6 +290,13 @@ export const weekdayNames=(days:readonly number[],short=false)=>weekOrder().filt
  *  One array, updated in place, so every calendar that shades weekends reads the same setting. */
 export const WEEKEND_DAYS=[4,5];
 export function setWeekend(days:number[]|undefined){if(days)WEEKEND_DAYS.splice(0,WEEKEND_DAYS.length,...days);}
+/** The department's weekend as a rule's first day and length, for a new rule or goal (packages/domain/weekends.py
+ *  `weekend_shape`): days that are not one run of up to three keep the contract's defaults. */
+export function departmentWeekend(minimum=1,days:readonly number[]=WEEKEND_DAYS):{weekend_start:number;weekend_days:number}{
+  const starts=days.filter(d=>!days.includes((d+6)%7));
+  return starts.length!==1||days.length>3?{weekend_start:WEEKEND_START_DEFAULT,weekend_days:WEEKEND_DAYS_DEFAULT}
+    :{weekend_start:starts[0],weekend_days:Math.max(days.length,minimum)};
+}
 /** Duty type colours, the one assignment every view and key reads (typeColour): a chosen colour stays; the others
  *  get the hues no chosen colour uses, one each in creation order, so a department's duty types are told apart (they
  *  repeat only when there are more types than free hues). Types not in the list (old snapshots) fall back to colourOf. */

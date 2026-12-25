@@ -123,7 +123,7 @@ import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
-import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
+import {CSV_IMPORT_LIMITS,SHIFT_COPY_LIMIT,SELF_APPROVED_RECENT_DAYS,COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
 import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
@@ -8414,9 +8414,9 @@ function copySelected(data:WorkspaceData){
   formDialog(`Copy ${plural(ids.length,'session')} to…`,'',form=>{
     const target=field('First day of the copies','date',may.day,{required:true,min:may.min,max:may.max});
     const presets=el('div',{class:'actions sched-presets'},...may.presets.map(([label,day])=>button(label,()=>{setDateValue(target.input,day);target.input.dispatchEvent(new Event('change',{bubbles:true}));},'secondary small')));
-    // The server copies at most 100 sessions in one change: say so beside the day, before Save. inlineCheck re-applies it
+    // The server limits how many sessions one change copies: say so beside the day, before Save. inlineCheck re-applies it
     // after the date picker's own check, which clears custom validity on every new day (a preset, typing, the calendar).
-    inlineCheck(target,()=>ids.length>100?`Copy up to 100 sessions at a time (${ids.length} selected).`
+    inlineCheck(target,()=>ids.length>SHIFT_COPY_LIMIT?`Copy up to ${SHIFT_COPY_LIMIT} sessions at a time (${ids.length} selected).`
       :may.day?'':'These sessions fill the whole rota, so no other day has room for a copy. Choose fewer sessions, or give the rota more days.');
     const reason=routineNote();
     form.append(target.wrap,presets,reason.wrap);
@@ -11196,9 +11196,9 @@ async function dataPage(target:HTMLElement){
       records.root));
   }
   const newImport=()=>formDialog('Preview CSV source','Upload a CSV file, then review every identity match before saving a draft.',form=>{
-    const workspace=select('Destination draft',choices(drafts),drafts.some(d=>d.id===workspaceId)?workspaceId:''),source=field('Source name','text','',{required:true,maxlength:160}),file=textFile('CSV file',{accept:'.csv,text/csv',limit:1_000_000,tooLarge:'This source exceeds the 1 MB limit.',later:true});
+    const workspace=select('Destination draft',choices(drafts),drafts.some(d=>d.id===workspaceId)?workspaceId:''),source=field('Source name','text','',{required:true,maxlength:160}),file=textFile('CSV file',{accept:'.csv,text/csv',limit:CSV_IMPORT_LIMITS.characters,tooLarge:`This source exceeds the ${CSV_IMPORT_LIMITS.characters/1e6} MB limit.`,later:true});
     form.append(workspace.wrap,source.wrap,file.wrap,el('div',{class:'span-2'},el('strong',{},'Required columns'),el('ul',{class:'mono'},...['assignment_type','location','service','person','start','end','overtime'].map(c=>el('li',{},c))),
-      el('ul',{},el('li',{},'start and end: ISO timestamps with the UTC offset'),el('li',{},'overtime: true or false'),el('li',{},'Optional typed fields: field_<key>'),el('li',{},'Up to 1 MB and 1,000 data rows'))));
+      el('ul',{},el('li',{},'start and end: ISO timestamps with the UTC offset'),el('li',{},'overtime: true or false'),el('li',{},'Optional typed fields: field_<key>'),el('li',{},`Up to ${CSV_IMPORT_LIMITS.characters/1e6} MB and ${CSV_IMPORT_LIMITS.rows.toLocaleString('en-GB')} data rows`))));
     return async()=>{const csv_text=await file.text(),said=file.said(),w=(await rotaMeta(workspace.input.value)).workspace;const result=await command('import.preview',{workspace_id:w.id,source_name:source.input.value,csv_text},undefined,w.revision);await refresh();await importMapping(result.batch.id,said);};
   },'Parse and preview');
   // One tab per kind of import, each with its own header and upload.
@@ -13999,12 +13999,12 @@ async function auditPage(target:HTMLElement){
   target.append(el('section',{class:'panel'},bar.root,list,pager),footerStatus(shown));draw();
 }
 
-/** Home's Self-approved decisions: the last 30 days the server lets this reader see (the department's, or their own).
+/** Home's Self-approved decisions: the recent days the server lets this reader see (the department's, or their own).
  *  A list, so it docks beside the page (DESIGN: lists are panels, not modals). */
 function selfApprovedPanel(){
   dockPanel({key:'self-approved',title:'Self-approved decisions',build:({body})=>{
-    const load=()=>get(`/api/audit?self_approved=true&people=false&from=${addDays(departmentToday(),-30)}`).then(d=>{
-      body.replaceChildren(d.events.length?auditFeed(d.events):empty('No self-approved decisions','None in the last 30 days.',null,'history'));
+    const load=()=>get(`/api/audit?self_approved=true&people=false&from=${addDays(departmentToday(),-SELF_APPROVED_RECENT_DAYS)}`).then(d=>{
+      body.replaceChildren(d.events.length?auditFeed(d.events):empty('No self-approved decisions',`None in the last ${SELF_APPROVED_RECENT_DAYS} days.`,null,'history'));
     },e=>{if(!sessionChanged(e))body.replaceChildren(failedNote(couldntLoad('the self-approved decisions',e),e,load));});
     void load();}});
 }

@@ -11,14 +11,14 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import domain_snapshot, inactive_series_shift_ids, project_series_shifts, workspace_shifts
-from packages.contracts.schemas import ConsecutiveWeekends
+from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
 from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
 from packages.domain.fairness import local_day, offered_amounts
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
 from packages.domain.reports import workload
 from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
-from packages.domain.weekends import participant_weekends
+from packages.domain.weekends import participant_weekends, weekend_shape
 from packages.domain.validation import (
     _policy_scope_key, ancestor_ids, evaluate, exception_for, index_person_rows, person_scope_ids,
     within_dates, workload_day_runs, workload_predecessors, workload_selected, workload_windows,
@@ -31,7 +31,6 @@ from .schedule import acknowledged, current_publications, in_force_shifts, plann
 from apps.api.services.common import neutral_rota_name
 
 
-TIGHT_TURNAROUND_DEFAULT_HOURS = 12.0
 TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
 TURNAROUND_CONTEXT_DAYS = 31
 
@@ -216,7 +215,9 @@ def _weekends(data, person_id, first, last):
         if (rule['kind'] == 'max_consecutive_weekends' or rule.get('metric') == 'weekends') and (
                 _applies_during(data, policy, person_id, a, b)):
             definitions.add((rule.get('weekend_start', defaults.weekend_start), rule.get('weekend_days', defaults.weekend_days)))
-    definitions = definitions or {(defaults.weekend_start, defaults.weekend_days)}
+    # Without a rule that counts weekends, the department's own weekend is the one to show.
+    own = weekend_shape(data['department'].get('weekend_days'))
+    definitions = definitions or {(own['weekend_start'], own['weekend_days'])}
     worked = [p for shift in data['shifts'] if not inactive(shift)
               for p in shift['participants'] if p['person_id'] == person_id and first <= local_day(p['start'], zone) < last]
     return [{'weekend_start': start, 'weekend_days': length,

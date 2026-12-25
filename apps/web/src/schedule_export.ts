@@ -13,7 +13,7 @@ import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViewList,type SavedView} from './table_view.js';
-import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,SCHEDULE_EXPORT_MAX_ROWS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
@@ -203,7 +203,7 @@ function retryAfterSeconds(details:unknown,nowMs:number):number|null{
 export function scheduleExportErrorMessage(error:unknown,nowMs=Date.now()):string{
   if(error instanceof ApiError){
     if(error.status===409||error.code==='STALE_REVISION')return 'The rota changed. Reload the schedule and try again.';
-    if(error.code==='EXPORT_LIMIT')return `This download exceeds the limit (${SCHEDULE_EXPORT_MAX_SHIFTS.toLocaleString('en-GB')} sessions or 25,000 rows). Choose a shorter date range or fewer sessions and try again.`;
+    if(error.code==='EXPORT_LIMIT')return `This download exceeds the limit (${SCHEDULE_EXPORT_MAX_SHIFTS.toLocaleString('en-GB')} sessions or ${SCHEDULE_EXPORT_MAX_ROWS.toLocaleString('en-GB')} rows). Choose a shorter date range or fewer sessions and try again.`;
     if(error.code==='EXPORT_RANGE')return 'Choose dates within the selected rota.';
     if(error.status===429||error.code==='RATE_LIMITED'){
       const sec=retryAfterSeconds(error.details,nowMs);

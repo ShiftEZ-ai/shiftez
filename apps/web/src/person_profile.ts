@@ -4,6 +4,7 @@ import {formButton,isolate,el,button,field,select,note,empty,badge,statusBadge,a
 import {readFailed,holdsLists,alive,startsDay} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,readOutcome,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
+import {AUTH_ACTIVITY_RANGE_MAX_DAYS} from './generated.js';
 import type {AgentGrantList,CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
 import {personConnectedAgentsSection} from './agent_access.js';
 import {skeleton} from './loading.js';
@@ -413,8 +414,8 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
 /** Changes and permitted sign-in activity for this person, newest first, 50 at a time. */
 function personHistory(p:Row,feed:(events:Row[])=>Node,signIns:boolean):HTMLElement{
   const first=field('From','date'),last=field('Through','date');
-  // Sign-in reads refuse longer periods (AUTH_ACTIVITY_RANGE_MAX_DAYS on the server), so the picker holds the same limit.
-  const range=dateRange('Dates',first,last,signIns?{maxDays:366}:{});range.dataset.lookup='';
+  // Sign-in reads refuse longer periods, so the picker holds the same limit.
+  const range=dateRange('Dates',first,last,signIns?{maxDays:AUTH_ACTIVITY_RANGE_MAX_DAYS}:{});range.dataset.lookup='';
   const loading=()=>skeleton('lines','Loading history…');
   const list=el('div',{'aria-live':'polite'},loading()),pager=el('div',{class:'dt-pager'});
   const pageSize=50,generation=sessionKey();
@@ -429,7 +430,7 @@ function personHistory(p:Row,feed:(events:Row[])=>Node,signIns:boolean):HTMLElem
     if(fromDay)dates.from=fromDay;if(throughDay)dates.to=throughDay;
     const params=(offset:number)=>({...dates,limit:String(pageSize),offset:String(offset)});
     // Typed dates can exceed the sign-in limit the calendar holds: then changes still load and sign-ins say why they are missing.
-    const signInsTooLong=start.activity!==null&&!!dates.from&&!!dates.to&&(Date.parse(dates.to)-Date.parse(dates.from))/864e5+1>366;
+    const signInsTooLong=start.activity!==null&&!!dates.from&&!!dates.to&&(Date.parse(dates.to)-Date.parse(dates.from))/864e5+1>AUTH_ACTIVITY_RANGE_MAX_DAYS;
     list.setAttribute('aria-busy','true');
     try{
       const [changes,activity]=await Promise.all([
@@ -452,7 +453,7 @@ function personHistory(p:Row,feed:(events:Row[])=>Node,signIns:boolean):HTMLElem
       offsets[page+1]=next;
       const older=next.changes!==null||next.activity!==null,filtered=!!(dates.from||dates.to);
       const completeEmpty=!page&&filtered&&activity?.total===0&&!activity.has_more;
-      list.replaceChildren(...(signInsTooLong?[el('p',{class:'muted'},'Sign-ins show for periods of up to 366 days.')]:[]),
+      list.replaceChildren(...(signInsTooLong?[el('p',{class:'muted'},`Sign-ins show for periods of up to ${AUTH_ACTIVITY_RANGE_MAX_DAYS} days.`)]:[]),
         shown.length?feed(shown.map(row=>row.event)):empty(filtered||page?'Nothing matches':'No changes yet',
         completeEmpty?'No sign-ins in this period. Try other dates.':filtered||page?'Try other dates.':'Changes to this person and their records show here.',null,'history'));
       const offset=page*pageSize;

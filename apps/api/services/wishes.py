@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, delete, func, select, or_
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+from packages.domain.weekends import weekend_shape
 from apps.api import models as m
 from apps.api.auth import require_role, person_access
 from apps.api.errors import require
@@ -166,6 +167,10 @@ def save(db, actor, command):
     fields['repeat'] = value.repeat.model_dump(mode='json') if value.repeat else None
     previous = None
     if row is None:
+        if value.kind in {'max_weekends_in_row', 'whole_weekends'}:
+            # A preference that names no weekend means the department's.
+            own = weekend_shape(db.get(m.Department, actor.department_id).weekend_days, 2 if value.kind == 'whole_weekends' else 1)
+            fields.update({key: v for key, v in own.items() if fields[key] is None})
         row = m.StaffWish(department_id=actor.department_id, created_by=actor.identity_id, **fields)
         db.add(row)
     else:

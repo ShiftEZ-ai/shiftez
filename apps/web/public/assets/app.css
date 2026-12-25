@@ -6370,7 +6370,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-people{list-style:none;margin:0;padding:0;font-size:inherit}
 .xl-person{color:var(--ink);font-weight:500}.xl-people>.xl-person{display:block}
 .xl-under{padding-inline-start:var(--space-2);font-weight:400}.xl-branch{color:var(--control-line)}
-.xl-muted,.xl-state,.xl-note{color:var(--muted)}.xl-state{font-style:italic}.xl-table:not(.xl-persons) .xl-whole{white-space:nowrap}
+.xl-muted,.xl-state,.xl-note{color:var(--muted)}.xl-state{font-style:italic}.xl-whole{white-space:nowrap}
 .xl-absent>bdi,.xl-leaving>bdi,.xl-off .xl-facts>:not(.xl-closed){text-decoration:line-through}
 .xl-open{display:inline-block;padding:0 var(--space-1);border:1px dashed var(--err);border-radius:var(--r-xs);background:var(--surface);color:var(--err-text);font-weight:700}
 .xl-off,.xl-context{background:var(--sub);color:var(--muted)}

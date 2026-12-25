@@ -117,9 +117,11 @@ export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   for(const r of (s.absence_reports||[]) as Row[])if(onDuty(r.person_id))out.add(String(r.person_id));
   return out;};
 /** A person's error findings that keep them from filling a place (packages/domain/validation.py rule_coverage_people),
- *  beside the absences absentFrom reads; and how paper says it beside their name, without the reason. */
+ *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
+ *  beside the count on published paper, which may hang on a wall. */
 export const NO_PLACE_CODES:ReadonlySet<string>=new Set(['NOT_ELIGIBLE','RESTRICTION']);
-export const UNCOUNTED='not counted',uncountedKey=(old=false)=>old?'Did not fill a place at the last rota check, which is out of date':'Does not fill a place: see the rota check';
+export const UNCOUNTED='not counted',OVER_KEY='More people than needed: 5 for 2 places',
+  UNCOUNTED_KEY='On duty without filling a place',NC={kind:'mark',key:'nc',short:'NC',label:'Not counted: does not fill a place',colour:'slate',on:true,order:5} as const;
 export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
  *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions.

@@ -1348,6 +1348,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
+- Paper counts places as the screen does (`staffingTally`): "4/3 over", never capped at what is needed. On Week and Month
+  a word breaks only where it cannot fit: a heading's in its column, a person's past 22 letters. No word prints over the next day.
 - Supervisors on paper: People prints "↳ name" on its own line under a paired duty's code (Supervision teams is its
   switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
   taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the

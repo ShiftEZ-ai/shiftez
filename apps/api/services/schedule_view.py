@@ -36,7 +36,7 @@ _SUMMARIES_LOCK = Lock()
 _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
-_DAYS_ETAG_VERSION = "days-v3"
+_DAYS_ETAG_VERSION = "days-v5"
 _SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
 
 
@@ -292,6 +292,21 @@ def _session_open_split(check, sessions):
     return split
 
 
+def _people_on(check):
+    """Each session's people as every view counts them (planner_week.ts coverOf): past its places when more are on."""
+    on = {}
+    for row in check.get('coverage', []):
+        required = row.get('required', int(row['status'] == 'gap'))
+        eligible = row.get('available_eligible') or 0
+        if row['status'] == 'cancelled' or row.get('places_needed', required) <= 0:
+            continue
+        filled = row.get('places_filled', eligible)
+        if row.get('places_open', max(0, required - eligible)) <= 0:
+            filled = max(filled, eligible)
+        on[row['shift_id']] = min(on.get(row['shift_id'], filled), filled)
+    return on
+
+
 def summary(db, kind, row, zone, former=None):
     """Read source facts once; viewer and collection filters are applied after the shared memo."""
     S, A = m.Shift, m.Assignment
@@ -321,8 +336,10 @@ def summary(db, kind, row, zone, former=None):
         if shift_id in ids:
             people.setdefault(person_id, set()).add(shift_id)
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(ZoneInfo(zone)).date().isoformat() for r in found},
-            'people': people, 'sessions': _session_open_split(check, rota_summary(check)['sessions']),
-            'findings': [{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')}
+            'people': people, 'people_on': _people_on(check), 'sessions': _session_open_split(check, rota_summary(check)['sessions']),
+            # A gap several sessions share is one finding on one of them: `shared` names the others.
+            'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
+                          'shared': (finding.get('detail') or {}).get('affected_shift_ids') or []}
                          for finding in check.get('findings', [])]}
 
 
@@ -342,13 +359,18 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
                 "assignment_type_id": r.assignment_type_id, "start": aware(r.start).isoformat(), "end": aware(r.end).isoformat()})
     if staff or not days:
         return days
+    to_fix = {shift_id for f in source['findings'] if f.get('severity') == 'error'
+              for shift_id in (f['shift_id'], *f.get('shared', ())) if shift_id in day_of}
     for session in source['sessions']:
         if session['shift_id'] in day_of:
+            if session['places_open_mandatory']:
+                to_fix.add(session['shift_id'])
             entry = days[day_of[session['shift_id']]]
             entry['open'] += int(session['has_gap'])  # legacy gap-session field
             for field in ('places_needed', 'places_filled', 'places_open',
                           'places_open_mandatory', 'places_open_advisory'):
                 entry[field] = entry.get(field, 0) + session[field]
+            entry['people_on'] = entry.get('people_on', 0) + source.get('people_on', {}).get(session['shift_id'], session['places_filled'])
     issues = {}
     for f in source['findings']:
         d = (day_of.get(f['shift_id']) if f['shift_id'] else
@@ -362,6 +384,10 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
             days[d]["warnings"] += 1
     for d, counts in issues.items():
         days[d]["issue"] = counts.most_common(1)[0][0]
+    for entry in days.values():
+        entry["sessions_to_fix"] = 0
+    for shift_id in to_fix:
+        days[day_of[shift_id]]["sessions_to_fix"] += 1
     return days
 
 

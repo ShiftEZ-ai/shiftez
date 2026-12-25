@@ -373,6 +373,8 @@ export const namedValues=(t:Conditions|null|undefined,field:string):string[]=>!t
 export function conditionFilter(o:{fields:()=>ConditionField[];get:()=>FilterState;set:(next:FilterState)=>void;
   /** A property's name in the active list (a date part reads "Dates · Start"); a value's, when it is an id. */label:(key:string)=>string;valueLabel?:(key:string,value:string)=>string;
   builder?:BuilderOptions;before?:(panel:HTMLElement,changed:()=>void)=>void;
+  /** A property's values as one chip in these words ("Cohort 1, 16 people"), removed together; null: a chip each. */
+  group?:(key:string,values:readonly string[])=>string|null;
   extra?:()=>{count:number;active:ActiveFilter[];clear:()=>void};result?:()=>string;watch?:(changed:(fields?:boolean)=>void)=>void;
   /** The list's own filter (its defaults, the built-in or saved view shown): not counted, so Filter is "on" only once the
    *  person changes it. Still a builder row. */
@@ -383,15 +385,18 @@ export function conditionFilter(o:{fields:()=>ConditionField[];get:()=>FilterSta
     return {filters:Object.fromEntries(Object.entries(s.filters).filter(([k,x])=>!sameValues(x,b.filters[k]))),
       conditions:JSON.stringify(s.conditions||null)===JSON.stringify(b.conditions||null)?null:s.conditions};};
   let live:ReturnType<typeof conditionBuilder>|null=null;
-  const all=()=>{const s=o.get();return Object.values(s.filters).reduce((a,x)=>a+x.length,0)+leafCount(s.conditions)+(o.extra?.().count||0);};
+  const picked=(filters:Record<string,string[]>)=>Object.entries(filters).reduce((a,[k,x])=>a+(o.group?.(k,x)?1:x.length),0);
+  const all=()=>{const s=o.get();return picked(s.filters)+leafCount(s.conditions)+(o.extra?.().count||0);};
   return {any:()=>all()>0,total:all,
-    count:()=>{const s=changed();return Object.values(s.filters).reduce((a,x)=>a+x.length,0)+leafCount(s.conditions)+(o.extra?.().count||0);},
+    count:()=>{const s=changed();return picked(s.filters)+leafCount(s.conditions)+(o.extra?.().count||0);},
     clear:()=>{o.extra?.().clear();o.set({filters:{},conditions:null});},
     reset:()=>{const b=o.baseline?.();o.extra?.().clear();o.set(b?structuredClone(b):{filters:{},conditions:null});},
     // Rows of the builder are marked `row`: the popover shows them as builder rows, not a second list (X-02).
     active:()=>{const s=changed();return [...(o.extra?.().active||[]),
-      ...Object.entries(s.filters).flatMap(([k,want])=>want.map(x=>({name:o.label(k),value:value(k,x),row:true,
-        remove:()=>{const now=o.get(),f={...now.filters,[k]:(now.filters[k]||[]).filter(y=>y!==x)};if(!f[k].length)delete f[k];o.set({filters:f,conditions:now.conditions});}}))),
+      ...Object.entries(s.filters).flatMap(([k,want])=>{const one=o.group?.(k,want);
+        if(one)return [{name:o.label(k),value:one,row:true,remove:()=>{const now=o.get(),f={...now.filters};delete f[k];o.set({filters:f,conditions:now.conditions});}}];
+        return want.map(x=>({name:o.label(k),value:value(k,x),row:true,
+        remove:()=>{const now=o.get(),f={...now.filters,[k]:(now.filters[k]||[]).filter(y=>y!==x)};if(!f[k].length)delete f[k];o.set({filters:f,conditions:now.conditions});}}));}),
       ...(s.conditions?[{name:'',value:text(s.conditions),row:true,remove:()=>o.set({filters:o.get().filters,conditions:null})}]:[])];},
     result:o.result,watch:o.watch,refield:()=>live?.setFields(o.fields()),
     build:(panel,changed)=>{
@@ -446,8 +451,8 @@ export const keepShown=<D>(next:SavedView<D>[],last:SavedView<D>[],shown:string)
 /** The view is put on screen as it is now. */
 export const takeView=<D>(saved:SavedView<D>[],id:string):SavedView<D>[]=>
   saved.map(({latest,...x})=>x.id===id&&latest?{...x,revision:latest}:latest?{...x,latest}:x);
-/** fetchViews' one read (cached per session, cleared by any saved-view change) with the defaults it brought. */
-export const fetchViewList=<D>(key:string):Promise<SavedViewList<D>>=>readViewList(key).list as Promise<SavedViewList<D>>;
+/** fetchViews' one read (cached per session, cleared by any saved-view change; `fresh` asks again) with the defaults it brought. */
+export const fetchViewList=<D>(key:string,fresh=false):Promise<SavedViewList<D>>=>{if(fresh)viewCache.delete(key);return readViewList(key).list as Promise<SavedViewList<D>>;};
 /** Explicit read outcome for a list's saved views: never collapses a failed read into an empty list. */
 export const readViews=<D>(key:string,last?:SavedView<D>[]):Promise<ReadOutcome<SavedView<D>[]>>=>
   readOutcome(()=>fetchViews<D>(key),r=>r.length===0,last);
@@ -538,6 +543,8 @@ const watchEdge=(s:Element)=>{unwatchEdge.get(s)?.();unwatchEdge.set(s,observeSi
 function scrollEdge(s:HTMLElement){s.addEventListener('scroll',()=>edgeMark(s),{passive:true});return s;}
 
 const leads=()=>bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
+/** The options of the new Schedule and Rules a view holds, which today's lists do not show: an update here keeps them. */
+const keptLook=(view:SavedView<any>)=>view.definition?.look?{look:view.definition.look}:{};
 export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
   const t=o.thing||'view',T=t[0].toUpperCase()+t.slice(1);
   const found=o.saved.find(x=>x.id===o.activeId),active=found?.can_edit===false?undefined:found;  // a read-only shared view: Save as new only
@@ -572,7 +579,7 @@ export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
     // A copy of what is on screen now (unsaved changes included), opened at once.
     duplicate:found?()=>named(`Duplicate ${t}`,`A new ${t} with the same settings; the original stays as it was.`,`${found.name} copy`,'Duplicate',async name=>{await create(name);notify(`${T} duplicated.`);}):null,
     rename:active?unlessChanged((name?:string)=>name!==undefined?renameTo(active,name):named(`Rename ${t}`,'Only the name changes; the settings stay as saved.',active.name,'Rename',name=>renameTo(active,name))):null,
-    update:active?unlessChanged(async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:o.current()},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}):null,
+    update:active?unlessChanged(async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:{...o.current(),...keptLook(active)}},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}):null,
     remove:active?unlessChanged(async()=>{await command('table_view.delete',{},active.id,active.revision);o.done(o.saved.filter(x=>x!==active),'');notify(`${T} deleted.`);}):null};
   async function renameTo(view:SavedView<D>,name:string){
     if(!name.trim()||name.trim()===view.name)return;
@@ -825,7 +832,7 @@ export type SearchOptionsSpec={value:()=>SearchOptions|undefined;set:(next:Searc
 /** The search box's options behind its search icon: Match, Search in (where the list tells a record's own text from the
  *  records it references) and Find a record (a person, programme or tag picked by name: its id is what is searched, its
  *  name only shown). Narrowed options stay written in the box, a picked record is a token beside the text. */
-function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(text:string)=>void,key?:string):{nodes:HTMLElement[];sync:()=>void}{
+export function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(text:string)=>void,key?:string):{nodes:HTMLElement[];sync:()=>void}{
   const words=el('span',{class:'dt-search-opt-text'});
   const btn=el('button',{type:'button',class:'dt-search-opt',...popup('dialog'),...(key?{'data-focus-key':key}:{})},icon('search'),words);
   const kind=el('span',{class:'dt-search-ref-kind'});

@@ -13,7 +13,7 @@ import {timesOfDay} from './times_of_day.js';
 import {addDays,isClosed,isWeekend,staffingTally,staffingWords} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
 import {scheduleEmpty} from './schedule.js';
-import {distinctNames,fullNameOf,paperLabels} from './person_label.js';
+import {describePerson,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import {clashTag,clashText,clashesOf} from './double_booking.js';
@@ -272,6 +272,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   /** A person's name opens their details, and with Ctrl, Shift or Select joins the selection; their breach of a rule of their own is said on it. */
   const asPerson=(line:Line,node:HTMLElement)=>{
     const p=table&&line.pid?people.get(line.pid):null;if(!p)return node;
+    const said=node.querySelector('strong')!;said.removeAttribute('title');describePerson(said,p.id,fullNameOf(p));
     const list=breaches?.get(p.id);if(list)node.append(breachTag(key,list));
     return attachMenu(tag(node,{kind:'person',person:p.id,label:fullNameOf(p),sub:hooks.code(p),days,shifts:sessionsOf(line.units).map(s=>String(s.id))},{pin:true}),hooks.menu,{person_id:p.id,day:days[0]},'Actions for '+fullNameOf(p));};
   const lineRow=(line:Line,id:string)=>{
@@ -286,7 +287,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       const duties=line.units.map(u=>({shift:u.s,p:(u.s.participants as Row[]).find(x=>x.person_id===u.pid)||u.s})),n:Record<string,number>={};
       for(const t of totals)n[t.key]=totalCount(t.key,duties,zone,src.times);
       totalsAt.set(last,{pid:line.pid,n});drawTotals(last,line.pid,n);
-      if(!duties.length&&!last.querySelector('.pg-bar'))last.textContent='';}
+      if(!duties.length&&!last.querySelector('.pg-bar'))last.textContent='0';}
     const row=el('div',{class:'pg-row',role:'row','data-group':id,...(line.pid?{'data-row-person':line.pid}:{})},asPerson(line,el('div',{class:'pg-name'+(line.colour?' duty-'+line.colour:''),role:'rowheader',...(line.colour?{'data-lg-self':true}:{})},el('strong',{class:'truncate',title:line.pid?fullNameOf(people.get(line.pid)):line.name},line.name))),
       ...columns.map(b=>cell(by.get(b.key)||[],`${line.name}, ${b.label}`,b,line.pid)),last);
     rowAt.set(id+'\n'+line.key,row);return row;};

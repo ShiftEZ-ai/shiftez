@@ -3391,8 +3391,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .planner-bar.tight .health-pill{padding:0 calc(var(--space-2-5) - var(--space-px))}
 .planner-bar.tighter>.actions .button:not(.primary,.keep-label):has(>.icon)>.label,.planner-bar.tighter .resolve-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .planner-bar.tighter>.actions .button:not(.primary,.keep-label):has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}
-.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon)>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}
+.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon)>.label,.planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon),.planner-bar.tightest>.auto-button{padding:0 calc(var(--space-2-5) - var(--space-px))}
 /* SW3-B-10: the reviewer's decision keeps its words on a phone (it was a bare ✓ beside a labelled Return). */
 .page-actions.tight .button:not(.primary):has(>.icon)>.label,.page-actions.tighter .button:has(>.icon)>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .page-actions.tight .button:not(.primary):has(>.icon),.page-actions.tighter .button:has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}

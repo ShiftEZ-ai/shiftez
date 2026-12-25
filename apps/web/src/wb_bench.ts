@@ -5,7 +5,7 @@ import {indexQuotas,quotaOver,totalText} from './planner_totals.js';
 import {alive,button,el,formatDay,labelOf,notify,plural,reportError,type Legend} from './dom.js';
 import type {Context} from './forms.js';
 import {observeSize} from './loading.js';
-import {fullNameOf} from './person_label.js';
+import {describePerson,fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
 import {absentFrom,isClosed} from './planner_logic.js';
 import {attendance,benchFill,coverOf,dutyColour,lacking,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
@@ -97,7 +97,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   /** One person's row on the grid's days. `put`: what stands in the chosen session's day. */
   function row(pid:string,name:string,o:{sub:string;stopped?:boolean;at?:Row;put?:HTMLElement|null;act?:HTMLElement;adds?:(day:string)=>HTMLElement[]}):HTMLElement{
     const work=load(pid),person=people.get(pid),head=el('div',{class:'wg-ph'+(o.stopped?' stopped':''),role:'rowheader'},
-      el('span',{class:'wg-pn'},el('strong',{class:'truncate'},name),el('small',{class:'truncate'},o.sub)),
+      el('span',{class:'wg-pn'},describePerson(el('strong',{class:'truncate'},name),pid,name),el('small',{class:'truncate'},o.sub)),
       o.act||loadNode(pid,work));
     const line=el('div',{class:'wg-pr'+(options.follow&&pid===followed?' followed':''),role:'row','data-bench-person':pid},head),by=new Map<string,Row[]>();
     for(const d of mine(pid)){const day=h.dayOf(d.s);if(shown.has(day))by.set(day,[...(by.get(day)||[]),d.s]);}

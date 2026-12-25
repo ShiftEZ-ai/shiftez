@@ -2,12 +2,13 @@
 from datetime import timedelta
 import hashlib
 import json
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
 from apps.api.services.job_slots import CHECK_NOT_STARTED, active_slot_counts, expired_lease, reported_job_status
+from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, SHOWN, recovery_wait, waiting_for_recovery
 from apps.api.settings import Settings
 from apps.api.version import build
 from packages.contracts.schemas import WorkerSlotUsage
@@ -201,6 +202,16 @@ def _failed_job_diagnostics(db, dept, limit, job_status):
     ]
 
 
+def _recovery_waits(db, dept):
+    """Metadata-only, like the jobs of an operator's history: never a rota, a requester or a result."""
+    rows = db.execute(select(m.Job.id, m.Job.kind, m.Job.status, m.Job.attempts, m.Job.created_at, m.Job.read_metadata[RECOVERY_WAIT])
+                      .where(m.Job.department_id == dept, waiting_for_recovery())
+                      .order_by(m.Job.created_at, m.Job.id).limit(SHOWN)).all()
+    waits = [(row, recovery_wait(row[5], status=row.status, attempts=row.attempts)) for row in rows]
+    return [{"id": row.id, "kind": row.kind, "created_at": json_value(row.created_at), **wait.model_dump(mode="json")}
+            for row, wait in waits if wait]
+
+
 def operator_job_history(db, actor, job_status, *, workspace_id=None, status=None, offset=0, limit=100):
     """Metadata-only job history for operators; never loads workspaces, requesters, snapshots, results, or payloads."""
     from .generation_sequence import KIND as SEQUENCE_KIND
@@ -274,15 +285,20 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
     def age(value):
         return None if value is None else round(max(0, (now - aware(value)).total_seconds()), 3)
 
-    def states(cls, column, known):
-        result = dict.fromkeys(known, 0)
-        result.update(dict(db.execute(select(column, func.count()).where(scoped(cls)).group_by(column)).all()))
-        return result
+    def by_state(cls, column, *measures):
+        return db.execute(select(column, func.count(), *measures).where(scoped(cls)).group_by(column)).all()
 
-    due = (m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= now)
-    due_since = db.scalar(select(func.min(m.Outbox.next_attempt_at)).where(scoped(m.Outbox), *due))
+    def states(rows, known):
+        return dict.fromkeys(known, 0) | {row[0]: row[1] for row in rows}
+
+    # A queue's counts and its oldest age come from one statement, so they always describe the same moment.
+    due = and_(m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= now)
+    outbox_rows = by_state(m.Outbox, m.Outbox.state,
+                           func.count(case((due, 1))), func.min(case((due, m.Outbox.next_attempt_at))))
+    due_since = min((row[3] for row in outbox_rows if row[3] is not None), default=None)
     job_status = reported_job_status(db, now)
-    queued_since = db.scalar(select(func.min(m.Job.created_at)).where(scoped(m.Job), job_status == "queued"))
+    job_rows = by_state(m.Job, job_status, func.min(m.Job.created_at))
+    queued_since = next((row[2] for row in job_rows if row[0] == "queued"), None)
     last_import = db.scalar(select(func.max(m.ImportBatch.created_at)).where(scoped(m.ImportBatch)))
     from .condition_context import evaluation_context, required_tokens
     context = evaluation_context(db, actor, as_of=collection_filter.as_of, table_key="operations",
@@ -318,8 +334,11 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                                   long_solve_limit=settings.worker_long_solve_slots, cpu_cap=settings.worker_cpu_cap)
     latest_worker = latest_worker_heartbeat(db, now)
     failed_jobs = _failed_job_diagnostics(db, dept, limit, job_status)
+    waiting = count(m.Job, waiting_for_recovery())
     return {"outbox": [outbox_diagnostic(event) for event in events],
             "failed_jobs": failed_jobs,
+            # As the list of failed jobs opens on the page: an auditor reads the number, not the jobs.
+            "recovery_waits": _recovery_waits(db, dept) if waiting and actor.permits("operator", "coordinator", "approver") else [],
             "build": _build_info(),
             "offset": offset, "limit": limit, "total": total, "state": state,
             "kinds": list(db.scalars(select(m.Outbox.kind).where(scoped(m.Outbox)).distinct().order_by(m.Outbox.kind))),
@@ -329,16 +348,17 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
             "metrics": {
                 "metric_version": "department-operations-v1", "observed_at": json_value(now),
                 "snapshot_consistency": "best_effort",
-                "outbox_states": states(m.Outbox, m.Outbox.state, OUTBOX_STATES),
-                "outbox_due_count": count(m.Outbox, *due),
+                "outbox_states": states(outbox_rows, OUTBOX_STATES),
+                "outbox_due_count": sum(row[2] for row in outbox_rows),
                 "outbox_oldest_due_age_seconds": age(due_since),
-                "job_states": states(m.Job, job_status, JOB_STATES),
+                "job_states": states(job_rows, JOB_STATES),
                 "oldest_queued_job_age_seconds": age(queued_since),
                 "expired_running_job_leases": count(m.Job, m.Job.status == "running", expired_lease(now)),
+                "jobs_waiting_for_recovery": waiting,
                 "running_jobs_without_lease_start": count(m.Job, m.Job.status == "running", m.Job.started_at.is_(None)),
                 "job_lease_seconds": JOB_LEASE_SECONDS,
                 "worker_slots": worker_slots.model_dump(),
-                "import_states": states(m.ImportBatch, m.ImportBatch.status, ("preview", "saved_draft")),
+                "import_states": states(by_state(m.ImportBatch, m.ImportBatch.status), ("preview", "saved_draft")),
                 "latest_import_received_at": json_value(last_import),
                 "latest_import_received_age_seconds": age(last_import),
                 **worker_state(db, now),

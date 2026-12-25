@@ -6,7 +6,6 @@ import json
 import os
 import sys
 import socket
-import re
 from datetime import timedelta
 import logging
 from pathlib import Path
@@ -28,13 +27,14 @@ from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
+from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
-                         is_transient_database_error, make_engine, retry_write, transaction)
+                         bind_organisation, is_transient_database_error, make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
-from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
+from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
                                     VALIDATION_PRIORITY_KEY,
                                     clear_generation_recovery_marker, damaged_generation_context, generation_currency_inputs,
                                     job_progress_record, progress_mapping, progress_stage,
@@ -42,12 +42,12 @@ from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_C
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
-from apps.api.services.generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+from apps.api.services.generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                                  prune_generation_resume, resume_current,
                                                  resume_expired, has_generation_checkpoint, generation_resume_available, may_run,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  damaged_checkpoint, damaged_generation_result, damaged_generation_resume,
-                                                 damaged_search_control,
+                                                 attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
@@ -57,11 +57,12 @@ from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, gene
 from packages.domain.input_manifest import digest
 from packages.domain.validation import evaluate
 from packages.domain.time import aware
+from packages.domain.solver_resume import paused_cycle_collection
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
-from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
+from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
-from .failure_logging import job_exception_fields
+from .failure_logging import failure_code, job_exception_fields
 
 log = logging.getLogger("rota.worker")
 
@@ -121,28 +122,6 @@ def _name(db, person_id):
     return person.display_name if person else "someone"
 
 
-SWAP_STEP = {"exchange": {"offered": ("Swap offered", "{a} offered a duty to {b}. {b} can offer a duty in return."),
-             "counteroffer": ("Swap: duty offered in return", "{b} offered a duty in return. {a} confirms the exact pair."),
-             "confirm": ("Swap agreed", "{a} and {b} agreed the pair. The published duties change only after review and publication."),
-             "prepare": ("Swap rota change in review", "The swap between {a} and {b} is waiting for approval."),
-             "prepare_refused": ("Swap needs coordinator attention", "The agreed swap between {a} and {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
-             "publish_refused": ("Swap needs coordinator attention", "The swap between {a} and {b} was approved but could not be published automatically. A coordinator can read the reason; published duties have not changed."),
-             "published": ("Swap published", "The swap between {a} and {b} is now in the published rota."),
-             "withdraw": ("Swap withdrawn", "The swap between {a} and {b} was withdrawn."),
-             "reject": ("Swap declined", "The swap between {a} and {b} was closed without changes."),
-             "reopened": ("Swap step undone", "A step on the swap between {a} and {b} was undone; the swap is open again where it was before.")},
-             "give": {"offered": ("Give-away offered", "{a} offered a duty to {b}. {b} can accept without offering a duty in return."),
-             "accept": ("Give-away accepted by recipient", "{b} accepted the duty from {a}. Confirmation from {a} is still needed."),
-             "confirm": ("Give-away agreed", "{a} and {b} agreed the duty transfer. The published duty changes only after review and publication."),
-             "prepare": ("Give-away rota change in review", "The duty transfer from {a} to {b} is waiting for approval."),
-             "prepare_refused": ("Give-away needs coordinator attention", "The agreed duty transfer from {a} to {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
-             "publish_refused": ("Give-away needs coordinator attention", "The duty transfer from {a} to {b} was approved but could not be published automatically. A coordinator can read the reason; the published duty has not changed."),
-             "published": ("Give-away published", "The duty transfer from {a} to {b} is now in the published rota."),
-             "withdraw": ("Give-away withdrawn", "The give-away from {a} to {b} was withdrawn."),
-             "reject": ("Give-away declined", "The give-away from {a} to {b} was closed without changes."),
-             "reopened": ("Give-away step undone", "A step on the give-away from {a} to {b} was undone; the give-away is open again where it was before.")}}
-
-
 def publication_wishes(db, publication):
     """Index the publication's in-force wish decisions once for the whole recipient batch."""
     from collections import defaultdict
@@ -193,7 +172,9 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             'infeasible': 'Auto-schedule found conflicting requirements',
             'failed': 'Auto-schedule could not finish',
         }[event.payload['outcome']]
-        return title, 'Open Auto-schedule to review the run.'
+        # An event written before its cause was kept has no advice to give.
+        stop = event.payload.get('stop_code')
+        return title, s.job_stop('generation', stop)['message'] if stop else 'Open Auto-schedule to review the run.'
     if event.kind == "feedback":
         status = event.payload["status"]
         message = f"Your report {event.payload['feedback_id']} is {status.replace('_', ' ')}"
@@ -235,6 +216,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                                            or UNKNOWN_AUDIENCE_REASON)
         return 'Your swap offer needs a new duty', 'The offered duty changed in the published rota. Open Requests to choose a current duty.'
     if event.kind == "swap":
+        from apps.api.services.notification_names import swap_step, swap_text
         row = _get(db, m.SwapRequest, event.payload.get("swap_id"))
         open_step = event.payload.get("open_offer_step")
         if open_step:
@@ -246,15 +228,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             return f"Open {label} offer", (f"An open {label} offer is available. Eligible colleagues can {response}; "
                                           "the proposer then confirms.")
         step = event.event_key.rsplit(":", 1)[-1]
-        title, text = SWAP_STEP[row.kind if row else "exchange"].get(step, ("Swap updated", "A swap between {a} and {b} changed."))
+        title, text = swap_step(row.kind if row else "exchange", step)
         a, b = (_name(db, row.proposer_person_id), _name(db, row.recipient_person_id)) if row else ("someone", "a colleague")
         # Speak to the reader: "You offered…" rather than their own name.
         if row and identity.person_id == row.proposer_person_id:
             a = "you"
         elif row and identity.person_id == row.recipient_person_id:
             b = "you"
-        text = re.sub(r"(^|\. )you\b", lambda x: x.group(1) + "You", text.format(a=a, b=b))
-        return title, text
+        return title, swap_text(text, a, b)
     if event.kind == "announcement":
         from apps.api.services.announcements import notification_text
         content = _get(db, m.DepartmentContent, event.payload.get("content_id"))
@@ -605,8 +586,12 @@ def queue_generation_outcome(db, job):
         event_key = f'generation-finished:{job.id}'
         if job.attempts > 1 or job.status == 'failed':
             event_key += f':{job.status}:{job.attempts}'
+        # The code its page and the API take the advice from (job_recovery): a fault its result names goes first.
+        stop = s.job_stop_code(job.error_code if job.status == 'failed' else None,
+                               job.result.get('status') if isinstance(job.result, Mapping) else None)
         db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
-                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome}))
+                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome,
+                                 **({'stop_code': stop} if stop else {})}))
 
 
 def resume_days(db, claim=None):
@@ -620,12 +605,12 @@ def stale_generation_compiler(snapshot, *, check_policies=False):
     """Whether this build may not continue, recover or finish the run: compiler or frozen toolchain changed."""
     from apps.api.services.jobs import frozen_toolchain_stale
     from packages.domain.solver_rules import COMPILER_VERSION
-    from packages.domain.generation import requires_weekly_solver
+    from packages.domain.generation import requires_strict_proof
 
     if frozen_toolchain_stale(snapshot) or damaged_generation_context(snapshot, check_policies=check_policies):
         return True
     if snapshot.get('generation_engine', 'legacy') == 'legacy' and not snapshot.get('_deferred_generation'):
-        return requires_weekly_solver(snapshot)
+        return requires_strict_proof(snapshot)
     version = snapshot.get('compiler_version')
     return (snapshot.get('generation_engine') == 'cp_sat' and version != COMPILER_VERSION
             and not (version is None and snapshot.get('_deferred_generation')))
@@ -746,12 +731,12 @@ def _completed_generation_evidence(snapshot, metadata, completed_at):
     return {**snapshot, 'generation_manifest': completed}, metadata
 
 
-def prepare_candidate_write(dialect, result):
+def prepare_candidate_write(dialect, result, *, retained_evidence=None):
     from apps.api.serialization import job_result_metadata, job_result_projection
 
     return (encoded_job_json(dialect, result),
             (job_result_metadata(result, include_error_detail=True),
-             encoded_job_json(dialect, job_result_projection('generation', result)),
+             encoded_job_json(dialect, job_result_projection('generation', result, retained_evidence=retained_evidence)),
              not unvalidated_checkpoint(result)))
 
 
@@ -821,8 +806,8 @@ def recover_saved_checkpoint(job, terminal, *, cache_expired=False):
     except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error):
         return None
     # A checkpoint contains attendance and pairs, but no proof that every
-    # strict weekly stage finished. Resume the search before offering edits.
-    if prepared is None or any(name.startswith('weekly_round:') for name in prepared['objective_order']):
+    # strict weekly or ranked turn stage finished. Resume the search before offering edits.
+    if prepared is None or any(name.startswith(('weekly_round:', 'ranked_')) for name in prepared['objective_order']):
         return None
     selected = set(selected_session_ids(snapshot))
     shifts = {shift['id']: shift for shift in snapshot['shifts'] if shift['id'] in selected
@@ -952,12 +937,21 @@ def failed_generation_receipt(terminal):
     return None
 
 
+def bind_department_organisation(db, department_id):
+    """Name the organisation this unit of work belongs to; the baseline manifest is unreadable without it."""
+    bind_organisation(db, db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id)))
+
+
 def retain_generation_completion(db, job, result):
-    from apps.api.workspace_baselines import verify_generation_snapshot
+    from apps.api.workspace_baselines import bind_generation_baseline_reference, verify_generation_snapshot
     from .generation_evidence import prepare_completed_candidate_evidence, persist_completed_candidate_evidence
 
     workspace = db.get(m.Workspace, job.workspace_id)
-    baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+    bound_snapshot, baseline = bind_generation_baseline_reference(db, workspace, job.input_snapshot)
+    if baseline is None:
+        baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+    elif bound_snapshot is not job.input_snapshot:
+        job.input_snapshot = bound_snapshot
     result = review_allocation_quality(job.input_snapshot, clear_generation_recovery_marker(result))
     result, manifest, evidence = prepare_completed_candidate_evidence(db, job, baseline, result)
     persist_completed_candidate_evidence(db, job, evidence)
@@ -995,7 +989,7 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
     """Durably retain a valid solver candidate before display-only summarisation begins."""
     if damaged_generation_result(result) or not validated_proposal(result, claim.get('input_fingerprint')):
         return False
-    prepared, projections = prepare_candidate_write(engine.dialect, result)
+    prepared, projections = prepare_candidate_write(engine.dialect, result, retained_evidence=claim.get('evidence_counts'))
     key = claim.get('generation_preparation_key')
     if key is None:
         if stale_generation_compiler(claim['input']):
@@ -1024,6 +1018,21 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
 
     return retry_write(engine, persist, deadline=deadline, serialize=False,
                        context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'stage_candidate'})
+
+
+def persist_evidence_portion(engine, claim, batch, evidence, *, start, deadline):
+    """One portion of a finished result's candidate rows: whether it had to be written, or None if the run is lost."""
+    from .generation_evidence import store_evidence_portion
+
+    def persist(db):
+        job = db.execute(select(m.Job.status, m.Job.attempts, m.Job.worker_id).where(m.Job.id == claim['id'])
+                         .with_for_update(read=True, key_share=True)).first()
+        if not owns_running_attempt(job, claim):
+            return None
+        return store_evidence_portion(db, claim['id'], batch, evidence, start=start)
+
+    return retry_write(engine, persist, deadline=deadline, serialize=False,
+                       context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'stage_evidence'})
 
 
 def persist_generation_terminal(engine, claim, result, *, deadline):
@@ -1094,32 +1103,181 @@ def oldest_queued_job(engine):
                 if job else {'job_id': None, 'queued_seconds': 0})
 
 
-def job_available(db, *, recovering_worker=None, kinds=None):
-    """Read-only poll: take the writer only for lease recovery or a queued job claim_job would admit."""
-    settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
-    now = m.now()
-    enabled = enabled_jobs() if kinds is None else enabled_jobs() & m.Job.kind.in_(kinds)
-    lost = expired_lease(now, seconds=JOB_LEASE_SECONDS)
+RECOVERY_PAUSES = 60, 300, 900  # seconds after each failed try to recover a lost job; the last one for all further tries
+# Job id -> its failed tries and the time.monotonic() of the next one. Only this process knows it: after a restart, and in
+# another worker, the job is tried at once and has its own pauses.
+_RECOVERY_RETRIES: dict[str, tuple[int, float]] = {}
+# Job id and attempt -> the time.monotonic() at which the lease is over by itself (end_lease).
+_LEASES_TO_END: dict[tuple[str, int], float] = {}
+# A try that fails can take a whole write budget. After this much time lost to failed ones a pass goes on to new work.
+RECOVERY_FAILED_SECONDS = 150
+
+
+def wanted_jobs(kinds):
+    return enabled_jobs() if kinds is None else enabled_jobs() & m.Job.kind.in_(kinds)
+
+
+def lost_job(recovering_worker=None):
+    """A running job whose lease ran out, or any that this worker held before it restarted."""
+    lost = expired_lease(m.now(), seconds=JOB_LEASE_SECONDS)
     if recovering_worker is not None:
         lost = or_(lost, m.Job.worker_id == recovering_worker)
-    # Recovery never waits on full slots; claim_job recovers before it counts them.
-    if db.scalar(select(m.Job.id).where(enabled, m.Job.status == 'running', lost).limit(1)) is not None:
-        return True
+    return and_(m.Job.status == 'running', lost)
+
+
+def lost_jobs(db, *, recovering_worker=None, kinds=None):
+    """The lost jobs to recover in this pass, each with its organisation and attempt.
+
+    Those that failed least come first, then the oldest. One on its pause is left out. So jobs that cannot be
+    recovered never use up the places of the others."""
+    settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
+    retries = dict(_RECOVERY_RETRIES)
+    paused = [job_id for job_id, (_, due) in retries.items() if due > time.monotonic()]
+    failures = {job_id: failed for job_id, (failed, _) in retries.items()}
+    order = [case(failures, value=m.Job.id, else_=0)] if failures else []
+    return db.execute(select(m.Job.id, m.Department.organisation_id, m.Job.attempts)
+                      .join(m.Department, m.Department.id == m.Job.department_id)
+                      .where(wanted_jobs(kinds), lost_job(recovering_worker), m.Job.id.not_in(paused))
+                      .order_by(*order, m.Job.created_at, m.Job.id).limit(settings.worker_batch_size)).all()
+
+
+def queued_job_available(db, *, kinds=None):
+    """Read-only poll: whether claim_job would admit a queued job."""
+    settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     return db.scalar(select(m.Job.id).where(
-        enabled, queued_job_admission(now, settings), generation_sequence.ready_to_lease()).limit(1)) is not None
+        wanted_jobs(kinds), queued_job_admission(m.now(), settings), generation_sequence.ready_to_lease()).limit(1)) is not None
 
 
 def check_admitted(engine):
     """A queued check, such as a saved edit's validation, that the claim would admit now."""
     with transaction(engine) as db:
-        return job_available(db, kinds=CHECK_KINDS)
+        return bool(lost_jobs(db, kinds=CHECK_KINDS)) or queued_job_available(db, kinds=CHECK_KINDS)
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
+    """Recover the lost jobs of this pass, then claim one queued job. Takes the writer only for one it can recover or start."""
+    for (job_id, attempt), over in list(_LEASES_TO_END.items()):
+        if time.monotonic() >= over:
+            _LEASES_TO_END.pop((job_id, attempt), None)
+            continue
+        _touch_alive_file()
+        end_lease(engine, job_id, attempt)
     with transaction(engine) as db:
-        if not job_available(db, recovering_worker=recovering_worker, kinds=kinds):
-            return None
-    return retry_write(engine, lambda db: claim_job(db, recovering_worker=recovering_worker, kinds=kinds))
+        lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds)
+        available = lost or queued_job_available(db, kinds=kinds)
+    recovered = ()
+    if lost:  # never waits on full slots; whether a job can start is only known after it
+        recovered = recover_lost_jobs(engine, lost, recovering_worker=recovering_worker)
+        with transaction(engine) as db:
+            available = queued_job_available(db, kinds=kinds)
+    if not available:
+        return None
+    first = recovered if recovering_worker is not None else ()
+    return retry_write(engine, lambda db: claim_job(db, kinds=kinds, first=first))
+
+
+def recover_lost_jobs(engine, lost, *, recovering_worker=None):
+    """Recover each of these lost jobs in a transaction of its own; returns the ids of those recovered.
+
+    A transaction belongs to one organisation, named before anything of the job is read. The list is fixed, so this ends.
+    A job that cannot be recovered keeps what it has saved and costs only its own try: it is logged and left alone for a
+    while, and holds up neither the other lost jobs nor the queue nor the start of a worker. A fault that is no job's own
+    ends the pass and pauses none: a busy writer, a database that is away, or another schema than this build's."""
+    recovered, failed_seconds = [], 0
+    for job_id, organisation_id, attempt in lost:
+        if failed_seconds > RECOVERY_FAILED_SECONDS:
+            break  # the others are tried in the next pass, before those that failed
+        reached, started = False, time.monotonic()
+
+        def recover(db):
+            nonlocal reached
+            require_current_schema(db)
+            reached = True  # from here on it can be this job's own fault
+            bind_organisation(db, organisation_id)
+            job = db.scalar(select(m.Job).where(m.Job.id == job_id, lost_job(recovering_worker))
+                            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if job is None:
+                return False  # another worker recovered it, or somebody has just cancelled it
+            recover_job(db, job)
+            return True
+
+        _touch_alive_file()
+        try:
+            if retry_write(engine, recover):
+                recovered.append(job_id)
+            _RECOVERY_RETRIES.pop(job_id, None)
+        except Exception as exc:
+            if not reached:
+                raise
+            with transaction(engine) as db:
+                db.scalar(select(1))  # refused if the database went away meanwhile; else the fault is this job's own
+            pause_recovery(engine, job_id, attempt, exc, recovering_worker=recovering_worker)
+            failed_seconds += time.monotonic() - started
+    return recovered
+
+
+def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None):
+    now = time.monotonic()
+    for other, (_, due) in list(_RECOVERY_RETRIES.items()):
+        if due < now - RECOVERY_PAUSES[-1]:  # recovered by another worker or cancelled since
+            _RECOVERY_RETRIES.pop(other, None)
+    failures = _RECOVERY_RETRIES.get(job_id, (0, 0))[0] + 1
+    pause = RECOVERY_PAUSES[min(failures, len(RECOVERY_PAUSES)) - 1]
+    _RECOVERY_RETRIES[job_id] = failures, now + pause
+    log.warning('job_recovery_failed', extra={'job_id': job_id, 'failures': failures, 'retry_seconds': pause,
+                                              'error_code': failure_code(exc), **job_exception_fields(exc)})
+    if recovering_worker is not None:
+        end_lease(engine, job_id, attempt)
+    note_recovery_wait(engine, job_id, attempt, pause, exc)
+
+
+def note_recovery_wait(engine, job_id, attempt, pause, exc):
+    """Tell the page of the run and Operations. If this fails, only their words are missing: the recovery goes on.
+
+    Every writer replaces the whole metadata, so it is read under the lock of the row it is written to. Whoever holds that
+    lock, a person who cancels or another worker, goes first: then there is nothing to wait for and nothing to say."""
+    code = failure_code(exc)
+    cause = ('no_answer' if code in {'DATABASE_UNAVAILABLE', DatabaseWriteTimeout().code}
+             else 'refused' if isinstance(exc, SQLAlchemyError) else 'fault')
+
+    def note(db):
+        row = db.execute(select(m.Job.read_metadata, m.Job.department_id).where(
+            m.Job.id == job_id, m.Job.status == 'running', m.Job.attempts == attempt).with_for_update(skip_locked=True)).first()
+        if row is None or not isinstance(row.read_metadata, Mapping):
+            return  # locked, cancelled or taken meanwhile; or damaged, and then what is left of it is not touched
+        now = m.now()
+        earlier = recovery_wait(row.read_metadata.get(RECOVERY_WAIT), status='running', attempts=attempt)
+        entry = RecoveryWait(attempt=attempt, tries=earlier.tries + 1 if earlier else 1, cause=cause, code=code[:120],
+                             since=earlier.since if earlier else now, next_try_at=now + timedelta(seconds=pause))
+        db.execute(update(m.Job).where(m.Job.id == job_id).values(
+            read_metadata={**row.read_metadata, RECOVERY_WAIT: entry.model_dump(mode='json')}, revision=m.Job.revision + 1)
+            .execution_options(synchronize_session=False))
+        live.signal(db, live.job_topic(row.department_id, job_id), scope='jobs', id=job_id)
+
+    try:
+        retry_write(engine, note, serialize=False, deadline=time.monotonic() + 2)
+    except Exception as failed:
+        log.warning('job_recovery_note_failed', extra={'job_id': job_id, 'error_code': failure_code(failed)})
+
+
+def end_lease(engine, job_id, attempt):
+    """Free the place of a job this worker held before it restarted, and could not recover.
+
+    Its last renewal can be recent: without this it would keep its place, and wait for its next try, until the lease ran
+    out. If the write fails, each later pass tries it again until then. The attempt tells it from the same job taken again
+    since."""
+    def end(db):
+        db.execute(update(m.Job).where(m.Job.id == job_id, m.Job.status == 'running', m.Job.worker_id == WORKER_ID,
+                                       m.Job.attempts == attempt, expired_lease(m.now(), seconds=JOB_LEASE_SECONDS).is_not(True))
+                   .values(heartbeat_at=m.now() - timedelta(seconds=JOB_LEASE_SECONDS + 1))
+                   .execution_options(synchronize_session=False))
+
+    try:  # the row's own lock is enough, as for a sign of life
+        retry_write(engine, end, serialize=False, deadline=time.monotonic() + 10)
+        _LEASES_TO_END.pop((job_id, attempt), None)
+    except Exception as exc:
+        _LEASES_TO_END.setdefault((job_id, attempt), time.monotonic() + JOB_LEASE_SECONDS)  # renewed before now at the latest
+        log.warning('job_lease_end_failed', extra={'job_id': job_id, 'error_code': failure_code(exc)})
 
 
 MAX_ATTEMPT_HISTORY = 10
@@ -1161,7 +1319,7 @@ def refuse_generation_attempt(db, job, reason, *, release=...):
     _record_attempt(job, release=release)
     clear_generation_resume(db, job_id=job.id)
     retain_terminal_generation_manifest(job)
-    clear_clash_candidate_evidence(db, job)
+    clear_candidate_evidence(db, job)
     job.revision += 1
     queue_generation_outcome(db, job)
 
@@ -1205,150 +1363,156 @@ def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=No
         }
 
 
-def claim_job(db, *, recovering_worker=None, kinds=None):
-    """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
+def recover_job(db, old):
+    """Requeue or end one lost job, so that no running job outlives its worker for ever."""
+    from apps.api.workspace_baselines import bind_generation_baseline_reference, retain_terminal_generation_manifest
+
+    now = m.now()
+    expired_release = db.scalar(select(m.WorkerHeartbeat.release).where(m.WorkerHeartbeat.worker_id == old.worker_id))
+    log.warning('job_worker_lost', extra={'job_id': old.id, 'kind': old.kind, 'stage': progress_stage(old.progress),
+                                          'attempt': old.attempts, 'worker_id': old.worker_id})
+    if old.kind == generation_sequence.KIND:
+        if old.attempts - old.result['attempt_base'] < 3:
+            old.status = 'queued'
+            _record_attempt(old, release=expired_release, completed_at=now,
+                            status='lease_expired', error_code='WORKER_LEASE_EXPIRED')
+            generation_sequence.signal(db, old)
+        else:
+            generation_sequence.stop(db, old, 'failed', 'WORKER_LEASE_EXPIRED',
+                                     'The worker lost its lease before applying the step')
+            _record_attempt(old, release=expired_release, completed_at=old.completed_at or now,
+                            status='failed', error_code='WORKER_LEASE_EXPIRED')
+        return
+    if old.kind == 'planner_preview':
+        from apps.api.services import planner_tools
+        identity = db.get(m.Identity, old.requested_by)
+        workspace = db.get(m.Workspace, old.workspace_id)
+        actor = planner_actor_for(db, {'department_id': old.department_id, 'requested_by': old.requested_by}) \
+            if identity and workspace else None
+        current = (planner_tools.source_fingerprint(
+            db, actor, workspace, s.Command.model_validate(old.input_snapshot.get('planner_command') or {}))
+                   if actor and workspace and not workspace.archived_at else None)
+        if current != old.input_snapshot.get('planner_source_fingerprint'):
+            old.status, old.error_code, old.completed_at = 'failed', 'STALE_INPUTS', m.now()
+            old.progress = job_progress_record(old.progress)
+            _record_attempt(old, release=expired_release)
+            old.revision += 1
+            return
+    # A frozen input of another shape cannot name its engine; it fails closed like a stale one.
+    native_cp_sat = old.kind == "generation" and (not isinstance(old.input_snapshot, Mapping)
+                                                  or old.input_snapshot.get('generation_engine') == 'cp_sat')
+    check_policies = not isinstance(old.result, Mapping) or old.result.get('status') != 'unsupported_rules'
+    if native_cp_sat or old.kind == 'generation' and (
+            damaged_search_control(old) or damaged_generation_context(old.input_snapshot, check_policies=check_policies)
+            or damaged_generation_result(old.result)):
+        refusal = generation_refusal(db, old, check_policies=check_policies)
+        if not refusal and damaged_generation_resume(old):
+            refusal = 'STALE_SCHEDULER'
+        # A corrupt projection cannot authenticate a saved candidate. Never
+        # reconstruct its preparation binding from the candidate itself.
+        if not refusal and old.read_metadata is not None and not isinstance(old.read_metadata, Mapping) \
+                and validated_proposal(old.result, old.input_fingerprint):
+            refusal = 'STALE_SCHEDULER'
+        if refusal:
+            refuse_generation_attempt(db, old, refusal, release=expired_release)
+            return
+    old.status = "queued" if attempts_left(old) else "failed"
+    given_up = old.kind == 'generation' and old.status == 'failed'
+    old.error_code = 'WORKER_ATTEMPTS_USED' if given_up else 'WORKER_LEASE_EXPIRED'
+    expired_cache = native_cp_sat and resume_expired(old, resume_days(db))
+    if native_cp_sat:
+        saved = old.result or {}
+        current = generation_result_current(db, old)
+        scoped_input = any(key in old.input_snapshot for key in ('generation_scope', 'generation_role_bindings'))
+        has_proposal = validated_saved_proposal(old)
+        if not current and (scoped_input or not has_proposal):
+            old.status, old.error_code, old.result = 'failed', 'STALE_INPUTS', None
+        elif has_proposal or staged_generation_result(saved):
+            old.status, old.error_code, old.completed_at = 'succeeded', None, m.now()
+            result = retain_checkpoint_strict_conflict(old, saved) if current else saved
+            result = with_generation_continuation(old.input_snapshot, result,
+                                                  (old.search_control or {}).get('spent_seconds'))
+            try:
+                old.result = retain_generation_completion(db, old, result)
+            except DatabaseWriteTimeout:
+                raise  # it says nothing about the saved schedule
+            except Problem as rejected:
+                old.status, old.error_code, old.result = 'failed', rejected.code, None
+            live.signal(db, live.job_topic(old.department_id, old.id), scope='jobs', id=old.id)
+        else:
+            # A private search checkpoint does not settle the previous attempt.
+            if unvalidated_checkpoint(saved):
+                checkpoint = old.resume_checkpoint or {}
+                if (checkpoint.get('has_solution') is True
+                        and saved.get('checkpoint_assignments') == checkpoint.get('checkpoint_assignments')
+                        and 'result' not in checkpoint):
+                    old.resume_checkpoint = {**checkpoint, 'result': saved}
+            old.result = None
+            controls = old.search_control or {}
+            checkpoint = old.resume_checkpoint or {}
+            has_hint = checkpoint.get('checkpoint_assignments') or checkpoint.get('has_solution', bool(checkpoint.get('hint')))
+            if old.status == 'queued' and not has_hint and controls.get('minutes') is not None and (
+                    search_seconds(controls.get('spent_seconds')) >= controls['minutes'] * 60):
+                old.status, old.error_code = 'failed', 'WORKER_LEASE_EXPIRED'
+            if old.status == 'failed':
+                old.result = retain_checkpoint_strict_conflict(old, None)
+    if old.kind == 'generation' and old.status == 'queued' and old.input_snapshot.get('baseline'):
+        try:
+            bound_snapshot, _ = bind_generation_baseline_reference(
+                db, db.get(m.Workspace, old.workspace_id), old.input_snapshot)
+            if bound_snapshot is not old.input_snapshot:
+                old.input_snapshot = bound_snapshot
+        except DatabaseWriteTimeout:
+            raise  # it says nothing about the baseline
+        except Problem as rejected:
+            old.status, old.error_code, old.result = 'failed', rejected.code, None
+    if old.status == "failed":
+        old.completed_at = m.now()
+        if old.kind == "swap_audience":
+            from apps.api.services.swaps import store_audience
+            store_audience(db, old.input_snapshot, None, old.error_code)
+            live.signal(db, old.department_id, scope="swaps")
+            live.signal(db, old.department_id, scope="requests")
+            live.signal(db, live.job_topic(old.department_id, old.id), scope="jobs", id=old.id)
+    if old.status in {'failed', 'succeeded'}:
+        old.progress = job_progress_record(old.progress)
+    if native_cp_sat:
+        resume_available = generation_resume_available(db, old, days=resume_days(db), error=old.error_code,
+                                                       expired=expired_cache)
+        if not resume_available:
+            # The new attempt cannot inherit an expired private checkpoint.
+            clear_generation_resume(db, job_id=old.id)
+            if isinstance(old.result, dict):
+                old.result = {key: value for key, value in old.result.items() if key != 'resume_available'}
+        elif old.result and has_generation_checkpoint(old):
+            old.result = {**(old.result or {}), 'resume_available': True}
+    if old.kind == 'generation' and old.status == 'failed':
+        retain_terminal_generation_manifest(old)
+        clear_candidate_evidence(db, old)
+    _record_attempt(
+        old,
+        release=expired_release,
+        completed_at=old.completed_at or now,
+        status='lease_expired' if old.status == 'queued' else old.status,
+    )
+    old.revision += 1
+    queue_generation_outcome(db, old)
+
+
+def claim_job(db, *, kinds=None, first=()):
+    """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job.
+
+    `first` names jobs to prefer: the ones a restarted worker has just recovered."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
 
     require_current_schema(db)
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
-    enabled = enabled_jobs()
-    wanted = enabled if kinds is None else enabled & m.Job.kind.in_(kinds)
-    # Bounded lease recovery after worker death; no lost running job remains forever.
     now = m.now()
-    lease_expired = expired_lease(now, seconds=JOB_LEASE_SECONDS)
-    lost = lease_expired if recovering_worker is None else or_(lease_expired, m.Job.worker_id == recovering_worker)
-    expired = list(db.scalars(select(m.Job).where(wanted, m.Job.status == "running", lost).order_by(m.Job.created_at, m.Job.id)
-        .limit(settings.worker_batch_size)
-        .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
-    expired_worker_ids = {old.worker_id for old in expired if old.worker_id}
-    expired_releases = (
-        dict(db.execute(
-            select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release)
-            .where(m.WorkerHeartbeat.worker_id.in_(expired_worker_ids))
-        ).all())
-        if expired_worker_ids else {}
-    )
-    for old in expired:
-        expired_release = expired_releases.get(old.worker_id)
-        if old.kind == generation_sequence.KIND:
-            if old.attempts - old.result['attempt_base'] < 3:
-                old.status = 'queued'
-                _record_attempt(old, release=expired_release, completed_at=now,
-                                status='lease_expired', error_code='WORKER_LEASE_EXPIRED')
-                generation_sequence.signal(db, old)
-            else:
-                generation_sequence.stop(db, old, 'failed', 'WORKER_LEASE_EXPIRED',
-                                         'The worker lost its lease before applying the step')
-                _record_attempt(old, release=expired_release, completed_at=old.completed_at or now,
-                                status='failed', error_code='WORKER_LEASE_EXPIRED')
-            continue
-        if old.kind == 'planner_preview':
-            from apps.api.services import planner_tools
-            identity = db.get(m.Identity, old.requested_by)
-            workspace = db.get(m.Workspace, old.workspace_id)
-            actor = planner_actor_for(db, {'department_id': old.department_id, 'requested_by': old.requested_by}) \
-                if identity and workspace else None
-            current = (planner_tools.source_fingerprint(
-                db, actor, workspace, s.Command.model_validate(old.input_snapshot.get('planner_command') or {}))
-                       if actor and workspace and not workspace.archived_at else None)
-            if current != old.input_snapshot.get('planner_source_fingerprint'):
-                old.status, old.error_code, old.completed_at = 'failed', 'STALE_INPUTS', m.now()
-                old.progress = job_progress_record(old.progress)
-                _record_attempt(old, release=expired_release)
-                old.revision += 1
-                continue
-        # A frozen input of another shape cannot name its engine; it fails closed like a stale one.
-        native_cp_sat = old.kind == "generation" and (not isinstance(old.input_snapshot, Mapping)
-                                                      or old.input_snapshot.get('generation_engine') == 'cp_sat')
-        check_policies = not isinstance(old.result, Mapping) or old.result.get('status') != 'unsupported_rules'
-        if native_cp_sat or old.kind == 'generation' and (
-                damaged_search_control(old) or damaged_generation_context(old.input_snapshot, check_policies=check_policies)
-                or damaged_generation_result(old.result)):
-            refusal = generation_refusal(db, old, check_policies=check_policies)
-            if not refusal and damaged_generation_resume(old):
-                refusal = 'STALE_SCHEDULER'
-            # A corrupt projection cannot authenticate a saved candidate. Never
-            # reconstruct its preparation binding from the candidate itself.
-            if not refusal and old.read_metadata is not None and not isinstance(old.read_metadata, Mapping) \
-                    and validated_proposal(old.result, old.input_fingerprint):
-                refusal = 'STALE_SCHEDULER'
-            if refusal:
-                refuse_generation_attempt(db, old, refusal, release=expired_release)
-                continue
-        prior_attempts = (old.search_control or {}).get('attempts_before_requeue', 0) if old.kind == 'generation' else 0
-        old.status = "queued" if old.attempts - prior_attempts < 3 else "failed"
-        old.error_code = "WORKER_LEASE_EXPIRED"
-        expired_cache = native_cp_sat and resume_expired(old, resume_days(db))
-        if native_cp_sat:
-            saved = old.result or {}
-            current = generation_result_current(db, old)
-            scoped_input = any(key in old.input_snapshot for key in ('generation_scope', 'generation_role_bindings'))
-            has_proposal = validated_saved_proposal(old)
-            if not current and (scoped_input or not has_proposal):
-                old.status, old.error_code, old.result = 'failed', 'STALE_INPUTS', None
-            elif has_proposal or staged_generation_result(saved):
-                old.status, old.error_code, old.completed_at = 'succeeded', None, m.now()
-                result = retain_checkpoint_strict_conflict(old, saved) if current else saved
-                result = with_generation_continuation(old.input_snapshot, result,
-                                                      (old.search_control or {}).get('spent_seconds'))
-                try:
-                    old.result = retain_generation_completion(db, old, result)
-                except Problem as rejected:
-                    old.status, old.error_code, old.result = 'failed', rejected.code, None
-                live.signal(db, live.job_topic(old.department_id, old.id), scope='jobs', id=old.id)
-            else:
-                # A private search checkpoint does not settle the previous attempt.
-                if unvalidated_checkpoint(saved):
-                    checkpoint = old.resume_checkpoint or {}
-                    if (checkpoint.get('has_solution') is True
-                            and saved.get('checkpoint_assignments') == checkpoint.get('checkpoint_assignments')
-                            and 'result' not in checkpoint):
-                        old.resume_checkpoint = {**checkpoint, 'result': saved}
-                old.result = None
-                controls = old.search_control or {}
-                checkpoint = old.resume_checkpoint or {}
-                has_hint = checkpoint.get('checkpoint_assignments') or checkpoint.get('has_solution', bool(checkpoint.get('hint')))
-                if old.status == 'queued' and not has_hint and controls.get('minutes') is not None and (
-                        search_seconds(controls.get('spent_seconds')) >= controls['minutes'] * 60):
-                    old.status, old.error_code = 'failed', 'WORKER_LEASE_EXPIRED'
-                if old.status == 'failed':
-                    old.result = retain_checkpoint_strict_conflict(old, None)
-        if old.status == "failed":
-            old.completed_at = m.now()
-            if old.kind == "swap_audience":
-                from apps.api.services.swaps import store_audience
-                store_audience(db, old.input_snapshot, None, old.error_code)
-                live.signal(db, old.department_id, scope="swaps")
-                live.signal(db, old.department_id, scope="requests")
-                live.signal(db, live.job_topic(old.department_id, old.id), scope="jobs", id=old.id)
-        if old.status in {'failed', 'succeeded'}:
-            old.progress = job_progress_record(old.progress)
-        if native_cp_sat:
-            resume_available = generation_resume_available(db, old, days=resume_days(db), error=old.error_code,
-                                                           expired=expired_cache)
-            if not resume_available:
-                # The new attempt cannot inherit an expired private checkpoint.
-                clear_generation_resume(db, job_id=old.id)
-                if isinstance(old.result, dict):
-                    old.result = {key: value for key, value in old.result.items() if key != 'resume_available'}
-            elif old.result and has_generation_checkpoint(old):
-                old.result = {**(old.result or {}), 'resume_available': True}
-        if old.kind == 'generation' and old.status == 'failed':
-            retain_terminal_generation_manifest(old)
-            clear_clash_candidate_evidence(db, old)
-        _record_attempt(
-            old,
-            release=expired_release,
-            completed_at=old.completed_at or now,
-            status='lease_expired' if old.status == 'queued' else old.status,
-        )
-        old.revision += 1
-        queue_generation_outcome(db, old)
-    # Recheck deployment-wide capacity under the writer lock after recovering lost jobs.
+    # Recheck deployment-wide capacity under the writer lock.
     # Count paused features and other departments until their leases expire.
-    queued = select(m.Job).where(wanted, queued_job_admission(now, settings), generation_sequence.ready_to_lease())
-    if recovering_worker is not None and expired:
-        queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
+    queued = select(m.Job).where(wanted_jobs(kinds), queued_job_admission(now, settings), generation_sequence.ready_to_lease())
+    if first:
+        queued = queued.order_by(m.Job.id.in_(first).desc())
     # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
     # they are fresh, while keeping all other kinds level with background checks and guaranteeing
     # every queued job of any kind cannot be starved past thirty seconds. When aged jobs (>= 30 s)
@@ -1419,7 +1583,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
-        clear_clash_candidate_evidence(db, job)
+        clear_candidate_evidence(db, job)
         job.revision += 1
         queue_generation_outcome(db, job)
         return None
@@ -1596,7 +1760,8 @@ def generation_finish_context(db, job, claim, *, snapshot=..., check_policies=Fa
 
 
 def prepare_generation_result(db, job, claim, result, error, context, *, progress, error_detail, recover_checkpoint):
-    from apps.api.workspace_baselines import retain_terminal_generation_manifest, verify_generation_snapshot
+    from apps.api.workspace_baselines import (bind_generation_baseline_reference,
+                                              retain_terminal_generation_manifest, verify_generation_snapshot)
     from .generation_evidence import prepare_completed_candidate_evidence
 
     refusal, current, cache_expired = context
@@ -1660,7 +1825,11 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if not error:
         try:
             workspace = db.get(m.Workspace, job.workspace_id)
-            baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+            bound_snapshot, baseline = bind_generation_baseline_reference(db, workspace, job.input_snapshot)
+            if baseline is None:
+                baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+            elif bound_snapshot is not job.input_snapshot:
+                job.input_snapshot = bound_snapshot
         except Problem as rejected:
             error, result, job.status = rejected.code, None, 'failed'
             finish_exception = {'error_code': error, **job_exception_fields(rejected)}
@@ -1670,6 +1839,9 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if error and isinstance(error_detail, dict) and error_detail.get('code') == error:
         result = {'status': 'refused', 'error': error_detail}
     job.result, job.error_code = result, error
+    counts, reference = claim.get('evidence_counts'), (result or {}).get(CANDIDATE_EVIDENCE_REF)
+    if counts and counts[CANDIDATE_EVIDENCE_REF] == reference:
+        job.result_summary = {'evidence': counts}  # the rows are stored; the projection below keeps their counts
     search_spent(job, result)
     search_spent(job, progress)
     retain_resume = not discard and generation_resume_available(db, job, days=resume_days(db, claim),
@@ -1708,6 +1880,7 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
         job, version = generation_finish_row(db, claim)
         if not owns_running_attempt(job, claim):
             return None
+        bind_department_organisation(db, job.department_id)
         snapshot, retained_metadata = job.input_snapshot, job.read_metadata
         check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
         context = generation_finish_context(db, job, claim, check_policies=check_policies)
@@ -1774,6 +1947,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 if generation_finish_context(db, job, claim, snapshot=snapshot, check_policies=check_policies) != expected_context:
                     raise GenerationFinishChanged()
             else:
+                # Only this path reads the baseline manifest here; a prepared finish read it before the writer.
+                bind_department_organisation(db, job.department_id)
                 check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
                 context = generation_finish_context(db, job, claim, check_policies=check_policies)
                 completion = prepare_generation_result(db, job, claim, result, error, context,
@@ -1790,7 +1965,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             if values['error_code'] is None:
                 persist_completed_candidate_evidence(db, job, evidence)
             else:
-                clear_clash_candidate_evidence(db, job)
+                clear_candidate_evidence(db, job)
             completed_at = m.now()
             completed_at_iso = aware(completed_at).isoformat()
             job.completed_at = completed_at
@@ -2046,6 +2221,9 @@ def checkpoint_job(db, claim, state, *, prepared=None, encoded_checkpoint=None, 
 WORKER_ID = os.getenv('ROTA_WORKER_ID') or f"{socket.gethostname()}:{os.getpid()}"
 JOB_HEARTBEAT_SECONDS = 3
 GENERATION_HEARTBEAT_SECONDS = 1
+# Storing the evidence rows ahead of their result: the most time for one portion of them, and since the lease was last
+# renewed. Both together stay below the silence after which the page says that the scheduler may have stopped (run_watch.ts).
+EVIDENCE_PORTION_SECONDS, EVIDENCE_SECONDS = 10, 60
 ALIVE_FILE = os.getenv("ROTA_WORKER_ALIVE_FILE", "")
 _beat = WeakKeyDictionary()  # per database engine
 _app_beat = WeakKeyDictionary()
@@ -2071,8 +2249,8 @@ def ping_app_heartbeat(engine):
         log.warning("app_heartbeat_failed", extra={"error_code": type(exc).__name__})
 
 
-def heartbeat(engine, *, deadline=None, record_worker=True):
-    """Refresh the container keep-alive, and optionally record a job-worker heartbeat."""
+def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
+    """Refresh the container keep-alive, and optionally record a job-worker heartbeat and tell the configured monitor."""
     if not record_worker:
         _touch_alive_file()
         return
@@ -2092,7 +2270,8 @@ def heartbeat(engine, *, deadline=None, record_worker=True):
         retry_write(engine, write, deadline=deadline, serialize=False)
         _beat[engine] = time.monotonic()
         _touch_alive_file()
-        ping_app_heartbeat(engine)
+        if ping:
+            ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself
         log.warning("worker_heartbeat_failed", extra={"error_code": type(exc).__name__})
 
@@ -2314,7 +2493,8 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.services.jobs import (catalogue_proof_identity, generation_request_from_snapshot,
                                         record_supersessions, require_solver_compatible)
     from apps.api.services.workspace_inputs import draft_department_settings, effective_inputs
-    from apps.api.workspace_baselines import baseline_reference, generation_manifest, verify, verify_generation_snapshot
+    from apps.api.workspace_baselines import (baseline_reference, bind_generation_baseline_reference,
+                                              generation_manifest, verify, verify_generation_snapshot)
     from apps.api.services.planning_groups import guard_generation
     from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
@@ -2330,6 +2510,7 @@ def prepare_deferred_generation(engine, claim, settings):
                 and workspace.archived_at is None, 'STALE_INPUTS',
                 'The rota changed before auto-scheduling started', 409)
         department = db.get(m.Department, workspace.department_id)
+        bind_organisation(db, department.organisation_id)
         identity = db.get(m.Identity, job.requested_by)
         require(identity is not None and not identity.disabled, 'ACCESS_REVOKED', 'The requester no longer has access', 403)
         actor = Actor(identity.id, workspace.department_id, department.organisation_id,
@@ -2345,14 +2526,16 @@ def prepare_deferred_generation(engine, claim, settings):
         value = s.JobInput.model_validate({**requested, 'diagnostic_proposal': prior.get('diagnostic_proposal', False)})
         retained_population = prior.get('planning_population')
 
-        def accept_frozen_scope(scope):
-            require(scope.get('generation_role_bindings') == prior.get('generation_role_bindings'),
+        def accept_frozen_scope(scope, current=prior):
+            require(scope.get('generation_role_bindings') == current.get('generation_role_bindings'),
                     'STALE_INPUTS', 'Scheduling population roles changed; start a fresh run', 409)
-            if prior.get('_generation_authority_pending'):
-                job.input_snapshot = claim['input'] = {k: v for k, v in prior.items()
+            if current.get('_generation_authority_pending'):
+                job.input_snapshot = claim['input'] = {k: v for k, v in current.items()
                                                        if k != '_generation_authority_pending'}
                 clear_generation_resume(db, workspace_id=workspace.id, keep_job_id=job.id)
                 record_supersessions(db, job)
+            elif current is not prior:
+                job.input_snapshot = claim['input'] = current
 
         require(not stale_generation_compiler(prior), 'STALE_SCHEDULER',
                 'The scheduler changed; start a fresh auto-schedule run', 409)
@@ -2366,15 +2549,21 @@ def prepare_deferred_generation(engine, claim, settings):
             # A prior-version job can have current revision hints but no live cap evidence.
             if ('_overtime_observations' not in prior and not has_overtime_offers(prior)
                     and (not prior.get('baseline') or 'policies' not in prior or hints_match)):
+                current, _ = bind_generation_baseline_reference(db, workspace, prior)
                 accept_frozen_scope(guard_generation(db, actor, workspace, None, value,
-                                                     retained_population=retained_population))
+                                                     retained_population=retained_population), current)
                 return
             if prior.get('generation_engine') == 'cp_sat' and compatibility_issues(prior):
                 # Refresh must never replace an unreadable frozen rule. Leave the
                 # original job to CP-SAT's cancellation and structured refusal path.
+                current, _ = bind_generation_baseline_reference(db, workspace, prior)
+                if current is not prior:
+                    job.input_snapshot = claim['input'] = current
                 guard_generation(db, actor, workspace, None, value, retained_population=retained_population)
                 return
-        baseline = verify_generation_snapshot(db, workspace, claim['input'])
+        current, baseline = bind_generation_baseline_reference(db, workspace, claim['input'])
+        if baseline is None:
+            baseline = verify_generation_snapshot(db, workspace, claim['input'])
         defaults = s.GenerationOptions.model_validate(claim['input'].get('generation_defaults') or {})
         options = s.GenerationOptions.model_validate(claim['input'].get('generation_options') or {})
         from packages.domain.generation import effective_engine, requires_weekly_solver
@@ -2389,7 +2578,7 @@ def prepare_deferred_generation(engine, claim, settings):
                                  retained_population=retained_population)
         if not deferred:
             if snapshot['policies'] == prior['policies'] and overtime_limits_unchanged(prior, snapshot):
-                accept_frozen_scope(scope)
+                accept_frozen_scope(scope, current)
                 return
             require(snapshot['baseline']['id'] == baseline.id, 'STALE_INPUTS',
                     'The draft baseline changed; start a fresh run', 409)
@@ -2403,7 +2592,7 @@ def prepare_deferred_generation(engine, claim, settings):
             (department_settings.get('display_settings') or {}).get('autoschedule_animation') or {}).model_dump(mode='json')
         snapshot['generation_options'] = options.model_dump(mode='json')
         snapshot['generation_defaults'] = defaults.model_dump(mode='json')
-        snapshot['baseline'] = baseline_reference(baseline)
+        snapshot['baseline'] = baseline_reference(baseline, include_manifest=True)
         snapshot['effective_inputs'] = effective_inputs(workspace, baseline)
         snapshot['generation_options_overridden'] = prior.get('generation_options_overridden', False)
         if requires_weekly_solver(snapshot):
@@ -2413,6 +2602,12 @@ def prepare_deferred_generation(engine, claim, settings):
             snapshot['generation_engine'] = 'cp_sat'
         else:
             snapshot['generation_engine'] = settings.generation_engine
+        from packages.domain.ranked_turns import requires_ranked_solver
+        if requires_ranked_solver(snapshot):
+            # Its result carries the ranked report, so it needs the writer switch and the proving scheduler.
+            from apps.api.errors import require_ranked_turn_writer
+            require_ranked_turn_writer()
+            snapshot['generation_engine'] = 'cp_sat'
         require(not value.diagnostic_proposal or snapshot['generation_engine'] == 'cp_sat',
                 'DIAGNOSTIC_ENGINE_REQUIRED', 'Diagnostic proposals require the CP-SAT scheduler')
         snapshot['diagnostic_proposal'] = value.diagnostic_proposal
@@ -2556,7 +2751,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 currency = copy.deepcopy(generation_currency_inputs(claim['input']))
                 claim[JOB_GENERATION_CURRENCY] = currency, digest(currency)
         except Exception as exc:
-            error = getattr(exc, 'code', type(exc).__name__)
+            error = failure_code(exc)
             if deferred_generation:
                 from apps.api.errors import PROBLEM_DETAIL_LIMIT, problem_payload
                 if isinstance(exc, Problem) and exc.details is not None:
@@ -2589,22 +2784,41 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         unconfirmed = threading.Event()
         pending_checkpoint = None
         encoded_preparation = None
+        evidence_reached = 0  # how many portions of the evidence rows the finish has found or stored
+        sign_again_at = 0  # after a sign of life that could not be written (show_alive)
 
         def attempt_write(write, *args, **kwargs):
             """Run one of this attempt's job writes, never after an unconfirmed one.
 
             A checkpoint, search close, staged candidate or receipt whose COMMIT reply was lost may be saved, so it is
             never written again, and nothing written after it can replace it: the attempt stops and what is stored
-            decides, read by lease recovery (claim_job), as after a write timeout that outlasts the lease. While the
-            lease monitor runs, callers hold checkpoint_write_lock, so no write starts after an unconfirmed one."""
+            decides, read by lease recovery (recover_job), as after a write timeout that outlasts the lease. While the
+            lease monitor runs, callers hold checkpoint_write_lock, so no write starts after an unconfirmed one.
+
+            A write may hold the lock every save needs, so no garbage collection may start and stop it halfway."""
             if unconfirmed.is_set():
                 raise DatabaseCommitUnconfirmed()
             try:
-                return write(*args, **kwargs)
+                with paused_cycle_collection():
+                    return write(*args, **kwargs)
             except DatabaseCommitUnconfirmed:
                 unconfirmed.set()
                 stopped.set()
                 raise
+
+        def release_search_memory():
+            # It stops every thread, so it waits until a renewal of the lease has ended: that write has its own limit
+            # (command_write_budget_ms), far below the lease. One that is stuck beyond the lease cannot report its loss.
+            if not checkpoint_write_lock.acquire(timeout=max(0, lease_deadline - time.monotonic())):
+                stopped.set()
+                return
+            try:
+                release_memory()
+            except Exception as exc:  # a help only: the schedule found so far must not be lost for it
+                log.warning('memory_release_failed', extra={'job_id': claim['id'], 'error_code': type(exc).__name__})
+            finally:
+                checkpoint_write_lock.release()
+
         # Start before the successful write: its database timestamp can precede commit.
         lease_settings = engine.get_execution_options().get("rota_write_settings") or settings
         heartbeat_seconds = GENERATION_HEARTBEAT_SECONDS if claim['kind'] == 'generation' else JOB_HEARTBEAT_SECONDS
@@ -2642,9 +2856,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                     improvement_offset + update.get('improvements_found', 0))}
                 else:
                     progress = dict(update)
-        def persist_checkpoint():
+        def persist_checkpoint(wait=True):
             nonlocal search_controls
-            with checkpoint_write_lock:
+            if not checkpoint_write_lock.acquire(blocking=wait):
+                return  # the heartbeat is writing one at this moment; see hand_over_places
+            try:
                 snapshot = checkpoint_snapshot()
                 if snapshot is None:
                     return
@@ -2661,8 +2877,30 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                 search_seconds(state['search_elapsed_seconds']))}
                 else:
                     stopped.set()
+            finally:
+                checkpoint_write_lock.release()
+        def hand_over_places():
+            """Store the places of a finished run, small and quick: a worker killed from here on resumes from them.
+
+            It never waits for a heartbeat that is writing at this moment. That one writes these places or, if it began
+            before the final check, older ones; then the next call or heartbeat stores these. A failure here never ends
+            the run, as in the heartbeat: the finished result is still to be saved."""
+            try:
+                persist_checkpoint(wait=False)
+            except DatabaseCommitUnconfirmed:
+                pass  # attempt_write stopped this attempt: its next write raises this again, and the stored one decides
+            except DatabaseWriteTimeout:
+                log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
+            except Exception as exc:
+                log.warning('generation_checkpoint_refused', extra={'job_id': claim['id'], 'error_code': type(exc).__name__})
         def checkpoint(state):
             nonlocal pending_checkpoint, encoded_preparation
+            if ((state.get('result') or {}).get('score_completed')
+                    and validated_proposal(state['result'], claim.get('input_fingerprint'))):
+                # The run is over and stores this result itself (store_candidate). A copy kept here would be encoded and
+                # written by the heartbeat at the same moment: twice the memory, and both wait for one row.
+                hand_over_places()
+                return
             # Serialise callbacks and heartbeat retries so an older snapshot cannot overwrite the newest hint.
             with checkpoint_lock:
                 # A rebuild emits the full model even if only the mutable checkpoint's key was stale.
@@ -2682,6 +2920,104 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     pass  # attempt_write stopped the solve; the stored checkpoint decides.
                 except DatabaseWriteTimeout:
                     log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
+        def store_candidate(result):
+            """Store a finished result before its presentation is worked out, trying again within the lease as the finish does."""
+            until, delay = lease_deadline, .1  # as it stands now: the heartbeat's renewals never prolong the tries
+            hand_over_places()  # again, for the case that the first time met a heartbeat or a busy row
+            while True:
+                try:
+                    return attempt_write(persist_generation_candidate, engine, claim, result, deadline=until)
+                except DatabaseCommitUnconfirmed:
+                    raise  # it may be saved, so it is never written again
+                except DatabaseWriteTimeout:
+                    remaining = until - time.monotonic()
+                    if remaining <= 0:
+                        # The finish stores the same result while the lease lasts; after that the job is taken up again.
+                        log.warning('generation_candidate_write_timeout', extra={'job_id': claim['id'],
+                                                                                 'error_code': 'DatabaseWriteTimeout'})
+                        return False
+                    time.sleep(min(delay, remaining))
+                    delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
+        def show_alive(*, within=10, ping=True):
+            """Write the worker's own sign once the monitor has ended and a large result still takes time to store.
+
+            It needs no lock saves may hold and never prolongs the lease. The first 10 s need none (heartbeat has the same
+            interval), so a short finish does nothing here. A sign that cannot be written takes `within` seconds at most, and
+            the next attempt waits 30 s from its end: so time bounds what it takes from the finish, not the number of
+            portions."""
+            nonlocal sign_again_at
+            now = time.monotonic()
+            if claim['kind'] == 'generation' and now - computed >= 10 and now >= sign_again_at:
+                heartbeat(engine, deadline=min(lease_deadline, now + within), ping=False)
+                if _beat.get(engine, -60.0) < now - 10:  # it keeps the time of the last one written
+                    sign_again_at = time.monotonic() + 30
+                elif ping:  # also if the wait for the lock wrote the last sign and told nobody; at most once a minute
+                    ping_app_heartbeat(engine)
+        def wait_for_saves():
+            """While a finish try waits for the lock every save needs: nobody asks for that lock during this call.
+
+            So the sign must be quick, and nothing outside is told. It has a connection of its own, and a try that waits
+            holds nothing yet that the sign could need."""
+            _touch_alive_file()
+            show_alive(within=2, ping=False)
+        def store_evidence(result, *, finishing=False):
+            """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
+            reference instead. Nobody reads the rows before that reference is stored in the job's row.
+
+            First this is only an advance: a portion that meets a busy row or an error is not tried again, so the time to
+            store the result stays its own, and it ends once the lease was not renewed for EVIDENCE_SECONDS. The result
+            then keeps its rows, and the finish calls this again (`finishing`) before it takes the lock every save needs:
+            portions already stored stay. The monitor has ended by then, so each portion this finish had not come to before
+            renews the lease here, read back or written. Going through the same ones again does not, and so a finish that
+            makes no progress gives up when the lease ends."""
+            nonlocal evidence_reached
+            from . import generation_evidence
+            evidence = (result or {}).get('candidate_evidence')
+            if not (evidence and validated_proposal(result, claim.get('input_fingerprint'))):
+                return result
+            stored = 0
+            try:
+                for batch in generation_evidence.evidence_batches(engine.dialect, claim['id'], evidence):
+                    renewed_at = lease_deadline - (JOB_LEASE_SECONDS - lease_margin)
+                    until = min(lease_deadline, time.monotonic() + EVIDENCE_PORTION_SECONDS)
+                    if not finishing:
+                        until = min(until, renewed_at + EVIDENCE_SECONDS)
+                    # A renewal waits here for the portion's end: in the database it would wait for the job's row, and
+                    # by then it holds the lock every save needs.
+                    if not checkpoint_write_lock.acquire(timeout=max(0, until - time.monotonic())):
+                        raise DatabaseWriteTimeout()
+                    try:
+                        written = attempt_write(persist_evidence_portion, engine, claim, batch, evidence,
+                                                start=stored * generation_evidence.PORTION, deadline=until)
+                    finally:
+                        checkpoint_write_lock.release()
+                    if written is None:
+                        return result
+                    stored += 1
+                    if not finishing:
+                        continue
+                    show_alive()
+                    if stored <= evidence_reached:
+                        continue
+                    evidence_reached = stored
+                    if time.monotonic() - renewed_at >= JOB_HEARTBEAT_SECONDS:
+                        try:
+                            if not renew_lease():
+                                return result
+                        except (DatabaseWriteDeferred, DatabaseWriteTimeout, OperationalError):
+                            pass  # as in the monitor: the next portion tries again
+            except DatabaseCommitUnconfirmed:
+                raise  # it may be saved, so nothing is written after it
+            except Exception as exc:
+                log.warning('generation_evidence_not_stored_ahead', extra={
+                    'job_id': claim['id'], 'portions_written': stored, 'error_code': type(exc).__name__})
+                if not finishing:
+                    return result
+                if isinstance(exc, OperationalError):
+                    raise DatabaseWriteTimeout() from exc  # tried again while the lease lasts, never a failed run
+                raise
+            result, claim['evidence_counts'] = generation_evidence.reference_evidence(result)
+            return result
         def checkpoint_snapshot(current_progress=None):
             with checkpoint_lock:
                 state, prepared = pending_checkpoint, encoded_preparation
@@ -2694,7 +3030,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             search_seconds((current_progress or {}).get('search_elapsed_seconds')),
                             search_seconds(state.get('search_elapsed_seconds')))
                 candidate_write = prepare_candidate_write(
-                    engine.dialect, with_generation_continuation(claim['input'], candidate, spent))
+                    engine.dialect, with_generation_continuation(claim['input'], candidate, spent),
+                    retained_evidence=claim.get('evidence_counts'))
             return state, {'prepared': prepared, 'candidate_write': candidate_write,
                            'encoded_checkpoint': encoded_job_json(engine.dialect, checkpoint_fields(
                                state, claim['input_fingerprint']))}
@@ -2751,8 +3088,26 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 alive = checkpoint_job(db, claim, state, **write_options)
             controls = db.scalar(select(m.Job.search_control).where(m.Job.id == claim['id'])) if alive else None
             return time.monotonic(), alive, dict(controls or {})
-        def maintain_lease():
+        def renew_lease():
             nonlocal lease_deadline, search_controls
+            with checkpoint_write_lock:
+                with progress_lock:
+                    current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
+                snapshot = checkpoint_snapshot(current_progress)
+                renewed_at, alive, controls = attempt_write(
+                    retry_write, engine.execution_options(rota_defer_busy_writer=True),
+                    lambda db: renew(db, snapshot, current_progress), deadline=lease_deadline,
+                    context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
+                if alive and snapshot is not None:
+                    clear_checkpoint(*snapshot)
+                if alive:
+                    lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                    with control_lock:
+                        search_controls = controls
+                else:
+                    stopped.set()
+                return alive
+        def maintain_lease():
             while True:
                 interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))
                 page_ready = False
@@ -2770,23 +3125,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 try:
                     if not page_ready:
                         heartbeat(engine, deadline=lease_deadline)
-                    with checkpoint_write_lock:
-                        with progress_lock:
-                            current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
-                        snapshot = checkpoint_snapshot(current_progress)
-                        renewed_at, alive, controls = attempt_write(
-                            retry_write, engine.execution_options(rota_defer_busy_writer=True),
-                            lambda db: renew(db, snapshot, current_progress), deadline=lease_deadline,
-                            context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
-                        if alive and snapshot is not None:
-                            clear_checkpoint(*snapshot)
-                        if alive:
-                            lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
-                            with control_lock:
-                                search_controls = controls
-                        else:
-                            stopped.set()
-                            return
+                    if not renew_lease():
+                        return
                 except DatabaseWriteDeferred:
                     continue  # Keep liveness independent of the writer without extending an unrenewed lease.
                 except DatabaseCommitUnconfirmed:
@@ -2807,13 +3147,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if claim['input'].get('generation_scope') is not None:
                     identity = proof_identity.identity()
                     if identity is None or identity['source_digest'] != claim['input'].get('generation_scope_source'):
-                        raise ValueError('Scheduler source changed; restart matching API and worker and request a fresh job')
+                        raise Problem(409, 'STALE_SCHEDULER',
+                                      'Scheduler source changed; restart matching API and worker and request a fresh job')
                 if claim['input'].get('generation_engine', 'legacy') not in {'legacy', 'cp_sat'}:
                     raise ValueError('Unsupported scheduling engine')
                 if claim['input'].get('generation_engine') == 'cp_sat':
                     from packages.domain.solver_rules import COMPILER_VERSION
                     if claim['input'].get('compiler_version') != COMPILER_VERSION:
-                        raise ValueError('Scheduler version changed; request a fresh job')
+                        raise Problem(409, 'STALE_SCHEDULER', 'Scheduler version changed; request a fresh job')
                     # Heartbeats can verify the saved candidate's binding without hashing the frozen inputs under the writer.
                     claim['generation_preparation_key'] = generation_preparation_key(claim['input'])
                 native_cp_sat = scheduler is None and claim['input'].get('generation_engine') == 'cp_sat'
@@ -2836,16 +3177,24 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         'resume_state': claim.get('resume_state'),
                                         'checkpoint': checkpoint, 'search_control': search_control,
                                         'close_search': close_search,
+                                        'release_memory': release_search_memory,
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence,
                                         '_recovering_checkpoint': recovering_checkpoint} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
+                if native_cp_sat:
+                    # Storing the result reads the frozen rota again, so the finished model must be gone by then.
+                    claim['resume_state'] = claim['resume_checkpoint'] = candidate_evidence = None
+                    release_search_memory()
+                    _memory_probe('after_solver', claim)
                 result = review_allocation_quality(claim['input'], result)
                 if deferred_generation:
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
+                if native_cp_sat:
+                    result = store_evidence(result)
                 # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
                 # one is stored in one write with this proposal: an interruption leaves both or neither. When that write
                 # fails, the proposal is stored alone below, any other checkpoint goes and Continue is not offered.
@@ -2881,7 +3230,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         # Do not block behind an in-flight heartbeat's checkpoint_write_lock; DB writer locking and
                         # monotonic checkpoint_job guards protect the canonical candidate while attempt_write +
                         # renew's unconfirmed check stop any write after an unconfirmed commit.
-                        if attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline) and unscored:
+                        if store_candidate(result) and unscored:
                             with checkpoint_lock:
                                 pending_checkpoint = encoded_preparation = None  # none is accepted any more
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
@@ -3075,13 +3424,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             # A write may be saved (a staged candidate among them): never reported as failed or written again here.
             unconfirmed.set()
         except Exception as exc:
-            coded_failure = (isinstance(exc, InteractiveWriteRefused)
-                             or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
-                                                  'fill_options', 'merge_preview', 'merge_apply'})
             superseded_validation = (claim['kind'] == 'validation' and 'source_changed' in locals()
                                      and source_changed[0])
-            error = error or ('STALE_INPUTS' if superseded_validation else
-                              getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
+            error = error or ('STALE_INPUTS' if superseded_validation else failure_code(exc))
             log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
                 **job_exception_fields(exc)})
         finally:
@@ -3144,6 +3489,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                           job_result_projection('feasibility', result))
             delay = .1
             while time.monotonic() < lease_deadline:
+                show_alive()
                 try:
                     if feasibility_projection is not None and not staged_result:
                         attempt_write(retry_write, engine, lambda db: stage_feasibility_result(db, claim, result),
@@ -3152,6 +3498,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                "job_phase": "stage_result"})
                         staged_result = True
                     if claim['kind'] == 'generation' and not interactive and '_generation_finish' not in claim:
+                        if error is None:
+                            result = store_evidence(result, finishing=True)
                         persist_checkpoint()
                         prepared = prepare_generation_finish(engine, claim, result, error, progress=progress,
                                                              error_detail=error_detail)
@@ -3159,7 +3507,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             return True  # The lease was lost before preparation.
                         claim['_generation_finish'] = prepared
                         prepared = None
-                    if not attempt_write(retry_write, engine, finish, deadline=lease_deadline,
+                        show_alive()  # preparing a large result takes a while
+                    waiting = (engine.execution_options(rota_write_wait_callback=wait_for_saves)
+                               if claim['kind'] == 'generation' else engine)
+                    if not attempt_write(retry_write, waiting, finish, deadline=lease_deadline,
                                          context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "finish",
                                                   "lane": lane}):
                         return True  # Cancellation or a newer attempt owns the job now.
@@ -3169,7 +3520,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 except DatabaseCommitUnconfirmed:
                     # The staged or final result may be saved, so it is never written again here and never reported
                     # as finished. What is stored decides: a saved finish ended the lease; otherwise lease recovery
-                    # (claim_job) takes the job up again, as after a write timeout that outlasts the lease.
+                    # (recover_job) takes the job up again, as after a write timeout that outlasts the lease.
                     log.warning("job_result_commit_unconfirmed", extra={"job_id": claim["id"], "kind": claim["kind"],
                                                                         "lane": lane, "staged": staged_result})
                     return True
@@ -3183,12 +3534,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         raise
                     # Settle a failed completion with the solver receipt from this attempt.
                     claim.pop('_generation_finish', None)
-                    error = type(exc).__name__
+                    error = failure_code(exc)
                     log.warning('generation_finish_failed', extra={'job_id': claim['id'], 'error_code': error,
                                                                   **job_exception_fields(exc)})
             else:
                 log.warning("job_result_write_timeout", extra={"job_id": claim["id"], "kind": claim["kind"], "lane": lane})
-                return True  # Leave lease recovery to claim_job; do not overwrite another attempt.
+                return True  # Leave lease recovery to recover_job; do not overwrite another attempt.
             completed = time.monotonic()
             settle_timing = ({'settle_ms': round(max(0, (m.now() - aware(claim['queued_at'])).total_seconds()) * 1000)}
                              if claim['kind'] == 'validation' and claim.get('queued_at') else {})

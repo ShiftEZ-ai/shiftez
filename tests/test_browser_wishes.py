@@ -107,7 +107,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         # Every kind, the pattern kinds too; weekly repeat only for the dated kinds.
         expect(page.get_by_role('checkbox', name='Whole weekends', exact=True)).not_to_be_checked()
         expect(page.get_by_label('Default points for whole weekends', exact=True)).to_have_value('4')
@@ -129,7 +129,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
         assert {key: types['whole_weekends'][key] for key in pattern_settings} == pattern_settings
         assert types['prefer_on']['approval'] == 'none'  # values the form does not show are kept
         page.reload()
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         expect(page.get_by_role('checkbox', name='Day off', exact=True)).not_to_be_checked()
         expect(page.get_by_label('Default points for day on duty', exact=True)).to_have_value('3')
     finally:
@@ -153,7 +153,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         page.get_by_label('Default points for day on duty', exact=True).fill('2')
         page.locator('.config-pane').get_by_role('button', name='Save defaults', exact=True).click()
         page.get_by_role('dialog').get_by_label('Reason', exact=True).fill('Two points by default')
@@ -385,6 +385,37 @@ def test_a_late_answer_for_the_old_month_does_not_replace_the_new_month(browser,
         context.close()
 
 
+def test_a_wish_form_left_unsaved_does_not_change_the_calendars_points(browser, live_server, h):
+    """The form reads the points of the days chosen in it. Those are the form's own: they never replace the ones in the
+    calendar's kept reply, which this month shows again when the reader comes back to it."""
+    today = clock_now().date()
+    h.command('staff', 'wish.create', {'person_id': h.get('staff', '/api/me')['person_id'], 'kind': 'prefer_off', 'points': 3,
+                                       'first_day': today.isoformat(), 'last_day': today.isoformat()})
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        panel = page.get_by_role('region', name='Wishes')
+        this_month = month_of(page)
+        expect(panel.get_by_text('3 of 10 points used', exact=False)).to_be_visible()
+        panel.get_by_role('button', name='Add a wish', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add a wish')
+        later = next_month().replace(day=20).isoformat()
+        for label in ('To (included)', 'From'):
+            with page.expect_response(lambda r: '/api/wishes?' in r.url):
+                dialog.get_by_label(label, exact=True).fill(later)
+        expect(dialog.get_by_text('0 of 10 points used', exact=False)).to_be_visible()  # next month's own points
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        page.get_by_role('button', name='Discard', exact=False).click()
+        panel.get_by_role('button', name='Next month').click()
+        expect(page.locator('.wish-month')).not_to_have_text(this_month)
+        panel.get_by_role('button', name='Previous month').click()
+        expect(page.locator('.wish-month')).to_have_text(this_month)
+        expect(panel.get_by_text('3 of 10 points used', exact=False)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_wish_calendar_opens_on_the_department_month_not_the_utc_month(browser, live_server, h):
     """Regression: just after midnight in the department it is still the previous month in UTC; the
     calendar must open on the department's month, and mark the department's today."""
@@ -494,9 +525,10 @@ def test_scoring_defaults_save_with_a_points_budget_above_one_hundred(browser, l
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        expect(pane.get_by_label('Wish points per person (0 = wishes off)', exact=True)).to_have_value('2000000')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        expect(pane.get_by_label('Wish points per person', exact=True)).to_have_value('2000000')
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         pane.get_by_label('Fairness weight', exact=True).fill('30')  # an unrelated default
         pane.get_by_role('button', name='Save defaults', exact=True).click()
         dialog = page.get_by_role('dialog')
@@ -506,9 +538,9 @@ def test_scoring_defaults_save_with_a_points_budget_above_one_hundred(browser, l
         page.reload()
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        expect(pane.get_by_label('Wish points per person (0 = wishes off)', exact=True)).to_have_value('2000000')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        expect(pane.get_by_label('Wish points per person', exact=True)).to_have_value('2000000')
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
         expect(pane.get_by_label('Fairness weight', exact=True)).to_have_value('30')
     finally:
         context.close()

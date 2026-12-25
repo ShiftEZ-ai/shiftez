@@ -1,7 +1,7 @@
 /** The person hub's tabs (People › a person). Each tab reads its own permitted source; mutation forms, request
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
-import {isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
-import {readFailed,holdsLists,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
+import {formButton,isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
+import {readFailed,holdsLists,alive,startsDay} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,readOutcome,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
 import type {AgentGrantList,CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
@@ -27,6 +27,7 @@ export type ProfileParts={
   /** Rank, clinics, skills, programmes (and access): from the department catalogues or, for a staff member's own
    *  profile, from /api/me/profile, then read-only. */records:(source:Catalogues,readOnly:boolean)=>Node[];
   /** Rules that apply and this person's exceptions (roles that may look rules up). */rules?:()=>Node;
+  /** Who they work with most (whoever reads the team's schedule, or the person). */team?:()=>Node;
   /** The audit feed rows, shared with System › Audit. */feed:(events:Row[])=>Node};
 const permits=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const self=(ctx:Context,p:Row)=>ctx.permits(CAPABILITY.STAFF)&&!!ctx.me.person_id&&ctx.me.person_id===p.id;
@@ -92,6 +93,7 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
       // Rotations, leave, academic time and conflicts over a year, above the duties: the person timeline's readers (staff: their own).
       timeline?profileSection('Timeline','',personTimelineTab(p)):'',
       own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await ownRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
+    ...(calendar&&parts.team?[['team','Team',parts.team] as PersonPanel]:[]),
     ...(workload?[['workload','Workload',()=>personWorkload(ctx,p)] as PersonPanel]:[]),
     ...(requests||wishes?[['leave','Requests',()=>el('div',{class:'ph'},
       ...(requests?[team||mine?personLeave(ctx,p):'',loadingSection('Requests',async t=>{
@@ -107,12 +109,12 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
 
 /** Tabs whose short label stands for a longer name (the name screen readers hear and the tooltip shows). */
 const FULL:Record<string,string>={workload:'Workload & fairness',leave:'Leave & requests',facts:'Quotas & offers'};
-const SECTION_ICON:Record<string,IconName>={schedule:'calendar',workload:'scale',leave:'leave',rules:'rules',facts:'chart',history:'history',access:'shield'};
+const SECTION_ICON:Record<string,IconName>={schedule:'calendar',team:'team',workload:'scale',leave:'leave',rules:'rules',facts:'chart',history:'history',access:'shield'};
 /** The sections after Overview this reader may open for `p`, by their full names: the People row's ⋯ menu lists them.
  *  Read from personProfilePanels itself, so the menu and the panel's tabs never disagree (its builders are lazy and are
  *  not run here; `rules`: whether this reader may look rules up, as the panel's Rules part says). */
 export const personSections=(ctx:Context,p:Row,rules:boolean):[key:string,name:string,icon:IconName][]=>
-  personProfilePanels(ctx,p,{contact:()=>el('div'),records:()=>[],rules:rules?()=>el('div'):undefined,feed:()=>el('div')})
+  personProfilePanels(ctx,p,{contact:()=>el('div'),records:()=>[],team:()=>el('div'),rules:rules?()=>el('div'):undefined,feed:()=>el('div')})
     .filter(([key])=>key!=='overview').map(([key,label])=>[key,FULL[key]||label,SECTION_ICON[key]||'menu']);
 /** The hub's tab row: short labels fit one row at the panel's width; where it still scrolls (a phone), the shared
  *  tab strip fades the side with more and keeps the open tab in view. */
@@ -293,7 +295,7 @@ function personLeave(ctx:Context,p:Row):HTMLElement{
   const today=departmentToday(),start=addDays(today,-183),end=addDays(today,183);
   return loadingSection('Leave',async t=>{
     const a=await absent(get<PersonAvailability>(personPath(p,'availability',{start,end})),{availability:[],patterns:[],availability_partial:false} as unknown as PersonAvailability),zone=zoneOf(ctx);
-    const when=(r:Row)=>{const s=dayOf(ctx,r.start),e=dayOf(ctx,r.end),whole=formatTime(r.start,zone)==='00:00'&&formatTime(r.end,zone)==='00:00';
+    const when=(r:Row)=>{const s=dayOf(ctx,r.start),e=dayOf(ctx,r.end),whole=startsDay(r.start,zone)&&startsDay(r.end,zone);
       return dateUnits(whole?[formatDate(r.start,zone),s===lastIncludedDate(e)?'':'– '+formatDate(lastIncludedDate(e))]:[`${formatDate(r.start,zone)} ${formatTime(r.start,zone)}`,`– ${s===e?'':formatDate(r.end,zone)+' '}${formatTime(r.end,zone)}`]);};
     const leave=(a.availability as Row[]).filter(r=>!r.retracted);
     const weekly=(a.patterns as Row[]).filter(r=>['active','proposed'].includes(String(r.status)));
@@ -356,7 +358,7 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
   const out=el('div',{class:'ph'}),box=el('div',{class:'ph'},range,out);
   const read=newest((path:string)=>get<CalendarResponse>(path)),name=(kind:string,id:string)=>labelOf(ctx.catalogues[kind]?.find(r=>r.id===id));
   const manage=permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.PROGRAMME_LEAD);
-  const open=(kind:string,r:Row,label:string):Child=>manage?button(label,()=>catalogueForm(ctx,kind,r),'link-button'):label;
+  const open=(kind:string,r:Row,label:string):Child=>manage?formButton(label,()=>catalogueForm(ctx,kind,r),'link-button'):label;
   const who=(id:string,label:string)=>personLink(id,label,ctx.navigate);
   let serial=0;
   const draw=async()=>{

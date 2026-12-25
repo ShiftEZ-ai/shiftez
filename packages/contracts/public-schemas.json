@@ -1936,6 +1936,18 @@
         ],
         "default": null,
         "title": "Rules"
+      },
+      "rules_incomplete": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Incomplete"
       }
     },
     "required": [
@@ -2978,6 +2990,19 @@
         },
         "title": "Lines",
         "type": "array"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
       }
     },
     "required": [
@@ -3022,9 +3047,15 @@
       "action": {
         "enum": [
           "review_rules",
+          "do_first",
+          "run_again",
           "report_problem"
         ],
         "title": "Action",
+        "type": "string"
+      },
+      "message": {
+        "title": "Message",
         "type": "string"
       },
       "owner_roles": {
@@ -3061,6 +3092,7 @@
     "required": [
       "cause_code",
       "action",
+      "message",
       "owner_roles"
     ],
     "title": "JobRecovery",
@@ -3676,6 +3708,11 @@
       "supervision_writes": {
         "default": false,
         "title": "Supervision Writes",
+        "type": "boolean"
+      },
+      "candidate_tier_writes": {
+        "default": false,
+        "title": "Candidate Tier Writes",
         "type": "boolean"
       },
       "overtime_line_limit_writes": {
@@ -4648,13 +4685,104 @@
               "min_per_pair",
               "max_min",
               "workload_spread",
-              "least_used_lead"
+              "least_used_lead",
+              "tiered_turns"
             ],
             "title": "Aim",
             "type": "string",
             "x-choice-metrics": {
               "least_used_lead": [
                 "lead_turns"
+              ],
+              "tiered_turns": [
+                "pair_exposure",
+                "duties"
+              ]
+            }
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 100,
+            "title": "Tiers",
+            "type": "array",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            },
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "turn_period": {
+            "anyOf": [
+              {
+                "enum": [
+                  "week",
+                  "month",
+                  "rota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Period",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            }
+          },
+          "history_length": {
+            "anyOf": [
+              {
+                "maximum": 366,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "History Length",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            }
+          },
+          "history_unit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "days",
+                  "weeks",
+                  "months"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "History Unit",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
               ]
             }
           },
@@ -9120,6 +9248,142 @@
         "title": "AllocationRoundScope",
         "type": "object"
       },
+      "BaselineDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "source_family": {
+            "title": "Source Family",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Id"
+          },
+          "row_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Revision"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "field_scope": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Field Scope",
+            "type": "array"
+          },
+          "definition_history_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Definition History Id"
+          },
+          "metadata": {
+            "$ref": "#/$defs/BaselineDependencyMetadata"
+          }
+        },
+        "required": [
+          "source_family",
+          "mode"
+        ],
+        "title": "BaselineDependency",
+        "type": "object"
+      },
+      "BaselineDependencyMetadata": {
+        "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      },
       "ChangedInputFact": {
         "additionalProperties": false,
         "properties": {
@@ -9729,7 +9993,7 @@
       },
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -9833,10 +10097,28 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number",
+              "runs_out",
+              "ran_out",
+              "damaged",
+              "unreadable",
+              "advice_only"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -10373,6 +10655,19 @@
             "default": null,
             "title": "Population Note"
           },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
+          },
           "must": {
             "minimum": 0,
             "title": "Must",
@@ -10619,6 +10914,131 @@
         "title": "GenerationApplied",
         "type": "object"
       },
+      "GenerationBaselineDependencyCounts": {
+        "additionalProperties": true,
+        "properties": {
+          "captured": {
+            "default": 0,
+            "title": "Captured",
+            "type": "integer"
+          },
+          "live": {
+            "default": 0,
+            "title": "Live",
+            "type": "integer"
+          },
+          "safety_overlay": {
+            "default": 0,
+            "title": "Safety Overlay",
+            "type": "integer"
+          },
+          "derived": {
+            "default": 0,
+            "title": "Derived",
+            "type": "integer"
+          }
+        },
+        "title": "GenerationBaselineDependencyCounts",
+        "type": "object"
+      },
+      "GenerationBaselineReference": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          },
+          "snapshot_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snapshot Hash"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "included_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Sources",
+            "type": "array"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkspaceBaselineManifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "manifest_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest State"
+          }
+        },
+        "title": "GenerationBaselineReference",
+        "type": "object"
+      },
       "GenerationContinuation": {
         "additionalProperties": false,
         "description": "Search-time accounting for a run continued from a saved checkpoint.",
@@ -10651,6 +11071,189 @@
           "total_search_seconds"
         ],
         "title": "GenerationContinuation",
+        "type": "object"
+      },
+      "GenerationManifestGenerationSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Engine"
+          },
+          "compiler": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compiler"
+          },
+          "source_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Digest"
+          },
+          "build_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Build Digest"
+          },
+          "baseline_manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Manifest Hash"
+          },
+          "baseline_dependency_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Dependency Count"
+          },
+          "baseline_dependency_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationBaselineDependencyCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "GenerationManifestGenerationSummary",
+        "type": "object"
+      },
+      "GenerationManifestSourcesSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "requested": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested",
+            "type": "array"
+          },
+          "included": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included",
+            "type": "array"
+          },
+          "omitted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted",
+            "type": "array"
+          }
+        },
+        "title": "GenerationManifestSourcesSummary",
+        "type": "object"
+      },
+      "GenerationManifestSummary": {
+        "additionalProperties": true,
+        "description": "Typed public summary of a generation run's baseline and row-level manifest provenance.",
+        "properties": {
+          "format": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Format"
+          },
+          "baseline": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationBaselineReference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationManifestSourcesSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationManifestGenerationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "input_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Fingerprint"
+          }
+        },
+        "title": "GenerationManifestSummary",
         "type": "object"
       },
       "GenerationNotApplied": {
@@ -11103,6 +11706,28 @@
             ],
             "default": null
           },
+          "ranked_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -11290,6 +11915,344 @@
           "id"
         ],
         "title": "ProposalReconciliation",
+        "type": "object"
+      },
+      "RankedTurnDates": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RankedTurnDates",
+        "type": "object"
+      },
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRule"
+            },
+            "title": "Pools",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "pools",
+          "rows",
+          "values"
+        ],
+        "title": "RankedTurnReport",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      },
+      "RankedTurnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "unit": {
+            "enum": [
+              "named_supervisor",
+              "service_group"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "tiers": {
+            "minimum": 1,
+            "title": "Tiers",
+            "type": "integer"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/$defs/RankedTurnDates"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnDates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal_id",
+          "rule_id",
+          "revision",
+          "line_id",
+          "unit",
+          "tiers",
+          "period",
+          "history"
+        ],
+        "title": "RankedTurnRule",
         "type": "object"
       },
       "RotaReviewItem": {
@@ -13361,6 +14324,84 @@
         ],
         "title": "WishReason",
         "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "baseline_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest Hash"
+          },
+          "dependency_count": {
+            "default": 0,
+            "title": "Dependency Count",
+            "type": "integer"
+          },
+          "captured_count": {
+            "default": 0,
+            "title": "Captured Count",
+            "type": "integer"
+          },
+          "live_count": {
+            "default": 0,
+            "title": "Live Count",
+            "type": "integer"
+          },
+          "safety_overlay_count": {
+            "default": 0,
+            "title": "Safety Overlay Count",
+            "type": "integer"
+          },
+          "derived_count": {
+            "default": 0,
+            "title": "Derived Count",
+            "type": "integer"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/$defs/BaselineDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseline_id",
+          "workspace_id"
+        ],
+        "title": "WorkspaceBaselineManifest",
+        "type": "object"
       }
     },
     "additionalProperties": true,
@@ -13459,6 +14500,17 @@
         "anyOf": [
           {
             "$ref": "#/$defs/ProposalReconciliation"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "generation_manifest": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationManifestSummary"
           },
           {
             "type": "null"
@@ -13685,6 +14737,19 @@
         ],
         "default": null,
         "title": "Removal Indexes"
+      },
+      "reviewed_identity": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reviewed Identity"
       }
     },
     "required": [
@@ -20755,13 +21820,104 @@
               "min_per_pair",
               "max_min",
               "workload_spread",
-              "least_used_lead"
+              "least_used_lead",
+              "tiered_turns"
             ],
             "title": "Aim",
             "type": "string",
             "x-choice-metrics": {
               "least_used_lead": [
                 "lead_turns"
+              ],
+              "tiered_turns": [
+                "pair_exposure",
+                "duties"
+              ]
+            }
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 100,
+            "title": "Tiers",
+            "type": "array",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            },
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "turn_period": {
+            "anyOf": [
+              {
+                "enum": [
+                  "week",
+                  "month",
+                  "rota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Period",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            }
+          },
+          "history_length": {
+            "anyOf": [
+              {
+                "maximum": 366,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "History Length",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            }
+          },
+          "history_unit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "days",
+                  "weeks",
+                  "months"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "History Unit",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
               ]
             }
           },
@@ -25713,6 +26869,146 @@
     "type": "object"
   },
   "WorkspaceCompactDetail": {
+    "$defs": {
+      "ChangedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "change": {
+            "enum": [
+              "changed",
+              "added",
+              "removed"
+            ],
+            "title": "Change",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "change"
+        ],
+        "title": "ChangedRule",
+        "type": "object"
+      },
+      "ReviewedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name"
+        ],
+        "title": "ReviewedRule",
+        "type": "object"
+      },
+      "ReviewedRuleChanges": {
+        "additionalProperties": false,
+        "description": "For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.\n`same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known.",
+        "properties": {
+          "state": {
+            "enum": [
+              "same",
+              "changed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/$defs/ChangedRule"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "not_checked": {
+            "items": {
+              "$ref": "#/$defs/ReviewedRule"
+            },
+            "title": "Not Checked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "changed",
+          "not_checked"
+        ],
+        "title": "ReviewedRuleChanges",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "view": {
@@ -25812,6 +27108,17 @@
         ],
         "default": null,
         "title": "Planning Context"
+      },
+      "rule_changes": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReviewedRuleChanges"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
@@ -28215,7 +29522,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -28319,10 +29626,28 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number",
+              "runs_out",
+              "ran_out",
+              "damaged",
+              "unreadable",
+              "advice_only"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -28772,6 +30097,34 @@
             "title": "Finding Key",
             "type": "string"
           },
+          "issue_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issue Key"
+          },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -28990,6 +30343,18 @@
           "key": {
             "title": "Key",
             "type": "string"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
           },
           "code": {
             "title": "Code",
@@ -29598,6 +30963,19 @@
             ],
             "default": null,
             "title": "Population Note"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "must": {
             "minimum": 0,
@@ -30370,6 +31748,13 @@
               "type": "string"
             },
             "title": "Finding Keys",
+            "type": "array"
+          },
+          "canonical_finding_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Canonical Finding Keys",
             "type": "array"
           },
           "observation_ids": {
@@ -31309,6 +32694,34 @@
             "title": "Finding Key",
             "type": "string"
           },
+          "issue_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issue Key"
+          },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -31584,6 +32997,13 @@
             "title": "Finding Keys",
             "type": "array"
           },
+          "canonical_finding_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Canonical Finding Keys",
+            "type": "array"
+          },
           "observation_ids": {
             "items": {
               "type": "string"
@@ -31645,6 +33065,44 @@
       "fingerprint"
     ],
     "title": "RotaCauseSummary",
+    "type": "object"
+  },
+  "WorkerSummary": {
+    "additionalProperties": false,
+    "description": "Small workspace summary projection used by check-worker liveness controls.",
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "worker_liveness": {
+        "enum": [
+          "running",
+          "not_responding",
+          "never_seen"
+        ],
+        "title": "Worker Liveness",
+        "type": "string"
+      },
+      "worker_heartbeat_max_age_seconds": {
+        "maximum": 86400,
+        "minimum": 1,
+        "title": "Worker Heartbeat Max Age Seconds",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "revision",
+      "worker_liveness",
+      "worker_heartbeat_max_age_seconds"
+    ],
+    "title": "WorkerSummary",
     "type": "object"
   },
   "PublishedScheduleSummary": {
@@ -32582,7 +34040,97 @@
     "title": "WorkspaceBaselineResponse",
     "type": "object"
   },
+  "BaselineDependencyMetadata": {
+    "additionalProperties": false,
+    "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+    "properties": {
+      "entity_kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Entity Kind"
+      },
+      "label": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Label"
+      },
+      "name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Name"
+      }
+    },
+    "title": "BaselineDependencyMetadata",
+    "type": "object"
+  },
   "BaselineDependency": {
+    "$defs": {
+      "BaselineDependencyMetadata": {
+        "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "id": {
@@ -32640,13 +34188,6 @@
         "title": "Row Revision"
       },
       "mode": {
-        "enum": [
-          "captured",
-          "captured_safety",
-          "live",
-          "safety_overlay",
-          "derived"
-        ],
         "title": "Mode",
         "type": "string"
       },
@@ -32671,9 +34212,7 @@
         "title": "Definition History Id"
       },
       "metadata": {
-        "additionalProperties": true,
-        "title": "Metadata",
-        "type": "object"
+        "$ref": "#/$defs/BaselineDependencyMetadata"
       }
     },
     "required": [
@@ -32743,13 +34282,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -32774,9 +34306,7 @@
             "title": "Definition History Id"
           },
           "metadata": {
-            "additionalProperties": true,
-            "title": "Metadata",
-            "type": "object"
+            "$ref": "#/$defs/BaselineDependencyMetadata"
           }
         },
         "required": [
@@ -32785,9 +34315,53 @@
         ],
         "title": "BaselineDependency",
         "type": "object"
+      },
+      "BaselineDependencyMetadata": {
+        "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
       }
     },
-    "additionalProperties": false,
+    "additionalProperties": true,
     "properties": {
       "id": {
         "anyOf": [
@@ -32924,13 +34498,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -32955,9 +34522,7 @@
             "title": "Definition History Id"
           },
           "metadata": {
-            "additionalProperties": true,
-            "title": "Metadata",
-            "type": "object"
+            "$ref": "#/$defs/BaselineDependencyMetadata"
           }
         },
         "required": [
@@ -32967,8 +34532,52 @@
         "title": "BaselineDependency",
         "type": "object"
       },
-      "WorkspaceBaselineManifest": {
+      "BaselineDependencyMetadata": {
         "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": true,
         "properties": {
           "id": {
             "anyOf": [
@@ -33056,14 +34665,17 @@
         "type": "array"
       },
       "total": {
+        "minimum": 0,
         "title": "Total",
         "type": "integer"
       },
       "limit": {
+        "minimum": 1,
         "title": "Limit",
         "type": "integer"
       },
       "offset": {
+        "minimum": 0,
         "title": "Offset",
         "type": "integer"
       },
@@ -33081,6 +34693,18 @@
           }
         ],
         "default": null
+      },
+      "manifest_state": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest State"
       }
     },
     "required": [
@@ -33092,8 +34716,518 @@
     "title": "WorkspaceBaselineDependenciesPage",
     "type": "object"
   },
+  "BaselineRuleChange": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "baseline": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Baseline"
+      },
+      "department": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Department"
+      },
+      "draft": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Draft"
+      },
+      "baseline_known": {
+        "title": "Baseline Known",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "baseline",
+      "department",
+      "draft",
+      "baseline_known"
+    ],
+    "title": "BaselineRuleChange",
+    "type": "object"
+  },
+  "BaselineRefreshFieldChange": {
+    "additionalProperties": false,
+    "properties": {
+      "field": {
+        "title": "Field",
+        "type": "string"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "baseline": {
+        "title": "Baseline"
+      },
+      "department": {
+        "title": "Department"
+      },
+      "draft": {
+        "title": "Draft"
+      },
+      "baseline_known": {
+        "title": "Baseline Known",
+        "type": "boolean"
+      },
+      "both_limits": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Both Limits"
+      }
+    },
+    "required": [
+      "field",
+      "label",
+      "baseline",
+      "department",
+      "draft",
+      "baseline_known"
+    ],
+    "title": "BaselineRefreshFieldChange",
+    "type": "object"
+  },
+  "BaselineCatalogueChange": {
+    "$defs": {
+      "BaselineRefreshFieldChange": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "baseline": {
+            "title": "Baseline"
+          },
+          "department": {
+            "title": "Department"
+          },
+          "draft": {
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          },
+          "both_limits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Both Limits"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRefreshFieldChange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "catalogue": {
+        "title": "Catalogue",
+        "type": "string"
+      },
+      "key": {
+        "title": "Key",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "fields": {
+        "items": {
+          "$ref": "#/$defs/BaselineRefreshFieldChange"
+        },
+        "title": "Fields",
+        "type": "array"
+      }
+    },
+    "required": [
+      "catalogue",
+      "key",
+      "id",
+      "name",
+      "fields"
+    ],
+    "title": "BaselineCatalogueChange",
+    "type": "object"
+  },
+  "BaselineRefreshChange": {
+    "$defs": {
+      "BaselineCatalogueChange": {
+        "additionalProperties": false,
+        "properties": {
+          "catalogue": {
+            "title": "Catalogue",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/$defs/BaselineRefreshFieldChange"
+            },
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "catalogue",
+          "key",
+          "id",
+          "name",
+          "fields"
+        ],
+        "title": "BaselineCatalogueChange",
+        "type": "object"
+      },
+      "BaselineRefreshFieldChange": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "baseline": {
+            "title": "Baseline"
+          },
+          "department": {
+            "title": "Department"
+          },
+          "draft": {
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          },
+          "both_limits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Both Limits"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRefreshFieldChange",
+        "type": "object"
+      },
+      "BaselineRuleChange": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "baseline": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRuleChange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source": {
+        "title": "Source",
+        "type": "string"
+      },
+      "status": {
+        "title": "Status",
+        "type": "string"
+      },
+      "snapshot_hash": {
+        "title": "Snapshot Hash",
+        "type": "string"
+      },
+      "department_hash": {
+        "title": "Department Hash",
+        "type": "string"
+      },
+      "draft_hash": {
+        "title": "Draft Hash",
+        "type": "string"
+      },
+      "safety": {
+        "title": "Safety",
+        "type": "boolean"
+      },
+      "mandatory": {
+        "title": "Mandatory",
+        "type": "boolean"
+      },
+      "rule_changes": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/BaselineRuleChange"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rule Changes"
+      },
+      "settings_changes": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/BaselineRefreshFieldChange"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Settings Changes"
+      },
+      "catalogue_changes": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/BaselineCatalogueChange"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Catalogue Changes"
+      },
+      "keep_available": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Keep Available"
+      },
+      "decision_group": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Decision Group"
+      }
+    },
+    "required": [
+      "source",
+      "status",
+      "snapshot_hash",
+      "department_hash",
+      "draft_hash",
+      "safety",
+      "mandatory"
+    ],
+    "title": "BaselineRefreshChange",
+    "type": "object"
+  },
   "BaselineRefreshPreview": {
     "$defs": {
+      "BaselineCatalogueChange": {
+        "additionalProperties": false,
+        "properties": {
+          "catalogue": {
+            "title": "Catalogue",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/$defs/BaselineRefreshFieldChange"
+            },
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "catalogue",
+          "key",
+          "id",
+          "name",
+          "fields"
+        ],
+        "title": "BaselineCatalogueChange",
+        "type": "object"
+      },
       "BaselineDependency": {
         "additionalProperties": false,
         "properties": {
@@ -33152,13 +35286,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -33183,9 +35310,7 @@
             "title": "Definition History Id"
           },
           "metadata": {
-            "additionalProperties": true,
-            "title": "Metadata",
-            "type": "object"
+            "$ref": "#/$defs/BaselineDependencyMetadata"
           }
         },
         "required": [
@@ -33195,8 +35320,282 @@
         "title": "BaselineDependency",
         "type": "object"
       },
-      "WorkspaceBaselineManifest": {
+      "BaselineDependencyMetadata": {
         "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      },
+      "BaselineRefreshChange": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "snapshot_hash": {
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "department_hash": {
+            "title": "Department Hash",
+            "type": "string"
+          },
+          "draft_hash": {
+            "title": "Draft Hash",
+            "type": "string"
+          },
+          "safety": {
+            "title": "Safety",
+            "type": "boolean"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "rule_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BaselineRuleChange"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Changes"
+          },
+          "settings_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BaselineRefreshFieldChange"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Settings Changes"
+          },
+          "catalogue_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BaselineCatalogueChange"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Changes"
+          },
+          "keep_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keep Available"
+          },
+          "decision_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Decision Group"
+          }
+        },
+        "required": [
+          "source",
+          "status",
+          "snapshot_hash",
+          "department_hash",
+          "draft_hash",
+          "safety",
+          "mandatory"
+        ],
+        "title": "BaselineRefreshChange",
+        "type": "object"
+      },
+      "BaselineRefreshFieldChange": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "baseline": {
+            "title": "Baseline"
+          },
+          "department": {
+            "title": "Department"
+          },
+          "draft": {
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          },
+          "both_limits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Both Limits"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRefreshFieldChange",
+        "type": "object"
+      },
+      "BaselineRuleChange": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "baseline": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft"
+          },
+          "baseline_known": {
+            "title": "Baseline Known",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "baseline",
+          "department",
+          "draft",
+          "baseline_known"
+        ],
+        "title": "BaselineRuleChange",
+        "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": true,
         "properties": {
           "id": {
             "anyOf": [
@@ -33482,8 +35881,7 @@
       },
       "changes": {
         "items": {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/BaselineRefreshChange"
         },
         "title": "Changes",
         "type": "array"
@@ -33552,6 +35950,18 @@
           }
         ],
         "default": null
+      },
+      "manifest_state": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest State"
       }
     },
     "required": [
@@ -33559,6 +35969,621 @@
       "comparison_hash"
     ],
     "title": "BaselineRefreshPreview",
+    "type": "object"
+  },
+  "GenerationBaselineDependencyCounts": {
+    "additionalProperties": true,
+    "properties": {
+      "captured": {
+        "default": 0,
+        "title": "Captured",
+        "type": "integer"
+      },
+      "live": {
+        "default": 0,
+        "title": "Live",
+        "type": "integer"
+      },
+      "safety_overlay": {
+        "default": 0,
+        "title": "Safety Overlay",
+        "type": "integer"
+      },
+      "derived": {
+        "default": 0,
+        "title": "Derived",
+        "type": "integer"
+      }
+    },
+    "title": "GenerationBaselineDependencyCounts",
+    "type": "object"
+  },
+  "GenerationBaselineManifestSummary": {
+    "$defs": {
+      "GenerationBaselineDependencyCounts": {
+        "additionalProperties": true,
+        "properties": {
+          "captured": {
+            "default": 0,
+            "title": "Captured",
+            "type": "integer"
+          },
+          "live": {
+            "default": 0,
+            "title": "Live",
+            "type": "integer"
+          },
+          "safety_overlay": {
+            "default": 0,
+            "title": "Safety Overlay",
+            "type": "integer"
+          },
+          "derived": {
+            "default": 0,
+            "title": "Derived",
+            "type": "integer"
+          }
+        },
+        "title": "GenerationBaselineDependencyCounts",
+        "type": "object"
+      }
+    },
+    "additionalProperties": true,
+    "description": "Caller-scoped row-level manifest totals attached to a generation run.",
+    "properties": {
+      "baseline_manifest_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Baseline Manifest Hash"
+      },
+      "baseline_dependency_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 0,
+        "title": "Baseline Dependency Count"
+      },
+      "baseline_dependency_counts": {
+        "$ref": "#/$defs/GenerationBaselineDependencyCounts"
+      }
+    },
+    "title": "GenerationBaselineManifestSummary",
+    "type": "object"
+  },
+  "GenerationManifestSummary": {
+    "$defs": {
+      "BaselineDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "source_family": {
+            "title": "Source Family",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Id"
+          },
+          "row_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Revision"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "field_scope": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Field Scope",
+            "type": "array"
+          },
+          "definition_history_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Definition History Id"
+          },
+          "metadata": {
+            "$ref": "#/$defs/BaselineDependencyMetadata"
+          }
+        },
+        "required": [
+          "source_family",
+          "mode"
+        ],
+        "title": "BaselineDependency",
+        "type": "object"
+      },
+      "BaselineDependencyMetadata": {
+        "additionalProperties": false,
+        "description": "Non-sensitive classification metadata for an indexed baseline dependency row.",
+        "properties": {
+          "entity_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "title": "BaselineDependencyMetadata",
+        "type": "object"
+      },
+      "GenerationBaselineDependencyCounts": {
+        "additionalProperties": true,
+        "properties": {
+          "captured": {
+            "default": 0,
+            "title": "Captured",
+            "type": "integer"
+          },
+          "live": {
+            "default": 0,
+            "title": "Live",
+            "type": "integer"
+          },
+          "safety_overlay": {
+            "default": 0,
+            "title": "Safety Overlay",
+            "type": "integer"
+          },
+          "derived": {
+            "default": 0,
+            "title": "Derived",
+            "type": "integer"
+          }
+        },
+        "title": "GenerationBaselineDependencyCounts",
+        "type": "object"
+      },
+      "GenerationBaselineReference": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          },
+          "snapshot_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snapshot Hash"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "included_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Sources",
+            "type": "array"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkspaceBaselineManifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "manifest_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest State"
+          }
+        },
+        "title": "GenerationBaselineReference",
+        "type": "object"
+      },
+      "GenerationManifestGenerationSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Engine"
+          },
+          "compiler": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compiler"
+          },
+          "source_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Digest"
+          },
+          "build_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Build Digest"
+          },
+          "baseline_manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Manifest Hash"
+          },
+          "baseline_dependency_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Dependency Count"
+          },
+          "baseline_dependency_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GenerationBaselineDependencyCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "GenerationManifestGenerationSummary",
+        "type": "object"
+      },
+      "GenerationManifestSourcesSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "requested": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested",
+            "type": "array"
+          },
+          "included": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included",
+            "type": "array"
+          },
+          "omitted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted",
+            "type": "array"
+          }
+        },
+        "title": "GenerationManifestSourcesSummary",
+        "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "baseline_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest Hash"
+          },
+          "dependency_count": {
+            "default": 0,
+            "title": "Dependency Count",
+            "type": "integer"
+          },
+          "captured_count": {
+            "default": 0,
+            "title": "Captured Count",
+            "type": "integer"
+          },
+          "live_count": {
+            "default": 0,
+            "title": "Live Count",
+            "type": "integer"
+          },
+          "safety_overlay_count": {
+            "default": 0,
+            "title": "Safety Overlay Count",
+            "type": "integer"
+          },
+          "derived_count": {
+            "default": 0,
+            "title": "Derived Count",
+            "type": "integer"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/$defs/BaselineDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseline_id",
+          "workspace_id"
+        ],
+        "title": "WorkspaceBaselineManifest",
+        "type": "object"
+      }
+    },
+    "additionalProperties": true,
+    "description": "Typed public summary of a generation run's baseline and row-level manifest provenance.",
+    "properties": {
+      "format": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Format"
+      },
+      "baseline": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationBaselineReference"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "sources": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationManifestSourcesSummary"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "generation": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationManifestGenerationSummary"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "input_fingerprint": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Input Fingerprint"
+      }
+    },
+    "title": "GenerationManifestSummary",
     "type": "object"
   },
   "WorkspaceInputPreview": {
@@ -37417,6 +40442,27 @@
         "title": "RelativeOperand",
         "type": "object"
       },
+      "RevisionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "title": "RevisionRef",
+        "type": "object"
+      },
       "RuleLine": {
         "additionalProperties": false,
         "description": "A line of a catalogue rule: who (person fields; empty: everyone), where (clinics, places, duty types; empty:\neverywhere), days and hours, its numbers, its own settings (by old rule kind, over the rule's), dates (end not\nincluded), the academic calendar entry it protects, and a note.",
@@ -38001,6 +41047,16 @@
         "title": "Acknowledged Overlaps",
         "type": "array",
         "writeOnly": true
+      },
+      "consolidates": {
+        "description": "Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.",
+        "items": {
+          "$ref": "#/$defs/RevisionRef"
+        },
+        "maxItems": 1999,
+        "title": "Consolidates",
+        "type": "array",
+        "writeOnly": true
       }
     },
     "required": [
@@ -38124,6 +41180,7 @@
           {
             "enum": [
               "invalid_rule_settings",
+              "unreadable_rule",
               "no_catalogue_slot",
               "mixed_conditions",
               "too_many_conditions",
@@ -38138,6 +41195,9 @@
               "safety_review",
               "pending_catalogue_proposal",
               "different_checks",
+              "catalogue_conversion",
+              "private_rota",
+              "outside_catalogue_dates",
               "fair_share_measure_missing",
               "pending_proposals",
               "selector_review",
@@ -38635,6 +41695,19 @@
         "maxItems": 2000,
         "title": "Conflicts",
         "type": "array"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
       }
     },
     "required": [
@@ -56332,6 +59405,7 @@
           }
         ],
         "default": null,
+        "description": "Only on the replay of a receipt stored before edit replies stopped carrying the whole Fix list. New replies send fix_list_delta; read /api/workspaces/{workspace_id}/fix-list for the whole list.",
         "title": "Fix List"
       },
       "fix_list_delta": {
@@ -72390,6 +75464,446 @@
     "title": "RuleCatalogueCheckContext",
     "type": "object"
   },
+  "RuleFamilyConflicts": {
+    "$defs": {
+      "RevisionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "title": "RevisionRef",
+        "type": "object"
+      },
+      "RuleFamilyNote": {
+        "additionalProperties": false,
+        "description": "What consolidating did where a source and the catalogue rule held the same line on the same dates.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "covered",
+              "strictest",
+              "split",
+              "same_line"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "source_line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Source Line Id",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "policy_id",
+          "line_id",
+          "source_line_id",
+          "message"
+        ],
+        "title": "RuleFamilyNote",
+        "type": "object"
+      },
+      "RuleFamilyReplacedLine": {
+        "additionalProperties": false,
+        "description": "What a replaced rule says today, and the lines that hold the same people, places and days in its place.",
+        "properties": {
+          "was": {
+            "additionalProperties": true,
+            "title": "Was",
+            "type": "object"
+          },
+          "now": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Now",
+            "type": "array"
+          }
+        },
+        "required": [
+          "was",
+          "now"
+        ],
+        "title": "RuleFamilyReplacedLine",
+        "type": "object"
+      },
+      "RuleFamilyReplacement": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "$ref": "#/$defs/RuleFamilyVersion"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/$defs/RuleFamilyReplacedLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy",
+          "lines"
+        ],
+        "title": "RuleFamilyReplacement",
+        "type": "object"
+      },
+      "RuleFamilyResolution": {
+        "additionalProperties": false,
+        "description": "The one supported way out of a conflict: propose the catalogue rule with `consolidates`. `changed_lines` are its new\nand changed lines and `removed_line_ids` those it drops; every other line stays as it is.",
+        "properties": {
+          "action": {
+            "const": "consolidate",
+            "title": "Action",
+            "type": "string"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "catalogue_version": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "Catalogue Version",
+            "type": "integer"
+          },
+          "expected_policy_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Policy Id"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "consolidates": {
+            "items": {
+              "$ref": "#/$defs/RevisionRef"
+            },
+            "title": "Consolidates",
+            "type": "array"
+          },
+          "changed_lines": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changed Lines",
+            "type": "array"
+          },
+          "removed_line_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Removed Line Ids",
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/$defs/RuleFamilyNote"
+            },
+            "title": "Notes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "action",
+          "supported",
+          "reason",
+          "catalogue_version",
+          "expected_policy_id",
+          "expected_revision",
+          "consolidates",
+          "changed_lines",
+          "removed_line_ids",
+          "notes"
+        ],
+        "title": "RuleFamilyResolution",
+        "type": "object"
+      },
+      "RuleFamilyVersion": {
+        "additionalProperties": false,
+        "description": "One rule in force in a policy family. `reason` says why a consolidation cannot take it over (none: it can).",
+        "properties": {
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "catalogue",
+              "rota_only",
+              "legacy"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          },
+          "workspace_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Name"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "proposed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective From"
+          },
+          "effective_to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first day it no longer applies; a rota-only rule ends with its rota.",
+            "title": "Effective To"
+          },
+          "lines": {
+            "minimum": 0,
+            "title": "Lines",
+            "type": "integer"
+          },
+          "safety": {
+            "title": "Safety",
+            "type": "boolean"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "invalid_rule_settings",
+                  "unreadable_rule",
+                  "no_catalogue_slot",
+                  "mixed_conditions",
+                  "too_many_conditions",
+                  "rota_only",
+                  "replaces_rule",
+                  "replaced_rule",
+                  "person_exceptions",
+                  "rota_adjustment",
+                  "target_override",
+                  "pending_replacement",
+                  "overtime_limit_needed",
+                  "safety_review",
+                  "pending_catalogue_proposal",
+                  "different_checks",
+                  "catalogue_conversion",
+                  "private_rota",
+                  "outside_catalogue_dates",
+                  "fair_share_measure_missing",
+                  "pending_proposals",
+                  "selector_review",
+                  "override_review",
+                  "already_converted",
+                  "source_default_needed",
+                  "overtime_people_needed",
+                  "inherited_default",
+                  "invalid_converted_catalogue",
+                  "invalid_converted_fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "policy_id",
+          "revision",
+          "name",
+          "kind",
+          "source",
+          "workspace_id",
+          "workspace_name",
+          "status",
+          "effective_from",
+          "effective_to",
+          "lines",
+          "safety",
+          "reason_code",
+          "reason"
+        ],
+        "title": "RuleFamilyVersion",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "The versions of one policy family that apply on the same dates (none: no conflict) and how to resolve them.\n`replaces`: the rules the waiting proposal takes over, else those `resolution` would, with their old and new lines.",
+    "properties": {
+      "catalogue_id": {
+        "title": "Catalogue Id",
+        "type": "string"
+      },
+      "catalogue_version": {
+        "enum": [
+          1,
+          2
+        ],
+        "title": "Catalogue Version",
+        "type": "integer"
+      },
+      "day": {
+        "format": "date",
+        "title": "Day",
+        "type": "string"
+      },
+      "versions": {
+        "items": {
+          "$ref": "#/$defs/RuleFamilyVersion"
+        },
+        "title": "Versions",
+        "type": "array"
+      },
+      "resolution": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RuleFamilyResolution"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "replaces": {
+        "items": {
+          "$ref": "#/$defs/RuleFamilyReplacement"
+        },
+        "title": "Replaces",
+        "type": "array"
+      }
+    },
+    "required": [
+      "catalogue_id",
+      "catalogue_version",
+      "day",
+      "versions",
+      "resolution",
+      "replaces"
+    ],
+    "title": "RuleFamilyConflicts",
+    "type": "object"
+  },
   "CatalogueCounts": {
     "additionalProperties": false,
     "description": "Compact catalogue counts used by setup badges, including the checker-owned rules count.",
@@ -73832,6 +77346,11 @@
         "default": false,
         "title": "Include Unresolved",
         "type": "boolean"
+      },
+      "whole_day": {
+        "default": false,
+        "title": "Whole Day",
+        "type": "boolean"
       }
     },
     "required": [
@@ -74530,6 +78049,19 @@
             ],
             "default": null,
             "title": "Population Note"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "must": {
             "minimum": 0,
@@ -77725,6 +81257,28 @@
             ],
             "default": null
           },
+          "ranked_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -77912,6 +81466,344 @@
           "id"
         ],
         "title": "ProposalReconciliation",
+        "type": "object"
+      },
+      "RankedTurnDates": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RankedTurnDates",
+        "type": "object"
+      },
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRule"
+            },
+            "title": "Pools",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "pools",
+          "rows",
+          "values"
+        ],
+        "title": "RankedTurnReport",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      },
+      "RankedTurnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "unit": {
+            "enum": [
+              "named_supervisor",
+              "service_group"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "tiers": {
+            "minimum": 1,
+            "title": "Tiers",
+            "type": "integer"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/$defs/RankedTurnDates"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnDates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal_id",
+          "rule_id",
+          "revision",
+          "line_id",
+          "unit",
+          "tiers",
+          "period",
+          "history"
+        ],
+        "title": "RankedTurnRule",
         "type": "object"
       },
       "WeeklyRoundExcluded": {
@@ -82225,6 +86117,18 @@
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
         "properties": {
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -83426,6 +87330,18 @@
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
         "properties": {
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -85137,6 +89053,18 @@
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
         "properties": {
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -86174,6 +90102,18 @@
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
         "properties": {
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -86696,6 +90636,52 @@
             "title": "Failure Class",
             "type": "string"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
+          "owner_roles": {
+            "items": {
+              "enum": [
+                "staff",
+                "coordinator",
+                "approver",
+                "credentialer",
+                "admin",
+                "auditor",
+                "programme_lead",
+                "operator",
+                "installation_admin"
+              ],
+              "type": "string"
+            },
+            "title": "Owner Roles",
+            "type": "array"
+          },
+          "remediation_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Path"
+          },
           "remediation_type": {
             "anyOf": [
               {
@@ -87135,7 +91121,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -87239,10 +91225,28 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number",
+              "runs_out",
+              "ran_out",
+              "damaged",
+              "unreadable",
+              "advice_only"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -87694,6 +91698,19 @@
             ],
             "default": null,
             "title": "Population Note"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "must": {
             "minimum": 0,
@@ -88164,7 +92181,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -88268,10 +92285,28 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number",
+              "runs_out",
+              "ran_out",
+              "damaged",
+              "unreadable",
+              "advice_only"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -88863,6 +92898,19 @@
             "minimum": 0,
             "title": "Could",
             "type": "integer"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "checking": {
             "default": false,
@@ -90549,6 +94597,28 @@
             ],
             "default": null
           },
+          "ranked_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -90736,6 +94806,344 @@
           "id"
         ],
         "title": "ProposalReconciliation",
+        "type": "object"
+      },
+      "RankedTurnDates": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RankedTurnDates",
+        "type": "object"
+      },
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRule"
+            },
+            "title": "Pools",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "pools",
+          "rows",
+          "values"
+        ],
+        "title": "RankedTurnReport",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      },
+      "RankedTurnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "unit": {
+            "enum": [
+              "named_supervisor",
+              "service_group"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "tiers": {
+            "minimum": 1,
+            "title": "Tiers",
+            "type": "integer"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/$defs/RankedTurnDates"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnDates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal_id",
+          "rule_id",
+          "revision",
+          "line_id",
+          "unit",
+          "tiers",
+          "period",
+          "history"
+        ],
+        "title": "RankedTurnRule",
         "type": "object"
       },
       "WeeklyRoundExcluded": {
@@ -92423,6 +96831,22 @@
             "title": "People",
             "type": "integer"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "assignment_type_id": {
             "title": "Assignment Type Id",
             "type": "string"
@@ -92519,6 +96943,34 @@
             ],
             "title": "Code",
             "type": "string"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
           },
           "failure_class": {
             "default": "data",
@@ -93418,6 +97870,34 @@
             "title": "Finding Key",
             "type": "string"
           },
+          "issue_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issue Key"
+          },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -93738,6 +98218,22 @@
             "title": "Code",
             "type": "string"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "failure_class": {
             "default": "data",
             "enum": [
@@ -94029,6 +98525,22 @@
             "title": "People",
             "type": "integer"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "assignment_type_id": {
             "title": "Assignment Type Id",
             "type": "string"
@@ -94125,6 +98637,34 @@
             ],
             "title": "Code",
             "type": "string"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
           },
           "failure_class": {
             "default": "data",
@@ -95102,6 +99642,205 @@
       }
     },
     "title": "GenerationControls",
+    "type": "object"
+  },
+  "SettingsHistory": {
+    "$defs": {
+      "SettingChange": {
+        "additionalProperties": false,
+        "description": "One setting in one save. `known` is false where the values were not kept: it changed, and no value is given.\nA known side left out means the setting followed its default.",
+        "properties": {
+          "section": {
+            "title": "Section",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "known": {
+            "title": "Known",
+            "type": "boolean"
+          },
+          "was": {
+            "default": null,
+            "title": "Was"
+          },
+          "now": {
+            "default": null,
+            "title": "Now"
+          },
+          "about": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "About"
+          }
+        },
+        "required": [
+          "section",
+          "field",
+          "known"
+        ],
+        "title": "SettingChange",
+        "type": "object"
+      },
+      "SettingsHistoryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/$defs/SettingChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "first": {
+            "default": false,
+            "title": "First",
+            "type": "boolean"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Department"
+          },
+          "undo": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SettingsUndo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "actor",
+          "reason",
+          "changes"
+        ],
+        "title": "SettingsHistoryEntry",
+        "type": "object"
+      },
+      "SettingsUndo": {
+        "additionalProperties": false,
+        "description": "The restore this setting already has. `latest`: it undoes the latest save; otherwise that save's values come back.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "payload": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Payload",
+            "type": "object"
+          },
+          "latest": {
+            "title": "Latest",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id",
+          "expected_revision",
+          "payload",
+          "latest"
+        ],
+        "title": "SettingsUndo",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "sections": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Sections",
+        "type": "array"
+      },
+      "entries": {
+        "items": {
+          "$ref": "#/$defs/SettingsHistoryEntry"
+        },
+        "title": "Entries",
+        "type": "array"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "maxLength": 400,
+            "pattern": "^[0-9a-f-]{0,36}(\\.[0-9a-f-]{0,36})+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next Cursor"
+      }
+    },
+    "required": [
+      "sections",
+      "entries",
+      "next_cursor"
+    ],
+    "title": "SettingsHistory",
     "type": "object"
   },
   "PwaManifest": {
@@ -104040,6 +108779,344 @@
   },
   "SelectionPreview": {
     "$defs": {
+      "RankedTurnDates": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RankedTurnDates",
+        "type": "object"
+      },
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRule"
+            },
+            "title": "Pools",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "pools",
+          "rows",
+          "values"
+        ],
+        "title": "RankedTurnReport",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      },
+      "RankedTurnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "unit": {
+            "enum": [
+              "named_supervisor",
+              "service_group"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "tiers": {
+            "minimum": 1,
+            "title": "Tiers",
+            "type": "integer"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/$defs/RankedTurnDates"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnDates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal_id",
+          "rule_id",
+          "revision",
+          "line_id",
+          "unit",
+          "tiers",
+          "period",
+          "history"
+        ],
+        "title": "RankedTurnRule",
+        "type": "object"
+      },
       "WeeklyRoundExcluded": {
         "additionalProperties": false,
         "properties": {
@@ -104356,12 +109433,254 @@
           }
         ],
         "default": null
+      },
+      "ranked_turns": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RankedTurnReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "rejected_turns": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RankedTurnReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
       "status"
     ],
     "title": "SelectionPreview",
+    "type": "object"
+  },
+  "RankedTurnPage": {
+    "$defs": {
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "One page of a run's ranked turn rows, from the result its proposal identity names.",
+    "properties": {
+      "rows": {
+        "items": {
+          "$ref": "#/$defs/RankedTurnRow"
+        },
+        "title": "Rows",
+        "type": "array"
+      },
+      "total": {
+        "minimum": 0,
+        "title": "Total",
+        "type": "integer"
+      },
+      "offset": {
+        "minimum": 0,
+        "title": "Offset",
+        "type": "integer"
+      },
+      "limit": {
+        "minimum": 1,
+        "title": "Limit",
+        "type": "integer"
+      },
+      "proposal_identity": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Proposal Identity"
+      }
+    },
+    "required": [
+      "rows",
+      "total",
+      "offset",
+      "limit",
+      "proposal_identity"
+    ],
+    "title": "RankedTurnPage",
     "type": "object"
   },
   "ContinuationPreviewInput": {
@@ -104416,6 +109735,19 @@
             ],
             "default": null,
             "title": "Removal Indexes"
+          },
+          "reviewed_identity": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reviewed Identity"
           }
         },
         "required": [

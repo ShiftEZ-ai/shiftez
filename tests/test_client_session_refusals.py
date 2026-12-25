@@ -1,4 +1,6 @@
 """Session refusals disclose only guidance appropriate to the action and current, visible saved seats."""
+import json
+
 import pytest
 
 from tests.test_client_app_fragments import cut
@@ -27,9 +29,6 @@ const focusedError=form=>{
   assert.equal(document.activeElement.tabIndex,-1);
 };
 const buttonText=(node,label)=>node.querySelectorAll('button').find(b=>b.textContent.trim()===label);
-// Hashing a command runs off the event loop, so a busy machine can outlast settle(): wait for the outcome itself.
-const {setTimeout:pause}=await import('node:timers/promises');
-const until=async ready=>{for(let i=0;i<1000&&!ready();i++)await pause(5);await settle();};
 """
 
 
@@ -326,7 +325,7 @@ for(const [kind,view] of [['draft.swap','Exchange'],['shift.copy','Copy']]){
 @pytest.mark.parametrize('phase', ['preview', 'command'])
 @pytest.mark.parametrize('code', ['NOT_FOUND', 'SUPERVISOR_UNAVAILABLE'])
 def test_exchange_and_copy_hold_the_form_when_their_one_stale_retry_is_refused(client_modules, phase, code):
-    # A stale Exchange or Copy is checked again and saved once more (#3953). A record or supervisor that became
+    # A stale Exchange or Copy is checked again and saved once more (#3953), on the next press when no check was seen. A record or supervisor that became
     # unavailable meanwhile ends it like any refusal: guidance only, the form kept, and nothing sent again.
     run(client_modules, f"const phase='{phase}',code='{code}';" + REFUSE + r"""
 const {draftImpact}=await mod('draft_impact.js');
@@ -348,6 +347,11 @@ for(const [kind,view] of [['draft.swap','Exchange'],['shift.copy','Copy']]){
   });
   const form=main.querySelector('form'),reason=form.querySelector('textarea');
   change(reason,'Keep this');submit(form);
+  // Without a check before the press the new one is shown first; the next press sends it.
+  if(phase==='command'){
+    await until(()=>/before this (exchange|copy) was checked/.test(form.textContent)&&!form.querySelector('[aria-busy]'));
+    assert.equal(writes.length,1);submit(form);
+  }
   await until(()=>form.querySelector('[role=alert]')&&!form.querySelector('[aria-busy]'));
   const sends=phase==='preview'?1:2;
   assert.equal(previews.splice(0).length,1);assert.equal(writes.length,sends);
@@ -457,7 +461,7 @@ bulkImpactDialog(ctx,{workspace,shifts},['from'],'release_unavailable',()=>asser
 const form=document.querySelector('form'),reason=form.querySelector('textarea');
 change(reason,'Keep my reason');
 buttonText(form,'Calculate impact').focus();buttonText(form,'Calculate impact').click();await settle();
-if(phase==='command'){buttonText(form,'Apply previewed draft change').focus();submit(form);}
+if(phase==='command'){buttonText(form,'Prepare automatic cover').focus();submit(form);}
 await issued.promise;await settle();
 assert.equal(reason.value,'Keep my reason');focusedError(form);
 if(code==='NOT_FOUND')assert.ok(form.textContent.includes(words('the rota',phase==='preview')),form.textContent);
@@ -465,7 +469,7 @@ else assert.match(form.textContent,/supervisor.*latest rota on Schedule.*authori
 assert.doesNotMatch(form.textContent,/Private|seat-|choose another|Retry/i);
 assert.equal(footer.length,phase==='preview'?0:1);
 assert.ok(buttonText(form,'Calculate impact').disabled);
-assert.ok(buttonText(form,'Apply previewed draft change').disabled);
+assert.ok(buttonText(form,'Prepare automatic cover').disabled);
 const sent=previews.length+writes.length;
 submit(form);buttonText(form,'Calculate impact').click();await settle();assert.equal(previews.length+writes.length,sent);
 """)
@@ -600,7 +604,8 @@ def test_refused_drag_exchange_and_selected_copy_use_the_dialog_actions(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
     run(client_modules, f"const drag={str(drag).lower()};" + REFUSE + r"""
-const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id;
@@ -633,7 +638,8 @@ def test_copying_past_a_supervisors_last_day_asks_for_another_day_while_the_rota
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
     run(client_modules, f"const phase='{phase}',gone={str(gone).lower()},edited={str(edited).lower()};" + REFUSE + r"""
-const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id,sent=()=>previews.length+writes.length;
@@ -1013,4 +1019,483 @@ assert.equal(link.value,'s2');assert.ok(!link.disabled);assert.ok(held());
 globalThis.fetch=ask;calculate(form);await until(()=>!held());
 const saved=new Promise(done=>form.addEventListener('rota-form-saved',done,{once:true}));
 submit(form);await saved;assert.equal(writes.at(-1).payload.participants[0].supervisor_person_id,'s2');
+""")
+
+
+# Copy, Exchange and the two recurring-session dialogs send their change through draftImpact without a session.
+DIALOG = REFUSE + r"""
+const {draftImpact}=await mod('draft_impact.js');
+const refusal=(status,code)=>new Response(JSON.stringify({error:{code,message:'Private record 73'}}),{status,headers:{'content-type':'application/json'}});
+const rota={...workspace,revision:5},shownFirst=['draft.swap','shift.copy'].includes(kind);
+let closed=false,extra={},first=()=>refusal(409,'STALE_REVISION'),second=()=>json({workspace:{...rota,revision:6},shifts:[]});
+let read=async()=>json({workspace:rota}),check=async()=>json(preview);
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/workspaces/w1'))return read();
+  const q=JSON.parse(opts.body);
+  if(path==='/api/planner/preview'){previews.push(q);return check(q);}
+  writes.push(q);return writes.length===1?first():second(q);
+};
+dom.formInto(main,()=>{closed=true;form.remove();},()=>{},f=>{
+  const note=document.createElement('textarea');f.append(note);
+  return draftImpact(f,ctx,()=>({kind,expected_revision:4,payload:{workspace_id:'w1',reason:note.value,...extra}}),kind==='draft.swap');
+});
+const form=main.querySelector('form'),reason=form.querySelector('textarea');
+const saveButton=buttonText(form,'Save'),calcBtn=buttonText(form,'Calculate draft impact');
+const done=async()=>{await until(()=>closed||!saveButton.hasAttribute('aria-busy'));};
+const alerts=()=>form.querySelectorAll('[role=alert]').map(n=>n.textContent);
+"""
+DIALOG_KINDS = ['shift.copy', 'draft.swap', 'series.expand', 'series.reconcile']
+# Sent once more, these can undo or repeat what another planner did: without a check on screen the new one is shown first.
+# An update of recurring sessions joins them with its tick (REPLACING), which the tests of all kinds leave out.
+SHOWN_FIRST = ['draft.swap', 'shift.copy']
+REPLACING = ('series.reconcile', {'replace_modified': True})
+EDITED = ('The rota changed, and you edited this meanwhile. The earlier changes were not saved. '
+          'Save again to save what is here now.')
+
+
+# Without a check before the press these send no second save by itself.
+@pytest.mark.parametrize('kind,during', [(kind, during) for kind in DIALOG_KINDS for during in ['rota read', 'check', 'refused check', 'refused save']
+    if kind not in SHOWN_FIRST or during != 'refused save'])
+def test_the_one_stale_retry_never_saves_values_edited_since(client_modules, kind, during):
+    run(client_modules, f"const kind='{kind}',during='{during}',edited={json.dumps(EDITED)};" + DIALOG + r"""
+const held=hold(),reached=hold();
+const wait=async answer=>{reached.send();await held.promise;return answer();};
+if(during==='rota read')read=()=>wait(()=>json({workspace:rota}));
+if(during==='check')check=()=>wait(()=>json(preview));
+if(during==='refused check')check=()=>wait(()=>refusal(422,'EDIT_INVALID'));
+if(during==='refused save')second=()=>wait(()=>refusal(422,'EDIT_INVALID'));
+change(reason,'First');submit(form);await reached.promise;
+change(reason,'Second');held.send();await done();
+assert.ok(!closed);assert.deepEqual(alerts(),[edited]);assert.doesNotMatch(form.textContent,/Private|73/);
+assert.equal(reason.value,'Second');assert.ok(!saveButton.disabled);
+const sent=during==='refused save'?2:1;assert.equal(writes.length,sent);
+check=async()=>json(preview);await tick(900);await settle();assert.equal(writes.length,sent,'nothing is saved until the person presses again');
+read=async()=>json({workspace:rota});first=second=()=>json({workspace:{...rota,revision:6},shifts:[]});
+submit(form);await until(()=>closed);
+assert.equal(writes.length,sent+1);assert.equal(writes.at(-1).payload.reason,'Second');
+""")
+
+
+@pytest.mark.parametrize('kind', [kind for kind in DIALOG_KINDS if kind not in SHOWN_FIRST])
+def test_the_one_stale_retry_still_saves_untouched_values_by_itself(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + DIALOG + r"""
+change(reason,'First');submit(form);await until(()=>closed);
+assert.deepEqual(writes.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[5,'First']]);assert.equal(previews.at(-1).expected_revision,5);
+""")
+
+
+UNSEEN = pytest.mark.parametrize('kind,extra,said', [
+    ('draft.swap', {}, 'The rota changed before this exchange was checked, so nothing was saved. These two may have been exchanged already.'),
+    ('shift.copy', {}, 'The rota changed before this copy was checked, so nothing was saved. Another planner may have made the same copy.'),
+    (*REPLACING, 'The rota changed before this update was checked, so nothing was saved. Another planner may have changed these sessions,'),
+], ids=['exchange', 'copy', 'update-replacing'])
+
+
+@UNSEEN
+def test_a_change_nobody_saw_checked_waits_for_a_press_once_the_rota_changed(client_modules, kind, extra, said):
+    """Another planner may have made this very exchange or copy, or changed what the update replaces."""
+    run(client_modules, f"const kind='{kind}',said={json.dumps(said)};" + REVIEW + f"extra={json.dumps(extra)};" + r"""
+found=()=>json(preview);change(reason,'First');await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.equal(writes.length,1);assert.equal(previews.at(-1).expected_revision,5);
+assert.ok(form.textContent.includes(said),form.textContent);
+await tick(900);await settle();assert.equal(writes.length,1,'nothing is sent by itself');
+await press();assert.ok(closed);assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[5,'First']]);
+""")
+
+
+@UNSEEN
+@pytest.mark.parametrize('moved', ['the rota', 'only its inputs'])
+def test_such_a_change_still_saves_by_itself_when_nothing_changed_for_it(client_modules, kind, extra, said, moved):
+    """Its check was on screen and is the same for the newer rota, or the rota did not change at all. (The server never gives
+    a copy the same check twice, since new sessions get new ids: test_browser_unseen_draft_change.py.)"""
+    run(client_modules, f"const kind='{kind}',inputs={str(moved != 'the rota').lower()};" + REVIEW + f"extra={json.dumps(extra)};" + r"""
+found=()=>json(preview);change(reason,'First');rota.revision=4;
+if(inputs){const store=first;first=()=>refusal(409,'STALE_INPUTS');second=store;}
+else{calcBtn.click();await until(()=>previews.length===1);await settle();rota.revision=5;}
+await press();assert.ok(closed);assert.equal(writes.length,2);
+assert.deepEqual(stored.map(q=>q.expected_revision),[inputs?4:5]);
+""")
+
+
+def test_a_retry_that_fails_on_the_server_never_says_that_the_earlier_values_were_not_saved(client_modules):
+    # Unlike a refusal, a server error does not prove that nothing was saved.
+    run(client_modules, "const kind='series.expand';" + DIALOG + r"""
+const held=hold(),reached=hold();
+second=async()=>{reached.send();await held.promise;return refusal(500,'INTERNAL_ERROR');};
+change(reason,'First');submit(form);await reached.promise;change(reason,'Second');held.send();await done();
+assert.ok(!closed);assert.equal(writes.length,2);assert.equal(alerts().length,1);assert.doesNotMatch(alerts()[0],/were not saved/);
+assert.equal(reason.value,'Second');
+""")
+
+
+# Without a check before the press these send no second save by itself.
+@pytest.mark.parametrize('kind,stage', [(kind, stage) for kind in DIALOG_KINDS for stage in ['preview', 'save', 'rota read', 'second check', 'second save']
+    if kind not in SHOWN_FIRST or stage != 'second save'])
+@pytest.mark.parametrize('closed_by', ['no longer a draft', 'access ended'])
+def test_a_rota_closed_to_the_dialog_holds_it_for_good(client_modules, kind, stage, closed_by):
+    run(client_modules, f"const kind='{kind}',stage='{stage}',ended={str(closed_by == 'access ended').lower()};" + DIALOG + r"""
+const shut=()=>ended?refusal(403,'FORBIDDEN'):refusal(409,'WORKFLOW_STATE');
+if(stage==='preview')check=async()=>shut();
+if(stage==='save')first=shut;
+if(stage==='rota read')read=async()=>ended?shut():json({workspace:{...rota,status:'submitted'}});
+if(stage==='second check')check=async()=>shut();
+if(stage==='second save')second=shut;
+change(reason,'Keep this');
+if(stage==='preview'){calcBtn.click();await until(()=>alerts().length);}else{submit(form);await done();}
+await settle();
+const said=ended?'Your access to this rota has changed. Check the latest rota on Schedule.'
+  :'This rota is no longer a draft, so nothing was saved. Check the latest rota on Schedule.';
+assert.ok(!closed);assert.deepEqual(alerts(),[said]);assert.doesNotMatch(form.textContent,/Private|73/);
+assert.ok(saveButton.disabled);assert.ok(calcBtn.disabled);assert.equal(reason.value,'Keep this');
+const sent=previews.length+writes.length;
+change(reason,'Keep editing');submit(form);calcBtn.click();await tick(50);await tick(900);await settle();
+assert.equal(previews.length+writes.length,sent);assert.ok(saveButton.disabled);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_another_refusal_leaves_the_dialog_usable(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + DIALOG + r"""
+first=()=>refusal(403,'GROUP_EDIT_AUTHORITY');
+change(reason,'First');submit(form);await done();
+assert.ok(!closed);assert.ok(!saveButton.disabled);assert.ok(!calcBtn.disabled);
+change(reason,'Second');submit(form);await until(()=>closed);assert.equal(writes.at(-1).payload.reason,'Second');
+""")
+
+
+# The rota as the server holds it: a check or a save for any other revision is stale.
+REVIEW = DIALOG + r"""
+const high=(message='High')=>({...preview,source_fingerprint:'fp-'+rota.revision,
+  validation:{valid:true,error_count:0,warning_count:1,findings:[{severity:'warning',code:'MAX_HOURS',message}]}});
+let found=()=>json(high());
+check=async q=>q.expected_revision===rota.revision?found(q):refusal(409,'STALE_REVISION');
+let stored=[];
+first=second=()=>{const q=writes.at(-1);if(q.expected_revision!==rota.revision)return refusal(409,'STALE_REVISION');
+  stored.push(q);return json({workspace:{...rota,revision:rota.revision+1},shifts:[]});};
+const press=async()=>{submit(form);await done();await settle();};
+const review=/Nothing was saved. Review the updated impact and try saving again|^What this changesCalculate draft impactThe rota changed before this (exchange|copy) was checked, so nothing was saved\./;
+"""
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_a_reviewed_finding_is_saved_once_for_the_revision_it_was_found_at(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+change(reason,'First');await press();
+assert.ok(!closed);assert.match(form.textContent,review);assert.deepEqual(stored,[]);
+submit(form);submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint,q.payload.reason]),[[5,'fp-5','First']]);
+assert.equal(writes.length,2);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('same', [True, False])
+def test_a_rota_changed_again_after_the_review_is_reviewed_again_before_anything_is_saved(client_modules, kind, same):
+    run(client_modules, f"const kind='{kind}',same={str(same).lower()};" + REVIEW + r"""
+change(reason,'First');await press();
+rota.revision=6;if(!same)found=()=>json(high('Another finding'));
+await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.match(form.textContent,review);
+assert.equal(form.textContent.includes('Another finding'),!same);assert.equal(previews.at(-1).expected_revision,6);
+submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint]),[[6,'fp-6']]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('at', ['check', 'save'])
+def test_a_blocking_finding_is_never_saved_after_a_review(client_modules, kind, at):
+    run(client_modules, f"const kind='{kind}',where='{at}';" + REVIEW + r"""
+if(where==='check')found=()=>refusal(422,'EDIT_INVALID');
+const save=first;let blocked=0;
+first=second=()=>writes.at(-1).expected_revision===rota.revision?(blocked++,refusal(422,'EDIT_INVALID')):save();
+change(reason,'First');for(let i=0;i<4;i++)await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.equal(blocked>0,where==='save');
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_an_edit_after_the_review_is_checked_before_it_is_saved(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+change(reason,'First');await press();
+found=()=>json(high('Found for the edit'));change(reason,'Second');
+await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.match(form.textContent,/Found for the edit/);
+assert.equal(previews.at(-1).payload.reason,'Second');assert.equal(previews.at(-1).expected_revision,5);
+submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[5,'Second']]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_calculate_after_the_rota_changed_checks_it_as_it_is_now(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+change(reason,'First');calcBtn.click();await until(()=>!calcBtn.disabled);
+assert.deepEqual(previews.map(q=>q.expected_revision),[4,5]);assert.match(form.textContent,/High/);assert.deepEqual(alerts(),[]);
+submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint]),[[5,'fp-5']]);assert.equal(writes.length,1);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_calculate_gives_up_on_a_rota_that_keeps_changing_and_stays_usable(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+const settled=check;
+// A check of an earlier state is on screen before the rota starts moving.
+change(reason,'First');await tick(900);await until(()=>!calcBtn.disabled);  // Exchange checks an edit by itself
+calcBtn.click();await until(()=>!calcBtn.disabled);assert.match(form.textContent,/High/);
+const before=previews.length;
+check=async()=>{rota.revision++;return refusal(409,'STALE_REVISION');};
+calcBtn.click();await until(()=>!calcBtn.disabled);await settle();
+assert.equal(previews.length-before,3);
+assert.match(form.textContent,/The rota keeps changing. Nothing has been saved. Calculate again./);
+assert.doesNotMatch(form.textContent,/High|Calculating|Private|73/);assert.equal(reason.value,'First');
+assert.ok(!closed);assert.ok(!saveButton.disabled);assert.deepEqual(writes,[]);
+await tick(900);await settle();assert.equal(previews.length-before,3,'nothing goes on by itself');
+// Save has no check to stand on: the rota is read and checked, and what it finds is shown first.
+check=settled;await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.match(form.textContent,review);assert.equal(writes[0].expected_fingerprint,undefined);
+assert.equal(writes[0].expected_revision,4);
+submit(form);await until(()=>closed);assert.deepEqual(stored.map(q=>q.expected_revision),[rota.revision]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_calculate_shows_the_result_when_the_rota_settles_within_the_rounds(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+const settled=check;let moves=2;
+check=async q=>moves-->0?(rota.revision++,refusal(409,'STALE_REVISION')):settled(q);
+// Twice in a row: the rounds of one press are not counted against the next.
+for(const last of [7,9]){
+  moves=2;const before=previews.length;
+  change(reason,'For '+last);calcBtn.click();await until(()=>!calcBtn.disabled);
+  assert.equal(previews.length-before,3);assert.equal(previews.at(-1).expected_revision,last);
+  assert.match(form.textContent,/High/);assert.doesNotMatch(form.textContent,/keeps changing/);
+}
+submit(form);await until(()=>closed);assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint]),[[9,'fp-9']]);
+""")
+
+
+@pytest.mark.parametrize('kind,stale', [(kind, stale) for kind in DIALOG_KINDS for stale in ['check', 'save']
+    if kind not in SHOWN_FIRST or stale != 'save'])
+def test_a_save_retries_once_at_most_on_a_rota_that_keeps_changing(client_modules, kind, stale):
+    run(client_modules, f"const kind='{kind}',where='{stale}';" + REVIEW + r"""
+first=second=()=>{rota.revision++;return refusal(409,'STALE_REVISION');};
+check=async()=>{if(where==='check'){rota.revision++;return refusal(409,'STALE_REVISION');}return json(preview);};
+change(reason,'First');await press();
+assert.equal(writes.length,where==='save'?2:1);assert.equal(previews.length,1);
+assert.ok(!closed);assert.ok(!saveButton.disabled);assert.match(form.textContent,/The rota changed again while retrying/);
+await tick(900);await settle();assert.equal(writes.length,where==='save'?2:1);
+""")
+
+
+# A save that the server took although its answer never came: the revision it leads to makes the next save stale.
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('unknown', ['server fault', 'session renewed'])
+def test_after_a_save_that_may_have_gone_through_nothing_is_saved_without_a_new_press(client_modules, kind, unknown):
+    run(client_modules, f"const kind='{kind}',renewed={str(unknown == 'session renewed').lower()};" + REVIEW + r"""
+// The check finds nothing, so without that first save the retry would save by itself.
+found=()=>json(preview);rota.revision=4;
+const save=first,held=hold(),reached=hold();
+first=async()=>{const reply=save();rota.revision=5;reached.send();await held.promise;return renewed?reply:refusal(500,'INTERNAL_ERROR');};
+change(reason,'First');submit(form);await reached.promise;assert.equal(stored.length,1);
+if(renewed){globalThis.document.cookie='';api.clearSessionState();}
+held.send();await done();assert.ok(!closed);
+if(renewed)assert.deepEqual(alerts(),['Couldn’t confirm whether it saved. Check the rota before trying again.']);
+change(reason,'Second');await press();
+assert.equal(stored.length,1,'saved a second time by itself');assert.ok(!closed);
+assert.match(form.textContent,/an earlier save of yours could not be confirmed: it may be in the rota already/);
+assert.doesNotMatch(form.textContent,/Nothing was saved/);
+await tick(900);await settle();assert.equal(stored.length,1);
+submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[5,'Second']]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_a_read_that_fails_during_the_retry_does_not_count_as_a_save_that_may_have_gone_through(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+found=()=>json(preview);const known=read;read=async()=>fail(503);
+change(reason,'First');await press();assert.ok(!closed);assert.deepEqual(stored,[]);
+read=known;await press();if(shownFirst){assert.match(form.textContent,/before this (exchange|copy) was checked/);assert.doesNotMatch(form.textContent,/could not be confirmed/);await press();}assert.ok(closed);
+assert.equal(stored.length,1);assert.equal(stored[0].expected_revision,5);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('status,code', [(503, 'RULE_CATALOGUE_BUSY'), (503, 'DATABASE_READ_TIMEOUT'), (429, 'RATE_LIMITED')])
+def test_a_definite_refusal_is_never_taken_for_a_save_that_may_have_gone_through(client_modules, kind, status, code):
+    run(client_modules, f"const kind='{kind}',status={status},code='{code}';" + REVIEW + r"""
+found=()=>json(preview);const save=first;first=()=>refusal(status,code);
+change(reason,'First');await press();assert.ok(!closed);assert.deepEqual(stored,[]);assert.equal(writes.length,1);
+// The rota moved on through somebody else: the ordinary retry saves these values, without a word about an earlier save.
+change(reason,'Second');await press();if(shownFirst){assert.match(form.textContent,/before this (exchange|copy) was checked/);assert.doesNotMatch(form.textContent,/could not be confirmed/);await press();}assert.ok(closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[5,'Second']]);
+assert.doesNotMatch(form.textContent,/may be in the rota|could not be confirmed/);
+""")
+
+
+# A save that ends without any answer: api.ts asks again until its time is up. The harness lets that time pass at once.
+UNANSWERED = REVIEW + r"""
+let ahead=0;const begun=Date.now,later=globalThis.setTimeout;Date.now=()=>begun()+ahead;
+globalThis.setTimeout=(run,ms,...rest)=>{if(ms>=1000&&ms<60000){ahead+=ms;return later(run,0,...rest);}return later(run,ms,...rest);};
+found=()=>json(preview);rota.revision=4;
+const store=first,ask=globalThis.fetch,receipts=new Map(),lost=()=>{throw new TypeError('no answer');};
+let silent=true,commits=true,asked=[],receipt=key=>receipts.has(key)?json({status:'committed',result:receipts.get(key)}):refusal(404,'RECEIPT_NOT_FOUND');
+globalThis.fetch=async(path,opts={})=>{
+  if(path.startsWith('/api/commands/')){const key=decodeURIComponent(path.slice(14));asked.push(key);return silent?lost():receipt(key);}
+  if(path!=='/api/commands'||!silent)return ask(path,opts);
+  const key=new Headers(opts.headers).get('Idempotency-Key'),q=JSON.parse(opts.body);writes.push(q);
+  if(commits&&!receipts.has(key)&&q.expected_revision===rota.revision){stored.push(q);rota.revision++;receipts.set(key,{workspace:{...rota}});}
+  return lost();
+};
+const unanswered=async note=>{
+  silent=true;change(reason,note);submit(form);
+  while(saveButton.hasAttribute('aria-busy')){for(const [id,timer] of [...timers])if(timer.ms<60000){timers.delete(id);ahead+=timer.ms;timer.fn();}await settle();}
+  silent=false;assert.match(form.textContent,/Couldn’t confirm whether it saved/);
+};
+const warned=/it may be in the rota already/;
+"""
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('answer', ['fails', 'refused', 'slow'])
+def test_without_a_usable_receipt_nothing_is_saved_by_itself(client_modules, kind, answer):
+    run(client_modules, f"const kind='{kind}',how='{answer}';" + UNANSWERED + r"""
+await unanswered('First');assert.equal(stored.length,1);
+const held=hold();
+receipt=how==='fails'?lost:how==='refused'?()=>refusal(403,'FORBIDDEN'):async()=>{await held.promise;return refusal(404,'RECEIPT_NOT_FOUND');};
+const before=writes.length;change(reason,'Second');submit(form);await until(()=>asked.length);await settle();
+if(how==='slow'){assert.equal(writes.length,before,'nothing is sent while the receipt is on its way');held.send();}
+await done();await settle();
+assert.ok(!closed);assert.equal(stored.length,1);assert.match(form.textContent,warned);
+await tick(900);await settle();assert.equal(stored.length,1);
+submit(form);await until(()=>closed);assert.deepEqual(stored.map(q=>q.payload.reason),['First','Second']);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_after_two_saves_without_an_answer_nothing_is_saved_by_itself(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + UNANSWERED + r"""
+// The first one was stored; the edited second one never was, because the first had moved the rota on.
+await unanswered('First');receipt=()=>refusal(404,'RECEIPT_NOT_FOUND');
+await unanswered('Second');assert.deepEqual(stored.map(q=>q.payload.reason),['First']);
+receipt=key=>receipts.has(key)?json({status:'committed',result:receipts.get(key)}):refusal(404,'RECEIPT_NOT_FOUND');
+change(reason,'Third');await press();
+assert.deepEqual(stored.map(q=>q.payload.reason),['First']);assert.ok(!closed);
+assert.match(form.textContent,/it may be in the rota already|went through after all/);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('how', ['no answer', 'server fault'])
+@pytest.mark.parametrize('opened', ['after it', 'before it', 'after the rota was read again'])
+def test_another_form_never_repeats_by_itself_a_save_that_may_have_gone_through(client_modules, kind, how, opened):
+    # The page's hold on the rota ends as soon as the rota was read again; a form opened before that read still shows the old rota.
+    run(client_modules, f"const kind='{kind}',how='{how}',opened='{opened}';" + UNANSWERED + r"""
+const open=revision=>{
+  const other={closed:false},box=document.createElement('div');main.append(box);
+  dom.formInto(box,()=>{other.closed=true;},()=>{},f=>{
+    const note=document.createElement('textarea');f.append(note);
+    return draftImpact(f,ctx,()=>({kind,expected_revision:revision,payload:{workspace_id:'w1',reason:note.value}}),false);
+  });
+  other.form=box.querySelector('form');other.note=other.form.querySelector('textarea');const save=buttonText(other.form,'Save');
+  other.press=async()=>{submit(other.form);await until(()=>other.closed||!save.hasAttribute('aria-busy'));await settle();};
+  return other;
+};
+let other=opened==='before it'?open(4):null;
+if(how==='no answer'){await unanswered('First');assert.ok(api.ownUnconfirmedNow('w1'));}
+else{
+  silent=false;first=()=>{store();rota.revision++;return refusal(500,'INTERNAL_ERROR');};
+  change(reason,'First');await press();assert.ok(!closed);
+}
+assert.equal(stored.length,1);assert.equal(rota.revision,5);
+if(opened==='after it')other=open(4);
+api.clearUnconfirmedSave('w1');assert.ok(!api.ownUnconfirmedNow('w1'));
+if(opened==='after the rota was read again'){
+  // It shows that save already. Somebody else then moves the rota on: the ordinary retry.
+  other=open(5);rota.revision=6;change(other.note,'Second');await other.press();
+  if(shownFirst){assert.doesNotMatch(other.form.textContent,warned);await other.press();}
+  assert.ok(other.closed);assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[6,'Second']]);
+}else{
+  change(other.note,'Second');await other.press();
+  assert.ok(!other.closed);assert.equal(stored.length,1,'saved a second time by itself');assert.match(other.form.textContent,warned);
+  await tick(900);await settle();assert.equal(stored.length,1);
+  await other.press();assert.ok(other.closed);
+  assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[5,'Second']]);
+}
+""")
+
+
+def test_an_unknown_save_in_one_rota_says_nothing_about_another(client_modules):
+    run(client_modules, "const kind='draft.swap';" + UNANSWERED + r"""
+const swap=(workspace_id,revision)=>api.command('draft.swap',{workspace_id,reason:'Elsewhere'},undefined,revision);
+silent=false;first=()=>refusal(500,'INTERNAL_ERROR');await assert.rejects(swap('w2',9));
+assert.ok(api.mayLackOwnSave('w2',9));assert.ok(api.mayLackOwnSave('w2',4));assert.ok(!api.mayLackOwnSave('w2',10));
+assert.ok(!api.mayLackOwnSave('w1',4));
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('sent', [False, True])
+def test_a_save_that_still_waited_as_the_session_was_renewed_is_said_not_sent(client_modules, kind, sent):
+    """It waits behind another change of the same rota. `sent`: that one ended first, so this one was on its way."""
+    run(client_modules, f"const kind='{kind}',sent={str(sent).lower()};" + REVIEW + r"""
+found=()=>json(preview);rota.revision=4;const store=first,earlier=hold(),mine=hold();
+first=async()=>{const reply=store();await earlier.promise;return reply;};
+second=async()=>{const reply=store();await mine.promise;return reply;};
+const quick=api.command('shift.action',{workspace_id:'w1',shift_ids:['s1'],action:'lock',reason:'Quick'},undefined,4).catch(e=>e);
+await until(()=>writes.length===1);change(reason,'Waiting');submit(form);await settle();assert.equal(writes.length,1);
+if(sent){earlier.send();await until(()=>writes.length===2);}
+globalThis.document.cookie='';api.clearSessionState();earlier.send();mine.send();await quick;await done();await settle();
+assert.ok(!closed);assert.equal(writes.length,sent?2:1,'what waited never left the page');
+const notSent='Your sign-in was renewed before this change was sent, so nothing was saved. Save again to send it.';
+if(sent)assert.match(alerts()[0],/^Couldn’t confirm whether it saved/);
+else{assert.deepEqual(alerts(),[notSent]);assert.doesNotMatch(form.textContent,/confirm/);}
+await tick(900);await settle();assert.equal(writes.length,sent?2:1,'nor is it sent by itself later');
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_a_repeat_that_was_never_sent_does_not_say_that_nothing_was_saved(client_modules, kind):
+    """The first press may be stored: its answer never came. That the same change was not sent once more settles nothing."""
+    run(client_modules, f"const kind='{kind}';" + UNANSWERED + r"""
+await unanswered('First');const before=writes.length,earlier=hold();
+second=async()=>{await earlier.promise;return refusal(409,'STALE_REVISION');};
+const quick=api.command('shift.action',{workspace_id:'w1',shift_ids:['s1'],action:'lock',reason:'Quick'},undefined,4).catch(e=>e);
+await until(()=>writes.length===before+1);submit(form);await settle();assert.equal(writes.length,before+1);
+globalThis.document.cookie='';api.clearSessionState();earlier.send();await quick;await done();await settle();
+assert.ok(!closed);assert.equal(writes.length,before+1,'what waited never left the page');
+assert.match(alerts()[0],/^Couldn’t confirm whether it saved/);assert.doesNotMatch(form.textContent,/nothing was saved/i);
+""")
+
+
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+@pytest.mark.parametrize('scenario', ['add', 'edit', 'move'])
+def test_the_session_form_and_move_hold_save_once_the_rota_is_no_longer_a_draft(client_modules, phase, scenario):
+    """No other value makes it a draft again, so nothing more is sent from here, whatever is changed."""
+    run(client_modules, f"const phase='{phase}',scenario='{scenario}';" + REFUSE + r"""
+const {shiftForm}=await mod('forms.js');
+const moving=scenario==='move',adding=scenario==='add',shift=shifts[0],ended='This rota is no longer a draft, so nothing was saved. Check the latest rota on Schedule.';
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?')||path.endsWith('/lead-context')||path.startsWith('/api/time'))return serve(path,opts);
+  const q=JSON.parse(opts.body);
+  if(path.endsWith('supervisor-options')){options.push(q);return json(answer(q,{eligible_ids:['s1','s2'],decisions:[decision('s1',true),decision('s2',true)]}));}
+  const checking=path.endsWith('/preview');(checking?previews:writes).push(q);
+  return checking&&phase==='command'?json(preview):refused('Private stage 73','WORKFLOW_STATE');
+};
+if(moving)moveAssignmentDialog(ctx,{workspace,shifts},'seat-p1','new');
+else shiftForm(ctx,{workspace,shifts},adding?undefined:shift,{shift});
+await settle();
+const form=document.querySelector('form'),save=form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit');
+if(moving){change(named(form,'Named supervisor'),'s1');change(form.querySelector('textarea'),'Keep this reason');await settle();}
+if(phase==='preview')calculate(form);else submit(form);
+await until(()=>form.textContent.includes(ended)&&!form.querySelector('[aria-busy]'));
+assert.ok(save.disabled);assert.doesNotMatch(form.textContent,/Private|73/);
+const sent=previews.length+writes.length;
+if(moving)change(form.querySelector('textarea'),'Another reason');
+else change(named(form,'Session end'),'2026-10-04T11:00');
+await settle();await tick(900);submit(form);calculate(form);await settle();await tick(900);
+assert.ok(save.disabled);assert.equal(previews.length+writes.length,sent);assert.ok(form.textContent.includes(ended));
+if(moving)assert.equal(form.querySelector('textarea').value,'Another reason');
 """)

@@ -17,9 +17,12 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.RotationBoard, s.ReferenceRotationFile, s.ReferenceRotationImport, s.ReferenceRotationConflict, s.ReferenceRotationReview,
            s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput, s.RotationCopyInput, s.RotationRemoveInput,
            s.RotationChangeInput, s.RotationSwapInput, s.TraineeNoteInput, s.TraineeNoteEdit,
-           s.WorkspaceInput, s.RotaSummary, s.RotaCauseSummary, s.PublishedScheduleSummary, s.LocationInput, s.RoleInput, s.CustomField, s.LeaveTypeInput, s.ParticipantRecord,
-           s.WorkspaceBaselineProjection, s.WorkspaceBaselineResponse, s.BaselineDependency, s.WorkspaceBaselineManifest,
-           s.WorkspaceBaselineDependenciesPage, s.BaselineRefreshPreview, s.WorkspaceInputPreview,
+           s.WorkspaceInput, s.RotaSummary, s.RotaCauseSummary, s.WorkerSummary, s.PublishedScheduleSummary, s.LocationInput, s.RoleInput, s.CustomField, s.LeaveTypeInput, s.ParticipantRecord,
+           s.WorkspaceBaselineProjection, s.WorkspaceBaselineResponse, s.BaselineDependencyMetadata,
+           s.BaselineDependency, s.WorkspaceBaselineManifest, s.WorkspaceBaselineDependenciesPage,
+           s.BaselineRuleChange, s.BaselineRefreshFieldChange, s.BaselineCatalogueChange, s.BaselineRefreshChange,
+           s.BaselineRefreshPreview, s.GenerationBaselineDependencyCounts, s.GenerationBaselineManifestSummary,
+           s.GenerationManifestSummary, s.WorkspaceInputPreview,
            s.ReviewRouteInput, s.ReviewDelegationInput, s.ReviewDecisionInput, s.AuthorityRestoreInput,
            s.SwapEligibility, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PersonInput, s.TagInput, s.TagMembersInput, s.TagMemberChange, s.TagMemberPreviewInput, s.ServiceInput, s.DepartmentContentInput, s.DepartmentContentSeen, s.LeaveInput, s.StaffWishInput, s.RequestRotaLink, s.SelfApprovalInput,
            s.WishOverrideInput, s.AuthConfig, s.IdentifierInput, s.IdentifierResponse, s.AuthSettings, s.AuthConfigInput, s.AuthConfigChange, s.AuthConfigStatus, s.AuthConnectionTest, s.AuthConnectionResult, s.LoginInput, s.LoginResponse, s.OIDCContinuation, s.OIDCDepartmentChoice, s.OIDCDepartment, s.OIDCDepartmentChoices, s.OIDCDepartmentSession, s.AccountInvite, s.SessionSettingsInput, s.PasswordSet, s.PasswordChange, s.RuleProposalInput, s.RuleMapProposal, s.RuleMigrationInput, s.RuleMigrationBlocker, s.RuleAcknowledgementInput,
@@ -43,6 +46,7 @@ CLASSES += [s.BulkRuleLine, s.BulkRuleLinesInput, s.BulkTagActionInput, s.TableV
             s.TableViewDefaultInput, s.TableViewDefaults, s.CollectionFilter]
 CLASSES += [s.ConditionResolveInput, s.ConditionDateParseInput, s.DepartmentCreateInput, s.DepartmentCreatePreview]
 CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCatalogueCheckContext]
+CLASSES += [s.RuleFamilyConflicts]
 CLASSES += [s.CatalogueCounts, s.PeoplePickerPage]
 CLASSES += [s.ConditionResolution, s.ConditionDateMatch, s.ConditionDateParseResult]
 CLASSES += [s.ConditionResolveBatchInput, s.ConditionResolveBatchResult, s.TimeResolveResult, s.TimeResolveBatchInput, s.TimeResolveBatchResult]
@@ -62,7 +66,7 @@ CLASSES += [s.WorkspaceMergePreviewInput, s.WorkspaceMergeApplyInput]
 CLASSES += [s.FixList, s.FixListLean, s.FixListDetail, s.WorkspaceSubmitInput]
 CLASSES += [s.JobPlanningContext, s.RuleLineValidity, s.RuleAttentionCounts, s.SolverExclusionCount,
             s.PlanningContextInput, s.RequirementEvidenceInput, s.PeriodReadiness, s.RequirementEvidence]
-CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls]
+CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls, s.SettingsHistory]
 CLASSES += [s.PwaManifest, s.PwaStatus, s.PushSubscribeInput, s.PushRotateInput, s.PushUnsubscribeInput, s.PushTestInput,
             s.NotificationPolicyInput, s.NotificationPreferencesInput, s.PwaRollbackInput, s.PwaSystemInput, s.PwaProviderResumeInput]
 CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
@@ -75,7 +79,7 @@ CLASSES += [s.ScoreImport, s.ImportCheck, s.ImportMatch, s.ImportMatches, s.Benc
             s.AiSettings, s.AiEnabledInput, s.ScoreProviderChoice, s.ScoreProviderChoices]
 CLASSES += [s.PublicationChangeInput, s.PublicationChangeUndo, s.PublicationChangesSubmit, s.AbsenceReportInput, s.AbsenceReportSettingsInput, s.OwnAbsenceReportSummary]
 CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
-CLASSES += [s.SelectionPreview, s.ContinuationPreviewInput, s.ContinuationPreview]
+CLASSES += [s.SelectionPreview, s.RankedTurnPage, s.ContinuationPreviewInput, s.ContinuationPreview]
 CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
@@ -129,8 +133,10 @@ def references(value):
 
 def render():
     definitions = {}
-    for name in ("DraftSafetyChange", "DraftSafetyUseDefault", "DraftConfigEditors", "DraftConfigApproval",
-                 "DraftConfigSource", "DraftDefaultChange", "DraftConfigReason", "DraftSettingsStatus"):
+    for name in ("BaselineSourceName", "BaselineDependencySource", "BaselineDependencyMode",
+                 "BaselineRefreshChangeStatus", "DraftSafetyChange", "DraftSafetyUseDefault", "DraftConfigEditors",
+                 "DraftConfigApproval", "DraftConfigSource", "DraftDefaultChange", "DraftConfigReason",
+                 "DraftSettingsStatus"):
         definitions[name] = TypeAdapter(getattr(s, name)).json_schema()
     schemas = {}
     for cls in CLASSES:
@@ -166,6 +172,7 @@ def render():
     content += "export const ROLE_NAMES = " + json.dumps(list(s.ROLE_NAMES)) + " as const;\n"
     content += "export type JobCurrency = " + " | ".join(json.dumps(value) for value in typing.get_args(s.JobCurrency)) + ";\n"
     content += "export const RUN_SUPERSEDED = " + json.dumps(s.RUN_SUPERSEDED) + " as const;\n"
+    content += "export const RULES_NOT_KNOWN = " + json.dumps(s.RULES_NOT_KNOWN) + " as const;\n"
     content += "export const LIVE_RECHECK_BASIS = " + json.dumps(s.LIVE_RECHECK_BASIS) + " as const;\n"
     content += "export const DRAFT_CONFIG_DEFAULTS = " + json.dumps(s.DRAFT_CONFIG_DEFAULTS) + " as const;\n"
     content += "export const DRAFT_CONFIG_LIMITS = " + json.dumps(s.DRAFT_CONFIG_LIMITS) + " as const;\n"
@@ -185,7 +192,7 @@ def render():
     for name in ('USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS',
                  'SCORE_WEIGHT_LABELS', 'SCORE_WEIGHT_HELP', 'RULE_KINDS', 'RULE_HELP',
                  'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
-                 'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
+                 'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DIAGNOSTICS_EXPORT_FORMATS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
@@ -228,6 +235,10 @@ def render():
     content += "export const GENERATION_STOP_FIELDS = " + json.dumps(described(s.GenerationOptions, ('stop_without_improvement_seconds', 'target_gap_percent', 'target_score', 'stop_by', 'on_conflict'))) + " as const;\n"
     content += "export const GENERATION_CONFLICT_CHOICES = " + json.dumps(s.GENERATION_CONFLICT_CHOICES) + " as const;\n"
     content += "export const GENERATION_STOP_REASONS = " + json.dumps(s.GENERATION_STOP_REASONS) + " as const;\n"
+    content += ("export type JobStop = Readonly<{advice: " + " | ".join(json.dumps(k) for k in typing.get_args(s.StopAdviceKind))
+                + "; what: string; next: string; label: string}>;\n")
+    content += "export const JOB_STOPS: Readonly<Record<'generation' | 'validation', Readonly<Record<string, JobStop>>>> = " + json.dumps(s.JOB_STOPS) + ";\n"
+    content += "export const RECOVERY_CAUSES = " + json.dumps(s.RECOVERY_CAUSES) + " as const;\n"
     content += "export const GENERATION_STAGE_LABELS = " + json.dumps(s.GENERATION_STAGE_LABELS) + " as const;\n"
     content += "export const WISH_KINDS = " + json.dumps(list(s.WISH_KINDS)) + " as const;\n"
     content += "export const SWAP_KINDS = " + json.dumps(list(s.SWAP_KINDS)) + " as const;\n"
@@ -308,6 +319,17 @@ def render():
     content += "export const BULK_COLLECTIONS = " + json.dumps(bulk_collections) + " as const;\n"
     content += "export type BulkCollection = keyof typeof BULK_COLLECTIONS;\n"
     content += "export const EVENT_HORIZON_MAX_DAYS = " + str(s.EVENT_HORIZON_MAX_DAYS) + " as const;\n"
+    # What each department setting starts as (the column's own default), so Configuration can show and put back a default.
+    # Grouped settings carry their own field defaults, and the timezone is a fact about the place, never a default.
+    from apps.api import models as m
+    columns = {**dict(m.Organisation.__table__.c), **dict(m.Department.__table__.c)}
+    starting = {}
+    for name in s.DepartmentSettingsInput.model_fields:
+        default = columns[name].default if name in columns and name != 'timezone' else None
+        value = None if default is None else default.arg(None) if default.is_callable else default.arg
+        if value is not None and not isinstance(value, dict):
+            starting[name] = value
+    content += "export const DEPARTMENT_SETTING_DEFAULTS = " + json.dumps(starting) + " as const;\n"
     content += "export const COVER_ALERT_LEAD_TIMES = " + json.dumps(s.COVER_ALERT_LEAD_TIMES) + " as const;\n"
     content += "export const DUTY_REMINDER_EVENT_ID = " + json.dumps(s.DUTY_REMINDER_EVENT_ID) + " as const;\n"
     content += "export const DUTY_REMINDER_LIMITS = " + json.dumps(s.DUTY_REMINDER_LIMITS) + " as const;\n"

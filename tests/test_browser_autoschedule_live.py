@@ -12,13 +12,15 @@ from playwright.sync_api import expect
 
 from apps.worker.main import process_one
 from packages.domain.time import now as clock_now
+from .test_autoschedule_animation import save
 from .test_browser import browser, close_popover, live_server, open_config, open_rota, pick_view, route_fetch, sign_in, navigate, view_settings, wait_held  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_footer_one_line import one_line
+from .test_browser_loading import hold_frames
 
 pytestmark = pytest.mark.browser
-SHOTS = os.getenv('ASLIVE_SHOTS')
-STEP = '.asl-step:not(.asl-roll-old)'  # the step shown (not the old one rolling out)  # a folder: the run, the footer and the settings are saved there for review
+SHOTS = os.getenv('ASLIVE_SHOTS')  # a folder: the run, the footer and the settings are saved there for review
+STEP = '.asl-step'
 
 # D-123: "5/5 Done" stays DONE_STRIP_MS (3 s), so the strip's Done state is read in one atomic read, in the first frame
 # that shows it (polled every animation frame), never by separate assertions racing its exit.
@@ -117,6 +119,8 @@ def start_run(browser, origin, h, sessions, view='People', **options):
     # A run going opens the panel; closed, the grid and the footer carry the run.
     auto = page.get_by_role('button', name='Auto-schedule', exact=True)
     expect(auto).to_have_attribute('aria-expanded', 'true')
+    if options.get('has_touch'):  # a tap within a second of the panel opening by itself was meant to open it (app.ts pressAuto)
+        page.clock.run_for(1000)
     auto.click()
     expect(page.locator('#auto-panel')).to_be_hidden()
     return context, page, stream, w, ids
@@ -322,9 +326,70 @@ def test_reduced_motion_fades_every_change_and_nothing_flies(browser, cp_server,
         strip = page.locator('.asl-strip')
         expect(strip.locator(STEP)).to_have_text('3/5 Searching')
         assert page.evaluate('window.__flew') == 0
-        assert page.locator('.asl-roll-old').count() == 0  # the step swaps at once
         anims = page.evaluate('window.__anim.filter(a=>a.live)')
         assert anims == [], anims  # true reduced motion is static, including opacity
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('view', ['People', 'Week'])
+@pytest.mark.parametrize('style', ['roll', 'fade', 'retype'])
+def test_the_live_grid_is_true_while_its_animations_stand_still(browser, cp_server, h, view, style):
+    """With every animation held at its first frame, a new chip has its name and can be read, and who left is gone."""
+    a, b, c = h.seed['people'][:3]
+    save(h, {'mode': style})
+    context, page, stream, w, (s1, s2, s_open) = start_run(browser, cp_server, h, [(4, 8, [a]), (5, 13, [b]), (6, 8, [])], view=view)
+    try:
+        hold_frames(page)
+        people, attribute = ('.pg-chip', 'data-session') if view == 'People' else ('.pchip', 'data-shift')
+        at = lambda session, person: page.locator(f'#schedule-view {people}[{attribute}="{session}"][data-person="{person}"]')
+        stream.progress = {'stage': 'improving', 'elapsed_seconds': 9, 'search_started_seconds': 3, 'time_limit_seconds': 120}
+        stream.event(adds=[(s1, c), (s_open, a)], removes=[(s1, a), (s2, b)])
+        for session, person in ((s1, c), (s_open, a)):
+            expect(at(session, person)).to_have_count(1)
+            expect(at(session, person)).to_have_text(re.compile(r'\w'))
+            seen = at(session, person).evaluate("""n=>{const t=n.querySelector('b,.pchip-name'),r=t.getBoundingClientRect(),o=n.getBoundingClientRect();
+              return {opacity:getComputedStyle(n).opacity*getComputedStyle(t).opacity,inside:(Math.min(r.bottom,o.bottom)-Math.max(r.top,o.top))/r.height,caret:t.matches('.asl-caret')};}""")
+            assert seen['opacity'] >= .55 and seen['inside'] >= .8, seen
+            assert seen['caret'] == (style == 'retype'), seen  # what tells Retype from Fade
+        expect(at(s1, a)).to_have_count(0)
+        expect(at(s2, b)).to_have_count(0)
+        page.evaluate("() => dispatchEvent(new Event('beforeprint'))")  # on paper every change is finished
+        assert page.evaluate("() => document.querySelector('#schedule-view').getAnimations({subtree: true}).filter(a => !(a instanceof CSSAnimation)).length") == 0
+        expect(page.locator('.asl-caret')).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+# How much of a text can be seen: its own opacity and its box's, and the part of its height inside the box that clips it.
+SEEN = """n=>{const box=n.parentElement,t=n.getBoundingClientRect(),b=box.getBoundingClientRect();
+  return {opacity:getComputedStyle(n).opacity*getComputedStyle(box).opacity,
+    inside:(Math.min(t.bottom,b.bottom)-Math.max(t.top,b.top))/t.height};}"""
+
+
+def test_a_rolling_text_never_shares_its_box_with_the_old_one(browser, cp_server, h):
+    """With every animation held at its first frame, the step and a changed name each stand alone in their box, readable."""
+    a, b, _ = h.seed['people'][:3]
+    save(h, {'mode': 'roll'})
+    context, page, stream, w, (session,) = start_run(browser, cp_server, h, [(4, 8, [a])], view='Week')
+    try:
+        step = page.locator('.asl-stepbox > *')
+        expect(step).to_have_text(['2/5 Preparing'])
+        hold_frames(page)
+        stream.progress = {'stage': 'improving', 'elapsed_seconds': 9, 'search_started_seconds': 3, 'time_limit_seconds': 120}
+        stream.event(adds=[(session, b)], removes=[(session, a)])
+        name = page.locator(f'#schedule-view .pchip[data-shift="{session}"][data-person="{b}"] .pchip-name')
+        expect(name.first).to_be_visible()
+        expect(step.first).to_have_text('3/5 Searching')
+        for text in (step, name):
+            assert text.count() == 1, text.all_text_contents()
+            seen = text.evaluate(SEEN)
+            assert seen['opacity'] >= .55 and seen['inside'] >= .8, seen
+        # The time bar is as long as the time it says.
+        bar = page.locator('.asl-bar').evaluate("n=>({said:Number(n.getAttribute('aria-valuenow')),shown:Math.round(new DOMMatrix(getComputedStyle(n.firstElementChild).transform).a*100)})")
+        assert bar['said'] == bar['shown'] > 0, bar
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

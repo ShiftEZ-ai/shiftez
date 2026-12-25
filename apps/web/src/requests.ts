@@ -1,4 +1,4 @@
-import {hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
+import {keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
 import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
@@ -29,7 +29,7 @@ import {approveWithBalance,loadLeaveBalances} from './leave_balances.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {absenceWords} from './published_changes_api.js';
-import {moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9)
+import {formButton,opensForm,moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge,startsDay} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 
 /** What the page needs from the shell: the address query, a way to change it, the published rota at a day, and the nav badge. */
 export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void;onCount?:(toDecide:number)=>void}
@@ -96,7 +96,7 @@ const decider=(r:Row)=>r.source==='pattern'||isOvertime(r)?roleForCapability(CAP
 // A person's scheduling fact (quota, target, overtime offer, calendar protection) waiting for an independent approver.
 const FACT_FAMILY:Record<string,string>={workload:'person.workload',target:'person.workload',overtime_offer:'person.overtime',protected_time:'calendar.protection'};
 /** A person fact's numbers in the Rules' line sentence (amountWords, read aloud as words, never "≤"/"→"): "At most 3 duties
- *  per calendar week · Mandatory"; a number it clears as the Rules' None ("No maximum"). */
+ *  per calendar week · Mandatory"; a number it clears as the Rules' "No limit". */
 function factNumbers(r:Row):string{
   const e=catalogueEntryOf({kind:'catalogue',id:r.catalogue_id,catalogue_version:2})||catalogueEntryOf({kind:'catalogue',id:r.catalogue_id});
   const l={numbers:r.numbers||{},measure:r.measure??null,period:r.period??null} as RuleLine;
@@ -106,7 +106,7 @@ function factNumbers(r:Row):string{
     l.settings={balance_goal:{metric:r.goal_measure??null,period:p?.kind??null,period_days:p?.days,period_months:p?.months,
       starts_on:p?.starts_on,ends_on:p?.ends_on}};
   }
-  const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(e?numberLabel(e,k,true):k));
+  const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(k,e?numberLabel(e,k,true):k));
   const a=e&&(Object.values(l.numbers).some(n=>n.value!=null)||l.numbers.apply)?amountWords(e,l):null;
   const said=a?a.text.replace(/^./,c=>c.toUpperCase())+(a.level===undefined?'':' · '+levelWords(a.level)):e?'':numbersText(l);
   return [said,...cleared].filter(Boolean).join(' · ');
@@ -236,8 +236,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   const kinds=person?[]:creatableRequestKinds(ctx,page,ctx.permits(CAPABILITY.COORDINATOR));
   const open=(preset?:string,duty?:string)=>newRequest(ctx,kinds,preset,duty,eligibility,page);
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
-  const headerNew=!person&&kinds.length?(phoneQuery.matches?iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'})
-    :withIcon(button(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
+  const headerNew=!person&&kinds.length?(phoneQuery.matches?opensForm(iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'}))
+    :withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
   const head=!person?sectionHead('Requests','',headerNew):null;
   if(head)target.append(head);
   if(!person&&!scope&&me.person_id)target.append(loadLeaveBalances('/api/my-leave-balances'));
@@ -264,7 +264,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // The page is built detached (an answer can land before it is shown): gone only once replaced (dom.ts alive).
   const gone=()=>!alive(list);
   let everyStale=false;
-  const reload=async(append=false,resetScroll=!append):Promise<boolean>=>{
+  const reload=async(append=false,resetScroll=!append,live=false):Promise<boolean>=>{
     if(visit!==sessionKey()||state.loadedSession!==visit||gone())return true;
     const q=queryNow(),keep=append&&q===state.loaded&&q===requested;requested=q;
     readStatus.replaceChildren();const mine=reading=++latest;
@@ -281,10 +281,9 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       fill();table.refresh(resetScroll&&!keep);showMore();
       if(!keep&&panel)panel.refresh(page.items.find(r=>String(r.id)===panel!.id));
       return true;
-    }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))readStatus.replaceChildren(
-      readFailed('requests',e,()=>void reload(append),'requests','The list has not been updated.'));return false;}
+    }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))keptListFailed(readStatus,'requests',e,()=>void reload(append),{part:person?list:undefined,live});return false;}
   };
-  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false,false);
+  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false,false,true);
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{if(queryNow()!==requested){state.shown=SIZE;return reload();}};
   // The link's filters as chips of their own; removing one restores the saved view (nothing of the link was saved).
@@ -317,7 +316,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   };
   const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Request type',
     empty:requestsEmptyState(ctx,kinds.length>0),
-    emptyAction:!person&&kinds.length?()=>withIcon(button(TERMS.newRequest,()=>open(),'primary'),'plus'):undefined,
+    emptyAction:!person&&kinds.length?()=>withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus'):undefined,
     emptyIcon:'inbox',
     onEmptyAction:syncHeaderAction,
     // Details, schedule impact and the swap's next step wrap by default: unwrapped, a reviewer's table (with Person and
@@ -698,10 +697,17 @@ function title(r:Row){
   if(untakenOffer(r))return r.kind==='give'?'Open give-away':'Open swap';
   return `${fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name} and ${fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name}`;
 }
+/** The reader's own request on Home: a swap says what it is and with whom, for they know that they are in it. Home's row
+ *  carries the proposer's id as person_id and never the recipient's. */
+export function ownRequestTitle(r:Row,ctx:Context){
+  if(r.source!=='swap'||untakenOffer(r))return title(r);
+  const proposed=r.person_id===ctx.me.person_id,other=proposed?fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name:fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name;
+  return r.kind==='give'?`Give-away ${proposed?'to':'from'} ${other}`:`Swap with ${other}`;
+}
 /** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */
 function spanParts(start:string,end:string,zone:string):string[]{
   const a=toLocal(start,zone),b=toLocal(end,zone);
-  if(a.slice(11,16)==='00:00'&&b.slice(11,16)==='00:00'){const last=lastIncludedDate(b);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
+  if(startsDay(start,zone)&&startsDay(end,zone)){const last=lastIncludedDate(b);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
   return a.slice(0,10)===b.slice(0,10)?[formatDate(start,zone),`· ${formatTime(start,zone)}–${formatTime(end,zone)}`]:[formatDate(start,zone),formatTime(start,zone),'– '+formatDate(end,zone),formatTime(end,zone)];
 }
 function whenParts(r:Row,zone:string):string[]{
@@ -718,7 +724,7 @@ const when=(r:Row,zone:string)=>whenParts(r,zone).join(' ');
 /** A request's first and last day (both included) in the department's calendar: what Dates · Start / End filter on. */
 const firstDay=(r:Row,zone:string)=>{const v=r.start||r.offered_assignment?.start;return v?toLocal(v,zone).slice(0,10):r.first_day||r.starts_on||'';};
 const lastDay=(r:Row,zone:string)=>{const v=r.end||r.offered_assignment?.end;
-  if(v){const t=toLocal(v,zone);return t.slice(11,16)==='00:00'?lastIncludedDate(t):t.slice(0,10);}
+  if(v){const t=toLocal(v,zone);return startsDay(v,zone)?lastIncludedDate(t):t.slice(0,10);}
   if(r.source==='pattern'||r.source==='scheduling_fact')return r.ends_on?lastIncludedDate(r.ends_on):'';  // ends_on is exclusive; none: End is empty
   return r.last_day||firstDay(r,zone);};
 export const requestWhenNode=(r:Row,zone:string)=>dateUnits(whenParts(r,zone));
@@ -888,17 +894,17 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
   const who=fullName(r.person_id,r.person_name)||'They';
   if(r.source==='scheduling_fact'&&decidable(r)){
     const family=FACT_FAMILY[r.kind],said=[when(r,zone),detail(r,zone)].filter(Boolean).join(' · ');
-    buttons.push(button('Approve',async()=>{const {fact}=await get<{fact:Row}>(`/api/requests/all?id=${encodeURIComponent(r.id)}`);
+    buttons.push(formButton('Approve',async()=>{const {fact}=await get<{fact:Row}>(`/api/requests/all?id=${encodeURIComponent(r.id)}`);
       await ruleReview({...fact,name:title(r)},true,true,ctx.refresh,(kind,id)=>labelOf(ctx.catalogues[kind]?.find(x=>x.id===id)),zone,false,[],title(r),said,ctx,family);},'primary small'),
-      button('Decline',()=>confirmAction(`Decline ${title(r).toLowerCase()}`,`${fullName(r.person_id,r.person_name)||r.calendar_entry_name||''} · ${said}. Nothing changes; the proposal stays in the history.`,
+      formButton('Decline',()=>confirmAction(`Decline ${title(r).toLowerCase()}`,`${fullName(r.person_id,r.person_name)||r.calendar_entry_name||''} · ${said}. Nothing changes; the proposal stays in the history.`,
         async reason=>{await command(`${family}.decline`,{reason},r.id,r.revision);notify('Declined.');void ctx.refresh();},'Decline'),'ghost small'));
   }else if(decidable(r)){
     // A decision's dialog closes once it is saved; the list reloads behind it (LIVE-57), never under a "Saving…" dialog.
     const self=ownDecision(ctx,r),cover=publishedCover(r);
     const words=r.source==='pattern'?'counts as unavailable at these times in every rota check':isOvertime(r)?'may be offered overtime on these days, within the department’s limits':impactWords(r)||'is told';
-    buttons.push(button('Approve',()=>confirmAction(`Approve ${kindTitle(r).toLowerCase()}`,`${who} · ${when(r,zone)}. ${words[0].toUpperCase()+words.slice(1)}.${cover?' '+cover:''}${r.source==='request'&&draftDuties(r)?' On rotas being planned, each overlapping duty shows as a conflict to replace.':''}`,
+    buttons.push(formButton('Approve',()=>confirmAction(`Approve ${kindTitle(r).toLowerCase()}`,`${who} · ${when(r,zone)}. ${words[0].toUpperCase()+words.slice(1)}.${cover?' '+cover:''}${r.source==='request'&&draftDuties(r)?' On rotas being planned, each overlapping duty shows as a conflict to replace.':''}`,
       reason=>approveWithBalance(r.id,confirmations=>decide(r,true,reason,confirmations.get(r.id)),()=>{notify(r.source==='pattern'?'Weekly availability approved.':`Approved · ${who} is told.`);void ctx.refresh();}),'Approve',self?selfApprovedBadge():undefined,!self,false,'Reason',true),'primary small'),
-      button('Decline',()=>confirmAction(`Decline ${kindTitle(r).toLowerCase()}`,'Say why, so they can plan around it.',async reason=>{await decide(r,false,reason);notify(r.source==='pattern'?'Weekly availability declined.':`Declined · ${who} is told.`);void ctx.refresh();},'Decline',self?selfApprovedBadge():undefined),'ghost small'));
+      formButton('Decline',()=>confirmAction(`Decline ${kindTitle(r).toLowerCase()}`,'Say why, so they can plan around it.',async reason=>{await decide(r,false,reason);notify(r.source==='pattern'?'Weekly availability declined.':`Declined · ${who} is told.`);void ctx.refresh();},'Decline',self?selfApprovedBadge():undefined),'ghost small'));
   }
   // An approved (or later retired) calendar protection is managed (Retire, Undo, Restore) in its own panel, reached from its
   // request in the Decided history: an approver needs no Programmes access for it (JC-01). The panel offers only what this role may do.
@@ -913,7 +919,7 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
   }
   // Their own "Can't make it" waiting for cover: Withdraw is one press on the row (the coordinator is told), with Undo.
   if(r.source==='request'&&r.stage==='waiting'&&r.created_by===ctx.me.identity_id&&REQUEST_FORM_KINDS.some(kind=>kind.value===r.kind))
-    buttons.push(button('Change request',()=>formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes'),'ghost small'));
+    buttons.push(formButton('Change request',()=>formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes'),'ghost small'));
   if(isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh(),contextual?zone:undefined));
   else if(r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
       &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r))){

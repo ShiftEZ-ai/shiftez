@@ -42,7 +42,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 53: keep overtime candidates bound to each person's approved limits, through every approved group
 #     and conversion, and only while a live offer still holds the captured one.
 # 54: count prior turns from fairness_history in DutyAlternation (#4211).
-ALGORITHM_VERSION = "bounded-greedy-54"
+# 70: read rule hours and quota periods at a clock change (#4561); main counts from 70, the release branch from 55.
+ALGORITHM_VERSION = "bounded-greedy-70"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -80,8 +81,8 @@ def assignment_fixed(shift, participant):
 
 
 def keep_assignment(data, shift, participant):
-    return assignment_fixed(shift, participant) or protects_existing(data, shift, participant) or (
-        data.get('generation_options', {}).get('mode') == 'fill_gaps')
+    return assignment_fixed(shift, participant) or protects_existing(data, shift, participant) or bool(
+        participant.get('_witness_present')) or data.get('generation_options', {}).get('mode') == 'fill_gaps'
 
 
 def companion_selectors(staffing):
@@ -101,7 +102,8 @@ def companion_pairing_required(data, shift, people, intervals, rules):
 def recorded_pair_fixed(data, shift, participant, *, named, companion, weekly):
     """Protected work keeps the whole seat. Fill-gaps can still change an ordinary pairing."""
     return (assignment_fixed(shift, participant) or protects_existing(data, shift, participant)
-            or named and (companion or weekly) and keep_assignment(data, shift, participant))
+            or named and (companion or weekly) and not participant.get('_witness_present')
+            and keep_assignment(data, shift, participant))
 
 
 def kept_order_assignments(original):
@@ -1355,9 +1357,15 @@ def requires_weekly_solver(snapshot):
     return bool(strict_rules(active_rules(snapshot)))
 
 
+def requires_strict_proof(snapshot):
+    """Strict weekly rounds or ranked fair turns: only a current whole-rota CP-SAT proof may clear them."""
+    from .ranked_turns import requires_ranked_solver
+    return requires_weekly_solver(snapshot) or requires_ranked_solver(snapshot)
+
+
 def effective_engine(snapshot, configured):
     """Select the actual engine before freezing compiler and checkpoint identity."""
-    return 'cp_sat' if configured == 'legacy' and requires_weekly_solver(snapshot) else configured
+    return 'cp_sat' if configured == 'legacy' and requires_strict_proof(snapshot) else configured
 
 
 def scheduler_version_stale(snapshot, result):

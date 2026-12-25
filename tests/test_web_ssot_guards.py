@@ -62,9 +62,9 @@ def test_rank_hues_come_only_from_rank_colour():
 
 
 # `data-lg-self` exempts a mark from the key. tests/legend_guard.py allows it only on an element whose own visible words
-# are its whole meaning: a chip naming its value (a #tag, a rank: `tag-chip`, `role-chip`, `.rp`, the tinted scope chip)
+# are its whole meaning: a chip naming its value (a #tag, a rank, a clinic: `tag-chip`, `role-chip`, `.rp`, `det-chip`, the tinted scope chip)
 # and the Rotation board's palette; never a band, row head or pattern, which go through the view's key (`key.mark`).
-SELF_NAMING = ('tag-chip', 'role-chip', '`rp ', 'rp pick-chip', 'rb-palette', 'const tinted=', 'chipsOf=')
+SELF_NAMING = ('tag-chip', 'role-chip', '`rp ', 'rp pick-chip', 'det-chip', 'rb-palette', 'const tinted=', 'chipsOf=')
 # Ratchet: existing exemptions may only shrink.
 SELF_RATCHET = {
     'app.ts': 1,            # Rules list group toggle (rule-group-toggle)
@@ -385,6 +385,7 @@ def test_icon_only_disclosure_toggles_only_shrink():
 def test_literals_skip_comments_and_regexes():
     src = "// 'no'\nconst a='yes',b=`t ${f('x')} u`;/* \"no\" */const r=/['\"]/g;x=y/2;z='ok'"
     assert [v for _, v in literals(src)] == ['yes', 'x', 't   u', 'ok']
+    assert literals("const a=`x${f(\n'in')}y`;\nconst b='after';") == [(2, 'in'), (1, 'x y'), (3, 'after')]
 
 def test_module_level_document_listeners_survive_a_node_import():
     """Node unit tests import client modules under a stub `document` with no addEventListener; a module-level listener

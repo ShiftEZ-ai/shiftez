@@ -1,8 +1,10 @@
 """Choose the tests a CI run needs and plan its shards. Standard library only, so planning needs no installation.
 
 Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
-changes, and then the browser and Python tests closest to its changed code until its workers are full. A change to a
-web file that much of the client depends on gets every browser test. main runs everything after merge.
+changes, the client tests that name a changed client module, and then the browser and Python tests closest to its
+changed code until its workers are full. A change to a web file that much of the client depends on gets every browser
+test. The full-ci label, or a change to one of FULL_CI_PATHS, gives a pull request every test file. A draft gets
+neither, and at most DRAFT_WORKERS shards, until it is marked ready. main runs everything after merge.
 """
 import argparse
 import ast
@@ -26,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts import ci_test_history
+from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_shard_tests import MATRIX_LIMIT, STARTUP_SECONDS, durations, is_browser, matrix, plan_shards
 
 CODE = ("apps", "packages", "scripts", "tests")
@@ -43,6 +46,10 @@ WEB_SOURCE, WEB_PUBLIC = f"{WEB}src/", f"{WEB}public/"
 WEB_BLAST_THRESHOLD, FULL_WEB_WORKERS = 0.25, 60
 # A static import or re-export of a client module, types included. The sources can hold several on one line.
 WEB_IMPORT = re.compile(r"(?:^|;)[ \t]*(?:import|export)\b(?:[^'\"`;=()]*?\bfrom)?\s*(['\"])(\.[^'\"\n]*)\.js\1", re.M)
+# A client test runs the compiled modules in Node, outside Python's own file reads, so only its text says which it uses.
+CLIENT_TEST = "test_client_"
+MODULE_NAME = re.compile(r"([\w-]*\w)\.[jt]s\b")
+COMPUTED_NAME, QUOTED_NAME = re.compile(r"\}\.[jt]s\b"), re.compile(r"[\"'](\w+)[\"']")  # f"{name}.js" for name in ("api", "dom")
 # The closest browser and Python tests always get these shares. The required tests of a large change can use the whole
 # budget, and such a change needs its closest tests most. CI_PR_BROWSER_FLOOR replaces the first.
 BROWSER_FLOOR, DIRECT_SHARE = 1 / 16, 1 / 4
@@ -54,6 +61,37 @@ WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|
 # Without a recorded run, anything that starts the app might serve the built client.
 WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
 FULL_RUNS = ("push", "schedule", "workflow_dispatch")
+# A pull request that changes one of these runs every test file, as with the full-ci label: the paths that need a
+# review, and the parts of the worker, the data model, the job queue and the rules whose faults show far from the change.
+# A name ending in "/" covers the whole directory. tests/test_ci_select_tests.py checks that every path exists.
+FULL_CI_EXTRA_PATHS = (
+    "apps/worker/",
+    "tests/conftest.py",
+    "apps/api/models.py",
+    "apps/api/publication_rules.py",
+    "apps/api/schema.py",
+    "apps/api/snapshots.py",
+    "apps/api/services/approved_rules.py",
+    "apps/api/services/bulk_rule_lines.py",
+    "apps/api/services/job_recovery.py",
+    "apps/api/services/job_slots.py",
+    "apps/api/services/jobs.py",
+    "apps/api/services/policies.py",
+    "apps/api/services/rule_catalogue.py",
+    "apps/api/services/rule_catalogue_v2.py",
+    "apps/api/services/rule_effects.py",
+    "apps/api/services/rule_family.py",
+    "apps/api/services/rule_masks.py",
+    "apps/api/services/rule_numbers.py",
+)
+FULL_CI_PATHS = CRITICAL_PATHS + FULL_CI_EXTRA_PATHS
+# Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size such a pull request.
+FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
+# The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
+PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
+DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
+MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
+MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
 MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
 MIN_ORG_WORKERS = 16  # The same for every browser test, whatever CI_ORG_CONCURRENCY says: more shards only queue.
 API_SECONDS = 15  # For all requests together: a page of 100 jobs can take 4. Planning goes on without the answer.
@@ -198,6 +236,7 @@ class Repository:
                      for top in CODE for path in sorted((root / top).rglob("*.py")) if "node_modules" not in path.parts}
         self.tests = [path for path in self.text if path.startswith("tests/") and Path(path).name.startswith("test_")]
         self.modules = {self.module(path): path for path in [*removed, *self.text]}
+        self.web_modules = {path.stem for path in (root / WEB_SOURCE).rglob("*.ts")}
         self.imports = {path: self.resolve(path) for path in self.text}
         self.importers = defaultdict(set)
         for path, targets in self.imports.items():
@@ -273,6 +312,32 @@ class Repository:
             required = Path(path).name.startswith("test_web_") or uses(WEB_REQUIRED)
             return need("postgres", POSTGRES), required or need("web", WEB_POSSIBLE)
         return answer
+
+
+def client_tests(changed, repository):
+    """The client tests a change to apps/web/src/ always runs: those that name a changed module, and those that name none.
+
+    Only a test's own text counts, and that of helper modules it imports. A module that a named module imports does not,
+    nor does another test file: most client tests share a few of those, so nearly every change would run them all."""
+    stems = {Path(path).stem for path in changed if path.startswith(WEB_SOURCE)}
+    if not stems:
+        return set()
+    known = repository.web_modules | stems  # A deleted module is no longer in the checkout. "Node.js" never was.
+    found = set()
+    for test in repository.tests:
+        if not Path(test).name.startswith(CLIENT_TEST):
+            continue
+        helpers = {path for path in repository.imports[test] if path.startswith("tests/") and path != CONFTEST
+                   and not Path(path).name.startswith("test_")}
+        named = set()
+        for text in (repository.text[path] for path in {test, *helpers}):
+            named.update(MODULE_NAME.findall(text))
+            if COMPUTED_NAME.search(text):
+                named.update(QUOTED_NAME.findall(text))
+        named &= known
+        if not named or named & stems or Path(test).stem.removeprefix(CLIENT_TEST) in stems:
+            found.add(test)
+    return found
 
 
 def relevance(tests, sources, edited, repository, users, cost):
@@ -363,6 +428,9 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
                 for name in names:
                     if f"tests/test_{name}.py" in repository.text:
                         chosen.setdefault(f"tests/test_{name}.py", "unit")
+    # Whatever the budget, and last: they must neither be left out nor push out a test chosen above. plan_shards() gives
+    # them their share of the workers.
+    chosen.update(dict.fromkeys(client_tests(changed, repository), "full"))
     skipped = sum(test not in chosen for test in rank)
     print(f"{len(chosen)} test files for {len(changed)} changed files; {skipped} distant matches left to main")
     return chosen
@@ -418,11 +486,31 @@ def busy_jobs():
         return sum(job["status"] in active for found in jobs for job in found)
 
 
-def worker_limit():
-    """CI_MAX_WORKERS, or for a full run what is free now of the organisation's CI_ORG_CONCURRENCY runners."""
-    fixed = min(int(os.environ.get("CI_MAX_WORKERS") or 16), MATRIX_LIMIT)
+def full_ci():
+    """Whether this is a pull request with the full-ci label, which runs every test file."""
+    return os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("FULL_CI") == "true"
+
+
+def draft_pull_request():
+    """Whether this is a draft, which never runs every test. Marking it ready starts a new run without this limit."""
+    return os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("PR_DRAFT") == "true"
+
+
+def full_ci_escalation(changed):
+    """The changed paths, sorted, that make a pull request run every test file without the full-ci label."""
+    return names_on(FULL_CI_PATHS, changed)
+
+
+def worker_limit(full_pr=False, most=None):
+    """most (CI_MAX_WORKERS), or for a full run what is free now of the organisation's CI_ORG_CONCURRENCY runners.
+
+    A pull request that runs every test file gets no token, so it cannot ask which runners are free. It takes the
+    organisation's limit less CI_PR_BUFFER, and never more than most."""
+    full = full_pr or os.environ.get("EVENT_NAME") in FULL_RUNS
+    # A limit above MATRIX_LIMIT is only lowered to it.
+    fixed = min(most or setting("CI_MAX_WORKERS", FULL_WORKERS if full else PR_WORKERS, int, 1, 10_000), MATRIX_LIMIT)
     total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
-    if not total or os.environ.get("EVENT_NAME") not in FULL_RUNS:
+    if not total or not full:
         return fixed
     try:
         total, buffer = int(total), int(os.environ.get("CI_PR_BUFFER") or 16)
@@ -430,13 +518,14 @@ def worker_limit():
             buffer = 0  # An emergency hotfix takes every free runner. Running pull requests keep theirs.
         if total < 1 or buffer < 0:
             raise ValueError("CI_ORG_CONCURRENCY must be positive and CI_PR_BUFFER not negative")
-        busy = busy_jobs()
+        busy = 0 if full_pr else busy_jobs()
     except Exception as error:  # Sizing is an optimisation: whatever goes wrong here must not fail the run.
         print(f"::warning::Using {fixed} workers, because the free runners are unknown: {type(error).__name__}")
         return fixed
-    most = min(total, MATRIX_LIMIT)
+    most = min(total, MATRIX_LIMIT, fixed) if full_pr else min(total, MATRIX_LIMIT)
     workers = max(min(MIN_FULL_WORKERS, most), min(total - busy - buffer, most))
-    print(f"{workers} workers: {total} runners, {busy} busy or queued jobs, {buffer} kept for pull requests")
+    known = "" if full_pr else f"{busy} busy or queued jobs, "
+    print(f"{workers} workers: {total} runners, {known}{buffer} kept for pull requests")
     return workers
 
 
@@ -473,7 +562,7 @@ def setting(name, default, kind, low, high, above_low=False):
     text = (os.environ.get(name) or "").strip()
     try:
         value = kind(text) if text else default
-        if low <= value <= high and not (above_low and value == low):
+        if low <= value <= high and math.isfinite(value) and not (above_low and value == low):
             return value
     except ValueError:
         pass
@@ -489,6 +578,12 @@ def changed_lines(base):
     return "\n".join(line[1:] for line in lines if line.startswith(("+", "-")) and not line.startswith(("+++ ", "--- ")))
 
 
+def write_summary(title, note):
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as file:
+            file.write(f"### {title}\n\n{note}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Select tests and write the CI shard plan.")
     parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
@@ -500,28 +595,43 @@ def main():
         for branch in dict.fromkeys(filter(None, options.prepare_base)):
             print(f"origin/{branch} merge base: {prepare_base(branch)}")
         return
-    fixed = worker_limit()
-    target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
-    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
-    if fixed < 1 or target <= 0:
-        raise SystemExit("CI_MAX_WORKERS and CI_TARGET_SHARD_SECONDS must be positive")
-    # The target covers the whole pytest step, so shards are packed with what is left of it after start-up. The choice
-    # of tests keeps the whole target: start-up must not cost a pull request any coverage.
-    packed = max(target - STARTUP_SECONDS, target / 4)
+    draft = options.changed is None and draft_pull_request()
+    labelled = options.changed is None and full_ci() and not draft
     changed = options.changed
     # Without a comparison, every line of the given files counts as changed.
     edited = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in changed or ()
                        if path.endswith(CODE_FILES) and not path.startswith("tests/") and (ROOT / path).is_file())
-    if changed is None and os.environ.get("EVENT_NAME") == "pull_request":
+    if labelled:
+        print("The full-ci label is set: every test file runs")
+    elif changed is None and os.environ.get("EVENT_NAME") == "pull_request":
         base = prepare_base(os.environ["BASE_REF"])
         changed = list(filter(None, git("-c", "core.quotepath=false", "diff", "--name-only",
                                         "--no-renames", "-z", base, "HEAD").split("\0")))
         edited = changed_lines(base)
+    escalated = [] if draft else full_ci_escalation(changed or ())
+    if escalated:  # ci.yml sized this run as an ordinary pull request, before anyone knew what it changes.
+        fixed = worker_limit(full_pr=True, most=setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT))
+        target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
+    else:
+        fixed = worker_limit(labelled)
+        full = labelled or os.environ.get("EVENT_NAME") in FULL_RUNS
+        target = setting("CI_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS if full else PR_TARGET_SECONDS, float,
+                         MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
+    if draft:
+        fixed = min(fixed, DRAFT_WORKERS)
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
+    # The target covers the whole pytest step, so shards are packed with what is left of it after start-up. The choice
+    # of tests keeps the whole target: start-up must not cost a pull request any coverage.
+    packed = max(target - STARTUP_SECONDS, target / 4)
+    # From here on an escalated change is planned like a labelled one: nothing below may narrow or resize it.
+    selected = None if escalated else changed
     history = ci_test_history.load(ci_test_history.SEED, options.history)
-    web = changes_web(changed or ())
+    web = changes_web(selected or ())
     workers = setting("CI_PR_WEB_MAX_WORKERS", WEB_WORKERS, int, 1, MATRIX_LIMIT) if web else fixed
+    if draft:
+        workers = min(workers, fixed)
     blast = []
-    if changed is None:
+    if selected is None:
         repository = Repository()
         selection = dict.fromkeys(repository.tests, "full")
     else:
@@ -529,7 +639,7 @@ def main():
         selection = select(changed, repository, history, budget=workers * target * cores, edited=edited,
                            python_budget=fixed * target * cores,
                            browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5))
-    if web:
+    if web and not draft:
         threshold = setting("CI_PR_WEB_BLAST_THRESHOLD", WEB_BLAST_THRESHOLD, float, 0, 1, above_low=True)
         full_web_workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
         blast = web_blast_radius(changed, repository, history, threshold)
@@ -537,8 +647,21 @@ def main():
         selection.update((path, "full") for path in repository.tests if is_browser(path))
         workers = full_web_worker_limit(full_web_workers)
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
-    if changed is not None:
+    if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
+    if draft:
+        note = (f"Draft pull request: capped at fast selective CI (<= {DRAFT_WORKERS} shards), here "
+                f"{len(plan['tests'])} Python and {len(plan['browser'])} browser shards. "
+                "Marking it ready for review starts a new run, with full CI when the change needs it.")
+        print(note)
+        write_summary("Draft pull request", note)
+    if escalated:
+        shown = ", ".join(escalated[:5]) + (f" and {len(escalated) - 5} more" if len(escalated) > 5 else "")
+        note = (f"Automatic full run, because this pull request changes {shown}: {len(selection)} test files across "
+                f"{len(plan['tests'])} Python and {len(plan['browser'])} browser shards.")
+        plan["full_ci_escalation"] = {"triggered": True, "files": escalated, "note": note}
+        print(note)
+        write_summary("Automatic full run", note)
     if blast:
         browser_count = sum(is_browser(path) for path in selection)
         details = ", ".join(f"{path} ({reach:.0%})" for path, reach in blast)
@@ -553,9 +676,7 @@ def main():
             "note": note,
         }
         print(note)
-        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-            with open(summary, "a", encoding="utf-8") as file:
-                file.write(f"### Web blast-radius escalation\n\n{note}\n")
+        write_summary("Web blast-radius escalation", note)
     options.plan.write_text(json.dumps(plan), encoding="utf-8")
     buckets = ("tests", "browser")
     for bucket in buckets:
@@ -563,12 +684,13 @@ def main():
         loads = [shard["full_seconds"] + shard["unit_seconds"] for shard in shards]
         print(f"{bucket}: {len(shards)} shards, {sum(loads):.0f}s of tests, "
               f"{min(loads, default=0):.0f}-{max(loads, default=0):.0f}s each")
-        if changed is not None:
+        if selected is not None:
             for path, depth in sorted(selection.items()):
                 if is_browser(path) == (bucket == "browser"):
                     print(f"  {path} ({depth})")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as file:
+            file.write(f"full_ci={json.dumps(selected is None)}\n")
             for bucket in buckets:
                 file.write(f"{bucket}={json.dumps(matrix(plan[bucket]), separators=(',', ':'))}\n")
 

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
-from sqlalchemy import event, func, insert, inspect, null, select, text, update
+from sqlalchemy import event, func, insert, inspect, null, select, update
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
@@ -22,7 +22,7 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_V
 from apps.api.services.generation_resume import checkpoint_belongs, proposal_digest, requeue_conflicted_generation
 from apps.worker import main as worker
 from apps.worker.generation_preparation import candidate_evidence_for_followup
-from apps.worker.main import claim_job, finish_job
+from apps.worker.main import claim_job, claim_pending, finish_job
 from migrations import safety
 from packages.contracts.schemas import GENERATION_SEARCH_FINISHED_STAGES
 from packages.domain.input_manifest import digest
@@ -233,8 +233,10 @@ def test_evidence_formats_return_the_same_pages_and_permissions(request, backend
     for query, matching in (('offset=2&limit=3', rows), ('shift_id=clinic&offset=2&limit=3', rows[1::2]),
                             ('shift_id=absent&offset=2&limit=3', [])):
         old, new = (h.get('coordinator', path + '/evidence?' + query) for path in (inline, external))
-        assert {key: value for key, value in old.items() if key != 'job_id'} == {
-            key: value for key, value in new.items() if key != 'job_id'}
+        # The same pages in both formats; each run keeps its own identity (issue 3851 binds pages to their result).
+        run_keys = {'job_id', 'identity', 'proposal_identity'}
+        assert {key: value for key, value in old.items() if key not in run_keys} == {
+            key: value for key, value in new.items() if key not in run_keys}
         assert new['candidates'] == matching[2:5] and new['total'] == len(matching)
     for role in ('staff', 'approver'):
         h.get(role, external + '/evidence', status=403)
@@ -326,7 +328,7 @@ def test_worker_completion_binds_evidence_under_its_lease(request, backend):
     h = request.getfixturevalue(backend)
     job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, claim_job)
+    claim = claim_pending(engine)
     rows = [{'shift_id': 'clinic', 'person_id': 'selected', 'exclusions': []},
             {'shift_id': 'clinic', 'person_id': 'unavailable', 'exclusions': [{'code': 'UNAVAILABLE'}]}]
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'],
@@ -491,7 +493,7 @@ def _build_abnormal_clash_continuation(h):
     ('cancel_referenced', 'cancelled', None),
     ('revoke_queued', 'failed', 'ACCESS_REVOKED'),
     ('revoke_running', 'failed', 'ACCESS_REVOKED'),
-    ('lease_exhausted', 'failed', 'WORKER_LEASE_EXPIRED'),
+    ('lease_exhausted', 'failed', 'WORKER_ATTEMPTS_USED'),
 ])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request, backend, exit_path, status, error):
@@ -509,7 +511,7 @@ def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request,
         assert db.scalars(stored).all() == clash_rows
 
     if exit_path in {'cancel_running', 'cancel_referenced', 'revoke_running', 'lease_exhausted'}:
-        claim = retry_write(engine, claim_job)
+        claim = claim_pending(engine)
         assert claim['id'] == job_id
     if exit_path.startswith('cancel'):
         if exit_path == 'cancel_referenced':
@@ -530,12 +532,12 @@ def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request,
     elif exit_path == 'lease_exhausted':
         for _ in range(2):
             retry_write(engine, lambda db: expire(db, job_id))
-            claim = retry_write(engine, claim_job)
+            claim = claim_pending(engine)
             assert claim['id'] == job_id
             with transaction(engine) as db:
                 assert db.scalars(stored).all() == clash_rows
         retry_write(engine, lambda db: expire(db, job_id))
-        assert retry_write(engine, claim_job) is None
+        assert claim_pending(engine) is None
     else:
         def fail(*args, **kwargs):
             raise RuntimeError('Synthetic solver failure')
@@ -664,11 +666,10 @@ def department_generation_finish(scale_harness, monkeypatch):
             for sid in sorted(data['focus_ids'])[:512] for pid in sorted(data['people'])[:150]]
     assert len(rows) == 512 * 150
 
-    preparing_candidate, resume_candidate, saved_callback = Event(), Event(), Event()
-    callback_writing, save_waiting = Event(), Event()
+    storing_evidence, resume_evidence, storing_candidate, saved_meanwhile = Event(), Event(), Event(), Event()
     preparing_finish, resume_finish, held = Event(), Event(), local()
     writer_work, prepared_work, finish_prepared_work = [], {}, {}
-    finish_reads, timings, saves = [], [], []
+    finish_reads, timings, saves, evidence_phases = [], [], [], []
 
     @contextmanager
     def tracked(engine, write=False, **options):
@@ -686,9 +687,6 @@ def department_generation_finish(scale_harness, monkeypatch):
                             timings.append((timed, options.get('serialize', True), perf_counter() - started))
                 held.phase = phase
                 yield db
-                callback = db.info.get('saved_native_callback')
-            if callback:
-                saved_callback.set()
         finally:
             held.phase = previous
 
@@ -728,29 +726,37 @@ def department_generation_finish(scale_harness, monkeypatch):
     def reads(connection, _cursor, statement, _parameters, _context, _many):
         if getattr(held, 'phase', None) == 'finish' and statement.lstrip().startswith('SELECT'):
             finish_reads.append(statement)
-        if callback_writing.is_set() and statement.startswith('SELECT pg_advisory_xact_lock('):
-            if connection.info.get('rota_write', {}).get('context', {}).get('command_kind') == 'shift.create':
-                save_waiting.set()
 
-    prepare_candidate, checkpoint_job = worker.prepare_candidate_write, worker.checkpoint_job
+    store_portion, persist_candidate = generation_evidence.store_evidence_portion, worker.persist_generation_candidate
+    store_candidate, insert_evidence = worker.store_generation_candidate, generation_evidence._insert_evidence
     search, generate, dumps = cp_sat._search, cp_sat.generate, worker.json.dumps
 
-    def pause_candidate(dialect, result):
-        if len(result.get('candidate_evidence', [])) == len(rows) and not preparing_candidate.is_set():
-            preparing_candidate.set()
-            assert resume_candidate.wait(30)
-        return prepare_candidate(dialect, result)
+    def pause_evidence(*args, start, **kwargs):
+        written = store_portion(*args, start=start, **kwargs)
+        if not start:  # its rows are written; its transaction stays open for a save, which must not need to wait for its end
+            storing_evidence.set()
+            resume_evidence.wait(60)
+        return written
 
-    def checkpoint_receipt(db, claim, state, **kwargs):
-        full_candidate = len((state.get('result') or {}).get('candidate_evidence', [])) == len(rows)
-        if full_candidate:
-            assert getattr(held, 'phase', None) == 'heartbeat'
-            callback_writing.set()
-            assert save_waiting.wait(10), 'The concurrent save did not reach the held writer'
-        alive = checkpoint_job(db, claim, state, **kwargs)
-        if full_candidate and alive:
-            db.info['saved_native_callback'] = True
-        return alive
+    def written_evidence(*args):
+        evidence_phases.append(getattr(held, 'phase', None))
+        return insert_evidence(*args)
+
+    def candidate_write(*args, **kwargs):
+        if getattr(held, 'phase', None) == 'stage_candidate':
+            storing_candidate.set()
+        return store_candidate(*args, **kwargs)
+
+    def persisted_candidate(engine, claim, result, **kwargs):
+        assert persist_candidate(engine, claim, result, **kwargs)
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            assert job.status == 'running' and 'candidate_evidence' not in job.result
+            assert job.result[CANDIDATE_EVIDENCE_REF]['count'] == len(rows)
+            assert job.result_summary['evidence']['candidate_evidence']['all']['total'] == len(rows)
+        # The worker is another process than the API: here its computing would take the interpreter from the save.
+        assert saved_meanwhile.wait(60)
+        return True
 
     def search_with_evidence(*args, **kwargs):
         result = search(*args, **kwargs)
@@ -760,17 +766,7 @@ def department_generation_finish(scale_harness, monkeypatch):
     def native(snapshot, *args, checkpoint=None, **kwargs):
         if checkpoint is None:
             return generate(snapshot, *args, **kwargs)
-
-        def receive(state):
-            checkpoint(state)
-            if len((state.get('result') or {}).get('candidate_evidence', [])) == len(rows):
-                assert saved_callback.wait(30), 'The native callback did not commit through the heartbeat'
-                with transaction(engine) as db:
-                    job = db.get(m.Job, job_id)
-                    assert job.status == 'running' and job.result['candidate_evidence'] == rows
-                    assert job.result_summary['evidence']['candidate_evidence']['all']['total'] == len(rows)
-
-        return generate(snapshot, *args, deterministic=True, checkpoint=receive, **kwargs)
+        return generate(snapshot, *args, deterministic=True, checkpoint=checkpoint, **kwargs)
 
     def inspect_json(value, *args, **kwargs):
         if getattr(held, 'phase', None) and isinstance(value, dict) and (
@@ -779,11 +775,8 @@ def department_generation_finish(scale_harness, monkeypatch):
             writer_work.append((held.phase, 'json.dumps'))
         return dumps(value, *args, **kwargs)
 
-    def save(start, end, *, writer_free=True):
+    def save(start, end):
         nonlocal other
-        if writer_free:
-            with engine.begin() as db:
-                assert db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': database.WRITE_LOCK_KEY})
         payload = {'workspace_id': other['id'], 'assignment_type_id': pg.seed['type'],
                    'location_id': pg.seed['locations'][0], 'service_ids': [pg.seed['services'][0]],
                    'start': start, 'end': end, 'participants': [], 'attributes': {},
@@ -799,8 +792,12 @@ def department_generation_finish(scale_harness, monkeypatch):
 
     monkeypatch.setattr(database, 'transaction', tracked)
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .05)
-    monkeypatch.setattr(worker, 'prepare_candidate_write', pause_candidate)
-    monkeypatch.setattr(worker, 'checkpoint_job', checkpoint_receipt)
+    for limit in ('EVIDENCE_PORTION_SECONDS', 'EVIDENCE_SECONDS'):
+        monkeypatch.setattr(worker, limit, 600)  # the first portion waits for a whole save
+    monkeypatch.setattr(generation_evidence, 'store_evidence_portion', pause_evidence)
+    monkeypatch.setattr(generation_evidence, '_insert_evidence', written_evidence)
+    monkeypatch.setattr(worker, 'store_generation_candidate', candidate_write)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', persisted_candidate)
     monkeypatch.setattr(worker.json, 'dumps', inspect_json)
     monkeypatch.setattr(cp_sat, '_search', search_with_evidence)
     monkeypatch.setattr(cp_sat, 'generate', native)
@@ -819,16 +816,18 @@ def department_generation_finish(scale_harness, monkeypatch):
         with ThreadPoolExecutor(max_workers=1) as pool:
             run = pool.submit(worker.process_one, engine, settings=replace(pg.settings, generation_engine='cp_sat'))
             try:
-                assert preparing_candidate.wait(30)
+                # The lease is renewed all the time, so each save meets the locks in their real order.
+                assert storing_evidence.wait(30)
                 save('2026-12-06T08:00:00+03:00', '2026-12-06T12:00:00+03:00')
-                resume_candidate.set()
-                assert callback_writing.wait(30)
-                save('2026-12-06T14:00:00+03:00', '2026-12-06T18:00:00+03:00', writer_free=False)
+                resume_evidence.set()
+                assert storing_candidate.wait(60)
+                save('2026-12-06T14:00:00+03:00', '2026-12-06T18:00:00+03:00')
+                saved_meanwhile.set()
                 assert preparing_finish.wait(30)
                 save('2026-12-07T08:00:00+03:00', '2026-12-07T12:00:00+03:00')
             finally:
-                resume_candidate.set()
-                save_waiting.set()
+                resume_evidence.set()
+                saved_meanwhile.set()
                 resume_finish.set()
             assert run.result(timeout=60)
     finally:
@@ -838,6 +837,8 @@ def department_generation_finish(scale_harness, monkeypatch):
           if name == phase and shared) for phase, shared, _ in timings if shared},
           'candidate row write seconds:', [seconds for _, shared, seconds in timings if not shared],
           'save journey seconds:', saves)
+    # Most of the result's size is written before the finish, which holds the writer every save needs.
+    assert evidence_phases == ['stage_evidence'] * -(-len(rows) // generation_evidence.PORTION)
     return (engine, job_id, len(rows), writer_work, prepared_work, finish_prepared_work,
             finish_reads, timings, saves)
 
@@ -849,16 +850,17 @@ def test_department_generation_finish_prepares_before_the_writer(department_gene
     assert writer_work == []
     assert all(count > 0 for count in prepared_work.values()), prepared_work
     for name in ('prepare_evidence_rows', 'review_allocation_quality', 'generation_manifest',
-                 'job_result_projection', 'refresh_job_result_projection', 'encoded_job_json',
+                 'refresh_job_result_projection', 'encoded_job_json',
                  'generation_preparation_key'):
         assert finish_prepared_work[name] > 0, (name, finish_prepared_work)
     assert len(saves) == 3
     # The lease heartbeat can commit the last checkpoint before the explicit flush.
     assert {(phase, shared) for phase, shared, _ in timings} - {('checkpoint', True)} == {
-        ('heartbeat', True), ('stage_candidate', False), ('finish', True), ('shift.create', True)}
+        ('heartbeat', True), ('stage_evidence', False), ('stage_candidate', False), ('finish', True), ('shift.create', True)}
     # Count writer phases only; durations stay in the wall benchmark below.
     phases = [phase for phase, _, _ in timings]
     assert phases.count('shift.create') >= len(saves)
+    assert phases.index('shift.create') < phases.index('stage_evidence')  # saved while a portion was being written
     assert 0 < len(finish_reads) <= 12
     assert not any(re.search(r'jobs\.(?:input_snapshot|result)\b|FROM workspace_baselines', sql)
                                     for sql in finish_reads)
@@ -1067,7 +1069,7 @@ def test_an_unconfirmed_staged_candidate_is_never_reported_failed_or_written_aga
 def test_scoped_candidate_writers_support_legacy_metadata_without_preparation(h):
     job_id = role_scoped_generation(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, claim_job)
+    claim = claim_pending(engine)
     assert claim['id'] == job_id and worker.prepare_deferred_generation(engine, claim, h.settings)
     with transaction(engine, write=True) as db:
         job = db.get(m.Job, job_id)
@@ -1157,8 +1159,10 @@ class Killed(BaseException):
     """The worker's process ends here; no handler runs."""
 
 
-@pytest.mark.parametrize('scored', [True, False], ids=['scored', 'unscored'])
-@pytest.mark.parametrize('point', ['before', 'between', 'after', 'lease_lost'])
+# A scored proposal is stored in one write, so nothing comes 'after' a second one.
+@pytest.mark.parametrize('point, scored', [pytest.param(point, scored, id=f"{point}-{'scored' if scored else 'unscored'}")
+                                           for point in ('before', 'between', 'after', 'lease_lost')
+                                           for scored in (True, False) if (point, scored) != ('after', True)])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recovery(request, backend, monkeypatch, point, scored):
     """A worker stores a proposal and its solver checkpoint. Wherever it is interrupted, another worker delivers the
@@ -1180,7 +1184,7 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
                 recovering.append(True)
                 write(engine, lambda db: expire(db, case.job_id))
                 monkeypatch.setattr(worker, 'WORKER_ID', 'synthetic-other-worker')
-                assert write(engine, worker.claim_job) is None
+                assert worker.claim_pending(engine) is None
         return stored
 
     monkeypatch.setattr(worker, 'retry_write', interrupt)
@@ -1204,9 +1208,11 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
         if point == 'before':
             assert case.run()  # nothing was stored, so the other worker starts again
         else:
-            assert retry_write(case.engine, worker.claim_job) is None
+            assert worker.claim_pending(case.engine) is None
             assert {**case.stored().result, 'resume_available': None} == {**left.result, 'resume_available': None}
 
+    if scored and point in {'between', 'lease_lost'}:
+        assert writes == ['stage_candidate']
     done = case.stored()
     assert done.status == 'succeeded' and case.repaired(done.result)
     assert done.attempts == (2 if point == 'before' else 1)
@@ -1810,6 +1816,88 @@ def test_recovered_checkpoint_cleared_on_stale_input_and_revoked_access(request,
             assert job.resume_state is None and job.resume_checkpoint is None
 
 
+@pytest.mark.parametrize('backend,stored', [('h', True), ('h', False), pytest.param('pg', True, marks=pytest.mark.postgres)])
+def test_evidence_pages_stay_bound_to_the_result_they_started_from(request, backend, stored):
+    """Issue 3851: a result replaced under the same run and inputs cannot supply a later page.
+
+    Stored rows, and (Design's synthetic baseline) rows inside a result replaced in place with a
+    new run revision: only the named supervisor on row 51 differs.
+    """
+    from apps.api.serialization import job_read_metadata
+    from apps.api.services.job_reads import require_reviewed, row_proposal_identity
+    from apps.api.errors import Problem
+    h = request.getfixturevalue(backend)
+    run = str(uuid4())
+    workspace = fast_workspace(h)
+    rows = [{'person_id': str(index), 'shift_id': 'clinic', 'supervisor_person_id': 'first', 'exclusions': []}
+            for index in range(60)]
+
+    def replace_with(db, job, rows):
+        if stored:
+            db.execute(m.JobCandidateEvidence.__table__.delete().where(m.JobCandidateEvidence.job_id == job.id))
+            attach_evidence(db, job, rows)
+        else:
+            job.result = {'status': 'candidate_with_gaps', 'candidate_evidence': rows}
+            job.read_metadata = job_read_metadata(job.input_snapshot, job.result)
+            job.revision += 1
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(id=run, department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={'fingerprint': 'frozen'},
+                    result={'status': 'candidate_feasible'})
+        db.add(job)
+        db.flush()
+        if stored:
+            attach_evidence(db, job, rows)
+        else:
+            job.result = {'status': 'candidate_with_gaps', 'candidate_evidence': rows}
+            job.read_metadata = job_read_metadata(job.input_snapshot, job.result)
+    path = f'/api/jobs/{run}/evidence?limit=50&offset='
+    first = h.get('coordinator', path + '0')
+    assert first['total'] == 60 and first['has_more'] and first['identity'] and first['proposal_identity']
+    with transaction(h.app.state.engine) as db:
+        reviewed = row_proposal_identity(db.get(m.Job, run))
+    assert reviewed == first['proposal_identity']
+    # Positive control: the unchanged second page, retried, keeps its identity.
+    for _ in range(2):
+        second = h.get('coordinator', path + '50&identity=' + first['identity'])
+        assert second['identity'] == first['identity'] and second['candidates'] == rows[50:]
+    # Only row 51's named supervisor changes: same run, inputs, total and order.
+    changed = [*rows[:50], {**rows[50], 'supervisor_person_id': 'second'}, *rows[51:]]
+    with transaction(h.app.state.engine, write=True) as db:
+        replace_with(db, db.get(m.Job, run), changed)
+    stale = h.get('coordinator', path + '50&identity=' + first['identity'], status=409)
+    assert stale['error']['code'] == 'EVIDENCE_STALE'
+    fresh = h.get('coordinator', path + '50')
+    assert fresh['identity'] != first['identity'] and fresh['total'] == 60
+    assert fresh['candidates'][0]['supervisor_person_id'] == 'second'
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.Job, run)
+        with pytest.raises(Problem) as refused:
+            require_reviewed(db, job, first['proposal_identity'])
+        assert refused.value.code == 'PROPOSAL_CHANGED'
+        require_reviewed(db, job, fresh['proposal_identity'])
+        require_reviewed(db, job, None)  # a result without a strict order keeps older clients working
+        # A ranked turn order is strict: a missing reviewed identity never skips the check.
+        job.result = {**job.result, 'validation': {'ranked_turns': {'decision': 'proven'}}}
+        db.flush()
+        with pytest.raises(Problem) as refused:
+            require_reviewed(db, job, None)
+        assert refused.value.code == 'PROPOSAL_REVIEW_REQUIRED'
+        reviewed = row_proposal_identity(job)
+        require_reviewed(db, job, reviewed)
+    # Full Apply, partial Apply and the selection preview all refuse it before any reconciliation.
+    revision = h.get('coordinator', '/api/workspaces/' + workspace['id'])['workspace']['revision']
+    for selection in ({}, {'addition_indexes': [0], 'removal_indexes': []}):
+        payload = {'workspace_id': workspace['id'], 'job_id': run, 'reason': 'Synthetic', **selection}
+        refused = h.command('coordinator', 'generation.apply', payload, revision=revision, status=409)
+        assert refused['error']['code'] == 'PROPOSAL_REVIEW_REQUIRED'
+        preview = h.client('coordinator').post(f'/api/planner/selection-preview?revision={revision}', json=payload)
+        assert preview.status_code == 409 and preview.json()['error']['code'] == 'PROPOSAL_REVIEW_REQUIRED'
+        stale = h.command('coordinator', 'generation.apply', {**payload, 'reviewed_identity': first['proposal_identity']},
+                          revision=revision, status=409)
+        assert stale['error']['code'] == 'PROPOSAL_CHANGED'
+    assert h.get('coordinator', '/api/workspaces/' + workspace['id'])['workspace']['revision'] == revision
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('bad', [
     {'events': [{'adds': [], 'removes': []}]},

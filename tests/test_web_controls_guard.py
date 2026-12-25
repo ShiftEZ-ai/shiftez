@@ -52,9 +52,8 @@ OWNED = [
 ]
 # {(name, file): copies still allowed}. May only shrink.
 RATCHET = {
-    # Panel searches still hand-built: planner_week.ts candidates (wave-1 audit-words, names-c19b) and its hidden
-    # placeholder input for candidateList.
-    ('panel search', 'planner_week.ts'): 2,
+    # Still hand-built: planner_week.ts's hidden placeholder input for candidateList.
+    ('panel search', 'planner_week.ts'): 1,
     # Tab sets still hand-built: app.ts page tabs (wave-1 audit-words changes those lines); forms.ts session editor
     # (its panels live inside the form grid around the form's footer; tabs() would need a panel host first).
     ('tabs', 'app.ts'): 1, ('tabs', 'forms.ts'): 1,
@@ -104,7 +103,7 @@ def counts(pattern):
 def test_shared_control_is_built_only_by_its_owner(name, pattern, owners, instead):
     found = {f: n for f, n in counts(pattern).items() if f not in owners}
     over = {f: n for f, n in found.items() if n > RATCHET.get((name, f), 0)}
-    assert not over, f'{name} built outside {sorted}: {over}. Use {instead}.'
+    assert not over, f'{name} built outside {", ".join(sorted(owners))}: {over}. Use {instead}.'
     fixed = {f: n for (row, f), n in RATCHET.items() if row == name and found.get(f, 0) < n}
     assert not fixed, f'{name}: fewer copies now, lower RATCHET to {found}'
 

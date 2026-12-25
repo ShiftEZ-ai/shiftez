@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import select  # noqa: E402
-from apps.api import models as m  # noqa: E402
+from apps.api import live, models as m  # noqa: E402
 from apps.api.auth import Actor  # noqa: E402
 from apps.api.db import allow_long_idle, make_engine, transaction  # noqa: E402
 from apps.api.serialization import record  # noqa: E402
@@ -124,7 +124,6 @@ def main():
 
 def _v2_command(db, actor, raw, key=None):
     """The operator CLI uses the same command, receipt and scoped audit transaction."""
-    from apps.api import live
     from apps.api.auth import require_role
     from apps.api.commands import authorize_receipt, command_roles, dispatch
     from apps.api.errors import require
@@ -156,7 +155,7 @@ def _v2_command(db, actor, raw, key=None):
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=command.kind,
                        target_id=command.target_id or result.get('record', {}).get('id'), reason=command.payload['reason'],
                        detail={'receipt_id': result['receipt_id'], 'payload_fields': sorted(command.payload)}, correlation_id=key))
-    live.signal(db, actor.department_id)
+    live.announce(db, actor.department_id, command.kind, command.payload, result, target_id=command.target_id)
     db.flush()
     return result
 
@@ -242,6 +241,8 @@ def preview(db, actor, args, propose=None):
             return plan, proof, None
         result = (propose or (lambda payload: migrate_to_catalogue(db, actor, SimpleNamespace(payload=payload))))(
             {"catalogue_ids": [x["catalogue_id"] for x in plan["proposals"]], "reason": args.reason})
+        if not propose:
+            live.announce(db, actor.department_id, "rule.migrate_to_catalogue")
         print(result["message"])
         return plan, proof, result
     return plan, proof, None
@@ -290,6 +291,7 @@ def activate(engine, args):
                                     payload={"reason": args.reason, "check_job_ids": jobs, "acknowledge_unresolved": args.acknowledge_unresolved})
                     for p in waiting]
         out = activate_policies(db, actor, commands, require_checks=settings.generation_engine == "cp_sat")
+        live.announce(db, actor.department_id, "policy.activate")
         print(f"Activated {len(out['records'])} catalogue rules; the rules they take over are retired (--undo brings them back).")
 
 
@@ -301,10 +303,13 @@ def made_catalogue(db, department_id, only_reason=None):
 
 def undo(db, actor, args, transition=None):
     from apps.api.services.policies import policy_transition
+    direct = transition is None
     transition = transition or (lambda p: policy_transition(db, actor, SimpleNamespace(
         kind="policy.retire", target_id=p.id, expected_revision=p.revision, payload={"reason": args.reason})))
     rows = made_catalogue(db, actor.department_id, args.only_reason)
     pending = sum(retirement_pending(transition(p)) for p in rows)
+    if direct and rows:
+        live.announce(db, actor.department_id, "policy.retire")
     db.flush()
     print(f"Retired {len(rows) - pending} catalogue rules (the rules they took over apply again). Active rules now {active_count(db, actor.department_id)}.")
     if pending:
@@ -315,7 +320,6 @@ def baseline(engine, args):
     """An empty department (no rotas, nobody who can sign in): propose as "System baseline · proposes" and activate as
     "System baseline · activates", each through the product commands with a receipt and an audit event. Without
     --propose everything is rolled back at the end (a dry run that shows the result)."""
-    from apps.api import live
     from apps.api.settings import Settings
     settings = Settings.from_env()
     correlation = "baseline-" + uuid.uuid4().hex[:12]
@@ -342,8 +346,6 @@ def baseline(engine, args):
             for rec in (result or {}).get("records", []):
                 run("approver", {"kind": "policy.activate", "target_id": rec["id"], "expected_revision": db.get(m.Policy, rec["id"]).revision,
                                  "payload": {"reason": reason}})
-            if result:
-                live.signal(db, department.id)
             print(f"Baseline ({correlation}{'' if args.propose else ', dry run'}): active rules {before} -> {active_count(db, department.id)}; "
                   f"{len((result or {}).get('records', []))} catalogue rules proposed by '{BASELINE['proposer'][1]}' and activated by "
                   f"'{BASELINE['approver'][1]}'.")

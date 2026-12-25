@@ -161,6 +161,22 @@ def test_catalogue_response_shape_change_invalidates_cached_body_and_etag(h, mon
     assert after.headers['etag'] != before.headers['etag']
 
 
+def test_a_list_stored_before_the_must_was_kept_is_read_anew(h, monkeypatch):
+    """Earlier builds stored lists that offer to remove a mandatory line where it holds (#4577). They never survive the update."""
+    from apps.api.services import rule_catalogue
+
+    stamp, build = rule_catalogue._catalogue_stamp, rule_catalogue._catalogue_uncached
+    assert stamp.__module__ == rule_catalogue.__name__
+    client = h.client('auditor')
+    with monkeypatch.context() as earlier:
+        earlier.setattr(rule_catalogue, '_catalogue_stamp', lambda db, actor: ('rules-in-force-v16', *stamp(db, actor)[1:]))
+        earlier.setattr(rule_catalogue, '_catalogue_uncached', lambda *args, **kwargs: {**build(*args, **kwargs), 'attention': [{'kind': 'shadowed'}]})
+        before = client.get('/api/rules/catalogue?version=2')
+        assert before.json()['attention'] == [{'kind': 'shadowed'}], before.text[:300]
+    after = client.get('/api/rules/catalogue?version=2', headers={'If-None-Match': before.headers['etag']})
+    assert after.status_code == 200 and after.json()['attention'] == []
+
+
 def test_catalogue_local_cache_keeps_no_anchor_audiences_separate(h, monkeypatch):
     """The no-workspace fallback must not reuse one reader's history metadata for another."""
     from packages.contracts import schemas as s
@@ -217,6 +233,7 @@ def test_fair_share_capabilities_own_measure_specific_settings(h):
         'weekend_start': {'metric': ['weekends']}, 'weekend_days': {'metric': ['weekends']},
         'period_months': {'period': ['rolling']},
         'alternation_unit': {'aim': ['least_used_lead']}, 'sequence_starts_on': {'aim': ['least_used_lead']},
+        **{key: {'aim': ['tiered_turns']} for key in ('tiers', 'turn_period', 'history_length', 'history_unit')},
     }
 
 

@@ -84,6 +84,81 @@ def clock(monkeypatch):
     return now
 
 
+def one_session(h, **rule):
+    if rule:
+        h.policy(rule)
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data['generation_options'] = {'shortlist_width': 0, 'on_conflict': 'report', 'diagnostic_seconds': 5}
+    return data
+
+
+@pytest.fixture
+def searches(monkeypatch):
+    """Each call of the solver while it searches: which call it is, its mode and what it answered."""
+    original, calls = SolverControl._solve_once, []
+
+    def solve(control, solver, model, tier, *, extend_slice=True):
+        call = 'search' if extend_slice else 'confirmation', 'core' if solver.parameters.subsolvers else 'ordinary'
+        status = original(control, solver, model, tier, extend_slice=extend_slice)
+        if isinstance(tier, int):
+            calls.append((*call, solver.status_name(status)))
+        return status
+
+    monkeypatch.setattr(SolverControl, '_solve_once', solve)
+    return calls
+
+
+@pytest.mark.parametrize('workers', [1, 4])
+def test_a_small_conflict_is_confirmed_by_its_first_attempt(h, searches, workers):
+    """Nobody may work the four-hour session under a one-hour limit. With one worker the confirmation once stayed in core
+    mode, missed this and used up half of the search time (150 s of 300 s), before an ordinary attempt saw it at once."""
+    result = generate(one_session(h, kind='max_hours', hours=1, window='day'), 20, workers=workers)
+    assert searches == [('search', 'core', 'INFEASIBLE'), ('confirmation', 'ordinary', 'INFEASIBLE')]
+    assert result['status'] == 'requirements_conflict' and result['weighted_status'] == 'INFEASIBLE'
+    assert [(attempt['core'], attempt['status']) for attempt in result['phase_timings']['strict_probe_attempts']] == [(True, 'INFEASIBLE')]
+    assert result['conflict']['strict_status'] == 'INFEASIBLE'
+
+
+def test_a_rota_that_can_be_filled_is_searched_in_core_mode_without_a_confirmation(h, searches):
+    result = generate(one_session(h), 20)
+    assert result['status'] == 'candidate_feasible' and result['additions']
+    assert searches[0] == ('search', 'core', 'OPTIMAL')
+    assert {call for call, _, _ in searches} == {'search'}
+
+
+def test_stop_during_the_confirmation_proves_no_conflict(h, monkeypatch):
+    original, calls, update = SolverControl._solve_once, [], {}
+
+    def solve(control, solver, model, tier, *, extend_slice=True):
+        if isinstance(tier, int):
+            calls.append(solver.parameters.cp_model_presolve)
+            if not solver.parameters.cp_model_presolve:
+                update['stop'] = True
+                control.poll()
+        return original(control, solver, model, tier, extend_slice=extend_slice)
+
+    monkeypatch.setattr(SolverControl, '_solve_once', solve)
+    result = generate(one_session(h, kind='max_hours', hours=1, window='day'), 20, search_control=lambda: update)
+    assert calls == [True, False]
+    assert result['status'] == 'needs_more_time' and result['weighted_status'] == 'UNKNOWN'
+    assert result['search_stop']['reason'] == 'operator_stop' and 'conflict' not in result
+
+
+@pytest.mark.parametrize('confirmed', [cp_model.OPTIMAL, cp_model.INFEASIBLE, cp_model.UNKNOWN])
+def test_only_the_confirmation_leaves_core_mode(clock, confirmed):
+    solver = ScriptedSolver(clock, [cp_model.INFEASIBLE, confirmed])
+    solver.parameters.subsolvers = ['core']
+    native, modes = solver.solve, []
+
+    def solve(model, callback):
+        modes.append(list(solver.parameters.subsolvers))
+        return native(model, callback)
+
+    solver.solve = solve
+    assert SolverControl().solve(solver, None, 'diagnostics') == confirmed
+    assert modes == [['core'], []] and solver.parameters.subsolvers == ['core']
+
+
 class ScriptedSolver:
     def __init__(self, clock, statuses, *, wall=5, deterministic=float('inf'), spent=(1, 2)):
         self.parameters = SimpleNamespace(max_time_in_seconds=wall,

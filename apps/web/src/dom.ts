@@ -3,14 +3,15 @@ import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from 
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
+import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
+import {PRIVATE} from './feedback_capture.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
-import {brand,brandKnown,brandImage,paintWordmark} from './brand.js';
+import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
   // Something deviates from the general rule here (an exception, an override, a rota-only change).
   fork:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9',
@@ -484,10 +485,8 @@ let legendSeq=0;
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string};
 const legendFits=new WeakMap<Element,(force?:boolean)=>void>();
 function fitLegends(scope:ParentNode,force=false){
-  for(const key of scope.querySelectorAll('.view-legend')){
-    sizeMounted(key);
-    legendFits.get(key)?.(force);
-  }
+  sizeMounted();
+  for(const key of scope.querySelectorAll('.view-legend'))legendFits.get(key)?.(force);
 }
 let legendEventsWired=false;
 const isPrintMedia=()=>typeof matchMedia==='function'&&!!matchMedia('print')?.matches;
@@ -653,6 +652,8 @@ export const byLabel = (a: {label: string}, b: {label: string}) => collator.comp
 export const labelOf = (row: ({name?: string; display_name?: string} & NotPerson) | undefined) => row?.name || row?.display_name || 'Unavailable record';
 /** A noun's English plural ("consultant" → "consultants", "match" → "matches", "entry" → "entries"): the default of
  *  `plural`, and a plain name's plural (a rank). Irregular words pass their own ("person", "people"). */
+/** "a duty", "an offer", and by its sound "a username", "a unit". */
+export const aOrAn=(w:string)=>(/^(?!u(?:se|ni))[aeiou]/i.test(w)?'an ':'a ')+w;
 export const pluralWord=(w:string)=>/(s|x|z|ch|sh)$/.test(w)?w+'es':/[^aeiou]y$/.test(w)?w.slice(0,-1)+'ies':w+'s';
 /** "1 duty", "2 duties": the one place counts are worded. */
 export const plural=(n:number,one:string,many=pluralWord(one))=>`${n} ${n===1?one:many}`;
@@ -671,6 +672,12 @@ export function duration(seconds:number):string{
   return `${m} min`;
 }
 /** Avatar letters: the first letter of the first two words that start with one ("Dr" left out): "RA", "CD". */
+const begins=(text:string,words:string)=>text.startsWith(words)&&!/^[\p{L}\p{N}]/u.test(text.slice(words.length));
+/** A control's accessible name (WCAG 2.5.3): the words it shows, in the order shown, then what they leave out. `more` may
+ *  begin with the first of them, which is then not said twice. Put a space between the shown parts in the DOM too. */
+export const shownName=(shown:unknown[],more='')=>{const words=shown.map(x=>String(x??'').trim()).filter(x=>x&&x!=='—'),seen=words.join(', ');
+  if(!seen||!more||begins(more,seen))return more||seen;
+  return `${seen}: ${begins(more,words[0])?more.slice(words[0].length).replace(/^[\s,:·]+/,''):more}`;};
 /** The one avatar (audit C19): a person's initials in a disc, beside their name (so hidden from screen readers).
  *  `cls`: its variant (app.css .avatar.duty, .muted, .me). tests/test_name_guard.py keeps it the only one. */
 export const avatar=(name:string,cls='')=>el('span',{class:'avatar'+(cls?' '+cls:''),'aria-hidden':'true'},initials(name));
@@ -752,6 +759,8 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** A heading with its explanation behind "?" beside it, outside the heading's own name. */
+export const helpHeading = (heading: HTMLElement, text: string) => el('div', {class: 'field-head'}, heading, helpButton(`About ${heading.textContent}`, text));
 /** Pairs a contextual help button inline with its label or legend so it never drops onto a separate line below it. */
 export function attachHelp(label: Element | null, help: HTMLButtonElement): HTMLButtonElement {
   if (!label) return help;
@@ -824,6 +833,18 @@ export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>
   if(retry)n.firstChild!.after(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
   return n;
 };
+/** A page's own list read again in place (a live change, a search, Show more) failed: app.ts draws a refusal as the whole
+ *  page's, so nothing of it stays, and says over the page that a live read got no answer. True once the page says it. */
+export const pageListFailed=(e:unknown,list:HTMLElement,live=false):boolean=>typeof window.dispatchEvent==='function'
+  &&!window.dispatchEvent(new CustomEvent('page-list-failed',{cancelable:true,detail:{error:e,list,live}}));
+/** The one note above a list that keeps its rows when it could not be read again. Refused (403, 404) it keeps nothing:
+ *  the page goes (pageListFailed), or `part`, a list that is only a part of one; `again` draws that part anew (`retry`
+ *  only fills a list that is still there). */
+export function keptListFailed(status:HTMLElement,name:string,e:unknown,retry:()=>void,o:{part?:HTMLElement;again?:()=>void;live?:boolean}={}){
+  if(!o.part&&pageListFailed(e,status,o.live))return;
+  if(notReadable(e)){(o.part||status.parentElement||status).replaceChildren(readFailed(name,e,o.again,name));return;}
+  status.replaceChildren(readFailed(name,e,retry,name,'The list has not been updated.'));
+}
 export interface UnavailableOptions{
   /** Retry handler (omitted when the read cannot be retried). */
   retry?:()=>void;
@@ -908,12 +929,14 @@ export const unlinkedEmpty = (cls = '') => el('section', {class:'panel unlinked-
  *  the page's way on (Back to Home, Continue anyway) when it has one. The only builder of this notice. */
 export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class:'desktop-only','aria-labelledby':'desktop-only-title'},
   el('span',{class:'desktop-only-icon','aria-hidden':'true'},icon('monitor')),el('h2',{id:'desktop-only-title'},'Best on a desktop'),
-  el('p',{},`${page} is built for a larger screen.`),actions);
+  // A computer's window counts as small when it is narrow or zoomed in: there, that is what to change.
+  el('p',{},`${page} is built for a larger screen.`),typeof matchMedia==='function'&&matchMedia('(hover:hover) and (pointer:fine)')?.matches?el('small',{class:'muted'},'On a computer, widen the window or zoom out.'):null,actions);
 /** The compact empty() for a card, panel, popover or list: one short sentence and at most one next action,
  *  such as Add, the setup step from `missingSetup`, or Clear search. `cls` keeps a screen's own hook. The only
  *  muted "No ..." line; tests/test_web_empty_states.py refuses hand-written ones. */
 export const emptyLine=(text:string,action?:Node|null,cls='')=>el('p',{class:'muted empty-line'+(cls?' '+cls:'')},text,...(action?[' ',action]:[]));
-export const sectionHead = (title: string, description?: string, ...actions: Child[]) => el('div',{class:'section-head'},el('div',{},el('h2',{},title),description ? el('p',{class:'muted'},description) : null),el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a)));
+/** `title` is the section's name, or its `helpHeading` when an explanation waits behind "?". */
+export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => el('div',{class:'section-head'},el('div',{},typeof title==='string'?el('h2',{},title):title,description ? el('p',{class:'muted'},description) : null),el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a)));
 /** The icon for an action, from its first word: every header and toolbar button gets one from this single list. */
 const ACTION_ICONS:[RegExp,IconName][]=[
   [/^(add|new|create|record|give|grant|authorise|invite|propose|request)\b/i,'plus'],[/^(submit|send|post|publish)\b/i,'send'],
@@ -960,7 +983,8 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
 export function latestReading(source:{value:string}){let turn=0,text='';
   return {start:()=>{text=source.value;return ++turn;},current:(t:number)=>t===turn&&text===source.value};}
 /** Change a button's text without losing its icon. */
-export function relabel(b:HTMLElement,text:string){const l=b.querySelector('.label');if(l){l.textContent=text;if(b.dataset.ctip)b.dataset.ctip=text;b.setAttribute('aria-label',text);}else b.textContent=text;}
+export function relabel(b:HTMLElement,text:string){const l=b.querySelector('.label');if(l){l.textContent=text;if(b.dataset.ctip)b.dataset.ctip=text;b.setAttribute('aria-label',text);return;}
+  b.textContent=text;if(b.hasAttribute('aria-busy')&&b.hasAttribute('aria-label'))b.setAttribute('aria-label',text);}  // busy: its label gave way to the spinner (loading.ts), its name did not
 /** A button's attributes. A disabled button always says why: `disabled` needs `why`, the type
  *  refuses one without it (tests/test_web_rules_review_shared.py). Later changes go through `disabledWhy`. */
 export type ButtonAttrs=Record<string,unknown>&({disabled?:undefined;why?:undefined}|{disabled:boolean;why:string});
@@ -1015,27 +1039,32 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
       restoreFocus();}});
   return b;
 }
-/** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
+/** The button opens a form or another dialog, which a screen reader then says. (A menu or popover: opens, below.) */
+export const opensForm=<T extends HTMLElement>(b:T):T=>{b.setAttribute('aria-haspopup','dialog');return b;};
+export const formButton=(...made:Parameters<typeof button>)=>opensForm(button(...made));
+/** Icon-only button: accessible name and hover/focus tooltip come from `label`. It takes every press: a second one often
+ *  means the next step (Undo, Redo, the next page), and what queues or refuses it is the action's own. `once` is for an
+ *  action whose second press would send the SAME save again: held while it runs, not disabled, so the focus stays. */
 /** A text button with a leading icon (the one way buttons get icons). */
 export const withIcon=(node:HTMLButtonElement,name:IconName)=>{node.prepend(icon(name));return node;};
 export function iconButton(label: string, name: IconName, action: (event: MouseEvent) => unknown, attrs: Record<string, unknown> = {}) {
-  const {class:extra,...rest}=attrs;
+  const {class:extra,once,...rest}=attrs;
   const b = el('button',{type:'button','aria-label':label,'data-tip':label,...rest,class:`icon-button ${extra||''}`},icon(name));
-  b.addEventListener('click',event=>{try{const r=action(event);if(r instanceof Promise)r.catch(e=>{reportError(e);});}catch(e){reportError(e);}});
+  let running=false;
+  b.addEventListener('click',event=>{if(running)return;try{const r=action(event);if(!(r instanceof Promise))return;
+    const done=r.catch(e=>{reportError(e);});if(!once)return;
+    running=true;b.setAttribute('aria-busy','true');void done.finally(()=>{running=false;b.removeAttribute('aria-busy');});}catch(e){reportError(e);}});
   return b;
 }
 /** Decorative beside the app's name (the link or heading it sits in names it). */
-export const brandEmblem=()=>brandImage('brand-mark brand-emblem',brand().emblem_url,brand().emblem_alt);
+export const brandEmblem=()=>emblemImage('brand-mark');
 /** The product's short name in a heading drawn before the branding may have answered: it follows the branding. */
 export const brandShort=()=>el('span',{'data-brand-short':''},brandKnown()?brand().short_name:'The rota');
-/** The start-up screen's mark (index.html draws the same before the app runs; failures keep it): the emblem, centred. */
-export const bootEmblem=()=>brandImage('boot-emblem brand-emblem',brand().emblem_url,brand().emblem_alt);
-/** The app's name with an optional wordmark on sign-in, account linking and department selection. */
-export const brandRow=()=>{
-  const row=el('div',{class:'brand login-brand'},el('strong',{'data-brand-name':''},brand().app_name));
-  paintWordmark(row);
-  return row;
-};
+/** The mark at the head of the page of a person's kept duties (offline). */
+export const bootEmblem=()=>emblemImage('boot-emblem');
+/** The logo and the app's name on sign-in, account links and department selection: the logo stands exactly where the
+ *  start-up screen (index.html, bootScreen) drew it. */
+export const brandRow=()=>el('div',{class:'brand login-brand'},brandLogo(),el('strong',{'data-brand-name':''},brand().app_name));
 /** Production or test, as an icon (the footer, signed-out cards): keyed on the deployment, not ROTA_ENV (DEV runs
  *  ROTA_ENV=production for strict security but is a test deployment). `text` is its name and tooltip; test uses warning
  *  emphasis, production plain. Not a Tab stop: it does nothing (maintenance, WCAG 2.4.3); its name is read with its container. */
@@ -1066,6 +1095,8 @@ export function signedOutCard(deployment?:string|null,...children:Child[]):HTMLE
   return card;
 }
 let openPopover: {node: HTMLElement; anchor: HTMLElement; close: () => void; tryClose: () => void; key?: string; place: () => void; rehome: () => boolean} | null = null;
+/** Whether a menu or popover is open that a redraw of the page would close: one with a key moves to its button drawn again. */
+export const popoverWouldClose=()=>!!openPopover&&!openPopover.key;
 /** The bottom edge of the usable viewport: the status footer's top (its height is --status-footer-height).
  *  Every popover, menu and picker treats it as the screen's bottom, so nothing opens under the footer. */
 export const viewportBottom=()=>innerHeight-(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--status-footer-height'))||0);
@@ -1541,6 +1572,7 @@ export type StepHoldEntry={
 const STEP_HOLD_PRIORITY:Readonly<Record<string,number>>={unconfirmed:10,saving:20,checking:30,'manual-check':40,'whole-loading':50,redraw:60,press:80};
 const stepHoldsMap=new WeakMap<HTMLElement,Map<string,StepHoldEntry>>();
 const stepHoldBaseTip=new WeakMap<HTMLElement,string>();
+const saidHold=new WeakMap<HTMLElement,StepHoldEntry>();
 let stepHoldActiveOverride:((b:HTMLElement,map:ReadonlyMap<string,StepHoldEntry>,picked:string)=>string)|null=null;
 let stepHoldSyncHook:((b:HTMLElement,activeReason:string|null,activeEntry:StepHoldEntry|null)=>void)|null=null;
 export function configureStepHolds(hooks:{
@@ -1555,7 +1587,7 @@ function syncStepHolds(b:HTMLElement){
   if(!map||!map.size){
     delete b.dataset.stepHolds;
     const hadTip=stepHoldBaseTip.has(b),tip=stepHoldBaseTip.get(b)||'';
-    stepHoldsMap.delete(b);
+    stepHoldsMap.delete(b);saidHold.delete(b);
     stepHoldBaseTip.delete(b);
     if(hadTip)applyReleaseHold(b,tip);
     stepHoldSyncHook?.(b,null,null);
@@ -1569,7 +1601,9 @@ function syncStepHolds(b:HTMLElement){
   }
   if(stepHoldActiveOverride)picked=stepHoldActiveOverride(b,map,picked);
   const entry=map.get(picked)!;
-  applyNotYet(b,entry.why,entry.shown??false,entry.more,entry.action);
+  // The reason on show stays as it is while another one comes or goes behind it: drawn again, its button beside this one
+  // (Cancel merge) would lose the focus, or the press it is held with.
+  if(saidHold.get(b)!==entry){saidHold.set(b,entry);applyNotYet(b,entry.why,entry.shown??false,entry.more,entry.action);}
   stepHoldSyncHook?.(b,picked,entry);
 }
 export function addStepHold(b:HTMLElement,reason:string,entry:string|StepHoldEntry):void{
@@ -1623,7 +1657,7 @@ export function roleMenuAction(item:MenuItem,may:boolean,stake:boolean,why:strin
 }
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
-export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean};
+export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean;/** It opens a form or another dialog. */form?:boolean};
 export type MenuEntry=MenuItem|HTMLElement|'separator'|{group:string;items:(MenuItem|HTMLElement)[]};
 let childMenu:{node:HTMLElement;anchor:HTMLElement;close:(back:boolean)=>void}|null=null,openAtEnd=false;
 const menuSources=new WeakMap<Element,(anchor:HTMLElement,close:()=>void)=>MenuEntry[]>();
@@ -1689,7 +1723,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   }:undefined;
   const item=(x:MenuItem,close:()=>void,group='')=>{
     const m:HTMLElement=menuItem(x.label,x.icon,()=>{
-      close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{})},x.hint||'');
+      close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{}),...(x.form?{'aria-haspopup':'dialog'}:{})},x.hint||'');
     return x.armed?armed(m,'Confirm?',undefined,armPrefix?`${armPrefix}${group}\0${x.label}`:undefined):m;};
   // A group is named in words above its items (role=group; the visible name is its accessible name).
   const list=(close:()=>void)=>(typeof items==='function'?items(close):items).map(x=>
@@ -1839,7 +1873,8 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
   if((e.key!=='ArrowDown'&&e.key!=='ArrowUp')||e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
   const t=e.target instanceof HTMLElement&&e.target.matches('[aria-haspopup=menu]:not([aria-expanded=true])')?e.target:null;
   if(!t)return;e.preventDefault();openAtEnd=e.key==='ArrowUp';t.click();openAtEnd=false;});
-export type HoverContent={build:()=>Node[];delay:number;plain?:boolean};
+export type HoverContent={build:()=>Node[];delay:number;plain?:boolean;/** The card's own class; `who-card` (a person's facts) is passive help, as a label's tip is. */cls?:string;
+  /** Shown for keyboard focus only: a wide control about a person, whose name shows the card under the pointer. */focusOnly?:boolean};
 const hoverCards=new WeakMap<HTMLElement,HoverContent>();
 let hoverTimer=0,hoverLeaveTimer=0,hoverSequence=0,hoverNode:HTMLElement|null=null,hoverTarget:HTMLElement|null=null;
 let hoverRedraw:(()=>void)|null=null,hoverWatch:MutationObserver|null=null,dismissedHover:HTMLElement|null=null;
@@ -1871,6 +1906,9 @@ let pointer:{x:number;y:number}|null=null;
 /** After a click or opening a side panel shifts layout under a resting mouse, require real pointer movement before
  *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
 let suppressHoverAt:{x:number;y:number}|null=null;
+/** The mouse rests on this element, or it holds the focus: also when it was drawn anew under them a moment ago, before
+ *  the browser says :hover of it. */
+export const underHand=(n:Element|null)=>!!n&&(n.contains(document.activeElement)||!!pointer&&n.contains(document.elementFromPoint(pointer.x,pointer.y)));
 const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
 export const restingHover=(e:PointerEvent)=>!!suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY);
 export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}
@@ -1884,8 +1922,8 @@ export function keepHover(){
     if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key){suppressHoverAt=null;at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));}};
 }
 /** Hover/focus card for dense grids. Content is built lazily; never steals focus. */
-export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
-  hoverCards.set(target,{build,delay});
+export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280,o:Pick<HoverContent,'cls'|'focusOnly'>={}){
+  hoverCards.set(target,{build,delay,...o});
 }
 /** One resolver for every card inside `root` (a planner grid): asked for each element the pointer or focus is on, it
  *  builds the card from what that element names (ids), read when shown, so no element holds a card of its own. */
@@ -1935,11 +1973,11 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   window.clearTimeout(hoverLeaveTimer);
   if(!content||content.target===dismissedHover||content.target===hoverTarget)return;
   helpFromFocus=fromFocus;
-  dropHoverCard();const {target,build,delay,plain}=content;hoverTarget=target;
+  dropHoverCard();const {target,build,delay,plain,cls}=content;hoverTarget=target;
   hoverTimer=window.setTimeout(()=>{
     if(!target.isConnected||shut(target)||covered(target)){dropHoverCard();return;}
     const parts=build();if(!parts.some(n=>n.nodeType===1||n.textContent?.trim())){dropHoverCard();return;}  // never an empty box
-    const card=el('div',{class:plain?'help-tooltip':'hovercard',role:'tooltip',id:`hover-help-${++hoverSequence}`},...parts);
+    const card=el('div',{class:plain?'help-tooltip':cls?'hovercard '+cls:'hovercard',role:'tooltip',id:`hover-help-${++hoverSequence}`},...parts);
     (target.closest('dialog')||document.body).append(card);hoverNode=card;
     // Like the shared picker: escape ancestor clipping in the top layer, with fixed positioning as the fallback.
     if('showPopover' in card){card.setAttribute('popover','manual');card.showPopover();}
@@ -1996,7 +2034,7 @@ export function enhanceTooltips(){
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
-    const content=hoverContent(e.target);if(content)showHover(content);
+    const content=hoverContent(e.target);if(content&&!content.focusOnly)showHover(content);
   });
   document.addEventListener('pointerout',e=>{
     if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;
@@ -2023,7 +2061,7 @@ export function enhanceTooltips(){
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(hoverNode||hoverTarget)){
     if(hoverNode){
       const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
-      const passiveHelp=hoverNode.classList.contains('help-tooltip')&&!hoverTarget?.matches('button[data-help]');
+      const passiveHelp=hoverNode.matches('.help-tooltip,.who-card')&&!hoverTarget?.matches('button[data-help]');
       const dockedOpen=!layer&&passiveHelp&&!document.querySelector('dialog[open],.popover')&&!!document.querySelector('.dock-panel');
       // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
       // guard. Nor may help on a control outside that layer (behind a modal/popover, or beside a docked panel at desktop widths).
@@ -2069,7 +2107,7 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -2087,7 +2125,10 @@ export function notify(message: string, tone = 'success', action?: {label:string
   const tray = document.querySelector('#toast-tray') || document.body.appendChild(el('div',{id:'toast-tray','aria-live':'polite'}));
   if (!tray.hasAttribute('role')) { tray.setAttribute('role','region'); tray.setAttribute('aria-label','Messages'); }
   placeTray(tray as HTMLElement);
-  const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status'},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message));
+  // On a phone two messages of one kind (`group`) cover a card's buttons: the newest takes the other's place and says how many more there are.
+  const group=options?.group,old=group&&phoneQuery.matches?tray.querySelector<HTMLElement>(`:scope>[data-group="${group}"]`):null,more=old?Number(old.dataset.more||0)+1:0;
+  if(old)whenPressEnds(tray,()=>toastDismiss.get(old)?.(false));  // not from under a finger that holds its button
+  const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status',...(group?{'data-group':group,'data-more':more}:{})},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message,more?` · ${more} more`:null));
   let timer = 0;
   // WCAG 2.4.3: a message closing (Undo, Dismiss, its timeout) with focus in it gives focus back to where it came from.
   const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)scheduleStackToasts(tray);if(had)backFromTray();};
@@ -2120,17 +2161,17 @@ export function notify(message: string, tone = 'success', action?: {label:string
       if (!labels.some(isUndoRedoAction)) continue;
       if (options?.supersedesUndo || labels.includes('Redo')) {
         const close = toastDismiss.get(t);
-        if (close) close(false); else t.remove();
+        whenPressEnds(tray, () => { if (t.classList.contains('working')) return; if (close) close(false); else t.remove(); });
       }
     }
   }
   // The same message again (a redraw, a repeated refusal) replaces the one showing instead of stacking a copy.
-  if (!action) for (const t of tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.with-action)')) if (t.className === item.className && t.textContent === item.textContent) t.remove();
+  if (!action) for (const t of tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.with-action)')) if (t.className === item.className && t.textContent === item.textContent) whenPressEnds(tray, () => t.remove());
   tray.prepend(item); scheduleStackToasts(tray); followLayout(tray as HTMLElement);
   // WCAG 2.2.1 (timing adjustable): the time left pauses while the pointer is over the message or focus is in it.
   let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), paused = false;
   // Behind a phone's open keyboard nobody can read it: it stays until the keyboard has closed.
-  const expire = () => { if (keyboardOpen()) timer = window.setTimeout(expire, 3000); else done(); };
+  const expire = () => { if (keyboardOpen()) timer = window.setTimeout(expire, 3000); else whenPressEnds(tray, () => { if (!working) done(); }); };
   if (options?.stay) return done;
   timer = window.setTimeout(expire, left);
   const pause = () => { if (paused) return; paused = true; window.clearTimeout(timer); left -= Date.now() - since; };
@@ -2157,7 +2198,7 @@ function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog
 let trayWatch:MutationObserver|null=null;
 function placeTray(tray:HTMLElement){
   const host=trayHost();if(tray.parentElement===host)return;
-  trayWatch?.disconnect();trayWatch=null;host.append(tray);
+  trayWatch?.disconnect();trayWatch=null;host.append(tray);for(const p of presses.values())if(tray.contains(p.node))p.moved=true;
   // F18: on a phone a sheet fills the screen, so a plain message about the page behind it ("Swap offered") would only
   // cover the sheet's fields; it goes. Messages with an action (Undo) stay.
   if(host!==document.body&&phoneQuery.matches)for(const t of tray.querySelectorAll(':scope>.toast:not(.with-action)'))t.remove();
@@ -2196,6 +2237,9 @@ export function settledWords(e:unknown):string|null{
 /** Newest toast on top, at most 2 (phone; 1 when a keyboard leaves it short) or 3 showing. Older plain messages go; older Undo toasts wait, hidden,
  *  until they expire or a slot frees up. The tray sits above any bar pinned to the bottom of the screen. */
 function stackToasts(tray:Element){
+  if(pressing(tray)){whenPressEnds(tray,replaceTray);return;}  // a message never moves under a held button
+  // One that lands on a button held down on the page lets its release through to that button.
+  if(pressing(document.body)){(tray as HTMLElement).style.setProperty('pointer-events','none');whenPressEnds(document.body,takePresses);}
   const max=phoneQuery.matches?innerHeight<480?1:2:3,items=[...tray.children] as HTMLElement[];
   let shown=0;
   // The message focus is in stays shown (WCAG 2.2.1), even when newer ones arrive.
@@ -2249,7 +2293,7 @@ function stackToasts(tray:Element){
 }
 /** Room at the end of what the messages lie over on a phone (issue 4121): its last control can always be scrolled clear of
  *  them. Nothing already on the screen moves: the room is added below it (a dialog or panel keeps its height and scrolls),
- *  and taken away only once that no longer pulls the content (someone scrolled up). */
+ *  and taken away only once that no longer pulls the content (someone scrolled up), never while a button is held down. */
 const rooms=new Map<HTMLElement,number>();
 const scrolls=(n:Element)=>/auto|scroll/.test(getComputedStyle(n).overflowY);
 function makeRoom(box:HTMLElement|null,size:number,tray:Element){
@@ -2266,6 +2310,7 @@ function makeRoom(box:HTMLElement|null,size:number,tray:Element){
   for(const [b,had] of [...rooms]){
     const want=b===box?size:0,frame=b.closest<HTMLElement>('dialog,.side-panel')||(b.id==='main'?null:b);
     if(!b.isConnected||want===had){if(!want||!b.isConnected)rooms.delete(b);continue;}
+    if(pressing(document.body)){whenPressEnds(document.body,replaceTray);continue;}
     if(want<had){
       let s:Element|null=b;while(s&&!(s.scrollHeight>s.clientHeight&&scrolls(s)))s=s.parentElement;
       s||=document.scrollingElement;
@@ -2278,6 +2323,7 @@ function makeRoom(box:HTMLElement|null,size:number,tray:Element){
   }
 }
 const replaceTray=()=>{const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);};
+const takePresses=()=>document.querySelector<HTMLElement>('#toast-tray')?.style.removeProperty('pointer-events');
 /** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
 let stackFrame=0,pendingStackTray:Element|null=null;
 const scheduleStackToasts=(tray:Element)=>{
@@ -2451,38 +2497,145 @@ export function whenPageMounts(node:Node,run:()=>void,abandon?:()=>void){
  * pill the redraw replaced still acts, on the same control (`key`) drawn again under the pointer, whether or not the
  * browser still sends a click; and a control lent to the "+N" list keeps its action. */
 const footerActs=new WeakMap<Element,(e:MouseEvent)=>unknown>();
-let footerWired=false;
 export function footerAct<T extends HTMLElement>(b:T,key:string,act:(e:MouseEvent)=>unknown):T{
-  footerActs.set(b,act);b.dataset.footerAct=key;
-  if(!footerWired){footerWired=true;wireFooterActs();}
-  return b;
+  footerActs.set(b,act);b.dataset.footerAct=key;return b;
 }
-/** The buttons of any part that is redrawn under the person (the top bar's Submit, Publish, Approve…; a tray; a side
- *  panel): each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn
- *  again. Call it on every draw. `made`: what a press of the button is for (the rota and its status, the message), so the
- *  same words for something else are another button and never take the press. */
-export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string=()=>''){
-  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]'))b.dataset.footerAct=`press:${made(b)}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;
-  if(!footerWired){footerWired=true;wireFooterActs();}
+/** Every button, link and tick box held down now: one per finger or mouse, and one for the Space key. Its part of the page stays as
+ *  it is until it is let go (whenPressEnds), so the browser's own click reaches the very button pressed. What cannot wait
+ *  acts for it: the top bar and footer by `key` (keepPresses, footerAct), a message a dialog takes along by `moved`. */
+type Press={node:HTMLElement;key:string;box:DOMRect;page:string;moved?:boolean;late?:boolean;up?:boolean};
+const presses=new Map<number,Press>(),SPACE=-1;
+/** Nothing waits for a press longer than this: neither for one press, nor one part of the page for several in a row. */
+const HOLD_LIMIT=5000;
+/** What waits for the presses in one part of the page, since when, and its end. `redraw`: only the newest is drawn. */
+type Wait={since:number;end:ReturnType<typeof setTimeout>;runs:Set<()=>void>;redraw?:()=>void};
+const waits=new Map<Node,Wait>();
+/** The parts of the page that are known to be out of date, and since when: until each is drawn, the shell says so and
+ *  keeps Submit closed (app.ts holdBehind), so a status that stands still under a press never passes for the current one. */
+export const behind=new Map<Node,number>();
+const behindMoved=()=>window.dispatchEvent(new Event('page-behind'));
+export function setBehind(part:Node,on:boolean){if(on===behind.has(part))return;
+  if(on)behind.set(part,waits.get(part)?.since??Date.now());else behind.delete(part);behindMoved();}
+const live=(p:Press)=>!p.key&&!p.late,heldIn=(within:Node)=>[...presses.values()].filter(p=>live(p)&&within.contains(p.node));
+/** Whether a button inside `within` is held down (one with a key is drawn again at once: it needs no hold). A part that has
+ *  been waiting for as long as it may is drawn whatever is held down: those presses hold nothing from then on. */
+export function pressing(within:Node){
+  const since=waits.get(within)?.since??behind.get(within);
+  if(since!==undefined&&Date.now()-since>=HOLD_LIMIT)tooLate(within);
+  return heldIn(within).length>0;}
+const tooLate=(within:Node)=>{for(const p of heldIn(within))p.late=true;};
+function waitFor(within:Node){let w=waits.get(within);
+  if(!w){const since=behind.get(within)??Date.now();
+    waits.set(within,w={since,runs:new Set(),end:setTimeout(()=>{tooLate(within);releaseWaits();},Math.max(0,since+HOLD_LIMIT-Date.now()))});}
+  return w;}
+/** Runs `run`, which moves or removes the buttons in `within`: now, or once no press there is held down. */
+export function whenPressEnds(within:Node,run:()=>void){if(pressing(within))waitFor(within).runs.add(run);else run();}
+/** Draws `within`, a part that shows the rota's state: now, or once no press there is held down, and then only the newest
+ *  of the redraws asked for meanwhile. It counts as out of date until then. */
+export function redrawAfterPress(within:Node,run:()=>void){
+  if(!pressing(within)){run();return;}
+  waitFor(within).redraw=run;setBehind(within,true);}
+/** The same for a redraw that goes on by itself. `within` stays out of date until the caller has drawn it (setBehind). */
+export const pressEnds=(within:Node)=>new Promise<void>(done=>{if(!pressing(within)){done();return;}
+  waitFor(within).runs.add(done);setBehind(within,true);});
+/** `p`, a refresh whose end says why something was refused: that news never waits for a press to be let go. */
+export function orHeld(p:Promise<unknown>):Promise<unknown>{
+  if(behind.size)return Promise.race([p,Promise.resolve()]);
+  let told!:()=>void;const held=new Promise<void>(done=>{told=()=>done();});
+  window.addEventListener('page-behind',told,{once:true});
+  return Promise.race([p,held]).finally(()=>window.removeEventListener('page-behind',told));}
+function runWait(part:Node,w:Wait){clearTimeout(w.end);
+  if(w.redraw)setBehind(part,false);
+  for(const run of [...w.runs,...(w.redraw?[w.redraw]:[])])try{run();}catch(e){reportError(e);}}
+function releaseWaits(){
+  if(![...presses.values()].some(live)){pressWatch?.disconnect();pressWatch=null;}
+  for(const [part,w] of [...waits])if(waits.get(part)===w&&!pressing(part)){waits.delete(part);runWait(part,w);}
 }
-function wireFooterActs(){
+function endPress(id?:number){if(id===undefined)presses.clear();else presses.delete(id);releaseWaits();}
+/** Every hold ends now, without a word: the account, its access or its department changed (app.ts), and what it showed goes.
+ *  What waited goes on right after, when the new state stands. `here`: the same person goes on, so what is out of date
+ *  stays marked until it is drawn; otherwise nothing of the page is kept. */
+export function endPresses(here=false){
+  presses.clear();pressWatch?.disconnect();pressWatch=null;
+  const all=[...waits];waits.clear();for(const [,w] of all)clearTimeout(w.end);
+  if(!here&&behind.size){behind.clear();behindMoved();}
+  if(all.length)queueMicrotask(()=>{for(const [part,w] of all)runWait(part,w);});
+}
+/** A press whose button lies behind a dialog opened since, or is gone, will not be let go on it: it holds nothing back. */
+let pressWatch:MutationObserver|null=null;
+function watchPresses(){
+  if(pressWatch||typeof MutationObserver==='undefined')return;
+  pressWatch=new MutationObserver(()=>{const top=trayHost();let ended=false;
+    for(const [id,p] of [...presses]){if(!live(p)||p.moved)continue;
+      if(!p.node.isConnected)ended=p.late=true;  // kept until it is let go: it must not press what took its place
+      else if(!top.contains(p.node)&&!p.node.closest('#toast-tray')){presses.delete(id);ended=true;}}
+    if(ended)releaseWaits();});
+  pressWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
+}
+/** The buttons of a part that is redrawn at once, even while one is held down (the top bar's Submit, Publish, Approve…):
+ *  each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn again.
+ *  Call it on every draw. `made`: what a press of the button is for (the rota and its status), so the same words for
+ *  something else are another button and never take the press; a button it has no answer for ('') takes over no press. */
+export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string){
+  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]')){
+    const what=made(b);if(what)b.dataset.footerAct=`press:${what}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;else delete b.dataset.footerAct;}
+}
+const PRESS_GONE='The page changed while you pressed, so nothing was done.';
+/** `words`: what a press says instead when its button (`node`) is gone and nothing was done; nothing for the usual words.
+ *  A press is told once, here, whatever it was made with. */
+let lostWords:(node:HTMLElement)=>string|undefined=()=>undefined;
+export const pressLostWords=(words:typeof lostWords)=>{lostWords=words;};
+function wirePresses(){
   const at=(n:EventTarget|null)=>n instanceof Element?n.closest<HTMLElement>('[data-footer-act]'):null;
-  const run=(b:HTMLElement|null,e:MouseEvent)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
-    if(!act)return false;try{const r=act(e);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
-  // `ran`: the press already acted on pointer-up; the click the same input may still send (it follows in the same task) is not a second press.
+  const run=(b:HTMLElement|null,e:Event)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
+    if(!act)return false;try{const r=act(e as MouseEvent);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
   const page=()=>location.hash.split(/[/?]/)[0];
-  let down:{node:HTMLElement;key:string;box:DOMRect;page:string}|null=null,ran=false;
-  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||'',box:b.getBoundingClientRect(),page:page()}:null;},true);
-  document.addEventListener('pointerup',e=>{const d=down;down=null;if(!d||d.node.isConnected)return;
-    const b=at(document.elementFromPoint(e.clientX,e.clientY));
-    if(b?.dataset.footerAct!==d.key){
-      // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
-      if(d.key.startsWith('press:')&&d.page===page()&&e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom)
-        notify('The page changed while you pressed, so nothing was done.','info');
-      return;}
-    if(run(b,e)){ran=true;setTimeout(()=>{ran=false;});}else if(!footerActs.has(b))b.click();},true);  // its own listener (keepPresses)
-  document.addEventListener('click',e=>{if(ran&&e.isTrusted){ran=false;return;}run(at(e.target),e);});
+  const begin=(id:number,target:EventTarget|null)=>{const node=target instanceof Element?target.closest<HTMLElement>('[data-footer-act],button,a[href],summary,label,input:is([type=checkbox],[type=radio])'):null;
+    if(!node)return;
+    const press:Press={node,key:node.dataset.footerAct||'',box:node.getBoundingClientRect(),page:page()};presses.set(id,press);watchPresses();
+    setTimeout(()=>{if(presses.get(id)===press&&!press.late){press.late=true;releaseWaits();}},HOLD_LIMIT);};
+  /** A press let go over `over` (`here`: where it was made). True when it was settled here: the browser's click, if one
+   *  still comes, is not a second press, nor a press of what now lies there. */
+  const letGo=(d:Press,over:Element|null,here:boolean,e:Event)=>{
+    const locked=!!d.node.closest('[inert]');  // the page around it cannot be used while it is read again: no click comes
+    if(d.node.isConnected&&!locked){if(!d.moved||!here&&!d.node.contains(over))return false;d.node.click();return true;}
+    // Its button is gone, after the limit or because it could not stay: the press reaches nothing, least of all what lies
+    // there now or took its focus (another run's Apply), and says so. A finger is told too: the browser sends it no click.
+    if(!d.key){if((d.late||locked)&&here&&d.page===page())notify(lostWords(d.node)||PRESS_GONE,'info');return true;}
+    const b=at(over);
+    // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
+    if(b?.dataset.footerAct!==d.key){if(d.key.startsWith('press:')&&d.page===page()&&here)notify(PRESS_GONE,'info');}
+    else if(!run(b,e)&&!footerActs.has(b))b.click();  // its own listener (keepPresses)
+    return true;};
+  // The press settled above: the click the browser still sends for that finger or mouse, if any, is not a second one.
+  let settled:{id:number}|null=null;
+  document.addEventListener('pointerdown',e=>{if(settled?.id===e.pointerId)settled=null;endPress(e.pointerId);if(e.button===0)begin(e.pointerId,e.target);},true);
+  document.addEventListener('pointerup',e=>{const d=presses.get(e.pointerId),wait=e.pointerType==='mouse'?0:300;if(!d)return;
+    if(letGo(d,document.elementFromPoint(e.clientX,e.clientY),e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom,e)){const mine=settled={id:e.pointerId};setTimeout(()=>{if(settled===mine)settled=null;},wait);}
+    // The browser's click follows in the same task; after a touch it comes a little later, and ends the hold (below).
+    d.up=true;
+    setTimeout(()=>{if(presses.get(e.pointerId)===d)endPress(e.pointerId);},wait);},true);
+  document.addEventListener('pointercancel',e=>endPress(e.pointerId),true);
+  // The browser's own menu or a drag took the press: no click follows, and often no release either.
+  for(const taken of ['contextmenu','dragstart'])document.addEventListener(taken,()=>endPress(),true);
+  // Space presses a button when it is let go, on the button it went down on. In a text field it is a letter.
+  document.addEventListener('keydown',e=>{if(e.key===' '&&!e.repeat&&e.target instanceof Element&&e.target.matches('button,summary,[data-footer-act],input:is([type=checkbox],[type=radio])'))begin(SPACE,e.target);},true);
+  document.addEventListener('keyup',e=>{const d=e.key===' '?presses.get(SPACE):undefined;if(!d)return;
+    if(letGo(d,document.activeElement,true,e))e.preventDefault();
+    setTimeout(()=>{if(presses.get(SPACE)===d)endPress(SPACE);});},true);
+  // Focus moved on while Space is down: the browser gives the key to what has it now. (A message a dialog takes along keeps its press.)
+  document.addEventListener('focusout',e=>{const d=presses.get(SPACE);if(d&&!d.key&&d.node===e.target&&!d.node.closest('#toast-tray'))
+    setTimeout(()=>{if(presses.get(SPACE)===d&&d.node.isConnected&&!d.node.closest('[inert]')&&document.activeElement!==d.node)endPress(SPACE);});},true);  // locked, it is told when let go
+  // Let go outside the page, or in another tab.
+  if(typeof window!=='undefined')window.addEventListener('blur',()=>endPress());
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)endPress();});
+  document.addEventListener('click',e=>{const id=(e as PointerEvent).pointerId??-1;
+    if(settled&&e.isTrusted&&e.detail&&(id<0||id===settled.id)){settled=null;e.preventDefault();e.stopImmediatePropagation();return;}
+    // The hold ends with the click, once its handlers ran. Read here, before any of them can stop the event.
+    for(const [n,d] of presses)if(d.up&&d.node.contains(e.target as Node))setTimeout(()=>{if(presses.get(n)===d)endPress(n);});},true);
+  document.addEventListener('click',e=>{run(at(e.target),e);});
 }
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function')wirePresses();
 /** A screen's key in the footer: one "? Key" button that opens the explanation above it (never a long legend in the row).
  *  Status items that do not fit the footer also go behind it ("? +N", see fitFooter); without a key it is that only. */
 export function footerKey(build?:(panel:HTMLElement)=>void,label='Key'){
@@ -2641,13 +2794,15 @@ export function announce(message: string, polite = false) {
 }
 /** A settings page's one save control: a bar pinned above the status footer while `save` (the page's Save, disabled
  *  until something changes) is enabled, so a long form (Auto-schedule & scoring on a phone) saves from anywhere and
- *  shows it is unsaved. Save opens the page's reason dialog; Discard (same-button confirm) draws the page again. */
+ *  shows it is unsaved. Save opens the page's reason dialog; Discard (same-button confirm) draws the page again. The
+ *  bar names what changed when the page keeps it in `save.dataset.changes` (settings_changes.ts sayChanges). */
 export function saveBar(save:HTMLButtonElement,discard:()=>unknown):HTMLElement{
   save.classList.add('small');
-  const bar=el('div',{class:'form-footer save-bar',role:'region','aria-label':'Unsaved changes'},el('span',{class:'save-bar-state'},el('span',{class:'dirty-dot','aria-hidden':'true'}),'Unsaved changes'),
+  const what=el('span',{class:'save-bar-what'});
+  const bar=el('div',{class:'form-footer save-bar',role:'region','aria-label':'Unsaved changes'},el('span',{class:'save-bar-state'},el('span',{class:'dirty-dot','aria-hidden':'true'}),'Unsaved changes'),what,
     armed(button('Discard',discard,'ghost small'),'Discard?'),save);
-  const sync=()=>{bar.hidden=save.disabled;};sync();
-  new MutationObserver(sync).observe(save,{attributes:true,attributeFilter:['disabled']});
+  const sync=()=>{bar.hidden=save.disabled;what.textContent=save.dataset.changes||'';};sync();
+  new MutationObserver(sync).observe(save,{attributes:true,attributeFilter:['disabled','data-changes']});
   return bar;
 }
 /** Same-button confirm, only for an action that cannot be undone (D42; a reversible one acts at once with Undo): the
@@ -2703,9 +2858,18 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
   b.addEventListener('focusout', e => { if (!b.contains(e.relatedTarget as Node | null)) queueMicrotask(() => { if (b.isConnected) disarm(); }); });
   b.addEventListener('keydown', e => { if (e.key === 'Escape' && saved) { e.preventDefault(); e.stopPropagation(); disarm(); } });
   // Drawn after a redraw removed the armed button with this key: armed too, at its width and pointer position.
-  const was = key && armedNow?.key === key && !armedNow.b.isConnected && (!when || when()) ? armedNow : null;
-  if (was) { const pointer = was.at(), width = was.width; was.disarm(); arm(width); at = pointer; }
+  const takeOver = () => { const was = armedNow;
+    if (!was || was.key !== key || was.b === b || was.b.isConnected || when && !when()) return;
+    const pointer = was.at(), width = was.width; was.disarm(); arm(width); at = pointer; };
+  if (key) { b.dataset.armKey = key; takeOvers.set(b, takeOver); takeOver(); }
   return b;
+}
+const takeOvers = new WeakMap<HTMLElement, () => void>();
+/** A page built beside the one on screen has just replaced it: a confirm that was asking there goes on asking here, on
+ *  the button with the same key (the same action on the same thing), so its question never vanishes without a word. */
+export function passArmed() {
+  if (!armedNow || armedNow.b.isConnected) return;
+  for (const n of document.querySelectorAll<HTMLElement>('[data-arm-key]:not(:disabled,[aria-disabled="true"])')) if (n.dataset.armKey === armedNow?.key) takeOvers.get(n)?.();
 }
 /** The armed confirm that has a key (one at a time: a press anywhere else disarms it). */
 let armedNow: {key: string; b: HTMLElement; width: string; at: () => string; disarm: () => void} | null = null;
@@ -2737,6 +2901,9 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
  *  (search boxes and row selection do not count).
  *  A successful form save counts as its new starting point; unrelated commands never clear unsaved edits.
  *  `formsOnly` counts only what is inside a <form> (popovers whose other controls apply at once, like filters). */
+const guarded = new WeakMap<HTMLElement,() => boolean>();
+/** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
+export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
 export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
@@ -2768,7 +2935,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   });
   const saved=(e:Event)=>{e.stopPropagation();if(e.target instanceof Element)reset(e.target);};
   root.addEventListener('rota-form-saved',saved);
-  const dispose=()=>root.removeEventListener('rota-form-saved',saved);
+  const dispose=()=>{root.removeEventListener('rota-form-saved',saved);if(guarded.get(root)===dirty)guarded.delete(root);};
   const dirty = () => [...touched].some(t => !t.isConnected || !isControl(t) || !initial.has(t) || valueOf(t) !== initial.get(t));
   function tryCloseThen(next:()=>void) {
     afterClose=next;
@@ -2780,7 +2947,8 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
       () => { bar?.remove(); bar = null; const next=afterClose; afterClose=close; next(); });
     bar = made.bar; root.append(bar); made.keep.focus();
   }
-  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose};
+  root.dataset.guarded='';guarded.set(root,dirty);
+  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose, touch:()=>{touched.add(root);}};
 }
 /** The one unsaved-changes choice, for a dialog or panel (guard) and for leaving a page (leaveGuard): "Not saved." and
  *  what happens, Keep editing (first, focused) and Discard changes — or Leave, when what is unsaved is kept anyway. */
@@ -2891,8 +3059,10 @@ function showProblem(c: Control) {
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
 function fieldName(c: Control): string {
+  // One of several radio buttons is not the field: what is missing is a choice of their group.
+  const group = c.type === 'radio' ? c.closest('[role=radiogroup]')?.getAttribute('aria-label') : '';
   const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label,:scope>.field-head>:is(label,.pick-label,.field-label)');
-  return (c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
+  return (group || c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
 const problemSaid = (c: Control) => { const name = fieldName(c), words = problemWords(c); return name && !words.toLowerCase().includes(name.toLowerCase()) ? `${name}: ${words}` : words; };
@@ -2911,10 +3081,10 @@ export function validationSummary(form: HTMLFormElement): string {
 }
 /** Standard required-field error in the field's own words ("Add a first day", "Choose a leave type"). */
 export function missingProblem(c: Control): string {
-  const name = fieldName(c);
+  const name = c.dataset.noun || fieldName(c);  // data-noun: where the label is no thing to choose ("Swap with")
   // Mid-sentence the label starts lower case, unless it starts with an acronym ("GMC number").
   const noun = name && !/^[A-Z]{2}/.test(name) ? name.charAt(0).toLowerCase() + name.slice(1) : name;
-  const article = noun ? (/^[aeiou]/i.test(noun) ? 'an ' : 'a ') + noun : '';
+  const article = noun ? aOrAn(noun) : '';
   const choice = c instanceof HTMLSelectElement || c.type === 'radio' || c.type === 'checkbox' || c.type === 'hidden' || !!c.closest('.pick-field,.pick');
   return c.type === 'checkbox' && !c.closest('.pick-field,.pick') ? `Tick ${name ? '“' + name + '”' : 'this box'} to continue` : noun ? `${choice ? 'Choose' : 'Add'} ${article}` : c.validationMessage || 'Fill out this field.';
 }
@@ -3236,7 +3406,7 @@ export function table(headings: Child[], rows: Child[][], emptyText='Nothing to 
   const body=rows.length?rows.map(row=>el('tr',{},...row.map((c,i)=>el('td',{class:numeric[i]?'num':''},c)))):[el('tr',{class:'empty-row'},el('td',{colspan:String(headings.length)},emptyText))];
   const grid=el('table',{class:'plain-table'},el('thead',{},el('tr',{},...headings.map((h,i)=>el('th',{scope:'col',class:numeric[i]?'num':''},h)))),el('tbody',{},...body));
   tableColumnMenus(grid,true,true);  // only a table that can wrap gets column menus (X-18)
-  return el('div',{class:'table-scroll',tabindex:0,'aria-label':'Scrollable data table'},grid);
+  return el('div',{class:'table-scroll',role:'region',tabindex:0,'aria-label':'Scrollable data table'},grid);
 }
 /** Each open dialog's own close, so leaving a page closes it the same way (closeDialogs). */
 const closers=new WeakMap<HTMLDialogElement,()=>void>();
@@ -3277,8 +3447,49 @@ export function showDialog(title: string, description: string, build: (body:HTML
 /** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */
 export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
- *  runs now, before the next page reads the state). */
-export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
+ *  runs now, before the next page reads the state). `keepWords`: but not the window with someone's own words (showTyped). */
+export function closeDialogs(keepWords=false){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))if(!keepWords||!('typed' in d.dataset))closeDialog(d);}
+/** Text fields someone types in (never a pick from a list or a search), with what each held before they did and what it
+ *  held after their last touch: what the page filled in and nobody touched is not theirs. */
+const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])';
+type Typed={before:string;last:string;own:boolean};
+const typedIn=new WeakMap<Element,Typed>(),sameText=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();  // a code field writes capitals
+const typedField=(t:EventTarget|null):t is HTMLInputElement|HTMLTextAreaElement=>(t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD);
+/** What the field holds before it is touched, whatever is in it; the page may have filled it again since. */
+const beforeTyping=(e:Event)=>{const t=e.target;if(!typedField(t))return;const h=typedIn.get(t);
+  if(!h||!sameText(h.last,t.value))typedIn.set(t,{before:t.value,last:t.value,own:false});};
+for(const type of ['focusin','beforeinput'])globalThis.document?.addEventListener?.(type,beforeTyping,true);
+globalThis.document?.addEventListener?.('input',e=>{const t=e.target;if(!typedField(t)||!e.isTrusted&&t!==document.activeElement)return;
+  const h=typedIn.get(t)||{before:'',last:'',own:false};typedIn.set(t,{...h,last:t.value,own:true});},true);
+/** Fields whose filled-in part may be somebody else's matter: the private ones (feedback_capture.ts PRIVATE: reasons and
+ *  notes) and a person's own record ([data-of-person]: their names and codes). Only what was added comes back from them. */
+const OTHERS_TEXT=`${PRIVATE},[data-of-person] :is(input,textarea)`;
+/** The words added to `before`: between its unchanged start and end, less those of its words that were left there. */
+export function addedWords(before:string,value:string):string{
+  let from=0,to=0;const most=Math.min(before.length,value.length);
+  while(from<most&&before[from]===value[from])from++;
+  while(to<most-from&&before[before.length-1-to]===value[value.length-1-to])to++;
+  const left=before.slice(from,before.length-to).split(/\s+/);
+  return value.slice(from,value.length-to).split(/(\s+)/).filter(w=>{const at=w.trim()?left.indexOf(w):-1;if(at<0)return true;left.splice(at,1);return false;}).join('').trim();
+}
+/** What a settings page would save, each as "name: new value", kept by its Save button (settings_changes.ts sayChanges):
+ *  a number, a switch or a choice is as much the person's own as words are, and says nothing without its name. */
+export const unsavedSettings=new WeakMap<Element,string[]>();
+/** What was typed in the fields of these windows or panels, before they close without asking: each field as it stood. A
+ *  settings page gives its unsaved changes together, by name; a text named there is not given twice. */
+export const typedWords=(scopes:readonly ParentNode[]):string[]=>{
+  const settings=[...new Set(scopes.flatMap(s=>[...s.querySelectorAll('.save-bar:not([hidden]) button')]))].flatMap(b=>unsavedSettings.get(b)||[]);
+  return [...(settings.length?[settings.join('\n')]:[]),...typedTexts(scopes).filter(w=>!settings.some(line=>line.endsWith(': '+w)))];
+};
+const typedTexts=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
+  .map(f=>{const h=typedIn.get(f);if(!h?.own||h.before===f.value||!sameText(h.last,f.value))return '';
+    return h.before&&f.matches(OTHERS_TEXT)?addedWords(h.before,f.value):f.value.trim();}).filter(Boolean);
+/** Gives them back once the form around them had to go: the words alone. */
+export function showTyped(why:string,words:string[]):HTMLDialogElement{
+  const {dialog}=showDialog('What you typed',why+' The form you had open was closed. Copy what you still need.',body=>
+    body.append(...words.map(w=>{const box=el('textarea',{readonly:true,rows:Math.min(8,w.split('\n').length+1),'aria-label':'What you typed'});box.value=w;return box;})));
+  dialog.dataset.typed='';return dialog;
+}
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
  *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */
@@ -3295,19 +3506,27 @@ export function askDirtyDialog(then?:()=>void){
 /** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button,
  *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
  *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
- *  first other control is taken only once that moment has passed. */
+ *  first other control is taken only once that moment has passed.
+ *  It opens at its beginning (issue 4253): only a field is scrolled to. A button or link further down than the first
+ *  screen would take the reader past the text before it, so the text itself has the focus then: the arrow keys scroll it,
+ *  and Tab goes on to its first control. */
 const FIRST_FIELD='input:not([type=hidden]):not([disabled]):not(.file-input-native),select:not([disabled]),textarea:not([disabled]),.pick-button,.file-input-trigger:not([disabled])';
 const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
   const shown=(n:HTMLElement)=>visible(n)&&!n.closest('[inert],[hidden]');
   const pick=(any:boolean)=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
-    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(shown)
+    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(n=>shown(n)&&!n.closest('[data-list-filters]'))  // a list's filters are no form to fill in
     ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible)
     ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
   const settle=(any:boolean)=>{if(!dialog.open)return false;const target=pick(any);if(!target)return false;
-    if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
+    if(document.activeElement!==close&&dialog.contains(document.activeElement)&&document.activeElement!==dialog)return true;
+    if(target.matches(FIRST_FIELD)||target.hasAttribute('autofocus')){target.focus();return true;}
+    const room=body.getBoundingClientRect(),at=target.getBoundingClientRect();
+    if(at.top>=room.top&&(at.bottom<=room.bottom||at.top<room.bottom&&at.height>room.height))target.focus({preventScroll:true});
+    else{body.tabIndex=-1;body.focus({preventScroll:true});}
+    return true;};
   if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
 /** Who opened a dialog or sheet, noted when it opens: a weak ref to the control (so redraws can collect old views),
@@ -3411,8 +3630,8 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
 }
 /** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
 export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
-/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue). */
-const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue'];
+/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
+const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
 export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
@@ -3420,13 +3639,24 @@ export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role'
 const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
- *  instead of dropping it to the page. A text field keeps its caret. */
+ *  instead of dropping it to the page. A text field keeps its caret; a cause row without controls keeps its cause. */
 export function keepFocus(old:Element,swap:()=>void){
-  const a=document.activeElement as HTMLElement|null,had=a&&a.matches?.(FOCUS_CONTROLS)&&old.contains(a)?a:null;
+  const a=document.activeElement as HTMLElement|null,inside=!!a&&old.contains(a),had=inside&&a.matches?.(FOCUS_CONTROLS)?a:null;
+  const causeId=inside?a.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null:null;
   const key=had&&controlKey(had),caret=textInput(had)?(()=>{try{return had.selectionStart;}catch{return null;}})():null;
   swap();
-  if(!had||had.isConnected||document.activeElement&&document.activeElement!==document.body)return;
-  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)],next=found[sameControl(key!,found.map(controlKey))];
+  const cur=document.activeElement;
+  if((!had&&!causeId)||a?.isConnected||(cur&&cur!==document.body&&cur!==a))return;
+  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
+  let next=had?found[sameControl(key!,found.map(controlKey))]:undefined;
+  if(!next&&causeId){
+    const row=[...old.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId)
+      ||[...document.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId);
+    if(row){
+      next=[...row.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)].find(c=>!c.closest('[hidden]')&&!(c as HTMLButtonElement).disabled);
+      if(!next){if(!row.hasAttribute('tabindex'))row.setAttribute('tabindex','-1');next=row;}
+    }
+  }
   if(!next)return;dismissedHover=next;returningFocus=true;try{next.focus({preventScroll:true});}finally{returningFocus=false;}
   if(caret!==null&&textInput(next))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
 }
@@ -3520,6 +3750,50 @@ export function markFields(root:HTMLElement){
     for(const c of r.controls)c.setAttribute('aria-describedby',[c.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));
   }
 }
+/** The same person signed in again over the page they left: a form that said the session had ended says how to go on. */
+export function sessionBack(){
+  for(const said of document.querySelectorAll<HTMLElement>('[data-session-ended]')){
+    const save=said.closest('form')?.querySelector('button[type=submit]')?.textContent?.trim();  // its words can change with the form
+    said.replaceWith(note(`You are signed in again, and what you entered is still here. Press “${save||'Save'}” to save it.`,'info'));
+  }
+}
+/** Forms that settle an unconfirmed save by themselves, against the rota's revision (draft_impact.ts). */
+export const settlesItself=new WeakSet<HTMLFormElement>();
+/** What every field of a form holds now. `without`: a field judged apart. */
+export const formValues=(form:HTMLElement,without?:Element)=>JSON.stringify([...form.querySelectorAll<HTMLInputElement&HTMLSelectElement>('input,select,textarea')]
+  .filter(c=>c!==without).map(c=>[c.value,c.checked,[...c.selectedOptions||[]].map(o=>o.value)]));
+/** A list the form needs did not load (needed_read.ts). `again` reads it once more, and never saves. */
+export class NotLoaded extends Error{constructor(message:string,readonly again:()=>Promise<unknown>){super(message);}}
+/** Tells a form that such a list is there now, whoever asked for it again. */
+export const nowLoaded=(form:Element|null|undefined)=>form?.dispatchEvent(new Event('needed-read'));
+const NOT_TYPED=['checkbox','radio','range','color','file'];
+const typedInto=(n:HTMLElement)=>n.tagName==='TEXTAREA'||n.tagName==='INPUT'&&!NOT_TYPED.includes((n as HTMLInputElement).type)&&n.getAttribute('role')!=='combobox';
+/** While a command this form sent has no answer yet, its fields only show: the window closes over the answer, so what was
+ *  typed since would be lost without a word. From the moment the command leaves (api.ts) until it is refused or the save
+ *  has ended (`end`); before that an edit stops the save. What a late answer draws into the form meanwhile is held from the
+ *  moment it is there, and is let go with the rest. Cancel stays. The field in focus keeps it: keys pressed
+ *  meanwhile never reach the page's shortcuts. */
+function holdWhileSent(form:HTMLFormElement):()=>void{
+  let seen=ownSavesSent(),back=()=>{};const sent=new Set<unknown>();
+  const release=()=>{sent.clear();back();back=()=>{};};
+  const leaves=(e:Event)=>{
+    if(ownSavesSent()===seen)return;  // a check of the app's own
+    seen=ownSavesSent();sent.add((e as CustomEvent).detail?.payload);
+    if(sent.size>1)return;
+    const at=document.activeElement as HTMLElement|null,held:(()=>void)[]=[];
+    const hold=()=>{for(const n of form.querySelectorAll<HTMLElement>('input,select,textarea,button,[tabindex]')){
+      if(n.closest('.form-footer'))continue;
+      if(typedInto(n)){const t=n as HTMLInputElement;if(t.readOnly)continue;
+        t.readOnly=true;t.dataset.sent='';held.push(()=>{delete t.dataset.sent;if(t.getAttribute('aria-disabled')!=='true')t.readOnly=false;});}
+      else if(!n.inert){n.inert=true;held.push(()=>{n.inert=false;});}
+    }};
+    hold();const drawn=new MutationObserver(hold);drawn.observe(form,{childList:true,subtree:true});
+    back=()=>{drawn.disconnect();for(const undo of held)undo();if(at?.isConnected&&form.contains(at)&&document.activeElement===document.body)at.focus({preventScroll:true});};
+  };
+  const answered=(e:Event)=>{if(sent.delete((e as CustomEvent).detail?.payload)&&!sent.size)release();};
+  window.addEventListener('rota-saving',leaves);window.addEventListener('rota-save-settled',answered);
+  return ()=>{window.removeEventListener('rota-saving',leaves);window.removeEventListener('rota-save-settled',answered);release();};
+}
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
     const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
@@ -3529,32 +3803,72 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     form.append(error,el('div',{class:'form-footer span-2'},button('Cancel',tryClose,'secondary'),submit));
     if(!buildSteps(form))addStepRail(form,body);
     form.addEventListener('input',()=>error.replaceChildren());
-    form.addEventListener('change',()=>error.replaceChildren());
+    // A field typed in before the message appeared reports its change only when it is left, often by pressing Save. That is no
+    // new edit: clearing the message then would move Save away from under the press.
+    let typing:{field:HTMLInputElement;value:string}|undefined;
+    form.addEventListener('change',e=>{
+      const was=typing;typing=undefined;
+      if(!was||e.target!==was.field||was.field.value!==was.value)error.replaceChildren();
+    });
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
+    // The list a save waited for in vain is there after all: the refusal goes, and the save is the person's to press again.
+    form.addEventListener('needed-read',()=>{if(error.querySelector('[data-not-loaded]')){
+      error.replaceChildren(note(`Loaded. Press “${submit.textContent?.trim()}” to save.`,'info'));
+      if(document.activeElement===document.body)submit.focus({preventScroll:true});}});
     // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
     // input already cleared it) answers none: finishing just after Save, it wiped the refusal Save had just said.
     form.addEventListener('impact-calculated',e=>{if((e as CustomEvent<{asked?:boolean}|null>).detail?.asked!==false)error.replaceChildren();});
+    // A save that ended without an answer may be stored. The same values again are the same command (api.ts keeps its key),
+    // so the server answers them with that save. Other values would be a second record, and so would the same ones of a bulk
+    // change, whose new preview makes it another command. So that press first asks for the first save's receipt.
+    let unsure:{error:unknown;values:string}|undefined,touched=false;
+    const values=()=>formValues(form);
+    // A choice kept outside such a field (a picker's list) says so on its own element. A field that is only left is no edit.
+    for(const type of ['input','change'])form.addEventListener(type,e=>{if(!(e.target as Element).matches?.('input,select,textarea'))touched=true;});
+    /** True: the press ends here, and the form says why. */
+    const settled=async()=>{
+      const first=unsure,kind=first&&maybeSavedKind(first.error);
+      if(!first||!kind){unsure=undefined;return false;}  // none, or a refusal of the same values has settled it since
+      const edited=touched||values()!==first.values;
+      if(!edited&&kind!=='bulk.apply')return false;
+      unsure=undefined;  // asked once: the next press is the person's answer
+      if(!await savedAfterAll(first.error)){error.replaceChildren(note(STILL_UNCONFIRMED,'warning'));return true;}
+      const said=edited?SAVED_WITHOUT_EDITS:SAVED_AFTER_ALL;
+      form.dataset.submitReason=said;error.replaceChildren(note(said,'warning'));
+      if(!edited)form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));  // nothing here is unsaved
+      return true;
+    };
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
-      if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
+      if(!form.reportValidity()){const summary=validationSummary(form);if(summary){const said=note(summary,'error');said.removeAttribute('role');error.replaceChildren(said);}return;}  // shown here; said once, with the focus on the field (watchErrors)
       // Disabling the focused Save drops the focus to the page; a refused save gives it back (only if nothing else took it).
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
       // The form says any refusal itself (its error line below): the app's generic conflict message stays quiet (ownErrors).
-      try {await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
+      const sentBefore=ownSavesSent(),end=holdWhileSent(form);let sentValues='';
+      try {if(unsure&&await settled())return;
+        if(!settlesItself.has(form)){sentValues=values();touched=false;}
+        await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
+        // Several saves from one press have no single receipt: such a form stays as it was. A refusal of this press, an ended
+        // session above all, says nothing about an earlier one: that is still asked about.
+        if(ownSavesSent()===sentBefore+1&&!settlesItself.has(form)&&maybeSavedKind(e))unsure={error:e,values:sentValues};
         // The rota moved on (returned, reopened, decided elsewhere): this decision no longer applies, so the dialog closes
         // and one message says what happened (the page redraws in the new state: app.ts rota-conflict).
         if(settledWords(e)){close();reportError(e);return;}
         if(e instanceof UnavailableChange)form.dataset.submitReason=e.message;
         if((e as Error).message){const said=note(refusalWords(e,form),'error',e);
+          if(e instanceof ApiError&&(e.status===401||e.code==='CSRF_FAILED'))said.setAttribute('data-session-ended','');
           // D-4: a refusal the server marks recoverable (the rota moved during preparation) is one press away: Retry sends
           // this form again, with everything entered kept.
           if((e as {details?:{recoverable?:boolean}}).details?.recoverable)said.append(' ',button('Retry',()=>form.requestSubmit(),'secondary small'));
+          if(e instanceof NotLoaded){said.setAttribute('data-not-loaded','');said.append(' ',button('Try again',e.again,'secondary small'));}
           const action=refusalAction?.(e,close);
           if(action)said.append(' ',action);
+          const field=document.activeElement as HTMLInputElement|null;
+          typing=field?.matches?.('input,textarea')?{field,value:field.value}:undefined;
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
-          if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
+          if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();end();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
         restoreFocus();}
     });body.append(form);
@@ -3693,11 +4007,14 @@ export function formatDutyDays(start:string,end:string,zone=departmentTimeZone()
   const a=toLocal(start,zone).slice(0,10),b=toLocal(end,zone).slice(0,10),crossYear=a.slice(0,4)!==b.slice(0,4);
   return a===b?formatDay(start,zone,year):`${formatDay(start,zone,year||crossYear)} – ${formatDay(end,zone,year||crossYear)}`;
 }
+/** Whether an instant is the first moment of its local day: 00:00, or the first time after a clock change that skips it. */
+export const startsDay=(value:string,zone:string):boolean=>{const at=toLocal(value,zone);
+  return at.slice(11)==='00:00'||toLocal(new Date(Date.parse(value)-60_000).toISOString(),zone).slice(0,10)<at.slice(0,10);};
 /** When a finding applies: "4 Oct 2026 08:00–12:00"; whole days (midnight to midnight) as a date range, "4–10 Oct 2026". */
 export function spanLabel(start:string,end:string|undefined|null,zone:string):string{
   const a=toLocal(start,zone),b=end?toLocal(end,zone):'';
   if(!b)return formatDate(start,zone)+' '+formatTime(start,zone);
-  if(a.slice(11)==='00:00'&&b.slice(11)==='00:00'&&b>a){
+  if(b>a&&startsDay(start,zone)&&startsDay(end!,zone)){
     return dayRange(a.slice(0,10),lastIncludedDate(b));
   }
   return a.slice(0,10)===b.slice(0,10)?`${formatDate(start,zone)} ${formatTime(start,zone)}–${formatTime(end!,zone)}`
@@ -3777,12 +4094,14 @@ export function revealSelectedTab(strip:HTMLElement){
   syncTabStripFade(strip);
 }
 
+/** The row the tabs are in, for tabs() and for tabs that change the page itself (saved views): its arrow keys are el()'s. */
+export const tabStrip=(label:string,cls:string,activation?:Activation)=>el('div',{class:cls,role:'tablist',activation,'aria-label':label});
 /** Tabs over panels, each built the first time it opens (arrows move focus; Enter/Space or a click selects). */
 /** The one tab set (WAI-ARIA APG Tabs): a tablist and lazily built panels. `activation` 'auto' for cheap local panels
  *  (default manual: arrows move, Enter/Space opens); `cls` / `panelsCls`: the surface's own classes. */
 export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onSelect?:(key:string)=>void,
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
-  const id='tabs-'+(++fieldSequence),list=el('div',{class:o.cls||'rule-tabs page-tabs',role:'tablist',activation:o.activation,'aria-label':label}),body=el('div',{class:o.panelsCls||'tab-panels'});
+  const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
   const entries=items.map(([key,text,build])=>{
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});
@@ -3827,11 +4146,15 @@ export function configSectionLayout(options:{
   navItems:Child[];
   sectionKind:string;
   sectionLabel:string;
+  /** Above the section menu, outside its scroller (the settings search). */
+  finder?:HTMLElement;
+  /** The section shown, as the row the menu folds into on a narrow page. */
+  here?:HTMLElement;
 }):{skip:HTMLAnchorElement;layout:HTMLElement;nav:HTMLElement;pane:HTMLElement}{
   const skip=skipLink(SECTION_CONTENT_ID,`Skip to ${options.sectionLabel}`);
   const nav=el('nav',{class:'tabs config-nav','aria-label':options.navLabel},...options.navItems);
   const pane=el('div',{class:'config-pane',id:SECTION_CONTENT_ID,'data-kind':options.sectionKind,tabindex:-1});
-  const layout=el('div',{class:'config-layout'},nav,pane);
+  const layout=el('div',{class:'config-layout'},options.finder?el('div',{class:'config-side'},options.finder,options.here||null,nav):nav,pane);
   return {skip,layout,nav,pane};
 }
 

@@ -1,7 +1,7 @@
 import {disabledWhy,holdAfterPress,holdOnRefusal,unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
-import {bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
+import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel,setPanelWidth} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
@@ -78,6 +78,7 @@ function valueText(collection:string,key:string,v:unknown):string{
   if(/^\d{4}-\d{2}-\d{2}T/.test(s))return departmentDateTime(s);
   return s;
 }
+export const bulkWords={label:bulkFieldLabel,value:valueText};
 /** "Last day 30 Nov 2026 → 31 Dec 2026 · Tags #a → #a, #b" (only what changes). */
 const changeText=(collection:string,r:Row)=>Object.keys({...r.before,...r.after}).map(k=>[fieldLabel(collection,k),valueText(collection,k,r.before?.[k]),valueText(collection,k,r.after?.[k])]).filter(([,a,b])=>a!==b);
 const META=/^(id|revision|department_id|schema_version|object_revision|.*_by|.*_at)$/;
@@ -285,6 +286,7 @@ const unavailable=(r:Row)=>r.result==='problem'&&r.issues?.[0]?.group_key===unav
 const previewStatus=(r:Row)=>unavailable(r)?unavailableStatus:r.result==='problem'&&!r.issues?.some(i=>i.fixable_here)?PREVIEW.waiting[0]:PREVIEW[r.result][0];
 
 type State={step:1|2|3;body:BulkBody|null;preview:Preview|null;reply?:Reply;rows?:Row[];stale?:boolean;error?:string;cause?:unknown;busy?:boolean;wide?:boolean;fixes?:Record<string,string>;
+  /** An Apply that ended without an answer (it may be stored) and what it sent; `saved`: it turned out to be stored. */unsure?:{error:unknown;sent?:string};saved?:boolean;
   /** Dry runs: `gen` numbers each (only the latest reply is shown, over every row asked since), `checking` while one is out. */gen?:number;checking?:boolean;asked?:Set<number>};
 function openFlow(run:BulkRun,s:State){
   const n=run.ids?.length;
@@ -319,17 +321,27 @@ function openFlow(run:BulkRun,s:State){
         if(alert&&(!active?.isConnected||active===document.body)){alert.tabIndex=-1;alert.focus();}
       }
     }
+    // An Apply that may be stored is settled before another change is made from here: a new preview makes it another command,
+    // so the server could not tell that it is the same one. Sent again as it was, it keeps its key and needs no question.
+    // Returns what to say when the press ends here.
+    const settle=async(sent?:string):Promise<string>=>{
+      if(s.saved)return SAVED_AFTER_ALL;
+      const first=s.unsure;if(!first||!maybeSavedKind(first.error)||sent&&first.sent===sent)return '';
+      s.unsure=undefined;  // asked once: the next press is the person's answer
+      if(!await savedAfterAll(first.error))return STILL_UNCONFIRMED;
+      s.saved=true;committed();return SAVED_AFTER_ALL;
+    };
     // Step 1 → 2: the dry run; a clean small change applies at once (the light path) and the panel closes.
     if(form)form.next=()=>bulkWork(async()=>{
       // The mode the clicked button showed: settings arriving while the dry run is out never turn Preview into Apply.
-      const applying=form.applies();
+      const applying=form.applies(),stop=s.unsure||s.saved?await settle():'';if(stop)throw new Error(stop);
       // Whether it requires preview comes from the body just read (read() updates confirmation), never from fields changed during the dry run.
       const body=await form.read(),needsPreview=confirmOf().preview;if(draftedRules(run,body))return;s.body=body;s.fixes={};s.error='';
       const session=sessionKey(),mine=s.gen=(s.gen||0)+1;
       // The light path only behind a button that says Apply: a button labelled Preview never applies.
       const p=await previewBulk(body),quick=applying&&await light(run,p,needsPreview);
       if(sessionKey()!==session||s.gen!==mine)return;
-      if(quick){if(draftedRules(run,body))return;await applyNow(run,body,p);if(d.body.isConnected)d.close();return;}
+      if(quick){if(draftedRules(run,body))return;await applyNow(run,body,p).catch(e=>{if(maybeSavedKind(e))s.unsure={error:e};throw e;});if(d.body.isConnected)d.close();return;}
       s.preview=p;s.rows=rowsOf(p);s.stale=false;
       openFiltered('bulk-preview',s.rows.some(fixableProblem)?{status:[PREVIEW.problem[0]]}:{});
       go(2);
@@ -373,6 +385,7 @@ function openFlow(run:BulkRun,s:State){
         form?.refuse(cause);
         return [note(cause.message,'error',cause),el('div',{class:'bulk-foot'},back,button('Close',d.tryClose))];
       }
+      if(s.saved)return [note(SAVED_AFTER_ALL,'warning'),el('div',{class:'bulk-foot'},button('Close',d.tryClose))];
       const rows=s.rows!,c=counted(rows),here=rows.filter(fixableProblem).length,blocked=rows.filter(unavailable).length,other=c.problem-here-blocked;
       // What Apply sends: ready and fixed rows, and proposals (they go for approval on their own).
       const ready=c.ready+c.fixed,total=rows.length,send=ready+c.waiting;
@@ -458,10 +471,12 @@ function openFlow(run:BulkRun,s:State){
       if(s.cause instanceof UnavailableChange||draftedRules(run,s.body))return;
       const rows=s.rows!,held=rows.some(r=>r.result==='problem'||r.result==='skipped');
       const body={...s.body!,resolutions:s.fixes,...(held?{apply_ready_only:true}:{})};
+      const sent=JSON.stringify([body,s.preview!.source_fingerprint]);
       s.busy=true;s.error='';draw();
       let reply:Reply;const hold=freezeRules(run,body);
-      try{reply=await applyBulk(body,s.preview!.source_fingerprint);}
-      catch(e){hold.thaw();s.busy=false;if(sessionChanged(e))return;
+      try{const stop=s.unsure?await settle(sent):'';if(stop)throw new Error(stop);
+        reply=await applyBulk(body,s.preview!.source_fingerprint);}
+      catch(e){hold.thaw();s.busy=false;if(maybeSavedKind(e))s.unsure={error:e,sent};if(sessionChanged(e))return;
         if(e instanceof ApiError&&(e.code==='STALE_PREVIEW'||e.code.startsWith('STALE_')))s.stale=true;else{s.error=(e as Error).message;s.cause=e;}
         if(d.body.isConnected)draw();else notify((e as Error).message,'error',undefined,e);return;}
       s.busy=false;s.reply=reply;markChanged(run,reply);committed();
@@ -669,7 +684,8 @@ function widget(collection:string,key:string,f:FieldSpec,how:string,optional=fal
     const availability=collection==='availability'||action==='availability.record'||action==='availability.update';
     const allDay=availability&&(key==='start'||key==='end')?key:undefined;
     const input=el('input',{'aria-label':label,required:!optional}) as HTMLInputElement,node=dateTimeInput(input,label,{allDay});
-    return {node,read:async()=>{const v=dateValue(input);return !v&&optional?undefined:instant(v);}};
+    const time=node.querySelector<HTMLInputElement>('input[role=spinbutton]')!;  // left blank: the whole day
+    return {node,read:async()=>{const v=dateValue(input);return !v&&optional?undefined:instant(v,!!allDay&&!time.value.trim());}};
   }
   if(f.kind==='date'){const input=el('input',{'aria-label':label,required:!optional,placeholder:optional?label+' (optional)':label}) as HTMLInputElement,node=dateInput(input);if(LAST_DAY.has(key))lastDayIncluded(input);return {node,read:async()=>{const v=dateValue(input);if(!v){if(optional)return undefined;throw new Error(`Choose ${label.toLowerCase()}.`);}return v;}};}
   if(type==='boolean'){const options=[{value:'true',label:'Yes'},{value:'false',label:'No'}];

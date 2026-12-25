@@ -19,7 +19,7 @@ from apps.api.main import create_app
 from .browser_seed import seeded as seeded_scenario
 from .governance_support import developer, identity
 from .test_browser_operator_governance_actions import command_response
-from .test_browser import browser, live_server, sign_in, navigate, open_config, department_tab, route_fetch, expect_loaded  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_config, route_fetch, expect_loaded  # noqa: F401
 from .test_browser import holding, reconnect, wait_held
 from .test_score_check_benchmark import imported
 from .test_score_check_frontend_api import upload as seed_upload
@@ -287,10 +287,15 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
     try:
         main = page.locator('#main')
         expect(main.get_by_text('No AI provider yet')).to_be_visible()
-        switch = main.get_by_role('switch', name='Read rota files with AI')
+        switch = main.get_by_role('checkbox', name='Read rota files with AI')
         expect(switch).not_to_be_checked()
         switch.check()
-        expect(page.get_by_role('status').filter(has_text='Reading with AI is on.')).to_be_visible()
+        main.get_by_role('button', name='Save settings', exact=True).click()  # the switch waits in the save bar, like any setting
+        saving = page.get_by_role('dialog', name='Save AI provider', exact=True)
+        expect(saving).to_contain_text('Read rota files with AI: Off → On')
+        saving.get_by_role('button', name='Save settings', exact=True).click()
+        expect(page.get_by_text('AI provider settings saved.').first).to_be_visible()
+        expect(switch).to_be_checked()
         page.get_by_role('button', name='Add provider').click()
         dialog = page.get_by_role('dialog', name='Add provider')
         dialog.get_by_label('Name', exact=True).fill('Synthetic provider')
@@ -334,6 +339,9 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
         restored = main.get_by_role('row', name=re.compile('^Synthetic provider'))
         expect(restored).to_contain_text('Off')  # back, but disabled and not default
         expect(restored).to_contain_text('Saved')  # its key was kept
+        held_test = restored.get_by_role('button', name='Test', exact=True)  # refused by the server too: said before the press
+        expect(held_test).to_have_attribute('aria-disabled', 'true')
+        expect(held_test).to_have_accessible_description('Turn this provider on first.')
     finally:
         context.close()
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/department')
@@ -732,10 +740,9 @@ def test_score_checking_is_off_until_a_developer_turns_it_on(browser, live_serve
     for role, can_turn_on in (('admin', False), ('developer', True)):
         context, page = open_page(browser, live_server, role, route='configuration/department')
         try:
-            open_config(page, 'Department settings')
+            open_config(page, 'AI & agents')
             sections = page.get_by_role('navigation', name='Configuration sections')
             expect(sections.get_by_role('button', name='AI provider', exact=True)).to_have_count(0)
-            department_tab(page, 'Advanced')
             box = page.locator('.config-pane').get_by_label('Score checking', exact=True)
             expect(box).not_to_be_checked()
             (expect(box).to_be_enabled if can_turn_on else expect(box).to_be_disabled)()

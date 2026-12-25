@@ -360,11 +360,14 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
 def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(browser, live_server, h):
     """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page;
     a published sheet has the count alone, a draft the word searched for too, and a whole one no such line."""
+    from .test_browser_export_supervisors import transaction, m
     from .test_browser_new_schedule_layouts import show_new
     from .test_browser_published_changes import published
     from .test_browser_schedule import settled, watch
     from .test_browser_schedule_export import open_export
-    day, later = published(h)
+    _, later = published(h)
+    with transaction(h.app.state.engine) as db:
+        third = db.get(m.Person, h.seed['people'][2]).display_name
     draft = h.workspace('Own draft', later.isoformat(), (later + timedelta(days=7)).isoformat())
     draft = h.shift(draft, start=f'{later.isoformat()}T13:00:00+02:00', end=f'{later.isoformat()}T16:00:00+02:00', people=[h.seed['people'][2]])['workspace']
     draft = h.shift(draft, start=f'{later.isoformat()}T17:00:00+02:00', end=f'{later.isoformat()}T19:00:00+02:00', people=[h.seed['people'][0]])['workspace']
@@ -385,13 +388,16 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
         assert [r.split(',')[-1] for r in rows if r][:2] == ['Filtered', line] if line else 'Filtered' not in rows[0], rows
 
     try:
-        for route, line in (('none', '1 of 3 people'), (draft['id'], '“Taylor” · 1 of 2 people')):
+        for route, line in (('none', '1 of 3 people'), (draft['id'], f'“{third}” · 1 of 2 people')):
             show_new(page, f'schedule/week/{later.isoformat()}?edit={route}&look=new')
-            for search in ('', 'Taylor'):
+            for search in ('', third):
                 page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
                 settled(page)
                 dialog, preview = open_export(page)
                 files(dialog, preview, search and line)
+                # The next one opens with the format last chosen.
+                dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
+                expect(preview.locator('.export-page').first).to_be_visible()
                 page.keyboard.press('Escape')
                 expect(dialog).to_have_count(0)
         assert not errors, errors

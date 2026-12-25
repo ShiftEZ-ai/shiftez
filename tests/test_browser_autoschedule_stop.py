@@ -209,9 +209,9 @@ def _check_stopped_run_without_fix_list(browser, cp_server, h, *, has_changes):
         stopped = confirm(page, 'Stop and keep best', 'Stop and keep best', 'Keep the best schedule found')['job']
         assert stopped['id'] == job['id'] and stopped['search_control']['stop']
 
-        # Hold finalisation until the footer has seen Scoring, with the rota check still running.
+        # Hold finalisation until the footer has seen the step after the search, with the rota check still running.
         assert retry_write(engine, lambda db: heartbeat_job(db, claim, {'stage': 'scoring'}))
-        expect(strip.locator(STEP)).to_have_text('4/5 Scoring')
+        expect(strip.locator(STEP)).to_have_text('4/5 Checking result')
         shift = h.detail(w)['shifts'][0]
         result = {
             'status': 'candidate_feasible', 'solver_status': 'FEASIBLE', 'input_fingerprint': claim['input_fingerprint'],

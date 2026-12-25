@@ -55,7 +55,7 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
-from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, without_round_evidence
+from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
 from .services.job_slots import expired_validation, reported_job_status
@@ -2729,7 +2729,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if view == 'detail':
                 return {'workspace_id': result.get('workspace_id'), 'revision': result.get('revision'),
                         'fingerprint': result.get('fingerprint'), 'cause': causes[0]}
-            return {**result, 'causes': causes if include_evidence else [{**cause, 'evidence': []} for cause in causes]}
+            return response_model_value(s.FixList, {
+                **result, 'causes': causes if include_evidence else [{**cause, 'evidence': []} for cause in causes]})
 
     @app.get('/api/workspaces/{workspace_id}/fix-list/export', response_class=Response)
     def export_workspace_fix_list(workspace_id: str, request: Request,
@@ -2782,7 +2783,9 @@ def create_app(settings: Settings | None = None, engine=None):
             full_view = 'causes' if view == 'causes' else 'full'
             result = (workspace_cause_summary if full_view == 'causes' else workspace_summary)(
                 db, actor, workspace, group_version_id=group_version_id)
-            return {key: result[key] for key in s.RotaCauseSummary.model_fields} if full_view == "causes" else result
+            if full_view == 'causes':
+                return response_model_value(s.RotaCauseSummary, {key: result[key] for key in s.RotaCauseSummary.model_fields})
+            return response_model_value(s.RotaSummary, result)
 
     @app.post('/api/workspaces/{workspace_id}/readiness', response_model=s.PeriodReadiness)
     def workspace_readiness(workspace_id: s.ID, value: s.PlanningContextInput, request: Request):

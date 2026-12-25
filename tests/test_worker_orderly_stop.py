@@ -535,7 +535,7 @@ def real_worker(h, tmp_path, mode, job_id):
             yield process, said
         finally:
             process.kill()
-            process.wait()
+            process.wait(30)
 
 
 ON_POSIX = pytest.mark.skipif(os.name == 'nt', reason='SIGTERM ends a process at once there')
@@ -687,7 +687,7 @@ orderly_stop.HAND_OVER_SECONDS = 2
 working = threading.Event()
 def away(*args, **kwargs):
     if mode == 'silent':
-        threading.Event().wait()
+        threading.Event().wait(120)  # longer than the test waits for this process
     raise SQLAlchemyError('Synthetic: the database refuses')
 def one_pass(engine, *, stop, kinds=None, recovered=None, **kwargs):
     if kinds is None:
@@ -810,20 +810,22 @@ def test_the_schedule_is_as_good_as_without_the_stop(h, two, monkeypatch, moment
 
 @contextmanager
 def when_computed(act):
-    """`act()` in the moment a job's work has ended and nothing of its result is stored yet."""
-    class Moment(logging.Handler):
-        def emit(self, record):
-            if record.getMessage() == 'job_computation_finished':
-                act()
+    """`act()` in the moment a job's work has ended and nothing of its result is stored yet.
 
-    log, moment = logging.getLogger('rota.worker'), Moment()
+    A filter, not a handler: a handler holds its lock meanwhile, and the stop, which logs too, would wait for it."""
+    def moment(record):
+        if record.getMessage() == 'job_computation_finished':
+            act()
+        return True
+
+    log = logging.getLogger('rota.worker')
     level = log.level
-    log.addHandler(moment)
+    log.addFilter(moment)
     log.setLevel(logging.INFO)
     try:
         yield
     finally:
-        log.removeHandler(moment)
+        log.removeFilter(moment)
         log.setLevel(level)
 
 
@@ -862,9 +864,10 @@ def test_an_error_of_the_main_lane_never_throws_away_a_computed_check(h, two, mo
 
     def hold_until_the_stop():
         computed.set()
-        assert stops[0].asked.wait(10)
-        with stops[0]._lock:  # `ask` holds it until it has gone through every job
-            pass
+        assert stops[0].asked.wait(10), 'The end of the main lane did not ask for the stop'
+        # `ask` holds its lock until it has gone through every job.
+        assert stops[0]._lock.acquire(timeout=10), 'The stop did not get through its jobs'
+        stops[0]._lock.release()
 
     with when_computed(hold_until_the_stop):
         main_in_process(monkeypatch, engine, one_pass)
@@ -972,7 +975,7 @@ def test_real_workers_give_the_same_schedule_whenever_one_of_them_is_stopped(h, 
                 assert process.wait(30) == 0, said()
             finally:
                 process.kill()
-                process.wait()
+                process.wait(30)
             row = columns(h, job_id)
             assert (row['status'], row['worker_id']) == (('succeeded', 'old') if moment == 'storing' else ('running', None)), said()
         for _ in range(3):  # a pass may have other work first

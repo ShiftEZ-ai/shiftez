@@ -33,13 +33,14 @@ export interface Page{kind:string;/** Named in the dialog, the notice and the co
   /** A rule across fields; it says its message on the field. */check?:(now:Values)=>void;
   /** The server keeps no reason for it, or a note is enough: the save dialog does not ask for one. */routine?:boolean;
   /** Whether what was read has changed since, when it is not the department or organisation. */moved?:()=>Promise<boolean>;
+  /** The server keeps no history of these settings to show (email: services/settings_history.py). */noHistory?:boolean;
   /** Below the rows: records the page also shows, and what the footer counts of them. */below?:Node[];count?:Node;
   /** The command that saves it. */command:string;/** The department and organisation its values were read from. */base:Base;send:(now:Values,reason:string)=>Promise<Row>;at:(string|null|undefined)[]}
 type DrawnRows=ReturnType<typeof settingRows>;
 export type Revision=ReturnType<typeof drawnBase>;
 export interface Base{dept:Revision;/** Only where its save is checked against it. */org?:Revision}
 /** Commands that change the department without touching another section's settings. */
-const DEPARTMENT_COMMANDS=['department.settings','department.sessions','department.display','department.display.restore'];
+const DEPARTMENT_COMMANDS=['email.settings','department.settings','department.sessions','department.display','department.display.restore'];
 
 /** Draws one section: rows, the save bar, the conflict notice and the footer's saved time. */
 export function draw(target:HTMLElement,host:SettingsHost,p:Page){
@@ -65,7 +66,7 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
     if(!form.isConnected||save.disabled||done.some(d=>d.kind===p.command||!DEPARTMENT_COMMANDS.includes(d.kind)))return false;
     for(const {result} of done){if(result.department)p.base.dept=drawnBase(result.department);if(result.organisation&&p.base.org)p.base.org=drawnBase(result.organisation);host.patched(result);}
     return true;});
-  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[]),historyButton(p.kind,{done:host.saved,dirty:()=>!save.disabled})),conflict,form,...(p.below||[]),saveBar(save,host.discard),footerStatus(p.count||null,foot));
+  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[]),p.noHistory?null:historyButton(p.kind,{done:host.saved,dirty:()=>!save.disabled})),conflict,form,...(p.below||[]),saveBar(save,host.discard),footerStatus(p.count||null,foot));
 }
 
 /** Every route page: the swap route in use must stay choosable even when it is not on the first page; null when unread. */

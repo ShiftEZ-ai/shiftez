@@ -140,7 +140,7 @@ def command_roles(command):
         return sorted(planner_tools.PLANNER_ROLES)
     if kind.startswith("staff_import."):
         return ["admin", "coordinator", "credentialer"]  # apply/undo then split the work by these roles
-    if kind == "closure.create":
+    if kind.startswith("closure."):
         return ["admin", "coordinator"]
     if kind.startswith(("identity.", "self_approval.")):
         return ["admin"]
@@ -437,8 +437,10 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return catalogue.withdraw_relationship(db, actor, command)
     if kind == "eligibility.extend":
         return catalogue.extend_eligibility(db, actor, command)
-    if kind == "closure.create":
+    if kind in {"closure.create", "closure.update"}:
         return catalogue.closure(db, actor, command)
+    if kind == "closure.remove":
+        return catalogue.remove_closure(db, actor, command)
     if kind == "workspace.create":
         return planning.create_workspace(db, actor, command, settings)
     if kind == "workspace.context":

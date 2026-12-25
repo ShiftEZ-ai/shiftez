@@ -3,7 +3,7 @@
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
 import {WISH_KIND_WORDS} from './settings_defs.js';
-import {helpHeading,keptListFailed,withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
+import {helpHeading,keptListFailed,withIcon,el,field,select,check,emptyLine,weekOrder,WEEKDAYS,table,button,badge,note,notify,formDialog,showDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -19,6 +19,7 @@ export type WishList={wishes:Row[];budget_points:number;period:'week'|'month'|'q
   usage:{start:string;end:string;used:number}[];multipliers:Record<string,number>;duty_types:{id:string;name:string}[];
   /** Per kind: whether staff may ask for it and its default points (Configuration › Auto-schedule & scoring). */
   type_settings:Record<string,WishTypeSettings>;
+  /** What each repeating wish is changed to for one rota or one budget period. */overrides?:Row[];
   /** The settled rotas over the days read (ends_on exclusive), by name: their days take no wish. */
   settled?:{name:string;starts_on:string;ends_on:string}[]};
 type WishKind=typeof WISH_KINDS[number];
@@ -26,8 +27,6 @@ type WishKind=typeof WISH_KINDS[number];
  *  Keyed by the contract's WISH_KINDS, so a new kind fails the build here instead of showing "undefined". */
 export {WISH_KIND_WORDS};
 const isPattern=(kind:string)=>(PATTERN_WISH_KINDS as readonly string[]).includes(kind);
-/** The kinds the one-off editor adds (dated; pattern kinds have no form yet). */
-const DATED_KINDS=WISH_KINDS.filter(k=>!isPattern(k));
 export const wishKindLabel=(kind:string,short=false)=>WISH_KIND_WORDS[kind as WishKind]?.[short?1:0]||kind;
 /** A wish in a few words for the planner: "day off (2 pts)", "wants Night (1 pt)", "at most 3 days in a row (1 pt)". */
 export const wishWords=(w:Row,types:Row[])=>`${(WISH_KIND_WORDS[w.kind as WishKind]?.[2]||w.kind).replace('{limit}',String(w.limit??''))}${w.assignment_type_id?' '+(labelOf(types.find(t=>t.id===w.assignment_type_id))||'a duty type'):''} (${w.points} pt${w.points>1?'s':''})`;
@@ -63,7 +62,6 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
     const mine=data.wishes.filter(w=>!person||w.person_id===person);
     const canAdd=forAnyone||ownWishes&&person===me.person_id;
     const editable=(w:Row)=>!w.outcome&&!w.locked&&(forAnyone||ownWishes&&w.person_id===me.person_id);
-    const changeable=(w:Row)=>editable(w)&&oneOffWish(w);
     // The meter shows the budget period of today (in the shown month) or of the month's first day, summed by the server.
     const focus=today>=month&&today<next?today:month,period=data.usage.find(p=>p.start<=focus&&focus<p.end),used=period?.used||0;
     const periodName=data.period==='month'?new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(month+'T12:00:00Z'))
@@ -92,7 +90,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
       // A day of a settled rota offers no wish (its dialog could only refuse): it reads closed, with a lock.
       const own=person?here.find(oneOffWish):undefined,rota=canAdd&&!own?data.settled?.find(r=>r.starts_on<=day&&day<r.ends_on):undefined,closed=!!rota;
       if(rota)shut.add(rota.name);
-      const action=own?(changeable(own)?'change':''):canAdd&&!closed?'add':'';
+      const action=own?(editable(own)?'change':''):canAdd&&!closed?'add':'';
       const label=`${formatDate(day)}${here.length?' · '+here.map(w=>(person?'':who(w.person_id)+': ')+words(w)+(w.outcome?` (${OUTCOME[w.outcome][0].toLowerCase()})`:w.locked?' (settled)':'')).join(', '):''}${action==='add'?' · add a wish':closed?' · settled, wishes closed':''}`;
       const cell=el('button',{type:'button',class:'wish-day'+(inMonth?'':' other-month')+(isWeekend(day)?' weekend':'')+(day===today?' today':'')+(here.length?' has-wish':'')+(closed?' settled':''),'aria-label':label,'data-tip':label,disabled:!action},
         el('span',{class:'wish-date'},String(Number(day.slice(8))),closed?icon('lock'):''),
@@ -114,8 +112,8 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
         {key:'outcome',label:'Outcome',facet:r=>r.outcome?OUTCOME[r.outcome][0]:r.locked?'Settled':'Open',
           cell:r=>r.outcome?badge(...OUTCOME[r.outcome]):r.locked?el('span',{class:'muted','data-tip':'The rota for these days has been submitted; the outcome comes with publication.'},'Settled · rota submitted'):el('span',{class:'muted'},'Open')},
       ],
-      rowButtons:r=>changeable(r)?[button('Change',()=>open(r.first_day,r),'ghost small')]:[],
-      rowActions:r=>editable(r)?[{label:'Withdraw wish',icon:'close',run:()=>withdraw(r)}]:[]});
+      rowButtons:r=>editable(r)?[button('Change',()=>open(r.first_day,r),'ghost small')]:[],
+      rowActions:r=>[...(rotaWish(ctx,r)?[{label:ROTA_WISH,icon:'calendar' as const,form:true,run:()=>wishForRota(ctx,r,after)}]:[]),...(editable(r)?[{label:'Withdraw wish',icon:'close' as const,run:()=>withdraw(r)}]:[])]});
     section.replaceChildren(
       personId?'':el('div',{class:'section-head'},el('div',{},helpHeading(el('h2',{},'Wishes'),'Days off, days on duty or a particular duty.'),canAdd?el('p',{class:'muted'},'Not guaranteed. Change them until the rota for those days is submitted.'):''),
         // Secondary: the page's one primary action is in the top bar (Submit a request / Record leave).
@@ -132,9 +130,8 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
   return section;
 }
 
-/** Whether the one-off editor (wishFields) may change this wish. It supports dated kinds only, so it must not strip recurrence or pattern fields.
- *  shortcut: standing preferences can only be withdrawn here until their own editor ships; it replaces this check. */
-export const oneOffWish=(w:Row)=>!w.repeat&&!isPattern(w.kind);
+/** A wish for particular days: the calendar draws and opens these; a repeating or pattern wish is changed from the list. */
+const oneOffWish=(w:Row)=>!w.repeat&&!isPattern(w.kind);
 /** Standing rows are definitions; their anchor is not a dated occurrence. */
 export const wishWhenParts=(w:Row):string[]=>w.repeat?
   [`Every ${weekdayNames(w.repeat.weekdays)}`,'· from '+formatDate(w.repeat.starts_on),
@@ -166,26 +163,70 @@ export function wishTypeSettingsFields(stored:Record<string,WishTypeSettings>|un
 const POINT_CHOICES=20;
 /** The wish list, budget and duty types around one day, for one person (theirs only, for staff). */
 export const wishData=(day:string,person:string)=>get<WishList>(`/api/wishes?start=${shift(day,-40)}&end=${shift(day,40)}${person?'&person_id='+person:''}`);
+export const ROTA_WISH='Change for one rota…';
+/** A repeating wish a coordinator may leave out of one draft rota, or weigh differently there (wish.override). */
+export const rotaWish=(ctx:Context,w:Row)=>!!w.repeat&&w.status!=='withdrawn'&&ctx.permits(CAPABILITY.COORDINATOR);
+export async function wishForRota(ctx:Context,wish:Row,done:()=>Promise<void>){
+  const [data,list]=await Promise.all([get<WishList>(`/api/wishes?person_id=${encodeURIComponent(wish.person_id)}`,{fresh:true}),get<{workspaces:Row[]}>('/api/workspaces?limit=50&offset=0',{fresh:true})]);
+  const until=wish.repeat.ends_on as string|null,rotas=list.workspaces.filter(w=>w.status==='draft'&&!w.archived_at&&w.ends_on>wish.repeat.starts_on&&(!until||w.starts_on<=until));
+  const now=data.wishes.find(w=>w.id===wish.id)||wish,most=Math.min(data.max_points,data.budget_points);
+  if(!rotas.length){showDialog('Change for one rota','',(body,close)=>{body.append(emptyLine('No draft rota covers this wish.'),el('div',{class:'form-footer'},button('Close',close,'secondary')));});return;}
+  formDialog('Change for one rota',`${fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===wish.person_id))||'Their'} · ${wishKindLabel(wish.kind)} · ${wishWhenParts(wish).join(' ')}. Other rotas keep the wish as it is.`,form=>{
+    const rota=select('Rota',rotas.map(w=>({value:w.id,label:`${labelOf(w)} · ${formatDate(w.starts_on)}`})),rotas[0].id);
+    const how=select('In this rota',[{value:'usual',label:'As the wish says'},{value:'skip',label:'Leave it out'},{value:'change',label:'Other points or limit'}],'usual',true);
+    const points=field('Points','number','',{min:1,max:most,step:1,placeholder:String(wish.points)}),number=field(capLabel(data.period),'number','',{min:1,step:1,placeholder:wish.repeat.number?String(wish.repeat.number):'No limit'});
+    const sync=()=>{const on=how.input.value==='change';points.wrap.hidden=number.wrap.hidden=!on;how.input.setCustomValidity(on&&!points.input.value&&!number.input.value?'Enter the points or the limit for this rota.':'');};
+    const show=()=>{const o=(data.overrides||[]).find(x=>x.wish_id===wish.id&&x.workspace_id===rota.input.value);
+      how.input.value=o?.skip?'skip':o?.points||o?.number?'change':'usual';points.input.value=String(o?.points??'');number.input.value=String(o?.number??'');sync();};
+    rota.input.addEventListener('change',show);for(const x of [how.input,points.input,number.input])x.addEventListener('input',sync);show();
+    form.append(rota.wrap,how.wrap,points.wrap,number.wrap);
+    return async()=>{const on=how.input.value==='change';
+      await command('wish.override',{workspace_id:rota.input.value,skip:how.input.value==='skip',points:on&&points.input.value?Number(points.input.value):null,number:on&&number.input.value?Number(number.input.value):null},wish.id,now.revision);
+      notify('Wish changed for this rota.');await done();};
+  },'Save for this rota');
+}
+const capLabel=(period:string)=>`At most, each ${period} (optional)`;
+/** Which weekdays a wish repeats on, from when, until when, and how many of them count in one budget period. */
+function repeatFields(given:Row|undefined,day:string,period:string){
+  const on=new Set<number>(given?.weekdays||[(new Date(day+'T12:00:00Z').getUTCDay()+6)%7]);
+  const boxes=weekOrder().map(w=>{const c=check(WEEKDAYS[w],on.has(w));return {w,...c};});
+  const from=field('Starting','date',given?.starts_on||day,{required:true}),until=field('Until (included, optional)','date',given?.ends_on||''),number=field(capLabel(period),'number',given?.number??'',{min:1,step:1,placeholder:'No limit'});
+  const chosen=()=>boxes.filter(b=>b.input.checked).map(b=>b.w).sort();
+  const root=el('div',{class:'span-2 form-grid'},el('fieldset',{class:'multi-field span-2'},el('legend',{},'Every'),el('div',{class:'check-grid'},...boxes.map(b=>b.wrap))),from.wrap,until.wrap,number.wrap);
+  const checkDays=()=>boxes[0].input.setCustomValidity(root.hidden||chosen().length?'':'Choose at least one weekday.');
+  root.addEventListener('change',()=>{checkDays();const a=dateValue(from.input),b=dateValue(until.input);until.input.setCustomValidity(a&&b&&b<a?'It ends before it starts.':'');});
+  return {root,show:(on:boolean)=>{root.hidden=!on;from.input.disabled=until.input.disabled=number.input.disabled=!on;checkDays();},
+    read:()=>({weekdays:chosen(),starts_on:dateValue(from.input),ends_on:dateValue(until.input)||null,number:number.input.value?Number(number.input.value):null})};
+}
 /** The fields of one wish built into `form`, with a points meter for the budget period of its first day; returns the save.
  *  Shared by the editor here and the Requests page's New request dialog. */
 export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:string,choosePerson:boolean,day:string,existing:Row|undefined,done:()=>Promise<void>){
   const most=Math.min(data.max_points,data.budget_points);
     const who=choosePerson?select('Person',peopleChoices(ctx),'',true,'Choose a person'):null;
     // Kinds the department allows (a saved wish keeps its own kind); a new wish starts at its kind's default points.
-    const kinds=DATED_KINDS.filter(value=>data.type_settings?.[value]?.allowed!==false||value===existing?.kind);
+    const kinds=WISH_KINDS.filter(value=>data.type_settings?.[value]?.allowed!==false||value===existing?.kind);
     // Every kind switched off: nothing to ask for (the New request dialog then has no Save; the editor says why).
     if(!kinds.length){const why='No kind of wish is open to staff. An admin chooses them in Configuration › Auto-schedule & scoring.';form.append(note(why));return async()=>{throw new Error(why);};}
     const kind=select('I would like',kinds.map(value=>({value,label:WISH_KIND_WORDS[value][0]})),existing?.kind||kinds[0]);
     const points0=(k:string)=>String(Math.max(1,Math.min(data.type_settings?.[k]?.default_points||1,most)));
     const type=select('Duty type',data.duty_types.map(t=>({value:t.id,label:t.name})),existing?.assignment_type_id||'');
+    const limit=field('Limit','number',existing?.limit??'',{required:true,min:1,step:1}),limited=()=>isPattern(kind.input.value)&&kind.input.value!=='whole_weekends';
+    // A wish for particular days may be asked for once or every week, where the department allows it for its kind.
+    const again=select('How often',[{value:'once',label:'Once'},{value:'week',label:'Every week'}],existing?.repeat?'week':'once'),repeat=repeatFields(existing?.repeat as Row|undefined,day,data.period);
+    const mayRepeat=()=>!isPattern(kind.input.value)&&(data.type_settings?.[kind.input.value]?.may_repeat!==false||!!existing?.repeat&&kind.input.value===existing.kind);
+    const weekly=()=>mayRepeat()&&again.input.value==='week';
     const first=field('From','date',existing?.first_day||day,{required:true}),last=field('To (included)','date',existing?.last_day||day,{required:true});
     // A short range names each choice; a large budget is a number field, never one option per point.
     const start=existing?String(Math.min(existing.points,most)):points0(kind.input.value);
     const points=most<=POINT_CHOICES?select('Points',Array.from({length:most},(_,i)=>i+1).map(n=>({value:String(n),label:n===1?'1 · a preference':n===most&&n>1?`${n} · most important`:String(n)})),start)
       :field('Points','number',start,{required:true,min:1,max:most,step:1});
+    const dates=dateRange('Dates',first,last);
     const text=field('Note (optional, seen by planners)','text',existing?.note||'',{maxlength:200});
-    const sync=()=>{const typed=kind.input.value.endsWith('shift_type');type.wrap.hidden=!typed;type.input.required=typed;type.input.disabled=!typed;};
-    kind.input.addEventListener('change',()=>{sync();if(!existing){points.input.value=points0(kind.input.value);showBudget();}});sync();
+    const sync=()=>{const typed=kind.input.value.endsWith('shift_type');type.wrap.hidden=!typed;type.input.required=typed;type.input.disabled=!typed;
+      limit.wrap.hidden=limit.input.disabled=!limited();if(limited())limit.wrap.querySelector('label')!.textContent=`${kind.input.value.startsWith('min')?'At least':'At most'} (${kind.input.value.includes('weekend')?'weekends':'days'})`;
+      again.wrap.hidden=!mayRepeat();repeat.show(weekly());dates.hidden=first.input.disabled=last.input.disabled=weekly();};
+    kind.input.addEventListener('change',()=>{sync();if(!existing)points.input.value=points0(kind.input.value);showBudget();paintClosed();});
+    again.input.addEventListener('change',()=>{sync();showBudget();paintClosed();});sync();
     // Points left in the budget period of the first day (the server sums and enforces the same periods).
     const meter=el('meter',{min:0,max:data.budget_points,low:Math.ceil(data.budget_points*0.7),high:data.budget_points,optimum:0}) as HTMLMeterElement;
     const left=el('span',{}),budget=el('div',{class:'span-2 wish-meter wish-budget'},meter,left);
@@ -198,13 +239,14 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
       if(!a||!b||info.person!==pid||a<info.start||b>=info.end)return null;
       return info;
     };
-    const showBudget=()=>{const info=boundInfo(),pid=chosenPerson(),firstDay=dateValue(first.input),p=pid&&info?.usage.find(u=>u.start<=firstDay&&firstDay<u.end);budget.hidden=!p;if(!p)return;
+    const showBudget=()=>{const info=boundInfo(),pid=chosenPerson(),firstDay=dateValue(first.input),p=!weekly()&&pid&&info?.usage.find(u=>u.start<=firstDay&&firstDay<u.end);budget.hidden=!p;if(!p)return;
       const used=p.used-(existing&&p.start<=existing.first_day&&existing.first_day<p.end?existing.points:0),wanted=Number(points.input.value);
       meter.value=used+wanted;meter.setAttribute('aria-label',`${used+wanted} of ${data.budget_points} wish points with this wish`);
       left.textContent=`${used} of ${data.budget_points} points used in ${periodName(data.period,p.start)}${used+wanted>data.budget_points?' · not enough points left':` · ${data.budget_points-used-wanted} left after this wish`}`;};
     // SW3-C-05: the days chosen are read (the same /api/wishes): their budget period's points and any settled rota there,
     // named, are said as soon as they are picked, by the rule the server refuses with (services/wishes.py `locked`).
-    const closedBy=()=>{const info=boundInfo(),a=dateValue(first.input),b=dateValue(last.input);return info&&a&&b?info.settled.find(r=>r.starts_on<=b&&r.ends_on>a):undefined;};
+    // A repeating wish skips the settled days itself; the server refuses it only while a rota waits for approval.
+    const closedBy=()=>{if(weekly())return undefined;const info=boundInfo(),a=dateValue(first.input),b=dateValue(last.input);return info&&a&&b?info.settled.find(r=>r.starts_on<=b&&r.ends_on>a):undefined;};
     const closed=el('div',{class:'span-2',id:'wish-closed','aria-live':'polite'});
     // data-held: the New request sheet's own relabel keeps Send off too.
     const paintClosed=(again=true)=>{const r=closedBy();
@@ -226,10 +268,11 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
     last.input.addEventListener('change',()=>void reread());
     who?.input.addEventListener('change',()=>{showBudget();void reread();});
     points.input.addEventListener('change',showBudget);showBudget();paintClosed();
-    text.wrap.classList.add('span-2');form.append(...(who?[who.wrap]:[]),kind.wrap,type.wrap,dateRange('Dates',first,last),closed,points.wrap,budget,text.wrap);
+    text.wrap.classList.add('span-2');form.append(...(who?[who.wrap]:[]),kind.wrap,type.wrap,limit.wrap,again.wrap,repeat.root,dates,closed,points.wrap,budget,text.wrap);
     return async()=>{
-      const typed=kind.input.value.endsWith('shift_type'),firstDay=dateValue(first.input),lastDay=dateValue(last.input);
-      const payload={person_id:chosenPerson(),first_day:firstDay,last_day:lastDay,kind:kind.input.value,assignment_type_id:typed?type.input.value:null,points:Number(points.input.value),note:text.input.value};
+      const typed=kind.input.value.endsWith('shift_type'),every=weekly()?repeat.read():null,firstDay=every?.starts_on||dateValue(first.input),lastDay=every?.starts_on||dateValue(last.input);
+      const kept=existing?.kind===kind.input.value?{weekend_start:existing.weekend_start??null,weekend_days:existing.weekend_days??null}:{};
+      const payload={person_id:chosenPerson(),first_day:firstDay,last_day:lastDay,kind:kind.input.value,assignment_type_id:typed?type.input.value:null,points:Number(points.input.value),note:text.input.value,limit:limited()?Number(limit.input.value):null,repeat:every,...kept};
       const info=boundInfo(),p=info?.usage.find(u=>u.start<=firstDay&&firstDay<u.end);
       // WISH_LOCKED: a rota for these days is already settled (submitted, approved or published); its days are said
       // the same way whichever it is, with the requests that still apply.
@@ -237,5 +280,5 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
       // The server's refusal keeps its context (the rota's name).
       await command(existing?'wish.update':'wish.create',payload,existing?.id,existing?.revision).catch(e=>{if(e instanceof ApiError&&e.code==='WISH_LOCKED')
         throw new Error(`${e.message}. Ask for leave or swap a duty instead.`);throw e;});
-      notify(p?`Wish saved for ${periodName(data.period,p.start)}.`:'Wish saved.');await done();};
+      notify(p&&!every?`Wish saved for ${periodName(data.period,p.start)}.`:'Wish saved.');await done();};
 }

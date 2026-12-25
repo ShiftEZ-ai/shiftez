@@ -600,10 +600,11 @@ def has_blocking_audience_inputs(db, department_ids):
     return bool(db.scalar(select(occurrence | event)))
 
 
-def occurrences(db, actor, starts_on, ends_on):
+def occurrences(db, actor, starts_on, ends_on, *, mine=False):
+    """`mine`: only events this person is in the audience of, without the editor's counts (Home)."""
     require(0 < (ends_on - starts_on).days <= s.EVENT_OCCURRENCE_RANGE_MAX_DAYS, 'EVENT_RANGE',
             f'Use a date range of 1 to {s.EVENT_OCCURRENCE_RANGE_MAX_DAYS} days')
-    planner = actor.permits(*s.TEAM_READER_ROLES)
+    planner = not mine and actor.permits(*s.TEAM_READER_ROLES)
     rows = [row for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on)
             if planner or in_audience]
     editor = actor.permits('admin', 'coordinator')
@@ -614,7 +615,7 @@ def occurrences(db, actor, starts_on, ends_on):
             m.TagMember.department_id == actor.department_id, m.TagMember.kind == 'events',
             m.TagMember.member_id.in_({r.event_id for r in rows}))):
         labels.setdefault(event_id, []).append(tag_id)
-    totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor else {}
+    totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor and not mine else {}
     result = []
     for row in rows:
         data, typ = {**row.data, 'tag_ids': labels.get(row.event_id, [])}, row.data['type']

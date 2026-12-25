@@ -1393,7 +1393,13 @@ def create_app(settings: Settings | None = None, engine=None):
                     "page": page, "page_size": page_size, "total": total}
         return JSONResponse(jsonable_encoder(body))
 
-    @app.get('/api/email/settings')
+    @app.get('/api/email/options', response_model=s.EmailOptions)
+    def email_options(request: Request):
+        from .services import email_settings
+        with transaction(engine) as db:
+            return email_settings.options(db, actor_for(request, db))
+
+    @app.get('/api/email/settings', response_model=s.EmailSettingsStatus)
     def email_configuration(request: Request):
         from .services import email_settings
         with transaction(engine) as db:
@@ -1426,9 +1432,14 @@ def create_app(settings: Settings | None = None, engine=None):
             except Problem as exc:
                 result = JSONResponse(status_code=exc.status, content={'error': {'code': exc.code,
                     'message': exc.message}, 'draft_available': True}, headers={'Cache-Control': 'no-store'})
+        if 'text/html' in request.headers.get('accept', ''):
+            # The person's browser comes back from Microsoft: return it to the page it left, with the outcome only.
+            outcome = 'failed' if isinstance(result, Response) else 'connected'
+            return RedirectResponse(f'/#configuration/email?mailbox={outcome}', status_code=303,
+                                    headers={'Cache-Control': 'no-store'})
         return result if isinstance(result, Response) else JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
-    @app.get('/api/content/{content_id}/email-preview')
+    @app.get('/api/content/{content_id}/email-preview', response_model=s.EmailPreview, response_model_exclude_unset=True)
     def content_email_preview(content_id: s.ID, request: Request, page: int = Query(default=1, ge=1, le=100000),
                               page_size: int = Query(default=50, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from .services import email_messages
@@ -1443,7 +1454,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return Response(message.as_bytes(), media_type='message/rfc822', headers={
                 'Content-Disposition': 'attachment; filename="announcement.eml"', 'Cache-Control': 'no-store'})
 
-    @app.get('/api/events/{event_id}/email-preview')
+    @app.get('/api/events/{event_id}/email-preview', response_model=s.EmailPreview, response_model_exclude_unset=True)
     def event_email_preview(event_id: s.ID, request: Request, page: int = Query(default=1, ge=1, le=100000),
                             page_size: int = Query(default=50, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from .services import email_messages
@@ -1495,10 +1506,10 @@ def create_app(settings: Settings | None = None, engine=None):
                                     {k: v for k, v in record(r).items() if k in visible} for r in rows]}
 
     @app.get('/api/events/occurrences', response_model=s.EventOccurrenceList, response_model_exclude_unset=True)
-    def events_list(request: Request, starts_on: s.date, ends_on: s.date):
+    def events_list(request: Request, starts_on: s.date, ends_on: s.date, mine: bool = False):
         from .services import events
         with transaction(engine) as db:
-            return events.occurrences(db, actor_for(request, db), starts_on, ends_on)
+            return events.occurrences(db, actor_for(request, db), starts_on, ends_on, mine=mine)
 
     @app.get('/api/events/definitions/{event_id}')
     def event_definition(event_id: s.ID, request: Request):

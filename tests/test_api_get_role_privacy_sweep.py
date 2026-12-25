@@ -158,6 +158,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/directory": GetSpec(ALL),
     "/api/email/microsoft": GetSpec(COORD),
     "/api/email/microsoft/callback": GetSpec(COORD, params={"state": "invalid-state"}, allowed_status=422, denied_status=403),
+    "/api/email/options": GetSpec(COORD),
     "/api/email/settings": GetSpec(ADMIN),
     "/api/event-types": GetSpec(ALL),
     "/api/events": GetSpec(ALL, params={"once": "true"}),

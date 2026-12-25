@@ -1,6 +1,7 @@
 """A new live stream goes on from the last pulse a page got on the one it replaces, or names nothing (issue 4482)."""
 import asyncio
 import base64
+from dataclasses import replace
 import json
 import multiprocessing
 from datetime import date
@@ -11,18 +12,23 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from apps.api import live, models as m
-from apps.api.auth import purpose_key
-from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.db import transaction
+from apps.api.main import create_app
+from scripts.system_command import LEGACY_PREFIX
 from tests.governance_support import identity
 from tests.test_event_stream_keep_cursor import BOTH, LEAVE, _access_goes, _also_staff, _ends, _job, _parse_sse, _tell_department, _tell_job
+
+DATA_KEY_ATTR = f'{LEGACY_PREFIX}_data_key'  # the settings field still has its old name
 
 
 class Streams:
     """The live stream endpoint on one loop, as one API process serves it."""
     def __init__(self, h):
         self.h, self.open = h, []
-        self.endpoint = next(route.endpoint for route in h.app.routes if route.path == '/api/events')
+        self.serve(h.app)
+
+    def serve(self, app):
+        self.endpoint = next(route.endpoint for route in app.routes if route.path == '/api/events')
 
     async def first(self, since=None, jobs=(), who='coordinator'):
         """A stream opened now: its first pulse, and a reader of the next events."""
@@ -122,7 +128,7 @@ def test_a_change_heard_while_the_first_pulse_is_read_is_named_in_it(h, monkeypa
 @BOTH
 @pytest.mark.parametrize('how', ['a role lost', 'a role gained', 'another person', 'another department', 'a restart', 'a listener reconnect',
                                  'a gap', 'a write nobody named', 'a lost connection', 'access changed', 'no job', 'nonsense', 'no cursor',
-                                 'a changed place', 'a cut place', 'a place of another key'])
+                                 'a made-up place', 'a future place', 'a place not encrypted', 'cut short', 'another secret'])
 def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
     _also_staff(h)
     job = _job(h, h.workspace())
@@ -166,16 +172,21 @@ def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
             live._hears(False)
         elif how == 'access changed':  # a role lost and given back: the roles are what they were
             live._bump(h.seed['department_id'], {'scope': 'access', 'id': None})
-        elif how == 'a changed place':
-            sealed = bytearray(base64.urlsafe_b64decode(since))
-            sealed[30] ^= 1
-            since = base64.urlsafe_b64encode(sealed).decode()
-        elif how == 'a cut place':
-            since = since[:20]
-        elif how == 'a place of another key':
-            who_for = json.dumps([h.seed['identities']['coordinator'], h.seed['department_id'], ['coordinator', 'staff']])
-            assert decrypt_secret(since, who_for, h.settings, purpose_key(h.settings, b'live-stream-position:v1'))
-            since = encrypt_secret(live.position(h.seed['department_id']), who_for, h.settings, b'k' * 32)
+        elif how == 'a made-up place':
+            made = bytearray(base64.urlsafe_b64decode(since))
+            made[12 + len(live._process) + 1] ^= 1  # another digit in the place, were it only encrypted and not authenticated
+            since = base64.urlsafe_b64encode(made).decode()
+        elif how == 'a future place':
+            process, number, commit = live.position(h.seed['department_id']).split('.')
+            with monkeypatch.context() as ahead:
+                ahead.setattr(live, 'position', lambda _topic: f'{process}.{int(number) + 99:020}.{commit}')
+                since = (await streams.first())[0]['cursor']
+        elif how == 'a place not encrypted':
+            since = live.position(h.seed['department_id'])
+        elif how == 'cut short':
+            since = since[:8]
+        elif how == 'another secret':
+            streams.serve(create_app(replace(h.settings, **{DATA_KEY_ATTR: '5a' * 32}), h.app.state.engine))
         elif how == 'no job':
             jobs = []
         elif how == 'nonsense':
@@ -189,6 +200,28 @@ def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
         same = lambda p: {k: v for k, v in p.items() if k not in ('as_of', 'cursor')}
         assert same(pulse) == same(plain)
 
+    on_streams(h, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize('secret', ['', '5a' * 32], ids=['no secret', 'a secret'])
+def test_api_processes_with_one_secret_read_each_others_cursors(h, monkeypatch, secret):
+    """The second process shares nothing with the first but the secret, the database and what PostgreSQL told both."""
+    settings = replace(h.settings, **{DATA_KEY_ATTR: secret})
+    here = h.seed['department_id']
+
+    async def scenario(streams):
+        streams.serve(create_app(settings, h.app.state.engine))
+        await _process([_commit(7, 'a', here), _commit(8, 'b', here)])
+        since, first = (await streams.first())[0]['cursor'], live._process
+        streams.serve(create_app(settings, h.app.state.engine))
+        await _process([_commit(7, 'a', here), _commit(8, 'b', here), _commit(9, 'c', here)])
+        assert live._process != first
+        pulse, _ = await streams.first(since)
+        assert pulse['changes'] is None  # it also follows its rotas, of which the cursor says nothing
+        pulse, _ = await streams.first(since, [job])
+        assert [change['id'] for change in pulse['changes']] == ['b', 'c']
+
+    job = _job(h, h.workspace())
     on_streams(h, monkeypatch, scenario)
 
 
@@ -245,6 +278,14 @@ def test_the_position_is_opaque_to_the_page(h, monkeypatch):
             readable = cursor.encode() + base64.urlsafe_b64decode(cursor)
             assert not [part for part in place.split('.') if part.strip().encode() in readable]
         assert 'commit' not in json.dumps(heard)
+        # Next to nothing is equal in two, not even in two of one place; and the highest numbers make it no longer.
+        one, two = (base64.urlsafe_b64decode(cursor) for cursor in cursors[::2])
+        assert sum(a == b for a, b in zip(one, two)) < len(one) / 4
+        monkeypatch.setattr(live, '_sequence', 2**64 - 2)
+        live.receive(_commit(2**64 - 1, 'x', h.seed['department_id']))
+        await told()
+        assert live.position(h.seed['department_id']).endswith(f'{2**64 - 1}.{2**64 - 1}')
+        assert len((await streams.first())[0]['cursor']) == len(cursors[0])
 
     on_streams(h, monkeypatch, scenario)
 

@@ -95,7 +95,7 @@ def continued(topics, position):
     if _deaf:
         return None
     process, number, commit = position.split('.')
-    if process == _process:
+    if process == _process and int(number) <= _sequence:
         start = int(number)
     else:
         # Before the first change heard of that commit: one is named twice, never missed.

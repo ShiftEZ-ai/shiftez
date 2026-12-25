@@ -1,4 +1,6 @@
-"""Shared AES-GCM envelopes for persisted integration and mailbox secrets."""
+"""Shared AES-GCM envelopes for persisted integration and mailbox secrets, and for values handed to a client to give back.
+
+These use the data key itself, or a `key` derived from it for one purpose (auth.purpose_key)."""
 import base64
 import binascii
 import re
@@ -33,7 +35,6 @@ def _cipher(settings, key=None):
 
 
 def encrypt(value: str, context: bytes, settings, key: bytes | None = None) -> bytes:
-    """`key`: one purpose's own (auth.purpose_key) instead of the data key."""
     nonce = secrets.token_bytes(12)
     return nonce + _cipher(settings, key).encrypt(nonce, value.encode(), context)
 

@@ -239,9 +239,9 @@ export const sourceWords=(lines:()=>RuleLine[],names:Namer)=>(id:string)=>{const
  *  server's `line_specificity` (rule_lines.tier after tag expansion), by who, from the catalogue and every check. A who
  *  not yet checked reads as a group (only "more specific than everyone" matters until its check answers). */
 const specificity=new Map<string,number>();
-const whoKey=(l:Pick<RuleLine,'who'>)=>JSON.stringify(l.who?.conditions.length?l.who:null);
+const whoKey=(l:Pick<RuleLine,'who'>)=>JSON.stringify(l.who?.conditions?.length?l.who:null);
 const learn=(lines:RuleLine[],tiers:Record<string,number>|undefined)=>{for(const l of lines)if(tiers?.[l.id])specificity.set(whoKey(l),tiers[l.id]);};
-export const tier=(l:RuleLine)=>l.who?.conditions.length?specificity.get(whoKey(l))??2:1;
+export const tier=(l:RuleLine)=>l.who?.conditions?.length?specificity.get(whoKey(l))??2:1;
 /** One order wherever a rule's lines are listed (the Rules list and a rule's page): the most specific who first, as
  *  it wins (a person, then a group or #tag, then everyone); all clinics before a set where. Sort ascending. */
 export const specificFirst=(l:RuleLine)=>-tier(l)*2+(l.where?.conditions?.length?1:0);

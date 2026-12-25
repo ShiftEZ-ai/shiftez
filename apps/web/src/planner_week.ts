@@ -1758,7 +1758,7 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     const lost=!!current&&!current.isConnected&&(!document.activeElement||document.activeElement===document.body);
     // A control the layout hides (People × Days' one-line rows fold a narrow day's chip into its "+n") is never the
     // way in: once the grid is laid out, the first pick is one drawn.
-    const drawn=(n:HTMLElement)=>n.getClientRects().length>0;
+    const drawn=(n:HTMLElement)=>grid.isConnected&&n.getClientRects().length>0;
     if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),any=every.some(drawn);
       // One at a time, the drawn check last: it lays out a row outside the view (People).
       const pool={find:(is:(n:HTMLElement)=>unknown)=>every.find(n=>is(n)&&(!any||drawn(n)))},cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');

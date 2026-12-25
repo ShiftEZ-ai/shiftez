@@ -1505,7 +1505,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(s.locked){const unlock=hooks.editable&&hooks.lock?hooks.lock:null,why=unlock&&hooks.sessionsHeld?el('span',{class:'sr-only',id:`wk-lock-why-${++lockWhySerial}`},onlyRotaCoordinator('lock')):null,
       mark=unlock?el('button',{type:'button',class:'wk-lock','data-shift':s.id,'data-export-skip':'','aria-label':`Unlock ${s.type_snapshot.name} at ${formatTime(s.start,zone)} on ${formatDate(s.start,zone)}`,
         ...(why?{'aria-disabled':'true','aria-describedby':why.id,'data-tip':why.textContent}:{'data-tip':'Locked: auto-schedule keeps it as it is. Click to unlock.'})},icon('lock'),why)
-        :el('span',{class:'wk-lock','data-export-skip':'','data-tip':'Locked session · kept as-is by auto-schedule','aria-label':'Locked session'},icon('lock'));
+        :el('span',{class:'wk-lock','data-export-skip':'','data-tip':'Locked session · kept as-is by auto-schedule',role:'img','aria-label':'Locked session'},icon('lock'));
       out.push(key.mark(mark,'locked',el('span',{class:'lg-mark lg-icon','aria-hidden':'true'},icon('lock')),'Locked: kept as-is by auto-schedule'));}
     const clash=clashMark(s,hooks.refresh,()=>sessionNow(s.id));
     if(clash)out.push(key.mark(clash,'clash',CLASH_SWATCH(),CLASH_WORDS));

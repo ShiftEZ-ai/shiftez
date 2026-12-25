@@ -76,7 +76,7 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         query = select(W).options(defer(W.validation), defer(W.review_snapshot)).join(D).join(O).outerjoin(
             B, B.id == latest_baseline_id()).outerjoin(C,
             (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'warm')).where(
-            W.archived_at.is_(None), or_(*stale)).order_by(W.id).limit(1)
+            W.archived_at.is_(None), O.paused_at.is_(None), or_(*stale)).order_by(W.id).limit(1)
         workspace = db.scalar(query)
         if workspace is None:
             return False

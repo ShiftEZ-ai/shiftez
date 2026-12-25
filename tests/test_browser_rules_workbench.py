@@ -286,10 +286,23 @@ def test_preferred_people_read_by_place_the_highest_first(browser, live_server, 
         context.close()
 
 
-def test_today_s_page_stays_the_default_and_on_a_phone(browser, live_server, h):
+def test_the_new_page_opens_by_default_and_today_s_when_asked_and_on_a_phone(browser, live_server, h):
     flag(h, legacy=False)
     workload(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        new = page.locator('#main .wr')
+        navigate(page, 'rules')
+        expect(new).to_be_visible()
+        # Today's look stays chosen in this browser until the new one is asked for again.
+        for look, is_new in (('?look=today', False), ('', False), ('?look=new', True), ('', True)):
+            navigate(page, 'home')
+            navigate(page, 'rules' + look)
+            expect(new).to_have_count(1 if is_new else 0)
+            expect(new if is_new else page.locator('#main .rt')).to_be_visible()
+    finally:
+        context.close()
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
     try:
         navigate(page, 'rules')
         expect(page.locator('#main .rt')).to_be_visible()
@@ -464,6 +477,38 @@ def test_a_rule_on_the_week_opens_its_details_beside_it(browser, live_server, h)
         expect(page.locator('.wr-week')).to_be_visible()
         details.get_by_role('button', name='Change in Rules').click()
         expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_undo_of_ones_own_saved_view_leaves_it_ones_own(browser, live_server, h):
+    """Save, Undo, then change and save again on the page itself: nobody else changed the view."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        tools, tab = page.locator('.wb-tools'), page.locator('.wb-tab[aria-selected=true]')
+
+        def size(name):
+            tools.get_by_role('button', name=re.compile('^View settings')).click()
+            panel = page.get_by_role('dialog', name='View settings')
+            panel.get_by_role('radiogroup', name='Size').get_by_role('radio', name=name).click()
+            page.keyboard.press('Escape')
+            tools.get_by_role('button', name='Save', exact=True).click()
+            expect(tools.get_by_role('button', name='Save', exact=True)).to_have_count(0)
+
+        messages = page.get_by_role('region', name='Messages')
+        size('Small')
+        expect(messages.get_by_role('button', name='Undo', exact=True)).to_be_visible()  # saves made before it are undone together
+        size('Large')
+        messages.locator('.toast').filter(has_text='View updated.').get_by_role('button', name='Undo', exact=True).click()
+        tools.get_by_role('button', name=re.compile('^View settings')).click()
+        chosen = page.get_by_role('dialog', name='View settings').get_by_role('radiogroup', name='Size')
+        expect(chosen.get_by_role('radio', name='Small')).to_have_attribute('aria-checked', 'true')
+        page.keyboard.press('Escape')
+        expect(tab).not_to_have_accessible_name(re.compile('changed by someone else'))
+        size('Large')
         assert errors == []
     finally:
         context.close()

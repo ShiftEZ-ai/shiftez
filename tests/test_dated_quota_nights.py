@@ -12,7 +12,7 @@ from packages.domain.generation import generate as basic
 from packages.domain.validation import evaluate, finding_observations
 
 from .rota_strategies import DEPARTMENT, RANK, uid
-from .test_blank_dated import DAYS, KINDS, MUST, OTHER, OTHER_KINDS, WHO, on, rule, world
+from .test_blank_dated import ADVICE, BLANK, DAYS, KINDS, MUST, OTHER, OTHER_KINDS, WHO, on, rule, world
 from .test_dated_older_quota import judged as judged_older
 from .test_dated_older_quota import older, periods, planned, told
 
@@ -175,3 +175,68 @@ def test_a_minimum_gives_credit_only_for_what_holds_through_the_night(what, date
         row['numbers'] = {'min': row['numbers']['max']}
     found = finding_observations(evaluate({**holding(what, *dates, [8]), 'policies': [policy]}))
     assert [f['detail']['line'] for f in found if f['code'] == 'QUOTA_BELOW_MINIMUM' and f['severity'] == 'error'] == ([] if credited else [1])
+
+
+@pytest.mark.parametrize('dates,free', [((None, 9), False), ((9, None), True)], ids=['the advice ends', 'the advice begins'])
+@pytest.mark.parametrize('kind', QUOTAS)
+def test_no_limit_takes_the_strength_that_holds_when_the_night_begins(kind, dates, free):
+    """Nobody may work a night, and one person has "No limit" with a blank strength. It takes the rank's advice, which frees no
+    one from a must; without the rank's line it is a must itself. The rank's line changes at the midnight inside the night."""
+    policy = rule(kind, [(1, 0, MUST, None, None), (2, 5, ADVICE, *dates), (3, None, BLANK, None, None)])
+    assert told(world([8], duty='night'), policy) == ({} if free else {(0, 1): 7 if kind == 'a quota of any seven days' else 1})
+    for engine in ENGINES:
+        empty = {**world([8], duty='night', placed=False), 'policies': [copy.deepcopy(policy)]}
+        assert len(engine(empty, 5, deterministic=True).get('additions') or ()) == free, engine.__module__
+
+
+@pytest.mark.parametrize('what', HELD)
+def test_a_night_over_a_change_never_raises_the_share_of_a_maximum(what):
+    """The group may do at most 5 duties for eight session days, in proportion to the days the person is in it. They leave on
+    day 10. The night of day 9 is no day of their share (2 of 8, so at most 1), yet it counts as a duty when they work it."""
+    days = [2, 5, 9, 12, 14, 16, 20, 22]
+
+    def rota(worked, placed=True):
+        data = holding(what, None, 10, days, placed=placed)
+        for day, shift in zip(days, data['shifts']):
+            if day != 9:  # only one session runs over a midnight
+                shift['start'], shift['end'] = f'{on(day)}T08:00:00+00:00', f'{on(day)}T16:00:00+00:00'
+            shift['participants'] = [{**place, 'start': shift['start'], 'end': shift['end']} for place in shift['participants'] if day in worked]
+        return data
+
+    policy = held_rule(what, 9, 5, 'a quota of the whole block')
+    policy['definition']['rule']['lines'][1]['settings']['block_quota'].update(
+        proration_bounds='maximum', rounding='nearest', proration_basis='countable_session_days')
+    for worked, found in (([2, 5], {(1, 2): 1}), ([2, 9], {(1, 2): 1}), ([2], {}), ([9], {})):
+        assert told(rota(worked), policy) == found, worked
+    for engine in ENGINES:
+        empty = {**rota([], placed=False), 'policies': [copy.deepcopy(policy)]}
+        chosen = {row['shift_id'] for row in engine(empty, 5, deterministic=True).get('additions') or ()}
+        assert sum(shift['id'] in chosen for shift in empty['shifts'][:3]) == 1, engine.__module__
+
+
+@pytest.mark.parametrize('what', ['own line', *HELD])
+def test_the_night_before_a_line_begins_never_raises_the_share_of_everyone(what):
+    """Everyone may do at most 5 duties in seven session days, in proportion to the days that are theirs. A narrower line
+    begins on day 10, so two days are everyone's: 5 x 2/7 is at most 1. The night of day 9 is no third day (at most 2)."""
+    days = list(range(7, 14))
+
+    def rota(worked, placed=True):
+        data = world(days, duty='night', placed=placed) if what == 'own line' else holding(what, None, None, days, placed=placed)
+        for day, shift in zip(days, data['shifts']):
+            if day != 9:  # only one session runs over a midnight
+                shift['start'], shift['end'] = f'{on(day)}T08:00:00+00:00', f'{on(day)}T16:00:00+00:00'
+            shift['participants'] = [{**place, 'start': shift['start'], 'end': shift['end']} for place in shift['participants'] if day in worked]
+        return data
+
+    kind = 'a quota each calendar week'
+    policy = rule(kind, [(1, 5, MUST, None, None), (3, 9, MUST, 10, None)]) if what == 'own line' else held_rule(what, 5, 9, kind)
+    lines = policy['definition']['rule']['lines']
+    lines[1]['starts_on'] = on(10)
+    for line in lines:
+        line['settings']['block_quota'].update(proration_bounds='maximum', rounding='nearest', proration_basis='countable_session_days')
+    for worked, found in (([7, 8], {(1, 2): 1}), ([7, 9], {(1, 2): 1}), ([7], {}), ([7, 10, 11, 12, 13], {})):
+        assert told(rota(worked), policy) == found, worked
+    for engine in ENGINES:
+        empty = {**rota([], placed=False), 'policies': [copy.deepcopy(policy)]}
+        chosen = {row['shift_id'] for row in engine(empty, 5, deterministic=True).get('additions') or ()}
+        assert sum(shift['id'] in chosen for shift in empty['shifts'][:3]) == 1, engine.__module__

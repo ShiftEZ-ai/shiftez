@@ -22,7 +22,7 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people, inactive
 from .participation import presence_intervals
 from .weekends import presence_weekends
-from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
+from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
                          quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -593,7 +593,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
 
     rule = policy['definition']['rule']
     full = {**dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum'),
-            '_credit_throughout': rule['comparison'] != 'maximum'}
+            '_day_of_share': True}
     session_scope = session_prefill_scope(full['definition']['scope'])
     selector = {**full, 'definition': {**full['definition'], 'scope': session_scope}}
     day_policy = full['definition']['rule']
@@ -601,7 +601,6 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     weekend_shape = [rule.get('weekend_start'), rule.get('weekend_days')] if rule['metric'] == 'weekends' else None
     selector_sig = json.dumps([
         session_scope, policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')), weekend_shape,
-        full['_credit_throughout'],
         {f: day_policy[f] for f in ('metric', 'assignment_type_ids', 'participation', 'overtime')}],
         sort_keys=True)
     # Usual assignees separate duties only when a line, or an internal selector's source lines, can read them.
@@ -1223,12 +1222,14 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
             return None
     if not overlaps(a, b, start, end):
         return None
-    # A duty counts whole, on the day it starts. A maximum counts it for what the person is when it begins; a minimum or a
-    # target gives credit only for what holds for the whole duty. So neither is milder where something changes at midnight.
-    # A rank, group or skill can end at midnight; "everyone" cannot, so their minimum has the credit unless a narrower
-    # line has the duty.
-    from_start = rule.get('comparison') == 'maximum' and not policy.get('_credit_throughout')
-    if not scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, from_start=from_start):
+    # A duty counts whole, on the day it starts. What makes a limit stricter is read when the duty starts; what makes it
+    # milder counts only when it holds for the whole duty. So a maximum counts the duty for what the person is at its start,
+    # and a minimum or a target gives credit for a rank, group or skill only if it lasts through the duty. Nobody stops
+    # being part of "everyone" at midnight: their minimum has the credit unless a narrower line has the duty at its start.
+    # This decides which duties count against a limit, never how large a limit given as a share is: a day of a share, for
+    # every bound and every line, is one on which everything holds for the whole duty.
+    at_start = NOTHING if policy.get('_day_of_share') else PERSON if rule.get('comparison') == 'maximum' else LINES
+    if not scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=at_start):
         return None
     try:
         presence = presence_intervals(p)

@@ -1327,7 +1327,7 @@ function pageCard(p:PageData,h:ReturnType<typeof pageHolds>):HTMLElement{
   return el('div',{class:'export-tabular-card export-page-card'},el('div',{class:'export-tabular-head'},el('h4',{class:'export-tabular-title'},p.title||'Schedule'),p.draft?draftMark():null),
     el('div',{class:'export-page-counts'},...h.counts.map(x=>{const [n,...w]=x.split(' ');return el('div',{},el('strong',{},n),el('span',{},w.join(' ')));})),
     el('div',{class:'export-page-holds'},...h.holds.map(x=>badge(x))),...h.says.map(x=>el('p',{class:'export-tabular-lead'},x)),p.note?el('p',{class:'export-tabular-lead'},p.note):null,
-    el('p',{class:'export-tabular-lead'},'One file to open in any browser, also offline. Whoever has it can read all of this.'));}
+    el('p',{class:'export-tabular-lead'},'One file to open in any browser, also offline. Whoever has it can read all of this, and it stays as it is today.'));}
 /** What a file is called, by its name and in its tab: the title and dates where the page shows them, and always a draft. */
 export const fileTitle=(src:Pick<ExportSource,'title'|'period'|'draft'>,s:Pick<Print,'include'>,between=' ')=>
   ([s.include.includes('title')?src.title:'',s.include.includes('period')?src.period:''].filter(Boolean).join(between)||'Schedule')+(src.draft?' (draft, not published)':'');
@@ -1956,7 +1956,7 @@ export function exportDialog(host:ExportHost){
         if(interactive(s)&&srcs[0].schedule){
           const {page,closed:left}=await pageOf(srcs[0],s);if(stale())return;const h=pageHolds(page);
           stage.replaceChildren(pageCard(page,h));fitted=null;pages=1;notes='';ready=page.sessions.length>0;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();
-          if(!saving)summary.textContent=[...h.counts,h.holds.join(', '),left?`${plural(left,'closed session')} not in it`:'',page.draft?'Draft, not published':''].filter(Boolean).join(' · ');sync();return;
+          if(!saving)summary.textContent=[...h.counts,left?`${plural(left,'closed session')} not in it`:'',page.draft?'Draft, not published':''].filter(Boolean).join(' · ');sync();return;
         }
         if(s.format==='html'){
           const page=await inSteps(webSteps(srcs,s),stale);if(!page)return;show(page);pages=1;notes='';ready=true;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();

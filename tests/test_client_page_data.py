@@ -51,7 +51,7 @@ def test_each_part_switched_off_is_not_in_the_file(client_modules):
             assert word not in out['text'], (off, word)
     # Nothing on: the days, whose day it is and that it is a draft are all that is left.
     _, (none,) = built(client_modules, [[[], True]])
-    assert none['page'] == {'v': 1, 'draft': True, 'made': '7 Dec 2026, 03:00', 'rev': 14, 'days': days('2026-12-07', 5), 'weekend': [5, 6], 'week': 0, 'kinds': [], 'services': [], 'places': [], 'people': [],
+    assert none['page'] == {'v': 1, 'draft': True, 'made': '7 Dec 2026, 03:00', 'rev': 14, 'zone': 'UTC', 'days': days('2026-12-07', 5), 'weekend': [5, 6], 'week': 0, 'kinds': [], 'services': [], 'places': [], 'people': [],
                             'sessions': [{'d': 0}, {'d': 2}]}
 
 
@@ -140,9 +140,9 @@ def test_the_window_says_what_the_file_holds_and_no_more(client_modules):
         return input.cases.map(on => pageHolds(pageData(src, on, true).page));"""
     every, few = run(client_modules, code, {**source(), 'cases': [list(SAID), ['people', 'duty']]}, pageData='page_data', pageHolds='page_data')
     assert every['counts'] == ['2 people', '3 sessions', '5 days'] and few['counts'] == every['counts'][:1] + ['2 sessions', '5 days']
-    for word in ('names', 'times', 'hours', 'tags', 'leave days', 'rotations', 'hours targets', 'overtime'):
-        assert word in every['holds']
-    assert few['holds'] == ['names', 'duties'] and few['says'] == [] and every['says'] == ['Filters name: Own filter']
+    assert every['holds'] == ['names', 'times', 'hours', 'duties', 'short codes', 'services', 'locations', 'ranks', 'programmes', 'tags', 'team leads', 'overtime', 'supervision', 'open places', 'places filled',
+                              'closed sessions', 'what is published', 'leave days', 'rotations', 'hours targets', 'title', 'department', 'dates', 'status', 'your name', 'when it was made', 'revision']
+    assert few['holds'] == ['names', 'duties', 'when it was made', 'revision'] and few['says'] == [] and every['says'] == ['Filters name: Own filter']
     # A place to fill and a location are two things, and never share a word.
     assert {'locations', 'open places', 'places filled'} <= set(every['holds']) and 'places' not in every['holds']
 
@@ -176,3 +176,35 @@ def test_the_window_says_what_goes_in_though_no_box_would_lead_one_to_expect_it(
     assert said['says'] == [away, 'Filters name: Location: Placename · Rank: Rankname'] and both['places'] == [] and 'away' not in both
     assert [w.get('m') for w in both['sessions'][0]['w']] == ['A', None]
     assert one['says'] == [away] and 'filters' not in marked and none['says'] == [] and 'w' not in neither['sessions'][0]
+
+
+def test_a_suggestion_no_one_accepted_is_not_in_the_file(client_modules):
+    """An auto-schedule proposal on screen: the file has the draft as it is, with nobody it would add, everybody it would
+    take off, and the places open that it would fill. Two people of one name are not told apart from someone only suggested."""
+    who = people(20)
+    data = schedule([session(0, '2026-12-07', [{'person_id': 'p018', 'proposed_remove': True}, 'p016'], cover='short', open_known=0, open_settled=2, proposed_additions=[{'person_id': 'p017'}, {'person_id': 'p019'}]),
+                     session(1, '2026-12-07', [], cover='short', open_known=0, open_settled=1, proposed_additions=[{'person_id': 'p019'}])], who, ['2026-12-07'])
+    page, holds, text = run(client_modules, 'const {page} = pageData({...input, name: pageNames(input.schedule)}, PAGE_PARTS, true); return [page, pageHolds(page), embedded(page)];',
+                            {**source()['src'], 'schedule': data, 'rotations': [], 'targets': []}, pageData='page_data', pageNames='page_data', pageHolds='page_data', embedded='page_data', PAGE_PARTS='page_data')
+    assert [p['n'] for p in page['people']] == ['Person 018 Sample', 'Alex Kim'] and 'Person 019' not in text
+    assert [(s.get('w'), s.get('o'), s.get('x')) for s in page['sessions']] == [([{'p': 0}, {'p': 1}], 2, None), (None, 1, 'none')]
+    assert holds['counts'][0] == '2 people'
+
+
+def test_sessions_are_in_the_order_of_day_and_time_and_the_file_knows_whose_day_it_is(client_modules):
+    zone = 'Asia/Riyadh'
+    data = schedule([session(i, d, ['p018'], start=t, zone=zone) for i, (d, t) in enumerate([('2026-12-08', '08:00'), ('2026-12-07', '20:00'), ('2026-12-07', '00:30'), ('2026-12-07', '08:00')])],
+                    people(20), days('2026-12-07', 2), zone=zone)
+    _, (out,) = built(client_modules, [[None, True]], schedule=data)
+    assert [(s['d'], s['a']) for s in out['page']['sessions']] == [(0, '00:30'), (0, '08:00'), (0, '20:00'), (1, '08:00')] and out['page']['zone'] == zone
+
+
+def test_people_kept_back_from_this_reader_are_said_to_be_there(client_modules):
+    """No one, people not shown and a count of others are three things, on the page and in the window before it is saved."""
+    who = people(20)
+    code = "return input.cases.map(schedule => { const {page} = pageData({...input.src, schedule, name: String}, ['people'], false); return [page.sessions, pageHolds(page).says]; });"
+    cases = [schedule([session(0, '2026-12-07', []), session(1, '2026-12-07', ['p018'], hidden_count=2)], who, ['2026-12-07'], people_partial=partial) for partial in (False, True)]
+    (whole, told), (part, warned) = run(client_modules, code, {'src': source()['src'], 'cases': cases}, pageData='page_data', pageHolds='page_data')
+    others = 'Counts the others on a session, never who'
+    assert whole == [{'d': 0, 'x': 'none'}, {'d': 0, 'w': [{'p': 0}], 'more': 2}] and told == [others]
+    assert part == [{'d': 0, 'kept': 1}, {'d': 0, 'w': [{'p': 0}], 'more': 2}] and warned == [others, 'Says where people are not shown to you']

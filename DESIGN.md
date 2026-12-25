@@ -1463,8 +1463,14 @@ and a desktop window narrowed below it gets the same rule at once.
   - *In the page* says what goes in. What says most of a person (leave, tags, programme, overtime, rotations, targets) is off
     until it is ticked, and a part a role may not see is not offered. `page_data.ts` copies field by field, so what is off is
     not in the file; the window names what is before it is saved. Leave days say *Away* and no more.
-  - Two things go in that no box switches, and the window says so in plain words: who is away on a duty, as this reader's own
-    Schedule marks it (without the mark the file would say they work), and what the filters name while *Filters* is on.
+  - The window names everything in the file, also what no box switches: who is away on a duty, as this reader's own Schedule
+    marks it (without the mark the file would say they work), how many others a session has, where people are not shown to
+    this reader, closed and published sessions, short codes, what the filters name, whose name it carries and when it was made.
+    It also says what a sent file means: whoever has it can read all of it, and it stays as it is today.
+  - An auto-schedule suggestion no one has accepted is not in the file: it holds the draft as it is, with the places open.
+  - Someone away on a duty is marked wherever they stand (Grid, a month's square, Staff, their window, the CSV) and those
+    hours are not counted. *No one*, *People not shown* and *+N* are three things. *Today* is the department's day.
+  - On paper every page repeats the title, the dates, *Draft, not published* and the days.
   - Letters and marks always have their key at the foot; everything named (services, places, duties, ranks, weekend, week
     start, quick views) comes from the data. A block stands under its own day, which a test measures.
   - Year has no sessions of its own and goes in as drawn.

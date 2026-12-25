@@ -91,6 +91,8 @@ export interface PrintSession{
   cover?:{required:number;available:number;open:number}|null;
   /** Open places as the check says, whether or not the view on screen shows them. */
   open_known?:number;
+  /** Open places of the draft as it is, whatever an auto-schedule proposal on screen would fill. */
+  open_settled?:number;
   /** Its colour and short code by each thing an export may colour by, and the time of day it starts in. */
   hues?:Record<PrintColourBy,string>;
   codes?:Record<PrintColourBy,string>;
@@ -763,6 +765,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       available:c&&Number.isFinite(c.available)?c.available:0,
       cover:c?{required:c.required,available:c.available,open:c.open}:null,
       open_known:Math.max(0,openBeside(c,false)-adds.length+removed.size),
+      open_settled:Math.max(0,openBeside(c,false)),
       hues:{type:dutyColour(s),service:first?colourOf(first,first.id):'slate',location:locations.has(s.location_id)?colourOf(locations.get(s.location_id),String(s.location_id)):'slate',time_of_day:time.colour},
       codes:{type:sessionCode(ctx,s),service:sIds.map(id=>placeCode(services.get(id))).join('+'),location:placeCode(locations.get(s.location_id)),time_of_day:time.code},
       part:{key:time.code,name:time.name,start:time.start},

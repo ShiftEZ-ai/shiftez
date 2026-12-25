@@ -5,6 +5,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -523,6 +524,8 @@ def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_
     v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}}), line({'min': {'value': 2, 'level': 'mandatory'}}, where=both)])
     day = dt.date.fromisoformat(TEST_NOW[:10])
     with transaction(h.app.state.engine, write=True) as db:
+        for policy in db.scalars(select(m.Policy).where(m.Policy.department_id == h.seed['department_id'])):
+            policy.starts_on = dt.date(2020, 1, 1)  # in force for the whole week, not from today on
         stored = db.get(m.Policy, rule['id'])
         stored.definition = {**stored.definition, 'exception_allowed': True}
     asked = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': who, 'starts_on': str(day - dt.timedelta(days=1)),

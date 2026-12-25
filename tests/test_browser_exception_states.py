@@ -103,6 +103,8 @@ def test_the_new_page_says_when_an_exceptions_rule_changed_or_its_last_day_passe
     try:
         navigate(page, 'rules')
         page.get_by_role('complementary', name='Beside the rule').get_by_role('button', name='Exceptions', exact=True).click()
+        # The page opens on a rule, and its tab on that rule's exceptions.
+        page.locator('.wr-exceptions').get_by_role('radio', name='All rules', exact=True).click()
         people = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
         cards = page.locator('.wr-exception')
         expect(cards).to_have_count(4)

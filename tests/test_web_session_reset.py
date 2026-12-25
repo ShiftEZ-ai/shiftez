@@ -15,6 +15,7 @@ CACHES = {
     "baseline_drift.ts": ["seenInputs"],  # its epoch is a counter: keys from a past account are cleared with baselineDriftCache
     "planner_week.ts": ["ruleCache"],  # held fill asks: asks.reset(), guarded in test_web_ssot_guards.py
     "planner_why.ts": ["cache"],
+    "kept_answers.ts": ["answersCache"],
     "person_timeline.ts": ["available"],
     "requests.ts": ["swapDecliners"],
     "rule_catalogue.ts": ["proposedDrafts", "pendingLines", "schema", "drafts", "checked"],

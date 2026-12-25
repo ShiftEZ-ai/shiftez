@@ -1462,7 +1462,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
   },'Save draft session')});
 }
 
-export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,granted?:()=>void){
+export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,saved?:()=>void){
   // The page's words (P-03): Add rank · Authorise clinics · Grant skill. The governance line stays visible: it limits
   // what the record means, so it is not cut with the other helper text.
   const titles={membership:'Add rank',eligibility:'Authorise clinics',grant:'Grant skill'};
@@ -1485,6 +1485,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     // Scheduling requires a current rank (department membership) as well as clinic eligibility: surface it only when missing.
     const rankHint=kind==='eligibility'?el('div',{class:'span-2'}):null;
     if(rankHint){
+      // Add rank opens over this form, which keeps what is chosen here and reads the rank once it is saved.
       const syncRankHint=()=>{
         rankHint.replaceChildren();
         const missingRanks=missingSetup(ctx,'categories','People also need a current rank (department membership) before they can be scheduled.');
@@ -1495,7 +1496,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
         const ranked=Boolean((target?.current_category_ids||[]).length||all(ctx,'memberships').some(m=>m.person_id===pid&&activeOn(m,day)));
         if(ranked){rankHint.hidden=true;return;}
         const line=el('p',{class:'hint missing-setup',role:'status'},'This person has no current rank (department membership) yet — they also need a rank before they can be scheduled. ');
-        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(button('Add rank',()=>{const d=line.closest('dialog');d?.close();d?.remove();relationshipForm(ctx,'membership',target);},'link-button'));
+        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(button('Add rank',()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
         rankHint.hidden=false;rankHint.append(line);
       };
       if(!person)who.input.addEventListener('change',syncRankHint);
@@ -1511,9 +1512,9 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
     if(kind==='grant'){
       refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
-      // On the receipt only, after the dialog closes and the independent refresh starts.
-      if(granted)form.addEventListener('rota-form-saved',()=>queueMicrotask(granted),{once:true});
     }
+    // On the receipt only, after the dialog closes (a grant: and its independent refresh starts).
+    if(saved)form.addEventListener('rota-form-saved',()=>queueMicrotask(saved),{once:true});
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
       const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
       if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);

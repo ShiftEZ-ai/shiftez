@@ -303,7 +303,7 @@ const refresh=async()=>{calls.push(['refresh']);};
 let onReadReview=async()=>({o:{conflict:null,drafts:[]},fix:{revision:1,summary:{}}});
 const readRotaReview=async()=>await onReadReview();
 const rotaReviewSummary=()=>({ack:false,gaps:0,blocked:()=>false,payload:()=>({})});
-const area=()=>({input:{value:'',maxLength:0},wrap:el('div')});
+const area=()=>({input:{value:'',maxLength:0,dataset:{}},wrap:el('div')});
 const routineReason=v=>v||'Routine update',plural=(n,s)=>`${n} ${s}`;
 let capturedConfirm=null;
 const formDialog=(title,_sub,build)=>{calls.push(['dialog',title]);const form=el('form');capturedConfirm=build(form);};

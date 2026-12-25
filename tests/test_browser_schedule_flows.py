@@ -274,12 +274,23 @@ def test_competing_drafts_are_compared_side_by_side_from_publish(browser, live_s
         expect(changed).to_contain_text('Another draft covers these days')
         expect(changed).to_contain_text('Overlap draft · Draft')
         expect(changed.get_by_role('radiogroup')).to_have_count(0)  # no published overlap: nothing to choose
+        dialog.get_by_label('Note for the approver (optional)', exact=True).fill('Fictional note kept over Compare')
         changed.get_by_role('button', name='Compare', exact=True).click()
         expect(dialog).to_have_count(0)
         settled(page)
         assert hash_of(page).endswith(f"&mode=side&compare={d2['id']}"), hash_of(page)
         expect(page.get_by_role('button', name=re.compile(r'^View settings: '))).to_have_accessible_name('View settings: Week · Side by side')
         expect(page.locator('#schedule-view').get_by_label('Compare with', exact=True)).to_have_value(d2['id'])
+        # Opened again, the window holds the note, which is still not saved: Escape asks, and Discard changes ends it.
+        for note in ('Fictional note kept over Compare', ''):
+            page.get_by_role('button', name='Submit for review…', exact=True).click()
+            expect(dialog.get_by_label('Note for the approver (optional)', exact=True)).to_have_value(note)
+            page.keyboard.press('Escape')
+            if note:
+                question = dialog.locator('.unsaved-bar')
+                expect(question).to_contain_text('Not saved. Close anyway?')
+                question.get_by_role('button', name='Discard changes', exact=True).click()
+            expect(dialog).to_have_count(0)
         assert not errors, errors
     finally:
         context.close()

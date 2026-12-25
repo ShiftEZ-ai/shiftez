@@ -626,6 +626,7 @@ SWAP_LIMITS = {"minimum": 1, "maximum": 2_147_483_647, "offer_window_days": 7, "
 WishKind = Literal['prefer_off', 'prefer_on', 'prefer_shift_type', 'avoid_shift_type',
                    'max_days_in_row', 'min_days_off_together', 'max_weekends_in_row', 'whole_weekends']
 PATTERN_WISH_KINDS = frozenset({'max_days_in_row', 'min_days_off_together', 'max_weekends_in_row', 'whole_weekends'})
+WEEKEND_WISH_KINDS = frozenset({'max_weekends_in_row', 'whole_weekends'})
 
 WISH_KINDS: tuple[str, ...] = get_args(WishKind)
 MAX_WISH_POINTS = MAX_DB_INT
@@ -12313,7 +12314,7 @@ class StaffWishInput(Schema):
             raise ValueError('Choose a duty type for a duty-type preference (and only then)')
         if (self.kind in PATTERN_WISH_KINDS - {'whole_weekends'}) != (self.limit is not None):
             raise ValueError('Choose a limit for days in a row, days off together or weekends in a row (and only then)')
-        if self.kind not in {'max_weekends_in_row', 'whole_weekends'} and any(
+        if self.kind not in WEEKEND_WISH_KINDS and any(
                 value is not None for value in (self.weekend_start, self.weekend_days)):
             raise ValueError('Weekend settings are only for a weekend pattern wish')
         if self.kind == 'whole_weekends' and self.weekend_days == 1:

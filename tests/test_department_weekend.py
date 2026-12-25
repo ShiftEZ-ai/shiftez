@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain.weekends import weekend_shape
+from tests.test_bulk_wish_dev_merge import apply_checked, preview
 from tests.test_client_toast_save import FAKE_DOM
 from tests.test_staff_wishes import wish
 
@@ -56,10 +57,66 @@ def test_a_new_catalogue_rule_starts_from_the_department_weekend_and_a_saved_one
 
 @pytest.mark.parametrize(('given', 'expected'), [({}, (5, 2)), ({'weekend_start': 6, 'weekend_days': 3}, (6, 3))])
 def test_a_weekend_preference_without_a_weekend_means_the_departments(h, given, expected):
+    saturday_sunday(h)
+    made = wish(h, '2026-10-01', 'whole_weekends', last='2026-10-31', **given)['wish']
+    assert weekend_of(made) == expected
+
+
+def saturday_sunday(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).weekend_days = [5, 6]
-    made = wish(h, '2026-10-01', 'whole_weekends', last='2026-10-31', **given)['wish']
-    assert (made['weekend_start'], made['weekend_days']) == expected
+
+
+def weekend_of(row):
+    return row['weekend_start'], row['weekend_days']
+
+
+def update(h, row, **changed):
+    fields = {key: row[key] for key in ('person_id', 'first_day', 'last_day', 'kind', 'points')} | changed
+    return h.command('staff', 'wish.update', fields, row['id'], row['revision'])
+
+
+def test_an_update_that_names_no_weekend_keeps_the_preferences_own(h):
+    saved = wish(h, '2026-10-01', 'whole_weekends', last='2026-10-31')['wish']
+    saturday_sunday(h)
+    changed = update(h, saved, points=2)
+    assert (changed['wish']['points'], weekend_of(changed['wish'])) == (2, (4, 2))
+    # Undo of a row from before weekends were stored sends null, and null stays.
+    undone = update(h, changed['wish'], weekend_start=None, weekend_days=None)['wish']
+    assert weekend_of(undone) == (None, None)
+    assert weekend_of(update(h, undone, points=1)['wish']) == (None, None)
+
+
+def test_a_preference_changed_to_a_weekend_kind_takes_the_departments_weekend(h):
+    saturday_sunday(h)
+    saved = wish(h, '2026-10-01')['wish']
+    assert weekend_of(saved) == (None, None)
+    changed = update(h, saved, kind='whole_weekends')['wish']
+    assert weekend_of(changed) == (5, 2)
+    assert weekend_of(update(h, changed, kind='prefer_off')['wish']) == (None, None)
+
+
+def test_a_whole_weekend_has_two_days_where_the_department_or_the_preference_has_one(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).weekend_days = [6]
+    saved = wish(h, '2026-10-01', 'max_weekends_in_row', last='2026-10-31', limit=1)['wish']
+    assert weekend_of(saved) == (6, 1)
+    assert weekend_of(update(h, saved, kind='whole_weekends')['wish']) == (6, 2)
+
+
+@pytest.mark.parametrize(('before', 'after', 'expected'), [
+    ('whole_weekends', 'prefer_off', (None, None)), ('prefer_off', 'whole_weekends', (5, 2))])
+def test_bulk_changes_a_preference_to_or_from_a_weekend_kind(h, before, after, expected):
+    saturday_sunday(h)
+    saved = wish(h, '2026-10-01', before)['wish']
+    body = {'item_kind': 'wish.update', 'changes': [{'field': 'kind', 'how': 'set', 'value': after}],
+            'reason': 'Synthetic change of kind',
+            'items': [{'target_id': saved['id'], 'expected_revision': saved['revision']}]}
+    check = preview(h, 'staff', body)
+    assert check['counts']['ready'] == 1, check
+    apply_checked(h, 'staff', body, check)
+    rows = {row['id']: row for row in h.get('staff', '/api/wishes?start=2026-10-01&end=2026-11-01')['wishes']}
+    assert (rows[saved['id']]['kind'], weekend_of(rows[saved['id']])) == (after, expected)
 
 
 def test_screens_state_the_contracts_limits_and_never_their_own_numbers():

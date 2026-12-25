@@ -951,7 +951,9 @@ def _expand(db, actor, item, value):
             elif kind == "availability.update":
                 destination = {k: before.get(k) for k in ("kind", "leave_type_id", "start", "end") } | payload
             elif kind == "wish.update":
-                destination = {k: before[k] for k in s.StaffWishInput.model_fields if k in before} | payload
+                # The weekend is left out, so that `wishes.save` keeps or chooses it for the kind this change ends with.
+                destination = {k: before[k] for k in s.StaffWishInput.model_fields
+                               if k in before and k not in {"weekend_start", "weekend_days"}} | payload
         for change in fields:
             field = change["field"]
             require(field not in PRIVATE | {"id", "revision", "department_id", "organisation_id"},

@@ -823,7 +823,8 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .dialog::backdrop{background:var(--overlay)}
 /* The room kept for a scrollbar lies outside the backdrop: dimmed as the page is, so no bright strip stays at the edge. A browser paints it in
    the root's plain colour alone (never a layer over it): --bg as --overlay leaves it. */
-html:has(dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
+/* Every dialog is a child of body, so the browser need not search the whole page for one. */
+html:has(>body>dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .dialog-head{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--space-4);padding:var(--space-5) var(--space-6) var(--space-4);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--surface);z-index:2}
 .dialog-head h2{font-size:var(--text-xl);margin:0}
 .dialog-head p{font-size:var(--text-sm);max-width:620px;margin:var(--space-1) 0 0}
@@ -964,8 +965,6 @@ p>.icon-button[data-help]{vertical-align:middle;margin-block:calc(-1 * var(--spa
 .continues{font-size:var(--text-2xs);margin:0 0 var(--space-0-5)}
 
 /* ---------- Planner: compact controls ---------- */
-.page:has(.planner-heading){padding-top:var(--space-4)}
-.page:has(.planner-heading)>.page-head{margin-bottom:var(--space-3)}
 
 .health-pills{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap}
 .health-pill{display:inline-flex;align-items:center;gap:var(--space-1-5);height:28px;padding:0 var(--space-2-5);border:0;border-radius:var(--r-full);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;white-space:nowrap;background:var(--sub);color:var(--ink-2)}
@@ -1772,7 +1771,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 @media print{
   :root{color-scheme:light;--bg:var(--print-bg);--surface:var(--print-bg)}
   body{background:var(--print-bg);font-size:var(--text-xs)}
-  .sidebar,.topbar,.button,.skip-link,#toast-tray,.filters,.review-bar,.toolbar,.page-head .actions,.automatic-scheduling,.planner-secondary,.planner-toolbar,.planner-filters,.planner-heading,.selection-bar,.popover,.palette{display:none!important}
+  .sidebar,.topbar,.button,.skip-link,#toast-tray,.filters,.review-bar,.toolbar,.page-head .actions,.automatic-scheduling,.planner-secondary,.planner-toolbar,.planner-filters,.selection-bar,.popover,.palette{display:none!important}
   .shell,.shell[data-nav=pinned]{display:block}
   .page{padding:0;max-width:none}
   .week-grid{display:block;min-width:0;border:0}
@@ -2261,7 +2260,7 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
 .dialog{overscroll-behavior:contain}
-html:has(dialog:modal) .page.page-contained{overflow-y:hidden}
+html:has(>body>dialog:modal) .page.page-contained{overflow-y:hidden}
 .rule-text h3{margin:0;font-size:calc((var(--text-sm) + var(--text-base)) / 2);font-weight:600}
 .rule-text p{margin:var(--space-px) 0 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);line-height:1.45}
 .rule-scope{display:flex;flex-wrap:wrap;gap:var(--space-1);margin-top:calc(var(--space-1-5) - var(--space-px))}
@@ -2432,7 +2431,8 @@ html:has(#main.page-planner){overflow-anchor:none}
 @media(max-width:720px){.topbar .planner-bar{flex-wrap:wrap}}
 @container work (max-width:720px){.topbar.has-planner{height:auto;min-height:var(--top-h);flex-wrap:wrap;padding:var(--space-1-5) var(--space-3)}}
 /* The planner's own columns fill the page; anything else on it (an error, Restricted page) keeps its natural height. */
-.page-planner>div:has(.planner-body),.page-planner>div>div:has(.planner-body){display:flex;flex-direction:column;flex:1;min-height:0}
+/* :where() first: the browser reads a compound from the left, and else searches every div of the page for .planner-body. */
+.page-planner>div:where(.page-planner>*):has(.planner-body),.page-planner>div>div:where(.page-planner>*>*):has(.planner-body){display:flex;flex-direction:column;flex:1;min-height:0}
 .topbar .planner-bar .rota-switcher{min-width:160px;flex-shrink:1}
 /* At <=1100px, Schedule views with their own inner scroller (Week/Month grid, People, Coverage, List) stay in one
    viewport-height flex pane so the document never scrolls their sticky day/column heads under the toolbar; views

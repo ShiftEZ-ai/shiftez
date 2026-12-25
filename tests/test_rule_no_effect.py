@@ -1,13 +1,16 @@
-"""An exception that never helps is said on its line, and only where taking the line away changes nothing in the rota check."""
+"""A line that a tighter must always comes before is said to be covered: without it the rota check allows and forbids the same,
+as strictly, and only the line's own findings go."""
 import copy
+import json
 import random
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta
 
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition
-from packages.domain.rule_no_effect import without_effect
+from packages.domain.rule_no_effect import covered_words, settled, without_effect
 from packages.domain.validation import evaluate
 
 SITE, ROOM, ELSEWHERE = (f'00000000-0000-4000-8000-0000000000{n}' for n in ('a1', 'a2', 'a3'))
@@ -61,10 +64,37 @@ def with_shifts(data, shifts):
     return {**data, 'shifts': out, 'focus_ids': [s['id'] for s in out]}
 
 
-def found(data, entry, lines, errors=False):
-    policy = rule(entry, lines, data['department_id'] if 'department_id' in data else data['workspace']['department_id'])
-    out = evaluate({**copy.deepcopy(data), 'policies': [policy]})['findings']
-    return {(f.get('person_id'), f.get('shift_id') if entry == 'people_per_session' else None) for f in out if f.get('rule_id') == policy['id'] and (not errors or f['severity'] == 'error')}
+STRENGTHS = ('low', 'medium', 'high')
+# Where a line may also be advice, or take its strength from a broader one.
+ADVISED = ('workload_limit', 'days_in_a_row')
+
+
+def listed(data, entry, lines):
+    """What the rota check lists for these lines: [(the line's id, the finding, all it says apart from which line says it)]."""
+    policy, out = rule(entry, lines, data['department_id'] if 'department_id' in data else data['workspace']['department_id']), []
+    for f in evaluate({**copy.deepcopy(data), 'policies': [policy]})['findings']:
+        if f.get('rule_id') == policy['id']:
+            detail = dict(f.get('detail') or {})
+            owner = lines[detail.pop('line')]['id']
+            detail.pop('slot', None)
+            out.append((owner, f, json.dumps({**{k: v for k, v in f.items() if k != 'message'}, 'detail': detail}, sort_keys=True, default=str)))
+    return out
+
+
+def weight(f):
+    return len(STRENGTHS) if f['severity'] == 'error' else STRENGTHS.index((f.get('detail') or {}).get('rule_strength', 'medium'))
+
+
+def assert_covered(data, entry, lines, away):
+    """`away`: the ids of the lines taken away. (a) The verdict stays: whatever one of them forbids, another line forbids of the same
+    person or session at that time, at least as strictly. (b) Only their own findings go: all others are the same, word for word."""
+    before, after = listed(data, entry, lines), listed(data, entry, [row for row in lines if row['id'] not in away])
+    others = [row for row in before if row[0] not in away]
+    assert Counter((owner, says) for owner, _, says in others) == Counter((owner, says) for owner, _, says in after), (entry, lines, away)
+    for owner, f, _ in before:
+        assert owner not in away or any(g.get('person_id') == f.get('person_id') and (f.get('person_id') or g.get('shift_id') == f.get('shift_id'))
+                                        and g['start'] < f['end'] and f['start'] < g['end'] and weight(g) >= weight(f) for _, g, _ in others), (entry, lines, away, f)
+    return len(before) - len(others)
 
 
 def test_the_cases_the_audit_found_silent(h):
@@ -73,6 +103,8 @@ def test_the_cases_the_audit_found_silent(h):
     everyone = line('max', 2, settings=WEEK)
     looser = lambda **more: said('workload_limit', [everyone, line('max', 4, settings=WEEK, **more)], people)  # noqa: E731
     never = {2: {'max': [1]}}
+    # What the exception holds back is no tighter than what holds anyway.
+    assert said('workload_limit', [everyone, line('max', 3, settings=WEEK, where=one('service_ids', clinic)), line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))], people) == {2: {'max': [1]}, 3: {'max': [1]}}
     assert looser(who=one('person_ids', a), where=one('service_ids', clinic)) == never  # one person at one clinic
     assert looser(who=one('person_ids', a), weekdays=[0, 1, 2, 3, 4]) == never  # one person from Monday to Friday
     assert looser(who=one('person_ids', a), start_time='08:00', end_time='12:00') == never
@@ -102,6 +134,10 @@ def test_nothing_is_said_where_the_line_has_an_effect_or_that_is_not_certain(h):
         'the tighter one is advice': ('workload_limit', [line('max', 2, 'medium', settings=WEEK), line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))]),
         'the tighter one is replaced for this person': ('workload_limit', [everyone, line('max', 6, settings=WEEK, who=one('person_ids', a)),
                                                                            line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))]),
+        'an exception that lifts a tighter line, though a third one holds': ('workload_limit', [line('max', 1, settings=WEEK, where=one('service_ids', clinic)),
+                                                                                             line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic)), line('max', 3, settings=WEEK)]),
+        'another line takes its strength from it': ('workload_limit', [line('max', 1, 'medium', settings=WEEK, where=one('service_ids', clinic)), line('max', 4, settings=WEEK, who=one('category_ids', h.seed['category']), where=one('service_ids', clinic)),
+                                                                       line('max', 3, None, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic)), line('max', 4, settings=WEEK)]),
         'another clinic': ('workload_limit', [line('max', 2, settings=WEEK, where=one('service_ids', other)), line('max', 4, settings=WEEK, where=one('service_ids', clinic))]),
         'a room beside its site': ('workload_limit', [line('max', 2, settings=WEEK, where=one('location_ids', ROOM)), line('max', 4, settings=WEEK, where=one('location_ids', SITE))]),
         'more people than the tighter one': ('workload_limit', [line('max', 2, settings=WEEK, who=one('person_ids', a)), line('max', 4, settings=WEEK, where=one('service_ids', clinic))]),
@@ -113,35 +149,93 @@ def test_nothing_is_said_where_the_line_has_an_effect_or_that_is_not_certain(h):
     assert {name: said(*case, people) for name, case in quiet.items()} == dict.fromkeys(quiet, {})
 
 
+def test_a_line_is_covered_only_if_that_holds_on_each_of_its_days(h):
+    a, b, c = people = h.seed['people']
+    clinic, rank = h.seed['services'][0], h.seed['category']
+    at = one('service_ids', clinic)
+
+    def covered(lines, same_groups):
+        policy = rule('workload_limit', lines, 'd')
+        return without_effect(policy, reach(policy, people), PLACES, same_groups)
+    # One person beside a rank: only while that person has the rank all the time. Beside everyone it does not matter.
+    beside_rank = [line('max', 2, settings=WEEK, who=one('category_ids', rank)), line('max', 4, settings=WEEK, who=one('person_ids', a), where=at)]
+    assert covered(beside_rank, {a, b, c}) == {1: {'max': [0]}} and covered(beside_rank, {b, c}) == {}
+    assert covered([line('max', 2, settings=WEEK), beside_rank[1]], set()) == {1: {'max': [0]}}
+    # What a more specific line takes from it counts only while that line lasts.
+    third = [line('max', 4, settings=WEEK, where=at), line('max', 3, settings=WEEK, who=one('person_ids', b, c))]
+    assert covered([*third, line('max', 5, settings=WEEK, who=one('person_ids', a), where=at)], None) == {0: {'max': [1]}}
+    assert covered([*third, line('max', 5, settings=WEEK, who=one('person_ids', a), where=at, ends_on='2027-01-01')], None) == {}
+    # A line of one calendar entry holds only on its days.
+    entry = {'calendar_entry_id': '00000000-0000-4000-8000-0000000000e1'}
+    tight, loose = line('max', 2, settings=WEEK), line('max', 4, settings=WEEK, where=at)
+    assert covered([{**tight, **entry}, loose], None) == {} and covered([tight, {**loose, **entry}], None) == {1: {'max': [0]}}
+
+
+def test_a_blank_strength_covers_nothing_unless_its_kind_always_must_hold(h):
+    """A blank takes the strength of a broader line, which may be a must for one person and advice for another, or on one day."""
+    a, b, c = people = h.seed['people']
+    clinic, rank = h.seed['services'][0], h.seed['category']
+    loose = line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))
+    blank = line('max', 2, None, settings=WEEK, who=one('category_ids', rank))
+    for name, broader in {'under a must': [line('max', 5, settings=WEEK)], 'under dated advice': [line('max', 5, 'medium', settings=WEEK, ends_on='2026-12-01'), line('max', 5, settings=WEEK)],
+                          "with a rank's advice between": [line('max', 5, settings=WEEK), line('max', 3, 'low', settings=WEEK, who=one('category_ids', rank))], 'alone': []}.items():
+        lines = [*broader, blank, loose]
+        assert len(lines) - 1 not in {n - 1 for n in said('workload_limit', lines, people)}, name
+        written = [*broader, {**blank, 'numbers': {'max': {'value': 2, 'level': 'mandatory'}}}, loose]
+        assert said('workload_limit', written, people)[len(lines)] == {'max': [len(lines) - 1]}, name
+    # Rest is a safety line whatever is written: it must hold for everyone, always.
+    assert said('duty_spacing', [line('min', 20, None), line('min', 8, who=one('person_ids', a))], people) == {2: {'min': [1]}}
+
+
+def test_people_whose_groups_change_in_the_time_are_not_settled():
+    rows = [{'person_id': 'joins', 'starts_on': '2026-10-05', 'ends_on': None}, {'person_id': 'leaves', 'starts_on': '2020-01-01', 'ends_on': '2026-10-09'},
+            {'person_id': 'stays', 'starts_on': '2020-01-01', 'ends_on': '2026-10-31'}, {'person_id': 'stays', 'starts_on': '2026-10-01', 'ends_on': None}]
+    data = {'people': {p: {} for p in ('joins', 'leaves', 'stays', 'nothing')}, 'memberships': rows[:2], 'rotations': rows[2:]}
+    assert settled(data, '2026-10-01', '2026-10-31') == {'stays', 'nothing'}
+    assert settled(data, '2026-10-05', '2026-10-06') == set(data['people'])
+
+
+def test_the_sentence_is_one_and_the_same_everywhere():
+    lines = [line('max', 2), line('min', 3), line('max', 1.5)]
+    said = [covered_words(lines, behind) for behind in ({'max': [0]}, {'min': [1]}, {'max': [0, 2]}, {'max': [0], 'min': [1]})]
+    assert said == ['Covered by line 1: at most 2 is always reached first', 'Covered by line 2: at least 3 always asks for as much',
+                    'Covered by line 1 and line 3: at most 2 and at most 1.5 are always reached first', 'Covered by line 1 and line 2: at most 2 and at least 3 always come first']
+
+
 @pytest.mark.parametrize('seed', range(4))
-def test_without_the_line_the_rota_check_says_the_same(h, rota, seed):
-    """Random pairs and random rotas: a line said to have no effect finds nothing that the tighter one does not find as an error."""
+def test_without_a_covered_line_the_verdict_stays_and_only_its_own_findings_go(h, rota, seed):
+    """Random rules on random rotas: each covered line taken away alone, then all of them at once."""
     rng, people, clinics = random.Random(seed), h.seed['people'], h.seed['services'][:2]
-    named = spoken = 0
+    named = spoken = several = 0
     wheres = [None, one('service_ids', clinics[0]), one('service_ids', *clinics), one('location_ids', SITE), one('location_ids', ROOM),
               {'match': 'all', 'conditions': [*one('service_ids', clinics[0])['conditions'], *one('location_ids', ROOM)['conditions']]}]
     whos = [None, one('category_ids', h.seed['category']), one('person_ids', people[0]), one('person_ids', *people[:2])]
-    for _ in range(160):
-        entry, key, top = rng.choice([('workload_limit', 'max', 4), ('people_per_session', 'max', 3), ('people_per_session', 'min', 3), ('duty_spacing', 'min', 30)])
-        lines = [line(key, rng.randint(1, top), 'mandatory' if entry != 'workload_limit' or rng.random() < .7 else 'medium', who=rng.choice(whos), where=rng.choice(wheres) if entry != 'duty_spacing' else None,
+    for _ in range(90):
+        entry, key, top = rng.choice([('workload_limit', 'max', 4), ('people_per_session', 'max', 3), ('people_per_session', 'min', 3), ('duty_spacing', 'min', 30), ('days_in_a_row', 'max', 4)])
+        lines = [line(key, rng.randint(1, top), 'mandatory' if entry not in ADVISED else rng.choice(['mandatory'] * 6 + ['medium'] * 3 + [None]), who=rng.choice(whos), where=rng.choice(wheres) if entry != 'duty_spacing' else None,
                       weekdays=rng.choice([list(range(7)), [0, 1, 2, 3, 4], [5, 6]]), **({'start_time': '08:00', 'end_time': '12:00'} if rng.random() < .15 else {}),
                       **({'settings': {'max_duties': {'window': rng.choice(['week', 'day'])}}} if entry == 'workload_limit' else {})) for _ in range(rng.choice([2, 2, 3]))]
+        if rng.random() < .4:
+            # Chance rarely makes it: a line at one place, an exception to it there, and a third line around both, whose number is
+            # often between theirs. Then the exception looks idle and still holds the first line back.
+            place, shared = rng.choice(wheres[1:]) if entry != 'duty_spacing' else None, {k: v for k, v in lines[0].items() if k == 'settings'}
+            tight, between, loose = sorted((rng.randint(1, top) for _ in range(3)), reverse=key == 'min')
+            strength = lambda: rng.choice(['mandatory', 'mandatory', None] if entry in ADVISED else ['mandatory'])  # noqa: E731
+            lines = [line(key, tight if rng.random() < .8 else between, strength(), where=place, **shared), line(key, loose, strength(), where=place, who=rng.choice(whos[1:]), **shared),
+                     line(key, between, **shared), *([line(key, loose, None, where=place, who=one('person_ids', people[0]), **shared)] if entry in ADVISED and rng.random() < .3 else [])]
         policy = rule(entry, lines, 'd')
         pairs = without_effect(policy, reach(policy, people), PLACES)
         if not pairs:
             continue
         named += 1
-        n, first = next(iter(pairs.items()))
-        behind = sorted({k for ks in first.values() for k in ks})
+        ids = [lines[n]['id'] for n in pairs]
         for _ in range(3):
             data = with_shifts(rota, [(rng.randint(4, 14), rng.choice([8, 13, 18]), rng.choice(clinics), rng.choice([SITE, ROOM, ELSEWHERE]), rng.sample(people, rng.randint(1, 3)))
                                       for _ in range(9)])
-            alone = found(data, entry, [lines[n]])
-            rest = [row for at, row in enumerate(lines) if at != n]
-            assert found(data, entry, lines, errors=True) == found(data, entry, rest, errors=True), (entry, lines)
-            assert alone <= found(data, entry, [lines[k] for k in behind], errors=True), (entry, lines)
-            spoken += bool(alone)
-    assert named > 15 and spoken > 5
+            spoken += bool(assert_covered(data, entry, lines, {rng.choice(ids)}))
+            if len(ids) > 1:
+                several += bool(assert_covered(data, entry, lines, set(ids)))
+    assert named > 15 and spoken > 5 and several > 2
 
 
 def test_the_check_says_it_once_on_the_line(h):
@@ -149,7 +243,7 @@ def test_the_check_says_it_once_on_the_line(h):
     lines = [line('max', 2, settings=WEEK), line('max', 4, settings=WEEK, who=one('person_ids', a), weekdays=[0, 1, 2, 3, 4])]
     found = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines}).json()
     assert [(w['kind'], w['line_id'], w['other_id'], w['behind'], w['message']) for w in found['warnings']] == [
-        ('no_effect', lines[1]['id'], lines[0]['id'], [lines[0]['id']], 'Line 2 (max 4) has no effect today: line 1 (max 2) already holds wherever it does')]
+        ('no_effect', lines[1]['id'], lines[0]['id'], [lines[0]['id']], 'Covered by line 1: at most 2 is always reached first')]
     # Rest of one person below the rest of all is said already, as weaker.
     rest = [line('min', 20), line('min', 8, who=one('person_ids', a))]
     found = h.client('coordinator').post('/api/rules/catalogue/duty_spacing/check', json={'catalogue_version': 2, 'lines': rest}).json()

@@ -280,3 +280,78 @@ def test_a_week_that_is_over_through_work_elsewhere_alone_stops_no_run(engine):
     for day in range(2, 6):
         work_elsewhere(data, day, '08:00', '20:00', 'recorded')
     assert scheduled(engine, data, maximum(40, week=True))[1] == 0
+
+
+def older(value, days=7, week=False, first=WINTER, **settings):
+    """The same maximum as an older rule of its own, stored as a quota."""
+    start = date.fromisoformat(first)
+    rule = {'kind': 'block_quota', 'starts_on': str(start - timedelta(days=60)), 'ends_on': str(start + timedelta(days=120)), 'metric': 'scheduled_hours',
+            'comparison': 'maximum', 'amount': value, **({'window_alignment': 'calendar_week'} if week else {'window_days': days}), **settings}
+    exception = {'exception_allowed': True} if settings.get('repeat') is None and week else {}
+    definition = PolicyDefinition.model_validate({'rule': rule, 'severity': 'mandatory', **exception}).model_dump(mode='json')
+    return {'id': uid('limit'), 'name': 'Hours', 'kind': 'block_quota', 'department_id': DEPARTMENT, 'status': 'active', 'active': True,
+            'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition}
+
+
+@pytest.mark.parametrize('period', [{'week': True}, {'days': 7}, {'days': 1}], ids=['a calendar week', 'any 7 days', 'one day'])
+def test_a_maximum_that_leaves_overtime_out_still_does(period):
+    data = known(rota(WINTER, (1, '08:00', '16:00')))
+    work_elsewhere(data, 1, '18:00', '22:00', 'another department')
+    assert over(data, older(11, **period)) == over(data, older(11, overtime='exclude', **period)) == {12}
+    data['shifts'][-1]['participants'][0]['overtime'] = True
+    assert over(data, older(11, **period)) == {12} and over(data, older(8, overtime='exclude', **period)) == set()
+
+
+@pytest.mark.parametrize('settings', [{'overtime': 'only'}, {'assignment_type_ids': [uid('type day')]}, {'participation': ['primary']},
+                                      {'prorate_partial_windows': True}, {'window_days': 32}, {'window_alignment': 'fixed'}], ids=lambda x: next(iter(x)))
+def test_a_maximum_only_a_quota_can_count_keeps_its_count(settings):
+    assert quotas.as_limit(older(10, **settings)) is None
+
+
+def test_an_approved_exception_covers_the_larger_count_too():
+    data, policy = known(rota(WINTER, (1, '08:00', '16:00'))), older(10, week=True)
+    work_elsewhere(data, 1, '18:00', '22:00', 'recorded')
+    assert over(data, policy) == {12}
+    data['exceptions'] = [{'id': uid('exception'), 'status': 'approved', 'policy_id': policy['id'], 'policy_revision': 1, 'person_id': uid('p0'),
+                           'starts_on': WINTER, 'ends_on': str(date.fromisoformat(WINTER) + timedelta(days=7))}]
+    assert over(data, policy) == set()
+
+
+def test_a_typed_reason_counts_only_when_the_rest_is_within_the_limit():
+    """Two duties here and one elsewhere. Without the duty that has a reason, what is left may be over still."""
+    data = known(rota(WINTER, (1, '08:00', '16:00'), (2, '08:00', '16:00')))
+    work_elsewhere(data, 3, '08:00', '18:00', 'recorded')
+    data['shifts'][0]['participants'][0]['override_reason'] = 'Agreed with the person'
+    assert over(data, older(17, week=True)) == {26}, '18 hours are left, one too many'
+    assert over(data, older(18, week=True)) == set()
+
+
+@pytest.mark.parametrize('days', [2, 7])
+def test_the_short_check_of_one_choice_finds_what_the_whole_check_finds(days):
+    """Fill options and swaps read only the periods near the duty: also one that ends on the morning after its last day."""
+    data, policy = ends(('14:00', '22:00'), ('06:00', '14:00'), days), maximum(15, days)
+    day = str(date.fromisoformat(WINTER) + timedelta(days=3 + days))
+    near = {**copy.deepcopy(data), 'policies': [copy.deepcopy(policy)], 'quota_subjects': {uid('p0')}, 'quota_dates': (day, day)}
+    found = [x['detail']['actual'] for x in evaluate(near, quota_only=True, explain_findings=False)['findings'] if x['code'] == 'QUOTA_ABOVE_MAXIMUM']
+    assert set(found) == over(data, policy) == {16}
+
+
+def test_the_finding_and_its_cause_say_where_the_hours_come_from():
+    data, policy = known(rota(WINTER, (1, '08:00', '16:00'))), maximum(10, week=True)
+    work_elsewhere(data, 1, '18:00', '22:00', 'another department')
+    [finding] = [x for x in checked(data, policy)['findings'] if x['code'] == 'QUOTA_ABOVE_MAXIMUM']
+    assert finding['cause']['count_note'] == finding['detail']['count_note'] == '4 h outside this department'
+    assert finding['detail']['affected_shift_ids'] == [data['shifts'][0]['id']] and finding['shift_id'] == data['shifts'][0]['id']
+
+
+@pytest.mark.parametrize('level', [None, 'mandatory'])
+def test_a_line_without_its_own_strength_counts_like_the_line_above_it(level):
+    """The person's own 10 hours, blank or a must, under everyone's must: one finding of 12 hours."""
+    data, policy = known(rota(WINTER, (1, '08:00', '16:00'))), maximum(40, week=True)
+    work_elsewhere(data, 1, '18:00', '22:00', 'recorded')
+    lines = policy['definition']['rule']['lines']
+    own = copy.deepcopy(lines[0])
+    own.update(id=uid('own'), who={'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [uid('p0')]}]})
+    own['numbers']['max'].update(value=10, level=level)
+    lines.append(own)
+    assert over(data, policy) == {12}

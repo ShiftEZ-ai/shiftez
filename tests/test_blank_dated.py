@@ -98,7 +98,8 @@ def judged(kind, lines, days, rank_from=None):
     for first, end in windows:
         must = {n for n in range(len(lines)) if any(applies(n, d) and strength(n, d) == MUST for d in range(first, end))}
         for n in must:
-            # A person's own quota that is a must throughout leaves them out of the broader quota for its whole block, as written for quotas.
+            # A person's own quota that is a must throughout leaves them out of the broader quota for its whole block,
+            # as written for quotas, also where their line covers only some of its days (#4669).
             if name == 'block_quota' and lines[n][0] < 3 and any(
                     lines[w][0] == 3 and always(w) and max(span(w)[0], span(n)[0]) < min(span(w)[1], span(n)[1]) for w in range(len(lines))):
                 continue

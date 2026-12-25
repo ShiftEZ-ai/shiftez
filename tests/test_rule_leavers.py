@@ -62,6 +62,8 @@ def said(rows):
 ALL, SOME = ['ana', 'ben', 'cem'], ['ana', 'ben']
 EVERYONE = line('all', most(5))
 SENIORS = line('seniors', most(4), who=rank(SENIOR))
+ANA = line('ana', most(5), who=people('ana'))
+WITHOUT_ANA = {**SENIORS, 'who': {'match': 'all', 'conditions': [*rank(SENIOR)['conditions'], {**people('ana')['conditions'][0], 'op': 'none'}]}}
 LEAVE = [
     ('nothing changed', [EVERYONE, SENIORS], [SENIORS, EVERYONE], []),
     ('a note is no change', [SENIORS], [{**SENIORS, 'note': 'Agreed'}], []),
@@ -78,6 +80,12 @@ LEAVE = [
     ('the same line with a higher number keeps everyone', [SENIORS], [{**SENIORS, 'numbers': most(6)}], []),
     ('it ends earlier', [SENIORS], [{**SENIORS, 'ends_on': '2027-03-01'}], [('seniors', 'nothing', SOME, [('2027-03-01', None)])]),
     ('it begins later', [SENIORS], [{**SENIORS, 'starts_on': '2027-02-01'}], [('seniors', 'nothing', SOME, [(TODAY, '2027-02-01')])]),
+    # Ana was taken out of the seniors' line in favour of her own, and later that one changes: nobody touches the seniors' line.
+    ('the line that won becomes a wish', [WITHOUT_ANA, ANA], [WITHOUT_ANA, {**ANA, 'numbers': most(5, 'high')}], [('ana', 'wish', ['ana'], [])]),
+    ('the line that won ends', [WITHOUT_ANA, ANA], [WITHOUT_ANA, {**ANA, 'ends_on': '2027-03-01'}], [('ana', 'nothing', ['ana'], [('2027-03-01', None)])]),
+    ('the line that won moves to one clinic', [WITHOUT_ANA, ANA], [WITHOUT_ANA, {**ANA, 'where': clinics('a')}], [('ana', 'partly', ['ana'], [])]),
+    ('the line that won is for somebody else', [WITHOUT_ANA, ANA], [WITHOUT_ANA, {**ANA, 'who': people('cem')}], [('ana', 'nothing', ['ana'], [])]),
+    ('the line that won goes', [WITHOUT_ANA, ANA], [WITHOUT_ANA], [('ana', 'nothing', ['ana'], [])]),
     ('days already gone count for nobody', [{**SENIORS, 'starts_on': '2026-02-01'}], [{**SENIORS, 'starts_on': '2026-10-01'}], []),
     ('it had ended', [EVERYONE, {**SENIORS, 'ends_on': '2026-11-01'}], [EVERYONE], []),
     ('fewer days of the week', [SENIORS], [{**SENIORS, 'weekdays': [0, 1, 2, 3, 4]}], [('seniors', 'partly', SOME, [])]),

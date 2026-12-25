@@ -34,10 +34,11 @@ def test_forms_that_send_drawn_display_values_save_on_their_drawn_base():
     assert source.count('const base=drawnBase(me!.department)') == 1
     # The other settings sections: each command carries the revisions its values were drawn at, never the account's.
     sections = SECTIONS.read_text(encoding='utf-8')
-    assert sections.count('send:(now,reason)=>') == 3
+    assert sections.count('send:(now,reason)=>') == 4
     assert len(re.findall(r'base\.dept\.id,base\.(?:org|dept)\.revision\)', sections)) == 3
+    assert sections.count('reason},base.org.id,base.org.revision)') == 1  # the organisation's own page
     assert not re.search(r'host\.me\(\)[^;\n]*\.revision', sections)
-    assert sections.count('drawnBase(dept)') == 3
+    assert sections.count('drawnBase(dept)') == 4
     # Refusals and deferred live updates share watchChangedWhileEditing (changed_while_editing.ts), not bare dialog errors.
     assert source.count('watchChangedWhileEditing(') == 1 and sections.count('watchChangedWhileEditing(') == 1
     assert source.count('stale?.refused(e)') == 1 and sections.count('stale.refused(e)') == 1

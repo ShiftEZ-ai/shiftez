@@ -396,7 +396,7 @@ function reportPanel(r:FeedbackRow,o:{triage:boolean;github:boolean;mine:boolean
     build:d=>{
       const back=button('Open where it happened',()=>reopen(r),'primary small',{'data-tip':'Opens the page with the view, filters and grouping the report was sent from'});
       withTip(back,'external','Opens the page with the view, filters and grouping the report was sent from');
-      const actions=el('div',{class:'fb-actions'},back,o.github?withTip(button('Create GitHub issue…',()=>githubDialog(r),'secondary small'),'external','Shows the issue text first; nothing private is included'):null,
+      const actions=el('div',{class:'fb-actions'},back,o.github?withTip(formButton('Create GitHub issue…',()=>githubDialog(r),'secondary small'),'external','Shows the issue text first; nothing private is included'):null,
         r.github_issue_url?el('a',{class:'link-button',href:r.github_issue_url,target:'_blank',rel:'noopener noreferrer'},icon('external'),'GitHub issue'):null);
       const shot=r.has_screenshot?screenshotView(r):emptyLine('No screenshot was sent.',null,'fb-no-shot');
       const said=el('section',{class:'fb-said'},el('div',{class:'fb-said-head'},statusOf(r.status),r.occurrences>1?badge(`Reported ${r.occurrences} times`,'warn'):null),

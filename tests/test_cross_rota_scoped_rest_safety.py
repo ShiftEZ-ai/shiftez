@@ -104,6 +104,49 @@ def test_the_finding_names_the_duty_of_the_other_rota(h, limit, first):
         assert neighbour_duties(db, SimpleNamespace(department_id='other'), [found], set())(found) is None
 
 
+def tried(h, w, kind, person, times):
+    """The planner's answer about a session that is not saved."""
+    reply = h.client('coordinator').post('/api/planner/preview', json={'kind': 'shift.create', 'expected_revision': w['revision'], 'payload': {
+        'workspace_id': w['id'], 'assignment_type_id': kind, 'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
+        'start': times[0], 'end': times[1], 'attributes': {}, 'participants': [{'person_id': person, 'start': times[0], 'end': times[1]}]}})
+    assert reply.status_code == 200, reply.text
+    return reply.json()
+
+
+@pytest.mark.parametrize('ours', ['the morning', 'the evening'])
+@pytest.mark.parametrize('limit', ['rest after a late', 'rest before a day duty', 'no day duty after a late, named on the late'])
+def test_a_trial_names_the_duty_of_our_other_rota(h, limit, ours):
+    own = h.seed['people'][0]
+    late, day, code = limited(h, limit)
+    rows = [('Rota A', A, LATE, late), ('Rota B', B, MORNING, day)]
+    other, this = rows if ours == 'the morning' else rows[::-1]
+    h.publish(rota(h, *other, [own]))
+    w = h.workspace('Trial rota', *this[1])
+    [found] = [f for f in tried(h, w, this[3], own, this[2])['validation']['findings'] if f['code'] == code]
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Shift, found['shift_id']) is None  # The finding stands on the session that is not saved.
+    assert found['detail']['other_duty']['rota'] == other[0] and found['detail']['other_duty']['workspace_id'] != w['id']
+
+
+def test_a_trial_beside_a_session_of_the_same_rota_names_no_other_rota(h):
+    own = h.seed['people'][0]
+    late, day, code = limited(h, 'rest after a late')
+    w = h.shift(h.workspace('One rota', A[0], B[1]), *LATE, people=[own], typ=late)['workspace']
+    [found] = [f for f in tried(h, w, day, own, MORNING)['validation']['findings'] if f['code'] == code]
+    assert 'other_duty' not in found['detail']
+
+
+@pytest.mark.parametrize('limit', ['rest for every duty', 'no day duty after a late'])
+def test_a_trial_says_nothing_about_another_departments_rota(h, limit):
+    own = h.seed['people'][0]
+    late, day, code = limited(h, limit)
+    draft = published_elsewhere(h, ('Foreign evening rota', A, LATE, late), own)
+    reply = tried(h, h.workspace('Trial rota', *B), day, own, MORNING)
+    [found] = [f for f in reply['validation']['findings'] if f['code'] == code]
+    assert 'other_duty' not in found['detail']
+    assert not [word for word in ('Foreign evening rota', 'Synthetic other department', draft['id']) if word in json.dumps(reply)]
+
+
 @pytest.mark.parametrize('limit', LIMITS[:3])
 def test_enough_rest_holds_between_two_rotas_and_is_published(h, limit):
     """Exactly the required eleven hours: submitted, approved and published."""
@@ -313,16 +356,9 @@ def test_a_limit_for_a_place_a_weekday_or_a_time_holds_across_the_border(rule, o
     assert answers(case, placed) == [allowed] * 3
 
 
-@pytest.mark.parametrize('first', ['the evening', 'the morning'])
-@pytest.mark.parametrize('owner', ['the other department', 'this department'])
-@pytest.mark.parametrize('limit', ['rest for every duty', 'no day duty after a late'])
-def test_a_limit_between_two_departments_does_not_depend_on_who_publishes_first(h, limit, owner, first):
-    """One person works in two departments. The rota published first is the other department's; this one is checked."""
-    own = h.seed['people'][0]
-    late, day, code = limited(h, limit)
-    rows = [('Foreign evening rota', A, LATE, late), ('Foreign morning rota', B, MORNING, day)]
-    theirs, ours = rows if first == 'the evening' else rows[::-1]
-    draft = rota(h, *theirs, [own])
+def published_elsewhere(h, theirs, person, owner='this department'):
+    """A published rota of another department, with the limit itself in that department when it is the `owner`."""
+    draft = rota(h, *theirs, [person])
     issued, validation = h.detail(draft)['shifts'], evaluate(h.snapshot(draft))
     with transaction(h.app.state.engine, write=True) as db:
         department = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic other department')
@@ -332,7 +368,7 @@ def test_a_limit_between_two_departments_does_not_depend_on_who_publishes_first(
         moved = [workspace, db.get(m.AssignmentType, theirs[3])]
         if owner == 'the other department':
             moved += [row for row in db.scalars(select(m.Policy)) if row.definition['rule'].get('hours') == 11
-                      or row.definition['rule'].get('from_type_ids') == [late]]
+                      or theirs[3] in [*row.definition['rule'].get('from_type_ids', ()), *row.definition['rule'].get('to_type_ids', ())]]
             assert len(moved) == 3
         for row in moved:
             row.department_id = department.id
@@ -341,6 +377,19 @@ def test_a_limit_between_two_departments_does_not_depend_on_who_publishes_first(
                              ends_on=workspace.ends_on, published_by=h.seed['identities']['coordinator'],
                              snapshot={'shifts': issued}, validation=validation, fingerprint='0' * 64))
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    return draft
+
+
+@pytest.mark.parametrize('first', ['the evening', 'the morning'])
+@pytest.mark.parametrize('owner', ['the other department', 'this department'])
+@pytest.mark.parametrize('limit', ['rest for every duty', 'no day duty after a late'])
+def test_a_limit_between_two_departments_does_not_depend_on_who_publishes_first(h, limit, owner, first):
+    """One person works in two departments. The rota published first is the other department's; this one is checked."""
+    own = h.seed['people'][0]
+    late, day, code = limited(h, limit)
+    rows = [('Foreign evening rota', A, LATE, late), ('Foreign morning rota', B, MORNING, day)]
+    theirs, ours = rows if first == 'the evening' else rows[::-1]
+    published_elsewhere(h, theirs, own, owner)
     w = rota(h, 'This rota', *ours[1:], [own])
     [found] = breaches(h, w, code)
     assert found['shift_id'] == h.detail(w)['shifts'][0]['id']
@@ -431,6 +480,16 @@ def test_a_breach_right_before_this_rota_does_not_stop_its_schedule(rule, named)
     case['neighbours'].append([-1, 'day', 0])
     case['cover']['day'] = [1, 1]
     assert answers(case) == [True] * 3
+
+
+@pytest.mark.parametrize('named,allowed', [('night', True), ('day', False)])
+def test_external_work_is_never_the_duty_a_limit_names(named, allowed):
+    """External work until 23:00, our day duty at 08:00. A limit that names a third duty type says nothing about the two."""
+    def elsewhere(data):
+        data['availability'].append({'id': uid('elsewhere'), 'person_id': uid('p0'), 'kind': 'external_commitment',
+                                     'start': '2027-06-14T22:00:00+00:00', 'end': '2027-06-14T23:00:00+00:00'})
+        return data
+    assert answers(border([-3, 'late'], [0, 'day'], {'kind': 'min_rest', 'hours': 11}, type=named), elsewhere) == [allowed] * 3
 
 
 @pytest.mark.parametrize('named', ['late', None])

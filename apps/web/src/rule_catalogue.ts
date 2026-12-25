@@ -3241,9 +3241,11 @@ export function windowText(e:RuleCatalogueEntry,l:Pick<RuleLine,'settings'>&Part
   const s={...e.default_settings?.[slot.kind],...rule[slot.kind],...l.settings?.[slot.kind]},w=String(s.window??'week');
   return w==='rolling'?runWords(Number(s.window_days??7),false):w==='day'?CALENDAR_DAY:`per ${w}`;
 }
-/** " A night counts on both days." after a maximum of hours counted by calendar day; otherwise nothing. */
-const nightWords=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>l.numbers?.max?.value&&(e.measures?l.measure==='scheduled_hours'&&periodText(l)===CALENDAR_DAY
-  :e.unit==='hours'&&windowText(e,l,rule)===CALENDAR_DAY)?` ${NIGHT_ON_BOTH.replace(/^./,c=>c.toUpperCase())}.`:'';
+/** After a line with a maximum, how its days are counted where they are calendar days: " A night counts on both days." for
+ *  hours in one day, " Counted from midnight." for a run of days. Nothing for real time. */
+const nightWords=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{if(!l.numbers?.max?.value)return '';
+  const over=e.measures?periodText(l):windowText(e,l,rule),hours=e.measures?l.measure==='scheduled_hours':e.unit==='hours';
+  return over===CALENDAR_DAY?hours?` ${NIGHT_ON_BOTH.replace(/^./,c=>c.toUpperCase())}.`:'':/ calendar days$/.test(over)?' Counted from midnight.':'';};
 /** A line whose maximum stands beside a minimum or a target, as two: that maximum on a line of its own, where it counts real
  *  time, and the rest. Null when it already stands alone, or an option of the quota cannot go with it. */
 export function splitMaximum(l:RuleLine):{rest:RuleLine;own:RuleLine}|null{

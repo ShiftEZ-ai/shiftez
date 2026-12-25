@@ -46,7 +46,7 @@ def rota(first, *duties, placed=True):
     return with_places(data, {(uid(f'd{n}'), uid('p0')) for n in range(len(duties))}) if placed else data
 
 
-def times(data):
+def duty_spans(data):
     return [(aware(shift['start']), aware(shift['end'])) for shift in data['shifts'] if shift['participants']]
 
 
@@ -84,7 +84,7 @@ def test_the_check_finds_every_night_in_any_24_hours_and_none_per_day(version):
     data = rota(WINTER, *NIGHTS)
     assert found(data, limit(8, CALENDAR, version)) == []  # 4 hours before midnight, 8 after it
     said = found(data, limit(8, ANY_24, version))
-    for a, b in times(data):
+    for a, b in duty_spans(data):
         assert any(start <= a and b <= end and hours == 12 for start, end, hours in said), a
     assert found(data, limit(12, ANY_24, version)) == [] and found(data, limit(11.5, ANY_24, version))
 
@@ -138,7 +138,7 @@ def test_the_check_agrees_with_a_count_of_its_own(first):
     for seed in range(60):
         rnd = Random(f'{first}:{seed}')
         data, hours = rota(first, *drawn(rnd)), rnd.choice([6, 8, 10, 12, 13])
-        most = most_hours(times(data))
+        most = most_hours(duty_spans(data))
         said = found(data, limit(hours, ANY_24))
         assert bool(said) is (most > hours), (seed, most, hours)
         assert not said or max(x[2] for x in said) == pytest.approx(most, abs=1e-3), seed
@@ -154,7 +154,7 @@ def test_no_scheduler_goes_over_in_any_24_hours(engine, first):
         rnd = Random(f'{first}:{seed}')
         data, hours = rota(first, *drawn(rnd), placed=False), rnd.choice([8, 10, 12])
         filled, count = scheduled(engine, data, limit(hours, ANY_24))
-        assert most_hours(times(filled)) <= hours, (seed, hours)
+        assert most_hours(duty_spans(filled)) <= hours, (seed, hours)
         left_out += count < len(data['shifts'])
     assert left_out > 1
 

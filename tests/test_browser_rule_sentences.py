@@ -58,6 +58,11 @@ SENTENCES = [
     ({'kind': 'block_quota', 'metric': 'session_units', 'comparison': 'range', 'amount': 6, 'maximum_amount': 8, 'target_amount': 7, 'window_alignment': 'calendar_week'}, {},
      'Between 6 and 8 session units each week · aim for 7.'),
     ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 2, 'window_alignment': 'rolling', 'window_days': 14}, {}, 'At least 2 duties in any 14 calendar days.'),
+    # A maximum over calendar days says where its days begin (issue 4624).
+    ({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'range', 'amount': 0, 'maximum_amount': 48, 'window_alignment': 'rolling', 'window_days': 7}, {},
+     'Between 0 and 48 planned hours in any 7 calendar days, counted from midnight.'),
+    ({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': 8, 'window_alignment': 'rolling', 'window_days': 1,
+      'assignment_type_ids': ['t-night']}, {}, 'At most 8 planned hours of Night on-call per calendar day; a night counts on both days.'),
     ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 2}, {}, 'At least 2 duties over the whole period.'),
     ({'kind': 'run_length', 'minimum': 2, 'maximum': 5}, {}, 'Prefer at least 2 and at most 5 working days in a row.'),
     ({'kind': 'days_off_run', 'minimum': 1}, {}, 'Prefer days off in blocks of at least 1 day.'),

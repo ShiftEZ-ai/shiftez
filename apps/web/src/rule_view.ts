@@ -303,18 +303,20 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
     case 'travel_buffer':return `At least ${plural(rule.minutes,'minute')} to travel from ${name('locations',rule.from_location_id)} to ${name('locations',rule.to_location_id)}.`;
     case 'block_quota':{
       const counted=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'',amount=(a:unknown)=>{const q=quotaAmount(rule,a);
-        return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over) /,` of ${counted} $1 `);};
+        return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over|per) /,` of ${counted} $1 `);},
+        // A maximum over calendar days says where its days begin.
+        midnight=(rule.window_alignment??'rolling')!=='rolling'||!rule.window_days?'':Number(rule.window_days)>1?', counted from midnight':/hours$/.test(rule.metric)?`; ${NIGHT_ON_BOTH}`:'';
       const aim=rule.target_amount!=null&&rule.comparison!=='target'?` · aim for ${rule.target_amount}`:'';
       const quotaUnit=QUOTA_UNITS[rule.metric]||rule.metric;
       const noQuota=`No ${!counted?quotaUnit:rule.metric==='duties'?`${counted} ${quotaUnit}`:`${quotaUnit} of ${counted}`} ${quotaPeriod(rule)}.`;
       // A range reads as one: "Between 6 and 8 session units each week · aim for 7"; equal bounds collapse to one number.
       if(rule.comparison==='range'){
         if(isZeroMax(rule.amount,rule.maximum_amount,rule.target_amount))return noQuota;
-        if(rule.amount===rule.maximum_amount)return `${amount(rule.amount)}${aim}.`;
-        return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${aim}.`;
+        if(rule.amount===rule.maximum_amount)return `${amount(rule.amount)}${midnight}${aim}.`;
+        return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${midnight}${aim}.`;
       }
       if(rule.comparison==='maximum'&&isZeroMax(null,rule.amount,rule.target_amount))return noQuota;
-      return `${({minimum:'At least',maximum:'At most',target:'Aim for'} as Record<string,string>)[rule.comparison]||''} ${amount(rule.amount)}${aim}.`;}
+      return `${({minimum:'At least',maximum:'At most',target:'Aim for'} as Record<string,string>)[rule.comparison]||''} ${amount(rule.amount)}${rule.comparison==='maximum'?midnight:''}${aim}.`;}
     case 'run_length':return isZeroMax(rule.minimum,rule.maximum)?'Prefer no working days.':`Prefer ${[rule.minimum?`at least ${rule.minimum}`:'',rule.maximum?`at most ${rule.maximum}`:''].filter(Boolean).join(' and ')} working days in a row.`;
     case 'days_off_run':return `Prefer days off in blocks of at least ${plural(rule.minimum,'day')}.`;
     case 'weekend_shape':return rule.shape==='complete'?'Prefer whole weekends on or off.':'Prefer the same duty on each weekend day.';

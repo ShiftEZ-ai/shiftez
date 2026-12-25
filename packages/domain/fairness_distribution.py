@@ -93,6 +93,13 @@ def _available_buckets(data, policy, pid):
     return days
 
 
+def present_partners(rule, shift, person_id):
+    """Everyone sharing the session with one person. Only a limit on how often two people meet reads it."""
+    if rule.get('distribution') != 'pair_limit' or rule.get('pairing', 'present') != 'present':
+        return {}
+    return {q['person_id']: 1 for q in shift['participants'] if q.get('person_id') != person_id}
+
+
 def counted_groups(data, policy, entries=None, *, include_history=True):
     """(person, bucket, partner) -> total/selected linear terms; attendance can be a number or a solver variable.
 
@@ -108,8 +115,7 @@ def counted_groups(data, policy, entries=None, *, include_history=True):
     closure_policies = active_absence_closure_policies(data)
     if entries is None:
         focus = set(data['focus_ids'])
-        entries = ((s, p, 1, {q['person_id']: 1 for q in s['participants'] if q.get('person_id') != p.get('person_id')}
-                    if rule.get('pairing', 'present') == 'present' else {})
+        entries = ((s, p, 1, present_partners(rule, s, p.get('person_id')))
                    for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)
                    for p in s['participants'])
     for shift, participant, attendance, pairs in entries:
@@ -278,14 +284,12 @@ def marginal_cost(data, policy, shift, participant, history):
             cache[key] = revision, by_person
         history = [entry for person in sorted(affected) for entry in cache[key][1].get(person, [])]
     data = {**data, '_distribution_people': affected}
-    pairs = lambda s, p: ({q['person_id']: 1 for q in s['participants'] if q.get('person_id') != p['person_id']}
-                         if rule.get('pairing', 'present') == 'present' else {})
-    entries = [(s, p, 1, pairs(s, p)) for s, p in history if s['id'] in focus]
+    entries = [(s, p, 1, present_partners(rule, s, p['person_id'])) for s, p in history if s['id'] in focus]
     before = sum(loss(plan) / value(plan['denominator']) for plan in distribution_plan(data, policy, entries))
     trial_shift = {**shift, 'participants': [*shift['participants'], participant]}
-    entries = [(trial_shift if s['id'] == shift['id'] else s, p, 1,
-                pairs(trial_shift if s['id'] == shift['id'] else s, p)) for s, p in history if s['id'] in focus]
-    entries.append((trial_shift, participant, 1, pairs(trial_shift, participant)))
+    entries = [(duty, p, 1, present_partners(rule, duty, p['person_id'])) for s, p in history if s['id'] in focus
+               for duty in [trial_shift if s['id'] == shift['id'] else s]]
+    entries.append((trial_shift, participant, 1, present_partners(rule, trial_shift, participant['person_id'])))
     after = sum(loss(plan) / value(plan['denominator']) for plan in distribution_plan(data, policy, entries))
     return float(after - before)
 

@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from packages.domain import finding_causes, validation
+from packages.domain import fairness_distribution, finding_causes, validation
 from packages.domain.conditions import EvaluationSnapshot, scope_matches_throughout, setup_excludes
 from packages.domain.time import aware
 from tests.test_validation_evaluate_parity import varied_department
@@ -134,6 +134,23 @@ def test_a_mandatory_restriction_keeps_its_person_out_of_the_possible_cover():
     assert possible({'person_ids': [pid]}) == everyone - {pid}
     assert possible({'person_ids': [pid], 'service_ids': ['elsewhere']}) == everyone
     assert possible({'service_ids': shift['service_ids']}) == set()
+
+
+def test_only_a_limit_on_how_often_people_meet_reads_who_shares_a_session():
+    class Counted(list):
+        reads = 0
+
+        def __iter__(self):
+            Counted.reads += 1
+            return super().__iter__()
+    people = Counted([{'person_id': 'a'}, {'person_id': 'b'}, {'person_id': 'c'}])
+    shift = {'participants': people}
+    for rule in ({'distribution': 'share'}, {'distribution': 'period_spread'}, {'distribution': 'people'}, {},
+                 {'distribution': 'pair_limit', 'pairing': 'supervised'}):
+        assert fairness_distribution.present_partners(rule, shift, 'a') == {}
+    assert not Counted.reads
+    assert fairness_distribution.present_partners({'distribution': 'pair_limit'}, shift, 'a') == {'b': 1, 'c': 1}
+    assert Counted.reads == 1
 
 
 def test_a_single_answer_serves_everyone_when_the_scope_does_not_look_at_the_person(monkeypatch):

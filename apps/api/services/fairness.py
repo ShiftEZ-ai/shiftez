@@ -497,7 +497,7 @@ def history(db, data, policies, alternations=None):
     if f.legacy_semantics(data):
         return _legacy_history(db, data, policies)
     from packages.domain.validation import index_person_rows
-    from packages.domain.fairness_distribution import counted_groups, numeric_groups
+    from packages.domain.fairness_distribution import counted_groups, numeric_groups, present_partners
 
     prepare_history_window(db, data)
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
@@ -573,9 +573,7 @@ def history(db, data, policies, alternations=None):
                         day = f.local_day(participant['start'], context['organisation']['timezone'])
                         if pid not in raw or not raw[pid][0] <= day < raw[pid][1]:
                             continue
-                        pairs = ({p['person_id']: 1 for p in shift['participants'] if p.get('person_id') != pid}
-                                 if rule.get('pairing', 'present') == 'present' else {})
-                        entries.append((shift, participant, 1, pairs))
+                        entries.append((shift, participant, 1, present_partners(rule, shift, pid)))
                 for row in numeric_groups(counted_groups(context, policy, entries, include_history=False)):
                     group = request['distribution'][row['person_id'], row['bucket'], row['partner_id']]
                     for field in ('total', 'selected'):
@@ -794,7 +792,7 @@ def _legacy_history(db, data, policies):
             result[f.goal_identity(policy)] = {'people': people, 'pairs': dict(pairs)}
     bounds = [window for _, requested in distributions for window in requested.values()]
     if bounds:
-        from packages.domain.fairness_distribution import counted_groups, numeric_groups
+        from packages.domain.fairness_distribution import counted_groups, numeric_groups, present_partners
         published = published_snapshots(db, department, min(a for a, _ in bounds), max(b for _, b in bounds))
         for policy, requested in distributions:
             totals = defaultdict(lambda: {'total': 0.0, 'selected': 0.0})
@@ -809,9 +807,8 @@ def _legacy_history(db, data, policies):
                         day = f.local_day(participant['start'], context['organisation']['timezone'])
                         if pid not in requested or not requested[pid][0] <= day < requested[pid][1]:
                             continue
-                        pairs = ({p['person_id']: 1 for p in shift['participants'] if p.get('person_id') != pid}
-                                 if policy['definition']['rule'].get('pairing', 'present') == 'present' else {})
-                        entries.append((shift, participant, 1, pairs))
+                        entries.append((shift, participant, 1,
+                                        present_partners(policy['definition']['rule'], shift, pid)))
                 for row in numeric_groups(counted_groups(context, policy, entries, include_history=False)):
                     group = totals[row['person_id'], row['bucket'], row['partner_id']]
                     for field in ('total', 'selected'):

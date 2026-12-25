@@ -185,6 +185,55 @@ def test_callback_errors_redirect_and_retain_safe_diagnostics_and_audit(h, callb
         assert flow.used == (failure in {"denied", "provider_error", "missing_code", "exchange", "nonce", "issuer", "used_state"})
 
 
+@pytest.mark.parametrize(("lacks", "outcome"), [
+    ("account", "UNPROVISIONED_IDENTITY"), ("role", "UNPROVISIONED_IDENTITY"),
+    ("enabled", "INVALID_LOGIN"), ("domain", "OIDC_EMAIL_DOMAIN"),
+])
+def test_somebody_the_provider_confirmed_without_access_gets_one_answer(h, callback, monkeypatch, caplog, lacks, outcome):
+    """Trying again cannot help them. The answer is the same whether or not there is an account; only the log knows."""
+    client, state = callback
+    with transaction(h.app.state.engine, write=True) as db:
+        identity = h.seed["identities"]["staff"]
+        if lacks == "role":
+            for binding in db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity)):
+                binding.revoked = True
+        elif lacks == "enabled":
+            db.get(m.Identity, identity).disabled = True
+        elif lacks == "domain":
+            row = db.get(m.AuthConfiguration, "environment")
+            row.data = row.data | {"allowed_domains": ["example.test"]}
+    subject = "unknown-subject" if lacks == "account" else "hospital-subject"
+    monkeypatch.setattr(oidc, "exchange", lambda *args: ({"sub": subject}, None))
+    with caplog.at_level(logging.INFO, logger="rota.api"):
+        response = client.get("/auth/callback", params={"state": state, "code": "synthetic-code"}, follow_redirects=False)
+    assert assert_failure(h, response, "no_access", caplog).error_code == outcome
+
+
+@pytest.mark.parametrize(("failure", "public", "status", "code"), [
+    ("limit", "busy", 429, "RATE_LIMITED"),
+    ("provider", "unavailable", 503, "IDENTITY_PROVIDER_UNAVAILABLE"),
+    ("disabled", "config", 404, "OIDC_UNCONFIGURED"),
+])
+def test_a_sign_in_that_cannot_start_is_said_on_the_sign_in_page(h, callback, monkeypatch, failure, public, status, code):
+    """A browser that opens the address comes back to the sign-in page; any other caller gets the same answer as before."""
+    client, _ = callback
+    if failure == "limit":
+        limited = lambda *args: (_ for _ in ()).throw(Problem(429, "RATE_LIMITED", SENSITIVE, {"retry_after": 60}))
+        monkeypatch.setattr("apps.api.main.enforce", limited)
+    elif failure == "provider":
+        monkeypatch.setattr(oidc, "document", lambda settings: (_ for _ in ()).throw(httpx.ConnectError(SENSITIVE)))
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.AuthConfiguration, "environment")
+            row.data = row.data | {"mode": "password_only", "institutional_enabled": False}
+    page = client.get("/auth/start", headers={"accept": "text/html,application/xhtml+xml,*/*;q=0.8"}, follow_redirects=False)
+    assert (page.status_code, page.headers["location"]) == (303, "/?signin_error=" + public)
+    assert not page.content and SENSITIVE not in str(page.headers) and page.headers["cache-control"] == "no-store"
+    other = client.get("/auth/start", follow_redirects=False)
+    assert (other.status_code, other.json()["error"]["code"]) == (status, code)
+    assert other.headers.get("retry-after") == ("60" if failure == "limit" else None)
+
+
 @pytest.mark.parametrize("mutation", ["issuer", "nonce"])
 def test_verified_token_rejections_use_safe_browser_redirect(h, provider, caplog, mutation):
     with transaction(h.app.state.engine, write=True) as db:

@@ -1099,12 +1099,15 @@ const SIGNED_OUT:Record<string,string>={
   ORGANISATION_PAUSED:'Access for your organisation is paused. Its data is kept. Contact your organisation’s administrator.',
   CSRF_FAILED:'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',
 };
-/** Why institutional sign-in came back without signing in (/auth/callback's ?signin_error=…): said once, then taken off
+/** Why institutional sign-in did not start or came back without signing in (?signin_error=…): said once, then taken off
  *  the address so a reload does not repeat it. */
 const SIGNIN_ERRORS:Record<string,string>={
   provider_denied:'Your organisation’s sign-in was cancelled.',
   expired:'Sign-in took too long. Try again.',
   config:'Institutional sign-in isn’t set up correctly. Contact an administrator.',
+  no_access:'You don’t have access yet. Ask your admin to add your sign-in and give you a role.',
+  unavailable:'Your organisation’s sign-in isn’t answering. Try again in a few minutes.',
+  busy:'Too many attempts. Wait a few minutes, then try again.',
   failed:'Couldn’t sign you in. Try again.',
 };
 /** Come from an account link whose password was just saved: said once, and taken off the address. */

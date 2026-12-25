@@ -140,9 +140,9 @@ def test_the_window_says_what_the_file_holds_and_no_more(client_modules):
         return input.cases.map(on => pageHolds(pageData(src, on, true).page));"""
     every, few = run(client_modules, code, {**source(), 'cases': [list(SAID), ['people', 'duty']]}, pageData='page_data', pageHolds='page_data')
     assert every['counts'] == ['2 people', '3 sessions', '5 days'] and few['counts'] == every['counts'][:1] + ['2 sessions', '5 days']
-    for word in ('names', 'times', 'hours', 'tags', 'who is away, not why', 'rotations', 'hours targets', 'overtime'):
+    for word in ('names', 'times', 'hours', 'tags', 'leave days', 'rotations', 'hours targets', 'overtime'):
         assert word in every['holds']
-    assert few['holds'] == ['names', 'duties']
+    assert few['holds'] == ['names', 'duties'] and few['says'] == [] and every['says'] == ['Filters name: Own filter']
     # A place to fill and a location are two things, and never share a word.
     assert {'locations', 'open places', 'places filled'} <= set(every['holds']) and 'places' not in every['holds']
 
@@ -162,3 +162,17 @@ def test_someone_whose_record_is_gone_is_named_as_on_the_screen_never_by_an_id(c
     text = run(client_modules, 'return embedded(pageData({...input, name: pageNames(input.schedule)}, PAGE_PARTS, true).page);',
                {**source()['src'], 'schedule': data, 'rotations': [], 'targets': []}, pageData='page_data', pageNames='page_data', embedded='page_data', PAGE_PARTS='page_data')
     assert [p['n'] for p in json.loads(text)['people']] == ['A', 'Unavailable record (1)', 'Unavailable record (2)'] and 'gone-' not in text
+
+
+@pytest.mark.parametrize('team', [True, False])
+def test_the_window_says_what_goes_in_though_no_box_would_lead_one_to_expect_it(client_modules, team):
+    """Someone away on a duty is marked with Leave days off, or the file would say they work; a filter names a location with
+    Location off. Both are said, and neither where it is not in the file."""
+    data = schedule([session(0, '2026-12-07', [{'person_id': 'p018', 'absent': True}, 'p019'], location_name='Placename')], people(20), ['2026-12-07'])
+    src = {**source()['src'], 'schedule': data, 'filters': ['Location: Placename', 'Rank: Rankname'], 'rotations': [], 'targets': []}
+    code = "return input.cases.map(on => { const {page} = pageData({...input.src, name: String}, on, input.team); return [page, pageHolds(page)]; });"
+    (both, said), (marked, one), (neither, none) = run(client_modules, code, {'src': src, 'team': team, 'cases': [['people', 'filters'], ['people', 'location'], ['time', 'location']]}, pageData='page_data', pageHolds='page_data')
+    away = 'Marks who is away on a duty, never why'
+    assert said['says'] == [away, 'Filters name: Location: Placename · Rank: Rankname'] and both['places'] == [] and 'away' not in both
+    assert [w.get('m') for w in both['sessions'][0]['w']] == ['A', None]
+    assert one['says'] == [away] and 'filters' not in marked and none['says'] == [] and 'w' not in neither['sessions'][0]

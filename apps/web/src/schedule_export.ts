@@ -1328,7 +1328,7 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
 function pageCard(p:PageData,h:ReturnType<typeof pageHolds>):HTMLElement{
   return el('div',{class:'export-tabular-card export-page-card'},el('div',{class:'export-tabular-head'},el('h4',{class:'export-tabular-title'},p.title||'Schedule'),p.draft?draftMark():null),
     el('div',{class:'export-page-counts'},...h.counts.map(x=>{const [n,...w]=x.split(' ');return el('div',{},el('strong',{},n),el('span',{},w.join(' ')));})),
-    el('div',{class:'export-page-holds'},...h.holds.map(x=>badge(x))),p.note?el('p',{class:'export-tabular-lead'},p.note):null,
+    el('div',{class:'export-page-holds'},...h.holds.map(x=>badge(x))),...h.says.map(x=>el('p',{class:'export-tabular-lead'},x)),p.note?el('p',{class:'export-tabular-lead'},p.note):null,
     el('p',{class:'export-tabular-lead'},'One file to open in any browser, also offline. Whoever has it can read all of this.'));}
 /** What a file is called, by its name and in its tab: the title and dates where the page shows them, and always a draft. */
 export const fileTitle=(src:Pick<ExportSource,'title'|'period'|'draft'>,s:Pick<Print,'include'>,between=' ')=>

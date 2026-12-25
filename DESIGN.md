@@ -1438,7 +1438,9 @@ and a desktop window narrowed below it gets the same rule at once.
   on the app's tokens (`schedule_page.css`) and the font.
   - *In the page* says what goes in. What says most of a person (leave, tags, programme, overtime, rotations, targets) is off
     until it is ticked, and a part a role may not see is not offered. `page_data.ts` copies field by field, so what is off is
-    not in the file; the window names what is before it is saved. Leave says *Away* and no more.
+    not in the file; the window names what is before it is saved. Leave days say *Away* and no more.
+  - Two things go in that no box switches, and the window says so in plain words: who is away on a duty, as this reader's own
+    Schedule marks it (without the mark the file would say they work), and what the filters name while *Filters* is on.
   - Letters and marks always have their key at the foot; everything named (services, places, duties, ranks, weekend, week
     start, quick views) comes from the data. A block stands under its own day, which a test measures.
   - Year has no sessions of its own and goes in as drawn.

@@ -32,7 +32,7 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         card = dialog.locator('.export-page-card')
         expect(card).to_contain_text('names')
         # What says most of a person is off until it is chosen; the window says what goes in before it is saved.
-        for name in ('On leave or away', 'Tags', 'Hours target'):
+        for name in ('Leave days', 'Tags', 'Hours target'):
             expect(dialog.get_by_role('checkbox', name=name, exact=True)).not_to_be_checked()
         expect(dialog.get_by_role('status')).to_contain_text(re.compile(r'\d+ (person|people) · \d+ sessions? · \d+ days? · names, times'))
         expect(dialog.get_by_role('status')).to_contain_text('Draft, not published')
@@ -105,15 +105,21 @@ def test_each_role_is_offered_and_given_only_what_its_schedule_shows(browser, li
     checked_rota(h); _published_two_session_rota(h)
     if role == 'programme_lead':
         identity(h, role, [role])
+    # Both people of the published shared session are away from it since. Whom this role's own Schedule marks, the file marks.
+    for person in h.seed['people'][:2]:
+        h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'actual_absence', 'start': '2026-10-04T00:00:00+02:00',
+            'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic absence'})
     offered = {k for k in s.PRINT_PAGE_PARTS if role != 'staff' or k not in TEAM} - ({'away'} if role != 'approver' else set())
     seen = h.get(role, '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
     names = {seen['people'][p]['display_name'] for x in seen['shifts'] for p in [a['person_id'] for a in x['participants']] if p in seen['people']}
     context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 1000})
     try:
         navigate(page, 'schedule/week/2026-10-04')
-        expect(page.locator('#schedule-view')).to_be_visible()
+        expect(page.locator('#schedule-view [data-person]').first).to_be_visible()
+        struck = set(page.locator('#schedule-view .pchip.absent[data-person]:not(.lg-mark)').evaluate_all('ns => ns.flatMap(n => n.dataset.person.split(" "))'))
         dialog = open_dialog(page)
         choose(dialog, 'Format', 'Web page (HTML)')
+        expect(dialog.get_by_text('Marks who is away on a duty, never why', exact=True)).to_have_count(1 if struck else 0)
         parts = dialog.get_by_role('region', name='In the page', exact=True).get_by_role('checkbox')
         expect(parts.first).to_be_visible()
         assert set(parts.evaluate_all('ns => ns.map(n => n.name)')) == {s.PRINT_PAGE_PARTS[k] for k in offered}
@@ -126,6 +132,9 @@ def test_each_role_is_offered_and_given_only_what_its_schedule_shows(browser, li
     data = json.loads(re.search(r'id="page-data">(.*?)</script>', web, re.S)[1])
     assert names and {re.sub(r' \(\d+\)$', '', p['n']) for p in data['people']} == names
     ids = [*seen['people'], *(x['id'] for x in seen['shifts']), *seen['services'], *seen['locations']]
-    assert not [i for i in ids if i in web]
+    assert not [i for i in ids if i in web] and 'Synthetic absence' not in web
+    marked = {data['people'][w['p']]['n'] for x in data['sessions'] for w in x.get('w', ()) if 'A' in w.get('m', '')}
+    assert marked == {seen['people'][p]['display_name'] for p in struck}
     if role == 'staff':
+        assert struck == {h.seed['people'][0]}
         assert not {'away', 'rot', 'goal'} & set(data) and not [p for p in data['people'] if set(p) - {'n'}] and not [x for x in data['sessions'] if {'o', 'q'} & set(x)]

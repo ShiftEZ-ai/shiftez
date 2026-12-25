@@ -101,11 +101,14 @@ export function pageNames(data:PrintData):(id:string)=>string{
   const by=new Map<string,string[]>();for(const s of data.sessions)for(const p of [...s.participants,...(s.proposed_additions||[])]){const n=fullNameOf(data.people[p.person_id] as Row|undefined),ids=by.get(n)||[];if(!ids.includes(p.person_id))by.set(n,[...ids,p.person_id]);}
   const out=new Map<string,string>();for(const [n,ids] of by)ids.sort().forEach((id,i)=>out.set(id,ids.length>1?`${n} (${i+1})`:n));
   return id=>out.get(id)||fullNameOf(undefined);}
-/** What the file holds, for the window before it is saved: how much, and which kinds of things about whom. */
-export function pageHolds(p:PageData):{counts:string[];holds:string[]}{
+/** What the file holds, for the window before it is saved: how much, and which kinds of things about whom. `says`: what no
+ *  box beside it would lead one to expect, in plain words. The mark of someone away on a duty stays with *Leave days* off:
+ *  without it the file would say that they work. A filter names what it filters by, also where that part is off. */
+export function pageHolds(p:PageData):{counts:string[];holds:string[];says:string[]}{
   const seats=p.sessions.flatMap(s=>s.w||[]),marked=(m:string)=>seats.some(w=>w.m?.includes(m)),words:[boolean,string][]=[[p.people.length>0,'names'],[p.sessions.some(s=>s.a),'times'],[p.sessions.some(s=>s.h),'hours'],[p.kinds.length>0,'duties'],[p.services.length>0,'services'],[p.places.length>0,'locations'],
     [p.people.some(x=>x.r),'ranks'],[p.people.some(x=>x.g),'programmes'],[p.people.some(x=>x.t),'tags'],[marked('L'),'team leads'],[marked('O'),'overtime'],[marked('S')||marked('T'),'supervision'],[p.sessions.some(s=>s.o),'open places'],[p.sessions.some(s=>s.q),'places filled'],
-    [!!p.away||marked('A'),'who is away, not why'],[!!p.rot,'rotations'],[!!p.goal,'hours targets'],[!!p.filters,'the filters used']];
-  return {counts:[...(p.people.length?[plural(p.people.length,'person','people')]:[]),plural(p.sessions.length,'session'),plural(p.days.length,'day')],holds:words.filter(x=>x[0]).map(x=>x[1])};}
+    [!!p.away,'leave days'],[!!p.rot,'rotations'],[!!p.goal,'hours targets']];
+  return {counts:[...(p.people.length?[plural(p.people.length,'person','people')]:[]),plural(p.sessions.length,'session'),plural(p.days.length,'day')],holds:words.filter(x=>x[0]).map(x=>x[1]),
+    says:[marked('A')?'Marks who is away on a duty, never why':'',p.filters?'Filters name: '+p.filters.join(' · '):''].filter(Boolean)};}
 /** The object as text inside a script element of the file: no character of it can end that element or a line of script. */
 export const embedded=(page:PageData):string=>JSON.stringify(page).replace(/[<>&\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));

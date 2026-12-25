@@ -40,7 +40,7 @@ const kindOf=(s:PageSession)=>s.k===undefined?undefined:D.kinds[s.k];
 const duty=(s:PageSession)=>kindOf(s)?.n||kindOf(s)?.c||'Session',code=(s:PageSession)=>kindOf(s)?.c||duty(s).slice(0,2),service=(s:PageSession)=>s.s===undefined?'':D.services[s.s].n,place=(s:PageSession)=>s.l===undefined?'':D.places[s.l];
 const hue=(s:PageSession)=>U.colour==='service'&&s.s!==undefined?D.services[s.s].h:kindOf(s)?.h||'slate';
 const time=(s:PageSession)=>s.a?`${s.a}–${s.b}`:'';
-const MARKS:Record<string,[string,string]>={L:['TL','Team lead'],S:['Sup','Supervisor'],T:['Tr','Trainee'],O:['OT','Overtime'],E:['E','External'],A:['away','On leave or away'],R:['leaving','Leaves in this draft'],N:['new','Added in this draft']};
+const MARKS:Record<string,[string,string]>={L:['TL','Team lead'],S:['Sup','Supervisor'],T:['Tr','Trainee'],O:['OT','Overtime'],E:['E','External'],A:['away','Away on this duty'],R:['leaving','Leaves in this draft'],N:['new','Added in this draft']};
 const fold=(s:string)=>s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase();
 const byPerson:PageSession[][]=D.people.map(()=>[]);for(const s of D.sessions)for(const w of s.w||[])byPerson[w.p].push(s);
 const awayOf=new Map<number,[number,number][]>(),rotOf=new Map<number,NonNullable<PageData['rot']>>(),goalOf=new Map((D.goal||[]).map(g=>[g[0],g]));

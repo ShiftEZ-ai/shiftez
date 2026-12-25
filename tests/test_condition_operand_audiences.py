@@ -131,3 +131,21 @@ def test_policy_reference_guard_uses_shared_reader_for_models_and_flat_projectio
             policies.condition_references(db, viewer, s.Conditions.model_validate({"conditions": [
                 literal("category_ids", h.seed["services"][0], shape, negative=True)]}))
         assert refused.value.status == 404
+
+
+def test_tag_usage_walks_a_rule_again_only_for_the_tags_its_words_name(h, monkeypatch):
+    rows = [h.configure("tags", {"name": f"Usage team {number}", "labels": ["people"]})["record"] for number in range(6)]
+    for chosen in (literal("tags", rows[1]["name"].upper(), "legacy"), literal("person_ids", rows[2]["id"], "legacy")):
+        h.policy({"kind": "min_rest", "hours": 11}, {"conditions": {"conditions": [chosen]}})
+    from apps.api.db import transaction
+    walked, original = [], tags.lines_naming
+    with transaction(h.app.state.engine) as db:
+        listed = [db.get(m.Tag, row["id"]) for row in rows]
+        policies = [policy.definition for policy in db.query(m.Policy).where(
+            m.Policy.department_id == h.seed["department_id"], m.Policy.status.in_(("active", "proposed")))]
+        expected = {tag.id: [n for n in (original(policy, tag) for policy in policies) if n] for tag in listed}
+        monkeypatch.setattr(tags, "lines_naming", lambda definition, tag: walked.append(tag.id) or original(definition, tag))
+        found = tags.usage(db, h.seed["department_id"], listed)
+    assert found == {ident: {"lines": sum(counts), "rules": len(counts)} for ident, counts in expected.items()}
+    assert found[rows[1]["id"]] == found[rows[2]["id"]] == {"lines": 1, "rules": 1}
+    assert walked == [rows[1]["id"], rows[2]["id"]]

@@ -549,6 +549,21 @@ def test_external_work_beside_the_named_duty_does_not_hide_it(start, end, named,
     assert answers(border([-1, 'late'], [0, 'day'], {'kind': 'min_rest', 'hours': 11}, type=named), elsewhere) == [allowed] * 3
 
 
+@pytest.mark.parametrize('own', ['later', 'earlier'], ids=['this rota is the later one', 'this rota is the earlier one'])
+@pytest.mark.parametrize('hours,allowed', [(11, False), (10, True)])
+def test_two_works_between_do_not_hide_the_named_duty_either(own, hours, allowed):
+    """Evening until 22:00, other work from 00:00 to 01:00 and from 02:00 to 03:00, morning at 08:00."""
+    rule = {'kind': 'min_rest', 'hours': hours}
+    case, day = ((border([-1, 'late'], [0, 'day'], rule, type='late'), '2027-06-15') if own == 'later'
+                 else (border([5, 'day'], [4, 'late'], rule, type='day'), '2027-06-20'))
+
+    def two_works(data):
+        data['availability'] += [{'id': uid(f'elsewhere-{hour}'), 'person_id': uid('p0'), 'kind': 'external_commitment',
+                                  'start': f'{day}T0{hour}:00:00+00:00', 'end': f'{day}T0{hour + 1}:00:00+00:00'} for hour in (0, 2)]
+        return data
+    assert answers(case, two_works) == [allowed] * 3
+
+
 @pytest.mark.parametrize('kind', BETWEEN)
 @pytest.mark.parametrize('hours,allowed', [(10, True), (10.5, False)])
 def test_enough_rest_behind_other_work_is_enough(kind, hours, allowed):

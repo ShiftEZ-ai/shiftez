@@ -262,3 +262,43 @@ def test_the_week_grid_follows_the_views_order_ranks_and_empty_groups(browser, l
         expect(row.first).to_have_attribute('data-bench-person', person)
     finally:
         context.close()
+
+
+def test_people_by_rank_names_each_duty_and_everybody(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.locator('.wb-bar').get_by_role('tab', name='People by rank').click()
+        grid = page.locator('#schedule-view .people-grid')
+        expect(grid).to_be_visible()
+        # A duty has its icon and start beside its code, and a day its places filled.
+        chip = grid.locator('.pg-chip[data-session]').first
+        expect(chip.locator('.wb-icon')).to_be_attached()
+        expect(chip.locator('.wg-at')).to_be_visible()
+        expect(grid.locator('.pg-day .wk-cov').first).to_have_text(re.compile(r'^\d+/\d+$'))
+        # Whoever has no duty in these days has a row too, until a search says who is shown.
+        rows = grid.locator('[data-row-person]')
+        assert rows.count() >= len(h.seed['people'])
+        empty = rows.filter(has_not=page.locator('.pg-chip'))
+        assert empty.count() > 0
+        page.evaluate(CHANGE, {'hideEmpty': True})
+        expect(empty).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_link_to_another_layout_opens_the_tab_that_has_it(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        chosen = page.locator('.wb-bar [role=tab][aria-selected=true]')
+        for layout, tab in (('week', 'Week'), ('day', 'Day'), ('coverage', 'Coverage'), ('week', 'Week')):
+            show(page, f"schedule/{layout}/2026-10-14?edit={d['id']}&look=new")
+            expect(chosen).to_have_text(re.compile(f'^{tab}'))
+            # Nothing on the tab is left unsaved.
+            expect(page.locator('.wb-bar').get_by_role('button', name='Save', exact=True)).to_have_count(0)
+    finally:
+        context.close()

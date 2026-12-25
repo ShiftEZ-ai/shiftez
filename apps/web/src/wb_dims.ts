@@ -106,7 +106,7 @@ export function dimensions(src:DimSource,view:ScheduleView){
   }
   // ---- icons and colours: the view's own choice first, then the department's
   const chosen=(dim:WbDim,key:string)=>view.palette[dim==='team'?'person':dim]?.[key];
-  const typePart=lazy(()=>{const m=new Map<string,string>();for(const s of shifts)if(!m.has(s.assignment_type_id))m.set(s.assignment_type_id,timeOfDayAt(src.times,local(s).slice(11,16)).start);return m;});
+  const typePart=lazy(()=>{const m=new Map<string,string>();for(const s of shifts)if(!m.has(s.assignment_type_id))m.set(s.assignment_type_id,local(s).slice(11,16));return m;});
   const partIcon=(start:string):WbIcon=>start<'04:00'||start>='20:00'?'moon':start<'11:00'?'sunrise':start<'16:00'?'sun':'sunset';
   function icon(dim:WbDim,key:string):WbIcon|null{
     if(dim==='duty')return icon('type',key.split('|')[0]);const own=chosen(dim,key)?.icon;if(own)return own;if(key===NONE||dim==='person'||dim==='team'||dim==='date')return null;
@@ -192,7 +192,7 @@ export function dimensions(src:DimSource,view:ScheduleView){
     const code=(id:string)=>String(kinds.person().get(id)?.row.short_code||'');
     const by:Partial<Record<SortField,(a:string,b:string)=>number>>={name:byName,code:(a,b)=>collator.compare(code(a),code(b)),rank:(a,b)=>rankAt(a)-rankAt(b),duties:(a,b)=>load(a).duties-load(b).duties,hours:(a,b)=>load(a).hours-load(b).hours};
     return (a:string,b:string)=>{for(const {key,dir} of view.sort){const n=(by[key]?.(a,b)||0)*(dir==='desc'?-1:1);if(n)return n;}return byName(a,b);};};
-  return {keys,sessionKeys,name,icon,hue,tint,all,ordered,groups,isOpen,matches,compare,comparePeople,trouble,isStatus,openOf,gapOf,dayOf,cover:(s:Row)=>checked().cover.get(s.id)};
+  return {keys,sessionKeys,name,icon,hue,tint,all,ordered,groups,isOpen,matches,compare,comparePeople,trouble,isStatus,openOf,gapOf,dayOf,/** The local time a session starts. */clock:(s:Row)=>local(s).slice(11,16),cover:(s:Row)=>checked().cover.get(s.id)};
 }
 export type Dims=ReturnType<typeof dimensions>;
 /** The dimensions a view may still choose for `slot`: rows, columns, the group and Then by are never the same one. */

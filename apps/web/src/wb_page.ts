@@ -43,6 +43,9 @@ export class PageView{
   keep(){
     const now=canonical(this.#page.read());if(!this.#read||now===this.#read)return;
     const next=carry(this.view,fromSaved('schedule',JSON.parse(this.#read) as Definition),fromSaved('schedule',JSON.parse(now) as Definition));
+    // An address or a link that asks for another layout opens the tab that has it, and leaves the one open as it is.
+    const tab=next.layout!==this.view.layout?this.#store.find(v=>v.layout===next.layout):'';
+    if(tab){this.#busy=true;try{this.#store.open(tab);}finally{this.#busy=false;}this.#show(false);return;}
     // A group opened or closed by hand changes nothing the view decides: a locked one allows it.
     const showing=canonical({...next,flipped:this.view.flipped})===canonical(this.view);
     this.#busy=true;let kept=false;try{kept=this.#store.change(v=>{Object.assign(v,next);},{showing});}finally{this.#busy=false;}

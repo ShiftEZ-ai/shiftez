@@ -215,7 +215,7 @@ const off={on:'off'};
 export const scheduleBuiltIns=(planner:boolean):BuiltIn<ScheduleView>[]=>[
   sched('week','Week','calendar-days'),
   sched('cover','Needs cover','circle-alert',{status:['open','breaks']},true),
-  sched('rank','People by rank','users',{layout:'people',rows:'person',group:'rank',range:'2weeks',cells:'codes',bench:off,sort:[{key:'hours',dir:'desc'}]},true),
+  sched('rank','People by rank','users',{layout:'people',rows:'person',group:'rank',range:'2weeks',cells:'codes',bench:off,hideEmpty:false,sort:[{key:'name',dir:'asc'}]},true),
   sched('wall','Weekly wall','monitor',{bench:off,size:{density:'compact'},rowHead:{time:false}}),
   sched('day','Day','chart-gantt',{layout:'hours',range:'day',bench:off}),
   sched('teams','Supervision','network',{layout:'people',rows:'person',group:'team',range:'2weeks',bench:off,sort:[{key:'hours',dir:'desc'}]},true),

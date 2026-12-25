@@ -62,6 +62,8 @@ export class ViewStore<V extends WbView=WbView>{
     if(this.meta.locked&&!o.showing&&canonical({...next,search,searchOptions})!==canonical(this.#view)){notify(`“${this.meta.name}” is locked. Unlock it from its tab to change it.`,'warning');return false;}
     const was=this.dirty;this.#set(next);this.#keep();this.#say('view');if(this.dirty!==was)this.#say('tabs');return true;
   }
+  /** The first tab whose view, as it is now, passes; empty when none does. */
+  find(is:(view:V)=>boolean):string{return this.tabs.find(m=>is(this.#shown(m.id)))?.id||'';}
   open(id:string){
     // A built-in view saved as one's own is that one from then on: links to it open what replaced it.
     id=this.#standing(id);

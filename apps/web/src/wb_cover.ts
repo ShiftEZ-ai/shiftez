@@ -1,6 +1,6 @@
 /** "Cover all" in the people panel: who takes each duty of someone who is away, worked out together by the server so
  *  nobody is used twice or pushed past a limit (the Fix list's Replace: preview, then one command and one Undo). */
-import {command,request,rotaWhole} from './api.js';
+import {ApiError,command,request,rotaWhole} from './api.js';
 import {plural} from './dom.js';
 import {issueKey} from './findings.js';
 import {ABSENCE_CODES} from './terms.js';
@@ -21,6 +21,9 @@ export async function planCover(workspace:string,person:string):Promise<CoverPla
   const r=await request<Row>('/api/planner/issues/replace-preview',{method:'POST',body:JSON.stringify({workspace_id:workspace,expected_revision:revision,keys})});
   return {workspace,revision,person,keys,hash:r.plan_hash,rows:r.plan,found:r.replaceable};
 }
+/** The rota moved on since its last check: it is checked first, then the plan is worked out again. */
+export const needsCheck=(e:unknown)=>e instanceof ApiError&&e.code==='STALE_CHECK';
+export const checkFirst=async(workspace:string)=>{const w=(await rotaWhole(workspace)).workspace;await command('workspace.validate',{reason:'Check before covering duties'},workspace,Number(w.revision));};
 /** Saves exactly the plan shown; the server refuses it when the rota moved on since. */
 export const applyCover=(plan:CoverPlan,name:string)=>command<Row>('issues.resolve',{workspace_id:plan.workspace,action:'replace',keys:plan.keys,
   plan_hash:plan.hash,reason:`Cover for ${name} (${plural(plan.found,'duty','duties')})`},undefined,plan.revision);

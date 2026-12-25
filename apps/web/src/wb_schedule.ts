@@ -11,6 +11,7 @@ import {filteredStrip,viewTabs,viewTools} from './wb_tabs.js';
 import {settingsPanel,type SettingsHost} from './wb_settings.js';
 import {scheduleStore} from './wb_store.js';
 import {wbIcon} from './wb_icons.js';
+import {dayNumber,weekdayName} from './schedule_layout.js';
 import {loadStyle} from './wb_switch.js';
 import type {Dims} from './wb_dims.js';
 import type {ScheduleView,WbDim} from './wb_view.js';
@@ -36,9 +37,9 @@ const QUIET_DAY=.25;
 const gridLook=(b:Board|null):GridLook=>{
   let away:Promise<Map<string,number>>|null|undefined;
   const session=(by:string)=>by!=='none'&&by!=='person'&&by!=='rank'&&by!=='programme'&&by!=='tag';
-  return {
+  const look:GridLook={
     heading:(toggle,by,open,all)=>{
-      const key=b&&session(by)&&all.length?b.dims.keys(by as WbDim,all[0])[0]:'';
+      const name=toggle.querySelector('strong')?.textContent,key=!b||!all.length||by==='none'?'':session(by)?b.dims.keys(by as WbDim,all[0])[0]:b.dims.groups(all,by as WbDim).find(g=>g.name===name)?.key||'';
       toggle.prepend(wbIcon(open?'chevron-down':'chevron-right',14),iconTile(key&&b!.dims.icon(by as WbDim,key)||HEAD_ICON[by],key?b!.view.palette[by as WbDim]?.[key]?.hue:undefined));},
     row:(head,hour,s)=>{if(b&&!b.view.rowHead.icon)return;head.prepend(iconTile(b?.dims.icon('type',String(s.assignment_type_id))||hourIcon(hour)));},
     summary:cell=>b?.view.closed==='off'&&cell.shut?[]:b?.view.closed==='counts'?summaryNodes({...cell,shut:false}):summaryNodes(cell,b?.view.closed==='marks'),
@@ -63,8 +64,22 @@ const gridLook=(b:Board|null):GridLook=>{
       // Read beside the page: a failed read is said once, by the people panel's own leave.
       void away?.then(n=>{const count=n.get(day);if(count)top.append(el('span',{class:'wg-away',role:'img','aria-label':`${count} away`,'data-tip':`${count} away`},wbIcon('palmtree',12),String(count)));},()=>{});},
     tint:b?(s,p)=>b.dims.tint(s,p):undefined,
+    table:b?{
+      everyone:()=>!b.view.hideEmpty&&!b.view.search&&!b.view.filter?.conditions.length&&!b.view.status.length,leave:()=>b.view.layers.leave,
+      day:(head,day,n,narrow)=>{
+        const h=b.view.head,bar=n?.need&&h.count?el('span',{class:'wk-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
+        if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
+        const top=el('div',{class:'wk-day-top'},el('strong',{},weekdayName(day)),el('span',{},dayNumber(day)),n?.fix&&h.trouble?el('span',{class:'wg-fix',role:'img','aria-label':`${n.fix} to fix`,'data-tip':`${n.fix} to fix`},wbIcon('triangle-alert',12),String(n.fix)):null,
+          n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null);
+        head.classList.toggle('wg-narrow',narrow);head.append(top,...(bar?[bar]:[]));if(!narrow)look.day!(head,day);},
+      chip:(chip,s,timed)=>{const at=b.dims.clock(s);
+        chip.prepend(wbIcon(b.dims.icon('type',String(s.assignment_type_id))||hourIcon(Number(at.slice(0,2))),12));
+        if(!timed&&b.view.rowHead.time){chip.append(el('span',{class:'wg-at'},at.replace(':00','')));chip.classList.toggle('wg-long',!at.endsWith(':00'));}},
+      people:(x,y)=>{for(const {key,dir} of b.view.sort){const way=dir==='desc'?-1:1,d=key==='hours'?x.hours-y.hours:key==='duties'?x.duties-y.duties:key==='name'?x.name.localeCompare(y.name,undefined,{numeric:true}):0;if(d)return way*d;}return 0;},
+    }:undefined,
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
-  };};
+  };
+  return look;};
 /** Before each draw of the Schedule: the look its grids are drawn in, for the open view when there is one. */
 export function dressSchedule(panel:HTMLElement,board:Board|null=null):Promise<void>{
   weekView.look=gridLook(board);panel.classList.add('wb-schedule');

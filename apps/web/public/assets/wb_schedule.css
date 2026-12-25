@@ -52,7 +52,9 @@
 .wg-away{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-2xs);font-variant-numeric:tabular-nums;color:var(--muted)}
 .wb-schedule .wk-head .wk-day-top>.wg-away{order:5}
 .wb-schedule .wk-head .wk-day-top:not(:has(.wk-wish))>.wg-away{margin-inline-start:auto}
-.wb-schedule .wk-head .wg-slim .wk-day-top>:is(.wk-wish,.wg-away){order:1}
+.wb-schedule .wk-head .wg-slim{column-gap:var(--space-1)}
+.wb-schedule .wk-head .wg-slim .wk-bar{flex-basis:16px}
+.wb-schedule .wk-head .wg-slim:has(.wk-wish):has(.wg-away) .wk-bar{display:none}
 .wb-schedule .wk-head>.wk-day>:not(.wk-day-top,.wk-bar){order:6}
 .wb-schedule .wk-corner{align-items:center}
 
@@ -76,11 +78,26 @@
 .wg-rank{flex:none;display:inline-grid;place-items:center;min-width:14px;font-size:var(--text-3xs);font-weight:700;opacity:.75;color:var(--duty-ink)}
 .wb-schedule .wk-rowhead-in>.clamp-2{line-height:20px}
 
+/* The grid of codes (schedule_grid.ts): the Week grid's day headings, and each duty by its icon, code and start. */
+.wb-schedule .sg-grid{--pg-col:var(--sched-date,72px)}
+.wb-schedule .sg-grid .pg-day.wk-day{padding-inline:var(--space-1-5);justify-content:flex-start;text-align:start}
+.wb-schedule .sg-grid .pg-day.wk-day .wk-day-top>span{font-size:var(--text-xs)}
+.wg-fix{display:inline-flex;align-items:center;gap:var(--space-0-5);font-size:var(--text-2xs);font-weight:600;color:var(--err-text)}
+.wb-schedule .sg-grid .pg-cell{align-items:center}
+.wb-schedule .sg-grid .pg-cell .pg-chip{flex-flow:row nowrap;width:auto;max-width:100%;gap:var(--space-1);padding:var(--space-0-5) var(--space-1-5);font-size:var(--text-2xs)}
+.wb-schedule .sg-grid .pg-chip>svg{flex:none}
+.wb-schedule .wk-head .wk-day-top>.wg-fix{color:var(--err-text)}
+@container (width < 96px){.wb-schedule .sg-grid .wk-day .wk-day-top>span,.wb-schedule .sg-grid .wk-day .wk-day-top>strong{font-size:var(--text-xs)}.wb-schedule .sg-grid .wk-day .wk-bar{flex-basis:16px}.wb-schedule .sg-grid .wk-day .wk-day-top>*{margin-inline-end:calc(-1 * var(--space-0-5))}
+  .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-chip.wg-long>svg{display:none}}
+.wb-schedule .sg-grid .pg-day.wk-day.wg-narrow{padding-inline:var(--space-1);column-gap:var(--space-1)}
+.wg-at{font-weight:500;font-variant-numeric:tabular-nums}
+.wb-schedule .sg-grid :is(.pg-hours,.pg-name>strong){font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}
+
 /* Something wrong is red, dashed only for an open place. */
 .wb-schedule .wk-cell .pchip.gap{container-type:normal}
 .wb-schedule .wk-cell>.wk-open-row{flex:0 1 auto}
 /* The mark beside the names says it, and reads it out. */
-.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark)>.wk-coverage-state[aria-label]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark,.pchip.gap)>.wk-coverage-state>[aria-hidden]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .wb-schedule .pchip.gap{background:transparent;border-color:var(--err);color:var(--err-text)}
 .wb-schedule .pchip.gap:hover{background:var(--err-soft)}
 .wb-schedule .pchip:has(>.iss-mark:not(.warning)){background:var(--err-soft);color:var(--err-text)}

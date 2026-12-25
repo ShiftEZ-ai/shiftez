@@ -60,6 +60,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     &&(!window||clock(s.end)>window.start&&clock(s.start)<window.end));
   // The view's names: only people whose labels clash among those shown expand (paper strips honorifics via paperLabels).
   const named=(weekView.forPrint?paperLabels:distinctNames)(shown.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id))))),read=dimensionReader(ctx.catalogues,named);
+  const look=weekView.forPrint||counts&&axes.rows!=='person'&&axes.columns!=='day'?null:weekView.look,table=look?.table;
   const units:Unit[]=shown.flatMap(s=>{const day=dayOf(s);return byPerson?(s.participants as Row[]).map(p=>({s,pid:String(p.person_id),day})):[{s,pid:'',day}];});
   const values=(k:Dim,u:Unit)=>read(k,u.s,u.pid,u.day);
   const time=isTime(axes.columns)?bucketsOf(days,axes.columns,weekStart,zone,today):null;
@@ -78,6 +79,9 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       if(held)l.units.push(u);
     }};
   for(const u of units)put(u,true);
+  // Everybody has a row when the view asks for it, unless a filter or a search says who is shown.
+  if(axes.rows==='person'&&table?.everyone()&&(!group||personDim(group)))for(const p of ctx.catalogues.people)
+    if(p.active!==false&&!p.archived_at&&!units.some(u=>u.pid===p.id))put({s:{participants:[]} as unknown as Row,pid:p.id,day:days[0]},false);
   // With people rows, an open session still opens its group and Then by of session values (a heading and the group's
   // Staffed / needed, no person line), so a run filling it has a heading to add the person under. Other rows of a
   // person's value (rank, programme, tag) would leave an empty heading nothing can fill live, so they get none.
@@ -102,10 +106,15 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // A weekend or today column's shading is that entry in the key, on its head and every cell (every mark has one).
   const shade=<E extends Element>(n:E,b:Bucket):E=>{if(b.weekend)markWeekend(key,n);if(b.today)markToday(key,n);return n;};
   const ctxCls=(b:Bucket)=>(b.weekend?' weekend':'')+(b.today?' today':'')+(time&&axes.columns==='day'&&data.context&&(b.key<data.workspace.starts_on||b.key>=data.workspace.ends_on)?' sd-ctx':'');
+  const dressed=!!table&&!!time&&axes.columns==='day';
   const lastHead=axes.rows==='person'?'Hours':'Total';
-  grid.append(el('div',{class:'pg-row pg-head',role:'row'},el('div',{class:'pg-name',role:'columnheader'},[group&&dimWord(group),sub&&dimWord(sub),rowsWord.label].filter(Boolean).join(' · ')),
-    ...columns.map(c=>shade(el('div',{class:'pg-day'+ctxCls(c)+(time?'':' sg-cat-head'),role:'columnheader','aria-label':c.label},time?el('small',{},c.head):null,el('span',{class:time?'':'truncate',title:time?undefined:c.label},time?c.sub:c.head)),c)),
-    el('div',{class:'pg-hours',role:'columnheader'},lastHead)));
+  const dayCell=(c:Bucket)=>shade(el('div',{class:'pg-day'+ctxCls(c)+(time?'':' sg-cat-head'),role:'columnheader','aria-label':c.label},time?el('small',{},c.head):null,el('span',{class:time?'':'truncate',title:time?undefined:c.label},time?c.sub:c.head)),c);
+  grid.append(el('div',{class:'pg-row pg-head'+(dressed?' wk-head':''),role:'row'},el('div',{class:'pg-name',role:'columnheader'},[group&&dimWord(group),sub&&dimWord(sub),rowsWord.label].filter(Boolean).join(' · ')),
+    ...columns.map(c=>{
+      if(!dressed)return dayCell(c);
+      const n=shade(el('div',{class:'pg-day wk-day'+ctxCls(c),role:'columnheader','aria-label':c.label}),c),own=shown.filter(s=>!s.context&&dayOf(s)===c.key),t=fill(own);
+      table!.day(n,c.key,checked&&own.length&&weekView.staffing?{have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,fix:own.filter(s=>broken.has(s.id)).length}:null,days.length>7);return n;}),
+    el('div',{class:'pg-hours',role:'columnheader'},table&&lastHead==='Hours'?'Duties · hours':lastHead)));
   scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:time?'date':'cell'});
   // A count cell is the drawn mark of what it counts (dom.ts legend `mark`).
   const counted=(n:HTMLElement)=>byPerson?key.mark(n,'duties',el('b',{class:'lg-mark','aria-hidden':'true'},'2'),'Duties',0)
@@ -134,7 +143,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     // The place is in its name unless a shown property says it (QA-127a): a row may be a person, not a place.
     const place=parts.some(x=>x.key==='location')?'':', '+labelOf(locations.get(s.location_id));
     b.setAttribute('aria-label',chipName(s,extra,!!clash,b)+place+(words.length?', '+words.join(', '):''));
-    const c=weekView.colourBy==='type'?dutyColour(s):colours.seenChip(s,u.pid,b);b.classList.add('duty-'+c);colours.codeMark(s,b);
+    const c=weekView.colourBy==='type'?dutyColour(s):colours.seenChip(s,u.pid,b);b.classList.add('duty-'+c);colours.codeMark(s,b);table?.chip(b,s,parts.some(x=>x.key==='time'));
     hoverCard(b,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${c}`},sessionCode(ctx,s)),el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatDate(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${shiftPlace(ctx,s)}`))),
       ...clashesOf(s,u.pid||undefined,true).map(x=>el('p',{class:'clash-tag'},clashText(x)))]);
     return b;};
@@ -146,7 +155,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const s=c&&sessions.get(c.dataset.session||'');if(s)openSession(s);
   });
   // Leave and wishes (the view's property, D80) on a person's day cells: people rows by day only.
-  const leaves=axes.rows==='person'&&axes.columns==='day'&&propertiesOf(weekView.props).some(p=>p.key==='leave'&&p.on)?leaveLayer(ctx,data,key,zone,days,true,hooks):null;
+  const leaves=axes.rows==='person'&&axes.columns==='day'&&(table?.leave()||propertiesOf(weekView.props).some(p=>p.key==='leave'&&p.on))?leaveLayer(ctx,data,key,zone,days,true,hooks):null;
   const cell=(list:Unit[],label:string,b:Bucket,pid='')=>{const n=drawCell(list,label,b);if(leaves&&pid){leaves.wish(n,pid,b.key);leaves.leave(n,pid,b.key);}return n;};
   const drawCell=(list:Unit[],label:string,b:Bucket)=>{
     const node=shade(el('div',{class:'pg-cell'+(counts?' sg-count':'')+ctxCls(b),role:'gridcell','data-col':b.key}),b);
@@ -192,19 +201,20 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
           :isOver?key.mark(n,'over',el('b',{class:'tl-over lg-mark','aria-hidden':'true'},'4/2'),'Overfilled',2):n;}),
       el('div',{class:'pg-hours',role:'gridcell'}));};
   const total=(line:Line)=>{
-    if(lastHead==='Hours')return `${Math.round(line.units.reduce((a,u)=>a+hoursOf(u),0))} h`;
+    if(lastHead==='Hours')return table&&!line.units.length?'':`${table?line.units.length+' · ':''}${Math.round(line.units.reduce((a,u)=>a+hoursOf(u),0))} h`;
     if(byPerson)return String(line.units.length);
     const own=sessionsOf(line.units);return checked?(({need,have})=>`${have}/${need}`)(fill(own)):String(own.length);};
   const order=(lines:Line[])=>lines.map(l=>({l,hours:l.units.reduce((a,u)=>a+hoursOf(u),0),code:l.pid?hooks.code(people.get(l.pid)):''}))
-    .sort((a,b)=>(axes.rows!=='person'?0:weekView.sortBy==='hours'?b.hours-a.hours:weekView.sortBy==='code'?a.code.localeCompare(b.code):0)||byValue(a.l.name,b.l.name)).map(x=>x.l);
+    .sort((a,b)=>(axes.rows!=='person'?0:table?table.people({hours:a.hours,duties:a.l.units.length,name:a.l.name},{hours:b.hours,duties:b.l.units.length,name:b.l.name}):weekView.sortBy==='hours'?b.hours-a.hours:weekView.sortBy==='code'?a.code.localeCompare(b.code):0)||byValue(a.l.name,b.l.name)).map(x=>x.l);
   // A group's heading by its id, with the rows it counts (the live auto-schedule view adds a person's row to them).
   const heads=new Map<string,{keys:Set<string>;count:HTMLElement}>();
-  const head=(name:string,id:string,keys:Set<string>,level:number)=>{
+  const head=(name:string,id:string,keys:Set<string>,level:number,by:Dim,held:Map<string,Map<string,Line>>)=>{
     const shut=collapsed.has(id);
     const t=groupToggle(el('strong',{class:'clamp-2',title:name},name),plural(keys.size,rowsWord.one,rowsWord.many),!shut,
-      ()=>{shut?collapsed.delete(id):collapsed.add(id);root.replaceWith(scheduleGrid(ctx,data,visible,days,axes,weekStart,hooks,window));},
+      ()=>{shut?collapsed.delete(id):collapsed.add(id);look?.folded?.();root.replaceWith(scheduleGrid(ctx,data,visible,days,axes,weekStart,hooks,window));},
       // A Then-by head says which group it is in: a grid's row heading has no level of its own to carry it.
       {cls:'wk-toggle',extra:level?[el('span',{class:'sr-only'},'in '+id.slice(0,-(name.length+3)))]:[]});
+    look?.heading(t,by,!shut,sessionsOf([...held.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units))));
     // The live auto-schedule view counts rows into an open group's chip (a collapsed group adds none, below).
     heads.set(id,{keys,count:t.querySelector<HTMLElement>('.gt-count')!});
     grid.append(el('div',{class:'pg-row pg-group'+(level?' sg-sub':''),role:'row','data-group':id},el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t)));
@@ -226,12 +236,13 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const keysOf=(m:Map<string,Map<string,Line>>)=>new Set([...m.values()].flatMap(x=>[...x.keys()]));
   // Collapse all / Expand all (the toolbar's Group) reach every head drawn here.
   shownGroups.length=0;
-  for(const [g,subs] of [...tree.entries()].sort((a,b)=>byValue(a[0],b[0],group?groupWay(group):1))){
+  const wanted=group&&look?.groups?.(shown),place=wanted?new Map(wanted.map((name,i)=>[name,i])):null;
+  for(const [g,subs] of [...tree.entries()].sort((a,b)=>(place?(place.get(a[0])??1e6)-(place.get(b[0])??1e6):0)||byValue(a[0],b[0],group?groupWay(group):1))){
     if(group){shownGroups.push(g);if(sub)for(const sg of subs.keys())shownGroups.push(`${g} › ${sg}`);}
-    if(group&&head(g,g,keysOf(subs),0))continue;
+    if(group&&head(g,g,keysOf(subs),0,group,subs))continue;
     if(coverRow)grid.append(coverLine([...subs.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units)).concat(openIn.get(g)||[])));
     for(const [sg,map] of [...subs.entries()].sort((a,b)=>byValue(a[0],b[0],sub?groupWay(sub):1))){
-      if(sub&&head(sg,`${g} › ${sg}`,new Set(map.keys()),1))continue;
+      if(sub&&head(sg,`${g} › ${sg}`,new Set(map.keys()),1,sub,new Map([[sg,map]])))continue;
       lines(map,sub?`${g} › ${sg}`:g);
     }
   }

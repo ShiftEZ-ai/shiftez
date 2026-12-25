@@ -195,6 +195,11 @@ export type HeadBy=Dim|'none';
  *  session. `note`: the state in words. */
 export type SummaryCell={shut:boolean;sessions:Row[];have:number;need:number;state:'short'|'over'|'ok';note:string;trouble:(s:Row)=>boolean;words:(s:Row)=>string;hour:(s:Row)=>number;open:(s:Row)=>void};
 /** The new Schedule's dressing of the Week grid (wb_grid.ts): it adds to the headings this grid drew, never to what they do. */
+/** A day's numbers in the grid of codes: places filled of needed, and sessions to fix. */
+export type DayNumbers={have:number;need:number;short:boolean;over:boolean;pct:number;fix:number};
+export type TableLook={/** People with no duty in these days have a row too. */everyone:()=>boolean;/** Leave and wishes on a person's days. */leave:()=>boolean;
+  day:(head:HTMLElement,day:string,n:DayNumbers|null,/** More days than a week: the number of people away has no room. */narrow:boolean)=>void;chip:(chip:HTMLElement,session:Row,timed:boolean)=>void;
+  /** The view's sort on two people; 0 leaves them to their names. */people:(a:{hours:number;duties:number;name:string},b:{hours:number;duties:number;name:string})=>number};
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
   /** The colour of a session, or of one duty on it (the view's palette and colour rules). */tint?:(s:Row,p?:Row)=>string;
   /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;
@@ -202,6 +207,7 @@ export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,session
   /** A person's name on a session, for what the view adds to it (their rank). */person?:(chip:HTMLElement,person:Row,session:Row)=>void;
   /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;
   /** A day's heading, for what the view adds to it. */day?:(head:HTMLElement,day:string)=>void;
+  /** The grid of codes and counts (schedule_grid.ts), dressed. */table?:TableLook;
   /** A group was opened or closed by hand. */folded?:()=>void;
   summary:(cell:SummaryCell)=>HTMLElement[];
   /** What stands under the grid on its days (the people panel), and the choice of a place to fill in it: false leaves it

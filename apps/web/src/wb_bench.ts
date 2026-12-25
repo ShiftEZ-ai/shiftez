@@ -12,7 +12,7 @@ import {sayFinding as findingWords} from './findings.js';
 import {rankOn} from './team_view.js';
 import {hourIcon,iconTile} from './wb_grid.js';
 import {wbIcon} from './wb_icons.js';
-import {applyCover,leftToChoose,planCover,type CoverPlan,type CoverRow} from './wb_cover.js';
+import {applyCover,checkFirst,leftToChoose,needsCheck,planCover,type CoverPlan,type CoverRow} from './wb_cover.js';
 import type {ScheduleView} from './wb_view.js';
 import type {Row as Saved,WorkspaceData} from './types.js';
 
@@ -200,7 +200,9 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       title.append(el('span',{class:'wg-say'},'Nothing is saved until you press Cover'));bar.insertBefore(apply,fold);
     };
     void planCover(w.id,id).then(plan=>{if(alive(grid))draw(plan);}).catch(e=>{if(alive(grid))
-      grid.replaceChildren(el('div',{class:'wg-wait',role:'alert'},(e as Error).message,button('Try again',()=>redraw(),'secondary small')));});
+      grid.replaceChildren(needsCheck(e)
+        ?el('div',{class:'wg-wait',role:'status'},'The rota changed since its last check. Check it to see who can cover.',button('Check now',async()=>{await checkFirst(w.id);await hooks.refresh();},'secondary small'))
+        :el('div',{class:'wg-wait',role:'alert'},(e as Error).message,button('Try again',()=>redraw(),'secondary small')));});
   }
   function choose(shift:Row){
     // Nobody more is needed, only one of them named to lead: that is chosen on the session.

@@ -24,10 +24,13 @@ _GROUPS = frozenset({'person_ids', 'category_ids', 'programme_ids', 'rotation_ty
 def covered_words(lines, behind):
     """The one sentence for a covered line. `behind`: {number: the lines that come before it}, as without_effect gives it."""
     said = sorted({(k, key, lines[k]['numbers'][key]['value']) for key, ks in behind.items() for k in ks})
+    by = f"Covered by {' and '.join(f'line {k + 1}' for k in dict.fromkeys(k for k, _, _ in said))}"
+    if all(key == 'max' and value == 0 for _, key, value in said):
+        return f'{by}: not allowed at all'
     numbers = ' and '.join(dict.fromkeys(f"{'at most' if key == 'max' else 'at least'} {value:g}" for _, key, value in said))
     ending = ('are always reached first' if ' and ' in numbers else 'is always reached first') if all(key == 'max' for _, key, _ in said) else (
         'always come first' if ' and ' in numbers else 'always asks for as much')
-    return f"Covered by {' and '.join(f'line {k + 1}' for k in dict.fromkeys(k for k, _, _ in said))}: {numbers} {ending}"
+    return f'{by}: {numbers} {ending}'
 
 
 def settled(data, a, b):

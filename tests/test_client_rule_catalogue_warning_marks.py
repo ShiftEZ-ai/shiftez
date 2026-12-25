@@ -48,8 +48,8 @@ def test_a_covered_line_is_said_in_the_servers_words_and_names_the_tighter_one(c
 
 def test_a_covered_line_always_names_what_covers_it(client_modules):
     """"Covered" alone is the Schedule's word for a session that has all its people."""
-    assert run(client_modules, "[m.issueMark('no_effect','≤ 4 and ≥ 1').text,m.issueMark('no_effect').text]", {}) == [
-        '⚠ Covered by ≤ 4 and ≥ 1', '⚠ Covered by another line']
+    assert run(client_modules, "[m.issueMark('no_effect','≤ 4 and ≥ 1').text,m.issueMark('no_effect').text,m.issueMark('no_effect','Not allowed').text]", {}) == [
+        '⚠ Covered by ≤ 4 and ≥ 1', '⚠ Covered by another line', '⚠ Covered by “Not allowed”']
 
 
 def test_a_split_placement_order_is_a_warning_in_the_servers_words(client_modules):

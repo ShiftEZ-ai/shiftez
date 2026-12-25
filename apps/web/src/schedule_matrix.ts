@@ -78,7 +78,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
       rest.length||load?el('small',{class:'truncate'},rest.length?rest.join(' · '):plural(load,'duty','duties')):null)),...o.columns.map(c=>cell(r.sessions,within(at,rows,r.key),c,r.name))));}};
   const head=(g:DimGroup,at:Scope,open:boolean,toggle?:()=>void)=>{
     // A Then by heading only names its rows: nothing there opens or closes.
-    const t=!toggle?el('span',{class:'wk-toggle fixed','data-ctip':g.name},el('strong',{class:'clamp-2'},g.name),' ',el('span',{class:'gt-count'},String(g.sessions.length))):groupToggle(el('strong',{class:'clamp-2'},g.name),g.sessions.length,open,toggle,{cls:'wk-toggle',attrs:{'data-ctip':g.name}});
+    const t=!toggle?el('span',{class:'wk-toggle fixed','data-ctip':g.name},el('strong',{class:'clamp-2'},g.name),' ',el('small',{},String(g.sessions.length))):groupToggle(el('strong',{class:'clamp-2'},g.name),g.sessions.length,open,toggle,{cls:'wk-toggle',attrs:{'data-ctip':g.name}});
     t.prepend(...(toggle?[wbIcon(open?'chevron-down':'chevron-right',14)]:[]),...(g.icon?[iconTile(g.icon,g.hue)]:[]));
     grid.append(el('div',{class:'wk-row wk-group'+(toggle?'':' wk-subgroup'),role:'row'},el('div',{class:'wk-group-head',role:'rowheader'},t),
       ...o.columns.map(c=>{const list=inColumn(g.sessions,c);return shade(el('div',{class:'wk-cell wk-sum',role:'gridcell'},list.length?count(list,at,c,g.name):null),c);})));

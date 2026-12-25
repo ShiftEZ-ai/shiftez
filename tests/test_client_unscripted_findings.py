@@ -80,3 +80,23 @@ def test_score_why_labels_lost_points_with_pts_unit(client_modules):
     assert '−100 pts' in got['bars']
     assert '−12.5 pts' in got['bars']
     assert '−100.0' not in got['bars']
+
+
+def test_score_why_says_each_lost_point_and_each_person_once(client_modules):
+    """A part's points stand beside its bar: a reason says its own only when the part has several. Someone whose every
+    reason is in that list is not named again below it."""
+    fair, cover, late = '8 h vs aim 4.0', '4 h uncovered', '9 h vs aim 4.0'
+    score = {
+        'score': 50, 'publishable': True, 'blocking_count': 0,
+        'components': {'coverage': {'value': 0.5, 'weight': 1, 'lost': 20}, 'fairness': {'value': 0.5, 'weight': 1, 'lost': 30}},
+        'why': [{'component': 'coverage', 'points': 20, 'text': cover}, {'component': 'fairness', 'points': 18, 'text': fair},
+                {'component': 'fairness', 'points': 12, 'text': late}],
+        'people': {'told': {'score': 10, 'issues': [{'points': 18, 'text': fair}]},
+                   'more': {'score': 40, 'issues': [{'points': 1, 'text': 'A wish not met'}]}},
+    }
+    got = _run_node(client_modules, 'score.js', """
+        const parts = m.scoreWhy(a, id => id);
+        console.log(JSON.stringify({ why: parts[2].textContent, people: parts[3].textContent }));
+        """, score)
+    assert '20.0' not in got['why'] and '−18.0' in got['why'] and '−12.0' in got['why']
+    assert 'more' in got['people'] and 'told' not in got['people']

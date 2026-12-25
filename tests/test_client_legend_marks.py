@@ -511,7 +511,7 @@ def test_day_and_month_schedule_legends_keep_duty_entries_together_before_states
         ['c:t:t-m', 'Morning'],
         ['c:t:t-a', 'Afternoon'],
         ['c:t:t-o', 'On-call'],
-        ['issue', 'Must fix: breaks a rule or double-booked'],
+        ['issue', 'Must fix'],
         ['tag:lead', 'Team lead'],
         ['closed', 'Session closed'],
         ['diff', 'Differs from published'],

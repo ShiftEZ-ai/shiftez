@@ -11,7 +11,7 @@ import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedSchedule
 import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
-import {issueGlyph} from './issue_marker.js';
+import {issueGlyph,SEVERITY_WORDS} from './issue_marker.js';
 import {byValue} from './schedule_dimensions.js';
 import {UNLINKED_STAFF} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
@@ -479,7 +479,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     if(o.view==='month'&&day===o.today)key.mark(b,'today',el('span',{class:'lg-swatch lg-today-num','aria-hidden':'true'},String(Number(day.slice(8)))),'Today',LEGEND_ORDER.day);
     // Year rings today and underlines a named date (its words are its tip): both are marks, so both are in the key.
     if(o.view==='year'&&day===o.today)key.mark(b,'today-ring',el('span',{class:'lg-swatch lg-today-ring','aria-hidden':'true'}),'Today',LEGEND_ORDER.day);
-    if(o.view==='year'&&marks(day)?.length)key.mark(b,'date-mark',el('span',{class:'lg-date-mark','aria-hidden':'true'},'7'),'Named date (holiday or date off)',LEGEND_ORDER.day);
+    if(o.view==='year'&&marks(day)?.length)key.mark(b,'date-mark',el('span',{class:'lg-date-mark','aria-hidden':'true'},'7'),'Holiday or date off',LEGEND_ORDER.day);
     cells.set(day,b);return b;
   };
   // One tab stop; arrows move by day and week, Page Up/Down by month, Enter opens the day (APG grid keys on a group of buttons).
@@ -642,7 +642,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
         el('span',{class:'sd-span','aria-hidden':'true'}),
         time||text.length?el('span',{class:'sd-words'},text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,' ',time?el('time',{'data-part':'time'},time.text):null):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
-        issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
+        issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),SEVERITY_WORDS.error,LEGEND_ORDER.mark);})():null,
         open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
       if(layer==='draft')bar.dataset.session=s.id;
       // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says. The key

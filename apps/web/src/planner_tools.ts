@@ -426,8 +426,8 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       const state=(n:HTMLElement)=>{if(issue)key.mark(n,'issue:error',issueGlyph('error'),SEVERITY_WORDS.error);
         if(!items.length)return key.mark(n,'none',el('span',{class:'cov-key none','aria-hidden':'true'}),'No session',LEGEND_ORDER.mark,{said:true});
         if(says.kind==='covered')return key.mark(n,'full',el('span',{class:'cov-key full','aria-hidden':'true'},icon('check')),'Covered');
-        if(says.kind==='unchecked')return key.mark(n,'unchecked',el('span',{class:'cov-key unchecked','aria-hidden':'true'},checked?el('span',{class:'cov-ring'}):'n/n'),checked?'Filled, not checked':'Sessions staffed, not checked');
-        return key.mark(n,says.kind==='role'?'short-role':says.kind,el('span',{class:'cov-key '+kind,'aria-hidden':'true'}),({role:'Role gap: needs a team lead, skill or supervisor',short:'Open: needs people',advisory:'Advisory gap',over:'Overfilled'})[says.kind],LEGEND_ORDER.mark,says.kind==='short'?{said:true}:undefined);};
+        if(says.kind==='unchecked')return key.mark(n,'unchecked',el('span',{class:'cov-key unchecked','aria-hidden':'true'},checked?el('span',{class:'cov-ring'}):'n/n'),checked?'Filled, not checked':'Staffed, not checked');
+        return key.mark(n,says.kind==='role'?'short-role':says.kind,el('span',{class:'cov-key '+kind,'aria-hidden':'true'}),({role:'Role gap',short:'Open places',advisory:'Advisory gap',over:'Overfilled'})[says.kind],LEGEND_ORDER.mark,says.kind==='short'?{said:true}:undefined);};
       if(!items.length){td.append(state(el('span',{class:'cov-cell none','aria-label':`${row.name}, ${formatDate(day,zone)}: no sessions`})));}
       else{
         const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${shown}, ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},

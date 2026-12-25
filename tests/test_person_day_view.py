@@ -50,14 +50,15 @@ def test_each_line_says_whether_it_holds_was_replaced_or_has_no_effect(h):
 
 def test_the_check_says_the_same_without_the_lines_that_have_no_effect(h):
     a = h.seed['people'][0]
-    mine, clinic = tree(among('person_ids', a)), tree(among('service_ids', h.seed['services'][0]))
-    lines = [limit(1), limit(2, where=clinic), limit(3, who=mine, where=clinic)]
+    mine, (clinic, other) = tree(among('person_ids', a)), [tree(among('service_ids', service)) for service in h.seed['services'][:2]]
+    lines = [limit(1), limit(2, where=clinic), limit(2, where=other), limit(3, who=mine, where=other)]
     spacing = [rest(20), rest(8, who=mine), rest(12, who=tree(among('category_ids', h.seed['category'])))]
     records = [approve(h, propose(h, entry, rows, catalogue_version=2)['record']) for entry, rows in (('workload_limit', lines), ('duty_spacing', spacing))]
     found = states(view(h, a, MONDAY))
     idle = {line_id for line_id, (state, _) in found.items() if state == 'no_effect'}
-    # The person's own number at the clinic replaces the clinic's, and neither can decide anything beside one a week.
-    assert idle == {lines[2]['id'], spacing[1]['id'], spacing[2]['id']} and found[lines[1]['id']][0] == 'replaced'
+    # Two at a clinic decide nothing beside one a week. The person's own number replaces a clinic's: an exception is never covered.
+    assert idle == {lines[1]['id'], spacing[1]['id'], spacing[2]['id']}
+    assert found[lines[2]['id']] == ('replaced', [lines[3]['id']]) and found[lines[3]['id']] == ('holds', [])
     w = h.shift(h.workspace(), people=[a])['workspace']
     data = h.snapshot(w)
     less = deepcopy(data)

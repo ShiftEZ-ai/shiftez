@@ -46,7 +46,7 @@ def without_effect(policy, would, parents=None, same_groups=None):
     some day of its dates (line id -> set); `same_groups`: those whose groups do not change in that time (`settled`; None:
     everybody, as on one single day); `parents`: each place's place above it, as a line at a site holds in its rooms. A number
     of one person may be behind another line than that of the next; a need or a limit of a whole session is behind one line.
-    A line that holds a tighter one back, as an exception does, is not covered. Two lines that say the same of the same people
+    An exception, a line that takes a number from a broader one, is never covered. Two lines that say the same of the same people
     are never both covered."""
     rule = policy['definition']['rule']
     lines, entry = rule.get('lines') or [], _entry(rule)
@@ -55,7 +55,7 @@ def without_effect(policy, would, parents=None, same_groups=None):
         return {}
     winners, spans, out, parents = outranking_by_number(policy), _spans(rule, lines, policy), {}, parents or {}
     wheres, whos = ([_Selector(line.get(side)) for line in lines] for side in ('where', 'who'))
-    measures, theirs = {}, {}
+    measures, theirs, times = {}, {}, [(_days(line), _hours(line)) for line in lines]
     # Only lines that count the same thing at a clinic they share are ever compared, the tightest first: many lines stay quick.
     alike = defaultdict(list)
     for key, found in setters.items():
@@ -94,21 +94,14 @@ def without_effect(policy, would, parents=None, same_groups=None):
     def around(n, k, key):
         """Whether line k holds wherever and whenever line n does (both count the same)."""
         kind, settings, _ = measures[n, key]
-        return dated(k, n) and spans[k][0] <= spans[n][0] and spans[k][1] >= spans[n][1] and _provable(kind, settings, key, lines[n], lines[k], whos[n], whos[k]) and wheres[n].inside(wheres[k], parents)
+        return (dated(k, n) and spans[k][0] <= spans[n][0] and spans[k][1] >= spans[n][1] and wheres[n].inside(wheres[k], parents)
+                and _provable(kind, settings, key, times[n], times[k], whos[n], whos[k]))
 
     # A more specific line whose strength is blank takes it from a broader one: without that one it would be another strength.
     blank = any(number.get('level', 'mandatory') is None for line in lines for number in (line.get('numbers') or {}).values())
     lends = {(m, key) for (_, key), broader in (_broader_levels(lines, _by_number(rule)) if blank else {}).items() for m in broader}
-    holds_back = defaultdict(list)
-    for (other, key), wins in winners.items():
-        for n in wins:
-            if lines[other]['numbers'][key].get('value') is not None:
-                holds_back[n, key].append(lines[other]['numbers'][key]['value'])
-
-    def lifts(n, key, behind):
-        """Whether line n takes this number from a broader line that is tighter than those n is behind: without n that one holds."""
-        sign = -1 if key == 'min' else 1
-        return any(sign * value < max(sign * lines[k]['numbers'][key]['value'] for k in behind) for value in holds_back[n, key])
+    # An exception keeps a broader line from these people. Without it that line holds for them again and lists its own findings.
+    replaces = {(n, key) for (_, key), wins in winners.items() for n in wins}
 
     def before(n, key):
         kind, _, body = measures[n, key]
@@ -117,9 +110,8 @@ def without_effect(policy, would, parents=None, same_groups=None):
         for amount, k in merge(*(alike.get((key, kind, body, place), ()) for place in dict.fromkeys((None, wheres[n].clinics[0])))):
             if amount > own:
                 break
-            if k == n or not (everyone & held(k, key)) or not around(n, k, key):
+            if k == n or not around(n, k, key) or not (both := everyone & held(k, key)):
                 continue
-            both = everyone & held(k, key)
             mutual = amount == own and around(k, n, key)
             if both == everyone and always(n, k, everyone) and not (mutual and everyone == held(k, key)):
                 return [k]  # one line is enough, the tightest of them
@@ -135,7 +127,7 @@ def without_effect(policy, would, parents=None, same_groups=None):
         if set(numbers) <= {'min', 'max'} and all(number.get('value') is not None for number in numbers.values()):
             found = {}
             for key in sorted(numbers):
-                if (n, key) in lends or (behind := before(n, key)) is None or lifts(n, key, behind):
+                if (n, key) in lends or (n, key) in replaces or (behind := before(n, key)) is None:
                     break
                 found[key] = behind
             else:
@@ -151,9 +143,9 @@ def _days(line):
     return set(line.get('weekdays') or range(7))
 
 
-def _provable(kind, settings, key, line, other, who, their_who):
-    same_time = _days(line) == _days(other) and _hours(line) == _hours(other)
-    if not same_time and not (_days(line) <= _days(other) and _hours(other) in (_hours(line), ('00:00', '24:00'))):
+def _provable(kind, settings, key, time, other, who, their_who):
+    same_time = time == other
+    if not same_time and not (time[0] <= other[0] and other[1] in (time[1], ('00:00', '24:00'))):
         return False
     if key == 'max':
         return (kind in _TOTALS or kind in _RUNS and same_time
@@ -188,7 +180,7 @@ class _Selector:
                 seen.add(place)
                 place = (parents or {}).get(place)
             return False
-        return all(field in self.choices and all(value in values or field == 'location_ids' and within(value, values) for value in self.choices[field])
+        return all(field in self.choices and (self.choices[field] <= values or field == 'location_ids' and all(within(value, values) for value in self.choices[field]))
                    for field, values in wide.choices.items())
 
 

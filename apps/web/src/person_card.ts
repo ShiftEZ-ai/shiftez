@@ -13,6 +13,7 @@ import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {sessionPlace} from './schedule_item.js';
+import {hoursNow} from './person_hours.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -92,8 +93,9 @@ function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLEle
   if(next)facts.push(['Next',el('span',{class:'pc-lines'},...card.coming_up.map(duty=>el('span',{},
     `${formatDate(duty.start,zone)} · ${formatTime(duty.start,zone)} ${duty.duty_type}`)))]);
   const period=card.workload?.periods.find(x=>x.key==='this_rota')||card.workload?.periods.find(x=>x.key==='this_month');
-  if(period){const cap=period.limits.filter(l=>l.kind==='max_hours').sort((a,b)=>b.actual-b.maximum-(a.actual-a.maximum))[0];
-    facts.push(['Hours',cap?`${num(period.totals.hours)} of ${num(cap.maximum)}`:`${num(period.totals.hours)} h`]);
+  const worked=hoursNow(card,zone);
+  if(worked)facts.push(['Hours',`${num(worked.hours)} ${worked.maximum==null?'h':`of ${num(worked.maximum)} h`} · ${worked.period}`]);
+  if(period){
     if(typeof period.totals.session_units==='number'){
       const unitQuota=(period.quotas||[]).find(q=>q.metric==='session_units'&&!((q.assignment_type_ids as unknown[]|undefined)?.length));
       facts.push(['Session units',unitQuota?.amount!=null?`${unitNum(period.totals.session_units)} of ${unitNum(Number(unitQuota.amount))}`:unitNum(period.totals.session_units)]);

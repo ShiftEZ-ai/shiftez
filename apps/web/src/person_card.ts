@@ -21,7 +21,8 @@ import type {Row} from './types.js';
 
 export type CardHooks={
   /** Opens another tab of the hub (Rules). */tab?:(key:string)=>void;
-  /** Records leave for this person (the one availability form). */leave?:()=>void};
+  /** Records leave for this person (the one availability form). */leave?:()=>void;
+  /** To read only: no Add, Edit or Add leave (another person's card on a phone). Copy and Call stay. */read?:boolean};
 type ContactType=ContactTypeInput&{id:string;revision:number};
 type Member={person_id:string;display_name?:string;rank?:string;supervisor_person_id?:string|null};
 
@@ -78,10 +79,10 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   // The card's own key (the shared legend, as the session panel's): today's team boxes, as drawn (every mark has one).
   const key=legend('Key'),duties=card.today.map(d=>el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true})),' '+dutyWords(d)),team(ctx,p,d,key)));
   const next=card.coming_up[0],coming=card.coming_up.map(d=>line(formatDay(d.start,zone),formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true}),dutyWords(d)));
-  const leave=awayLines(card,zone).map(a=>line('',a.dates,a.label)),contacts=contactRows(ctx,p,name,card.contacts,types);
+  const leave=awayLines(card,zone).map(a=>line('',a.dates,a.label)),contacts=contactRows(ctx,p,name,card.contacts,types,!!hooks.read);
   const link=(words:string,run:()=>void)=>button(words,run,'',{class:'link-button'});
   const schedule=card.actions.includes('schedule.open')?link('Open in Schedule',()=>ctx.navigate(`schedule/week/${next?toLocal(next.start,zone).slice(0,10):today}?person=${encodeURIComponent(p.id)}`)):null;
-  const addLeave=card.actions.includes('availability.record')&&hooks.leave?link('Add leave',hooks.leave):null;
+  const addLeave=card.actions.includes('availability.record')&&hooks.leave&&!hooks.read?link('Add leave',hooks.leave):null;
   return [who,group('Today',...duties),group('Next',...coming),group('Leave',firstOf(leave,3,['absence','absences'],'pc-body')),
     group('Contact',contacts.list,contacts.add),group('Hours',...hoursFacts(card,zone)),group('Can do',...canDo(ctx,card,today)),
     card.rules?group('Rules',rulesCount(card.rules.length,hooks.tab)):null,schedule||addLeave?el('div',{class:'pc-links'},schedule,addLeave):null,key.root].filter((x):x is HTMLElement=>!!x);
@@ -148,10 +149,10 @@ function team(ctx:Context,p:Row,d:PersonCardDuty,key:Legend):HTMLElement|null{
 /** Every contact this reader may see, always shown (owner): its type's label, then the value in full. Tapping the value
  *  copies it; Message and Call sit on the row only where the type's configuration gives a dial target; Edit where the
  *  server says this reader may change it; Add for an empty type they may fill. Order and labels are the server's. */
-function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],types:ContactType[]):{list:HTMLElement|null;add:HTMLElement|null}{
+function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],types:ContactType[],read=false):{list:HTMLElement|null;add:HTMLElement|null}{
   const shown=contacts.filter(c=>c.value),today=departmentToday();
   const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
-  const empty=types.filter(t=>activeOn(t as unknown as Row,today)&&(admin||own&&t.edited_by==='person_and_admins')&&contactVisibleTo(t.visibility,ctx.me,p.id)
+  const empty=read?[]:types.filter(t=>activeOn(t as unknown as Row,today)&&(admin||own&&t.edited_by==='person_and_admins')&&contactVisibleTo(t.visibility,ctx.me,p.id)
     &&!shown.some(c=>c.contact_type_id===t.id));
   if(!shown.length&&!empty.length)return {list:null,add:null};
   const copy=async(c:VisibleContact)=>{try{await navigator.clipboard.writeText(c.value);notify('Copied.');}catch{notify(`Copying is blocked here. ${c.name} ${c.value}`,'info');}};
@@ -160,7 +161,7 @@ function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],typ
     const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${label} ${c.value}`,'data-tip':'Copy'},el('small',{},label),el('span',{class:'mono'},c.value));
     value.addEventListener('click',()=>void copy(c));
     return el('li',{class:'pc-contact'},value,el('span',{class:'pc-contact-actions'},
-      c.can_edit&&t?iconButton('Edit '+label,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
+      c.can_edit&&t&&!read?iconButton('Edit '+label,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
       iconButton('Copy '+label,'copy',()=>void copy(c),{class:'pc-act'}),
       act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${label} ${c.value}`,'data-tip':`${act.verb} ${label}`},icon(act.icon)):''));};
   return {list:shown.length?el('ul',{class:'pc-contacts','aria-label':'Contact'},...shown.map(row)):null,

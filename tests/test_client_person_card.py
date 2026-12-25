@@ -27,7 +27,7 @@ WEEK = lambda *limits: period('this_week', '2026-12-20', '2026-12-27', 40, limit
 ROTA = lambda *limits, **more: period('this_rota', '2026-12-01', '2027-01-01', 160, limits, **more)
 
 
-def drawn(client_modules, card, lists=None, own=False, tab=True):
+def drawn(client_modules, card, lists=None, own=False, tab=True, hooks=''):
     """Each group's title and words, as drawn for one reader."""
     source = (client_modules / 'person_card.js').read_text(encoding='utf-8')
 
@@ -38,7 +38,7 @@ Date.now=()=>Date.parse({json.dumps(NOW)});
 const m=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent({json.dumps(source)}));
 const ctx={{catalogues:{json.dumps(lists or {})},navigate(){{}},me:{{person_id:{json.dumps('p1' if own else 'me')},roles:[],organisation:{{timezone:'UTC'}}}}}};
 const words=n=>n.textContent.replace(/\\s+/g,' ').trim(),titled=n=>n.children[0]?.tagName==='H3';
-const parts=m.drawForTest(ctx,{{id:'p1',revision:1,display_name:'Dr Synthetic Person'}},{json.dumps(card)},[],{{{'tab(){}' if tab else ''}}});
+const parts=m.drawForTest(ctx,{{id:'p1',revision:1,display_name:'Dr Synthetic Person'}},{json.dumps(card)},[],{{{hooks or ('tab(){}' if tab else '')}}});
 console.log(JSON.stringify(parts.map(n=>titled(n)?[words(n.children[0]),words(n.children[1])]:['',words(n)])));process.exit(0);
 """)
 
@@ -84,3 +84,12 @@ def test_staff_get_no_new_fact_about_a_colleague(client_modules):
     assert not any(word in colleague for word in (*TAGS, 'Community', 'Cohort 27'))
     own = ' '.join(w for _, w in drawn(client_modules, card(), own=True))
     assert 'Community' in own and 'Cohort 27' in own and not any(tag in own for tag in TAGS)
+
+
+def test_a_card_to_read_keeps_the_facts_and_offers_no_change(client_modules):
+    """Someone else's card on a phone: the same facts, Copy stays, nothing edits the contact or adds leave."""
+    full = card(actions=['schedule.open', 'availability.record'], rules=[{}], contacts=[
+        {'id': 'c1', 'revision': 1, 'contact_type_id': 't', 'name': 'Mobile', 'kind': 'phone', 'icon': '', 'sort_order': 1, 'value': '+1 555 0142', 'can_edit': True}])
+    edit, read = (drawn(client_modules, full, LISTS, hooks=h) for h in ('leave(){},tab(){}', 'leave(){},read:true'))
+    assert 'Add leave' in str(edit) and 'Add leave' not in str(read)
+    assert [g for g in edit if g[0]] == [g for g in read if g[0]]

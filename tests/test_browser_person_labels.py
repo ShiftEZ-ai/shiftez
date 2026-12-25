@@ -121,10 +121,7 @@ def test_where_is_everyone_rows_show_the_label(browser, live_server, h, view, sc
         expect(name).to_have_attribute('data-tip', full[pid])
         shown = name.evaluate('n=>n.firstChild.textContent')
         assert shown != full[pid] and shown.endswith(full[pid].split()[-1]), shown
-        if view['width'] > 720:
-            expect(who).to_have_accessible_name(re.compile('^' + re.escape(f'{shown}, {full[pid]}: open')))  # says both
-        else:  # a phone: the name is not a button (M29); the full name is read after the label
-            expect(name).to_contain_text(f'{shown}, {full[pid]}')
+        expect(who).to_have_accessible_name(re.compile('^' + re.escape(f'{shown}, {full[pid]}: open')))  # says both, on a phone too
         shot(page, 'where-is-everyone', view, scheme)
     finally:
         context.close()

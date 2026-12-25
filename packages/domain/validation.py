@@ -1563,7 +1563,7 @@ def restricted_intervals(data, policy, start, end, person_id=None):
             continue
         a = local_clock(day, rule["start_time"], zone)
         end_day = day + timedelta(days=1) if rule["end_time"] != "24:00" and rule["end_time"] <= rule["start_time"] else day
-        b = local_clock(end_day, rule["end_time"], zone)
+        b = local_clock(end_day, rule["end_time"], zone, end=True)
         if policy.get("starts_on"):
             a = max(a, _midnight(policy["starts_on"], zone))
         if policy.get("ends_on"):

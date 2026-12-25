@@ -368,6 +368,8 @@ OWN_LINE = 'own_line_of'
 OUTRANKED = 'outranked_by'
 INHERITED_LEVEL = 'inherited_level'
 COUNT_BUCKET = 'count_bucket'
+# The part of a duty that one calendar week counts: (first day of that part, whole start, whole end). See `week_parts`.
+COUNTED = '_counted_part'
 INTERNAL = frozenset({OVERRIDDEN, OWN_LINE, OUTRANKED, INHERITED_LEVEL, COUNT_BUCKET})
 DATED_PERSON_FIELDS = (PERSON_FIELDS - {'person_ids', 'tags'}) | INTERNAL
 SCOPE_CONTEXT_BUDGET = 65536
@@ -1110,7 +1112,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
                     and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day)
                                               for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:
-            return {value for value in values if _inherited_level(data, value, person_id, a, b, shift=shift)}
+            return {value for value in values if _inherited_level(
+                data, value, person_id, a, b, shift=shift, day=shift[COUNTED][0] if shift and COUNTED in shift else None)}
         if field == OVERRIDDEN:
             return {o['id'] for o in selector_policies(data, values) if valid_dates(o, a, b, zone)
                     and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)}
@@ -1392,6 +1395,8 @@ def _number_of(source, number):
 def _counted_from(data, line, level, shift):
     """The days that name the weeks a duty is counted in: its own (None) and, for hours, the first day of a week it runs on into.
     A narrower must replaces a broader one for that duty only as a must in both: otherwise its hours in one week would be missing."""
+    if shift and COUNTED in shift:
+        return (shift[COUNTED][0],)  # one week's part of it: asked for that week alone
     if not shift or not shift.get('end') or not line.get('inherit', {}).get(level_selector(level)[1], {}).get('hours'):
         return (None,)
     tz = zone_info(data['organisation']['timezone'])

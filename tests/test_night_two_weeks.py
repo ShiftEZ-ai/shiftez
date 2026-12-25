@@ -1,0 +1,127 @@
+"""Hours a week, and a night over the week's end: each part of it is asked under the strength of its own week (#4751).
+
+A blank strength is one strength in each calendar week, so the same line can be a must in one week and an advice in the
+next. A night here has twelve hours: from Sunday, four in the week it starts in and eight in the next."""
+import copy
+import random
+
+import pytest
+
+from packages.domain.conditions import COUNTED
+from packages.domain.cp_sat import generate as cp_sat
+from packages.domain.generation import generate as greedy
+from packages.domain.time import aware
+from packages.domain.validation import evaluate, week_parts
+from tests.test_blank_dated import ADVICE, BLANK, DAYS, MUST, WEEKS, errors, on, rule, world
+
+pytestmark = pytest.mark.unit
+
+ORDER = ['low', 'medium', 'high', 'critical', MUST]
+
+
+def hours(lines):
+    """`lines`: (tier, hours a week, strength, first day, end day)."""
+    policy = rule('a limit a week', lines)
+    for line in policy['definition']['rule']['lines']:
+        line['settings'] = {'max_hours': {'window': 'week'}}
+    return policy
+
+
+def found(data, policy):
+    """(line, first day of the week, hours counted, limit) of every error."""
+    out = set()
+
+    def add(finding):
+        detail = finding.get('detail') or {}
+        if finding['severity'] == 'error' and finding['code'] == 'MAX_HOURS':
+            out.add((detail.get('line'), str(finding['start'])[:10], detail['actual'], detail['maximum']))
+        for other in detail.get('derived_findings') or ():
+            add(other)
+    for finding in evaluate({**copy.deepcopy(data), 'policies': [policy]})['findings']:
+        add(finding)
+    return out
+
+
+# The person's own limit takes the strength of their rank's advice in the first week, and is a must in the second.
+LOST = [(2, 12, ADVICE, None, 8), (3, 8, BLANK, None, 10)]
+# Everyone's advice begins in the second week: the person's own limit is a must before it, and an advice in the third.
+STRICT = [(1, 8, ADVICE, 12, None), (3, 8, BLANK, None, None)]
+
+
+def test_a_must_of_the_second_week_counts_the_hours_a_night_brings_into_it():
+    """Nights on both Sundays: the second week holds eight hours and four, over the person's eight."""
+    assert found(world([6, 13], duty='night'), hours(LOST)) == {(1, on(7), 12, 8)}
+    written = [LOST[0], (3, 8, MUST, None, 10)]
+    assert (1, on(7), 12, 8) in found(world([6, 13], duty='night'), hours(written))
+    assert found(world([13], duty='night'), hours(LOST)) == set()
+
+
+def test_a_week_of_advice_is_no_error_for_a_night_that_began_under_a_must():
+    assert found(world([13, 20], duty='night'), hours(STRICT)) == set()
+    assert found(world([13, 20], duty='night'), hours([STRICT[0], (3, 8, MUST, None, None)])) == {(1, on(14), 12, 8)}
+
+
+@pytest.mark.parametrize('schedule', [cp_sat, greedy])
+def test_both_schedulers_place_what_the_check_allows(schedule):
+    for days, lines, placed in (([6, 13], LOST, 1), ([13, 20], STRICT, 2)):
+        policy, empty = hours(lines), world(days, placed=False, duty='night')
+        result = schedule({**empty, 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True)
+        chosen = {row['shift_id'] for row in result['additions']}
+        assert len(chosen) == placed, (days, result['status'])
+        kept = [day for day, shift in zip(days, empty['shifts'], strict=True) if shift['id'] in chosen]
+        assert errors(world(kept, duty='night'), policy) == set()
+
+
+def test_only_a_night_over_the_weeks_end_under_a_changing_strength_is_divided():
+    data = world([5, 6], duty='night')
+    entries = [(s, p, aware(p['start']), aware(p['end'])) for s in data['shifts'] for p in s['participants']]
+    scope = {'conditions': {'match': 'all', 'conditions': [{'field': 'inherited_level', 'op': 'any', 'values': ['x']}]}}
+    limit = {'kind': 'max_hours', 'window': 'week', 'hours': 8}
+
+    def parts(rule, scope):
+        return week_parts(data, {'id': 'limit', 'definition': {'rule': rule, 'scope': scope}}, entries)
+    before = copy.deepcopy(entries)
+    whole, first, second = parts(limit, scope)
+    assert whole is entries[0] and entries == before
+    assert [(b - a).total_seconds() / 3600 for _, _, a, b in (first, second)] == [4, 8]
+    assert [str(row[0][COUNTED][0]) for row in (first, second)] == [on(6), on(7)]
+    assert parts(limit, {}) is entries and parts({**limit, 'window': 'day'}, scope) is entries
+    assert parts({'kind': 'max_duties', 'window': 'week', 'maximum': 1}, scope) is entries
+
+
+def strengths(lines, week):
+    """By the meaning: a blank is the strongest it takes on a day of the week within its dates, from the nearest line above."""
+    def speaks(line, day):
+        return (line[3] or 0) <= day < (DAYS if line[4] is None else line[4])
+
+    def on_day(line, day):
+        above = [other for other in lines if other[0] < line[0] and other[2] is not None and speaks(other, day)]
+        nearest = max((other[0] for other in above), default=None)
+        return max((other[2] for other in above if other[0] == nearest), key=ORDER.index, default=MUST)
+    for line in lines:
+        taken = [on_day(line, day) for day in range(*week) if speaks(line, day)]
+        yield line[2] or (max(taken, key=ORDER.index) if taken else None)
+
+
+def test_drawn_blanks_equal_the_strength_written_out_for_each_week():
+    draw, changing, wrong = random.Random(4751), 0, 0
+    while changing < 60:
+        lines = []
+        for tier in (1, 2, 3):
+            a = draw.choice([None, draw.randint(1, 24)])
+            b = draw.choice([None, draw.randint(4, 27)]) if a is None else None
+            lines.append((tier, draw.randint(1, 5) * 8 + draw.choice([0, 4]), BLANK if tier == 3 else draw.choice([MUST, ADVICE, BLANK, 'high']), a, b))
+        weeks = [list(strengths(lines, week)) for week in WEEKS]
+        # A week in which a line does not speak names no strength for it: only the dates of nights could count there.
+        if any(None in week for week in weeks) or len({week[2] for week in weeks}) < 2:
+            continue
+        changing += 1
+        days = sorted({day for day in (6, 13, 20) if draw.random() < .8} | {day for day in range(DAYS) if draw.random() < .25})
+        data = world(days, duty='night')
+        blank = found(data, hours(lines))
+        for (first, _), level in zip(WEEKS, weeks, strict=True):
+            written = found(data, hours([(*line[:2], strength, *line[3:]) for line, strength in zip(lines, level, strict=True)]))
+            here = {row for row in blank if row[1] == on(first)}
+            assert here == {row for row in written if row[1] == on(first)}, (lines, days, on(first))
+            wrong += bool(here)
+    assert wrong > 30

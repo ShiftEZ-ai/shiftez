@@ -1,18 +1,21 @@
 /** The controls of the view tabs, toolbar and settings: one look and one keyboard way for each kind of choice. They draw
  *  a value and report a change; whoever draws them again keeps the focus (dom.ts keepFocus reads `data-focus-key`). */
-import {announce,COLOUR_NAMES,el,menu,popup,segmented,select,type Child,type Choice} from './dom.js';
+import {announce,COLOUR_NAMES,el,menu,popup,segmented,select,notify,type Child,type Choice} from './dom.js';
+import {sessionChanged} from './api.js';
 import {HUES,type Hue} from './wb_view.js';
 import {ICON_CHOICES,wbIcon,type WbIcon} from './wb_icons.js';
 
 type Press=(e:MouseEvent)=>unknown;
+/** Runs what a press asks for; one that is refused says so in a message. */
+export function attempt(run:()=>unknown){const r=run();if(r instanceof Promise)r.catch(e=>{if(!sessionChanged(e))notify((e as Error).message,'error',undefined,e);});}
 const key=(name:string)=>({'data-focus-key':'wb:'+name});
 /** An icon-only button, named and explained by `label`. */
 export function wbIconButton(label:string,icon:WbIcon,press:Press,o:{size?:14|16|18;cls?:string;attrs?:Record<string,unknown>;why?:string}={}):HTMLButtonElement{
   const b=el('button',{type:'button',class:['wb-ib',o.cls].filter(Boolean).join(' '),'aria-label':label,'data-tip':o.why||label,...(o.why?{'aria-disabled':'true'}:{}),...key(label),...o.attrs},wbIcon(icon,o.size||16));
-  b.addEventListener('click',e=>{if(!o.why)press(e);});return b;}
+  b.addEventListener('click',e=>{if(!o.why)attempt(()=>press(e));});return b;}
 /** A text button with an icon before it. */
 export function wbButton(label:string,icon:WbIcon|null,press:Press,o:{kind?:'plain'|'primary'|'link'|'danger';attrs?:Record<string,unknown>}={}):HTMLButtonElement{
-  const b=el('button',{type:'button',class:'wb-b '+(o.kind||'plain'),...key(label),...o.attrs},icon?wbIcon(icon,14):null,label);b.addEventListener('click',press);return b;}
+  const b=el('button',{type:'button',class:'wb-b '+(o.kind||'plain'),...key(label),...o.attrs},icon?wbIcon(icon,14):null,label);b.addEventListener('click',e=>attempt(()=>press(e)));return b;}
 
 /** A row that opens a settings page: what it is and what it is set to now. */
 export function settingsRow(label:string,icon:WbIcon,value:string,open:()=>void):HTMLButtonElement{

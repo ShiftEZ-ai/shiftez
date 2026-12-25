@@ -5,13 +5,12 @@ import {searchOptionControls} from './table_view.js';
 import {observeSize} from './loading.js';
 import type {Conditions} from './generated.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
-import {iconPicker,segmentRow,tiles,toggleRow,wbButton,wbIconButton} from './wb_controls.js';
+import {attempt,iconPicker,segmentRow,tiles,toggleRow,wbButton,wbIconButton} from './wb_controls.js';
 import {setLayout,scheduleDefaults,type ScheduleView,type ViewMeta} from './wb_view.js';
 import {STATUS_FILTERS,WB_DIMS} from './wb_dims.js';
 import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,saveAs,settingsPage,sortName,treeWords,type ToolsHost} from './wb_settings.js';
 import type {TabStyle,ViewStore} from './wb_store.js';
 
-const tryTo=(run:()=>Promise<unknown>)=>void run();
 /** The tabs. Taken away with the node: it stops listening once it leaves the page. */
 export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLElement{
   const bar=el('div',{class:'wb-tabs'}),list=tabStrip('Views','wb-tab-list','manual');
@@ -34,7 +33,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   const shift=(id:string,by:-1|1)=>{const ids=store.tabs.map(t=>t.id),i=ids.indexOf(id),to=i+by;if(to<0||to>=ids.length)return;store.move(id,by<0?ids[to]:ids[to+1]||'');list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(id)}"]`)?.focus();};
   const draw=()=>{const had=(document.activeElement as HTMLElement|null)?.closest('.wb-tab')&&bar.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.tab:'';
     list.replaceChildren(...store.tabs.map(tabOf));
-    const error=store.error;failed.replaceChildren(...(error?[wbIcon('triangle-alert',14),'Saved views unavailable',wbButton('Retry',null,()=>tryTo(()=>store.refresh()),{kind:'link'})]:[]));failed.hidden=!error;
+    const error=store.error;failed.replaceChildren(...(error?[wbIcon('triangle-alert',14),'Saved views unavailable',wbButton('Retry',null,()=>attempt(()=>store.refresh()),{kind:'link'})]:[]));failed.hidden=!error;
     if(had)list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(had)}"]`)?.focus();fit();};
   /** Tabs with no room are in All views: from the end, never the open one. */
   function fit(){const tabs=[...list.children] as HTMLElement[];for(const t of tabs)t.hidden=false;more.hidden=true;
@@ -42,7 +41,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     more.hidden=false;for(const t of [...tabs].reverse()){if(room())break;if(t.getAttribute('aria-selected')!=='true')t.hidden=true;}}
   const openTab=()=>list.querySelector<HTMLElement>('[aria-selected=true]')!;
 
-  function allViews(){tryTo(()=>store.look());
+  function allViews(){attempt(()=>store.look());
     const item=(m:ViewMeta,run:()=>void):MenuEntry=>{const b=el('button',{type:'button',role:'menuitemradio',class:'menu-item','aria-checked':String(m.id===store.meta.id)},wbIcon(m.icon),el('span',{},m.name),el('span',{class:'hint'},m.changed?'Changed by someone else':m.locked?'Locked':''));b.addEventListener('click',()=>{close();run();});return b;};
     const part=(group:string,list:ViewMeta[],run:(m:ViewMeta)=>void)=>list.length?[{group,items:list.map(m=>item(m,()=>run(m)) as HTMLElement)}]:[];
     const open=(m:ViewMeta)=>store.open(m.id),shown=store.tabs;
@@ -52,28 +51,28 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     panel.append(el('h2',{class:'wb-pop-title'},'New view'),tiles('Layout',layoutsFor(store.page,!!o.planner).map(l=>({key:l.key as string,label:l.label,icon:l.icon,tip:l.tip})),null,k=>{
       const l=layoutsFor(store.page,!!o.planner).find(x=>x.key===k)!;let part:Record<string,unknown>={layout:k};
       if(store.page==='schedule'){const v=scheduleDefaults();setLayout(v,k as ScheduleView['layout']);v.axes={};part=v as unknown as Record<string,unknown>;}
-      close();tryTo(async()=>{await store.add(l.label,l.icon,part);viewMenu(openTab(),true);});},{action:true}));},{label:'New view'});}
+      close();attempt(async()=>{await store.add(l.label,l.icon,part);viewMenu(openTab(),true);});},{action:true}));},{label:'New view'});}
 
   function viewMenu(anchor:HTMLElement,naming=false){popover(anchor,(panel,close)=>{panel.classList.add('wb-pop','wb-view-menu');
     let picking=false;
     const act=(label:string,glyph:WbIcon,run:()=>unknown,x:{danger?:boolean;why?:string}={})=>{const b=el('button',{type:'button',class:'menu-item'+(x.danger?' danger':''),...(x.why?{'aria-disabled':'true','data-tip':x.why}:{})},wbIcon(glyph),el('span',{},label));
-      b.addEventListener('click',()=>{if(x.why)return;close();const r=run();if(r instanceof Promise)tryTo(()=>r);});return b;};
+      b.addEventListener('click',()=>{if(x.why)return;close();attempt(run);});return b;};
     const draw=()=>{const m=store.meta,mine=m.builtin||m.canEdit,readOnly='Only a coordinator can change this view.',id=m.id;
       const name=el('input',{type:'text',value:m.name,maxlength:160,'aria-label':'View name',disabled:!mine||!!m.gone,...(naming?{'data-autofocus':''}:{})}) as HTMLInputElement;
-      const rename=()=>{if(name.value.trim()&&name.value.trim()!==store.meta.name)tryTo(()=>store.rename(name.value));};
+      let asked='';const rename=()=>{const to=name.value.trim();if(to&&to!==store.meta.name&&to!==asked){asked=to;attempt(()=>store.rename(to).catch(e=>{asked='';throw e;}));}};
       name.addEventListener('change',rename);name.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();rename();close();}});
       const ids=store.tabs.map(t=>t.id),at=ids.indexOf(id),save=mine&&!m.changed&&!m.locked;
       panel.replaceChildren(el('div',{class:'wb-name'},wbIconButton('Change icon',m.icon,()=>{picking=!picking;draw();},{cls:'boxed',size:18,attrs:{'aria-expanded':String(picking)}}),name),
-        ...(picking?[iconPicker('Icon',m.icon,i=>{store.setIcon(i);picking=false;draw();})]:[]),
+        ...(picking?[iconPicker('Icon',m.icon,i=>{attempt(()=>store.setIcon(i));picking=false;draw();})]:[]),
         ...(m.changed?[el('p',{class:'wb-note warn'},'Changed by someone else.'),act('Show it as it is now','history',()=>store.discard())]:[]),
         ...(m.gone?[el('p',{class:'wb-note warn'},'Deleted by someone else. Save it to keep it.')]:[]),
         ...(store.dirty?[...(save?[act(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save','save',()=>store.save())]:[]),act('Save as a new view','plus',()=>saveAs(store)),...(m.gone?[]:[act('Undo changes','rotate-ccw',()=>store.discard())]),el('hr',{class:'menu-sep'})]:[]),
         act('View settings','sliders-horizontal',()=>openSettings(store,'main')),act('Duplicate','copy',()=>store.duplicate()),act('Copy link','link',()=>copyLink(store)),
         act(m.locked?'Unlock':'Lock',m.locked?'lock-open':'lock',()=>store.lock(!m.locked)),
         act('Move left','chevron-left',()=>shift(id,-1),{why:at===0?'Already first.':''}),act('Move right','chevron-right',()=>shift(id,1),{why:at===ids.length-1?'Already last.':''}),el('hr',{class:'menu-sep'}),
-        toggleRow('Opens first for me','pin',store.isDefault('personal'),on=>tryTo(async()=>{await store.setDefault('personal',on);draw();})),
-        ...(store.canShare?[toggleRow('Opens first for everyone','flag',store.isDefault('department'),on=>tryTo(async()=>{await store.setDefault('department',on);draw();}),{why:!store.isDefault('department')&&m.scope!=='department'?'Share it with everyone first.':''}),
-          toggleRow('Everyone can see it','users',m.scope==='department',on=>tryTo(async()=>{await store.share(on);draw();}),{why:m.builtin?'Ready-made views are already there for everyone. Duplicate it to share your own.':!m.canEdit?readOnly:''})]:[]),
+        toggleRow('Opens first for me','pin',store.isDefault('personal'),on=>attempt(async()=>{await store.setDefault('personal',on);draw();})),
+        ...(store.canShare?[toggleRow('Opens first for everyone','flag',store.isDefault('department'),on=>attempt(async()=>{await store.setDefault('department',on);draw();}),{why:!store.isDefault('department')&&m.scope!=='department'?'Share it with everyone first.':''}),
+          toggleRow('Everyone can see it','users',m.scope==='department',on=>attempt(async()=>{await store.share(on);draw();}),{why:m.builtin?'Ready-made views are already there for everyone. Duplicate it to share your own.':!m.canEdit?readOnly:''})]:[]),
         ...(store.ownDefaultSet&&!store.isDefault('personal')?[act('Use the department’s first view','undo-2',()=>store.setDefault('personal',false))]:[]),el('hr',{class:'menu-sep'}),
         el('div',{class:'wb-inline'},el('span',{},'Tabs show'),segmentRow<TabStyle>('Tabs show',[['both','Both'],['icon','Icon'],['text','Name']],store.tabStyle,s=>{store.setTabStyle(s);draw();})),
         ...(ids.length>1?[el('hr',{class:'menu-sep'}),act('Hide tab','eye-off',()=>{const next=ids[at-1]||ids[at+1];store.open(next);store.hide(id,true);}),

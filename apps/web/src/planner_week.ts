@@ -2317,16 +2317,6 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     const resolves=(c:Row)=>resolvesText(c)?el('li',{class:c.resolves===true?'':'warn'},resolvesText(c)):null;
     const facts=(c:Row)=>[c.rest_before_hours!=null?(c.rest_before_hours>=48?`Off ${Math.round(c.rest_before_hours/24)} days before`:`Rested ${Math.round(c.rest_before_hours)} h`):'No earlier duty',`${c.week_hours} h this week`,`${c.rota_hours} h this rota`,...(c.can_lead?['Can lead']:[])];
     const shortRest=(c:Row)=>c.rest_before_hours!=null&&c.rest_before_hours<11;
-    const REMEDIATION_LABELS:Record<string,string>={data:'Data',configuration:'Configuration',override:'Override',schedule:'Schedule'};
-    const findingMetaTags=(f:Row):(Node|string)[]=>{
-      const out:(Node|string)[]=[];
-      if(f.rule_version!=null&&f.rule_version!=='')out.push(' ',el('span',{class:'tag wk-finding-meta'},`v${f.rule_version}`));
-      if(f.remediation_type){
-        const k=String(f.remediation_type).toLowerCase();
-        out.push(' ',el('span',{class:'tag wk-finding-meta'},REMEDIATION_LABELS[k]||String(f.remediation_type)));
-      }
-      return out;
-    };
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
@@ -2336,7 +2326,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
-        el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f),...findingMetaTags(f)))),
+        el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f)))),
         choose?supervisorPick(c,plan!):'');
     };
     const limit=whole?Infinity:search.value?50:o.limit||8;
@@ -2360,15 +2350,11 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       blocked.length&&!o.brief?el('section',{class:'wk-blocked','aria-label':`Not available · ${blocked.length}`},el('h3',{class:'wk-h3'},`Not available · ${blocked.length}`),
         ...[...blocked.slice(0,q?100:60).reduce((by:Map<string,Row[]>,c:Row)=>{const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},k=say(f);by.set(k,[...(by.get(k)||[]),c]);return by;},new Map<string,Row[]>())].map(([why,list],g)=>{
           const id=`wk-blocked-${++blockedSerial}-${g}`;
-          return el('div',{class:'wk-blocked-group'},el('p',{class:'wk-blocked-why',id},`${why} · ${list.length}`),el('ul',{'aria-labelledby':id},...list.map((c:Row)=>{
-            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},meta=findingMetaTags(f);
+          return el('div',{class:'wk-blocked-group'},el('p',{class:'wk-blocked-why',id},el('span',{class:'wk-blocked-cause'},why),` · ${list.length}`),el('ul',{'aria-labelledby':id},...list.map((c:Row)=>{
+            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'};
             const anyway=el('button',{type:'button',class:'link-button small','aria-expanded':'false','aria-label':`Break rule and assign ${nameOf(c)}`},'Break rule and assign');anyway.addEventListener('click',()=>breakRule(c,anyway));
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
-              // Keep the safety reason exact on .wk-blocked-cause; render finding metadata tags beside it.
-              el('small',{class:'wk-blocked-cause'},say(f)),
-              meta.length?el('span',{class:'wk-blocked-meta'},...meta):'',
-              // SW3-A-21: the group heading says why; no uppercase kind badge that reads like a job title. Other reasons
-              // are said, not "+2 more".
+              // The group heading says why, once for everyone under it; only what is a person's own stands here.
               c.findings.length>1?el('small',{'data-tip':c.findings.slice(1).map((x:Row)=>say(x)).join(' · ')},plural(c.findings.length-1,'more reason')):''),
               f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)?anyway:null);})));}),
         blocked.length>(q?100:60)?el('p',{class:'muted'},`Search to see the other ${blocked.length-(q?100:60)}.`):''):'',

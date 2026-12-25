@@ -700,5 +700,8 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
         assert all(long[table] <= short[table] + (0 if place == 'first' else 100) for table in HISTORY_TABLES), (place, short, long)
         assert sum(long.values()) <= 600, (place, long)
         assert max(rows for *_, rows in scans) <= settings_history.BATCH, (place, scans)
-        assert {index for table, _, index, _ in scans if table == 'definition_history'} == {
+        # Down the unique key alone; by its id only the one save the page goes on from.
+        by_id = [rows for table, _, index, rows in scans if (table, index) == ('definition_history', 'definition_history_pkey')]
+        assert all(rows <= 1 for rows in by_id) and (place != 'first' or not by_id), (place, scans)
+        assert {index for table, _, index, _ in scans if table == 'definition_history'} - {'definition_history_pkey'} == {
             'uq_definition_history_department_object_revision'}, (place, scans)

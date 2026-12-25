@@ -395,7 +395,12 @@ def test_a_coordinator_on_a_phone_keeps_the_requests_tab(browser, live_server, h
     """A name on a phone opens the person's page on the card; the tabs a coordinator has there stay, from Home and Requests."""
     from .test_browser_requests import leave
     from .test_browser import whole_list
-    leave(h)  # the staff account's own request, waiting for a decision
+    if screen == 'home':  # Away today names who is on leave
+        today = clock_now().astimezone(ZoneInfo(h.get('staff', '/api/me')['organisation']['timezone'])).replace(hour=0, minute=0, second=0, microsecond=0)
+        h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'private_reason': 'Synthetic leave',
+                                                         'start': today.isoformat(), 'end': (today + timedelta(days=1)).isoformat()})
+    else:
+        leave(h)  # the staff account's own request, waiting for a decision
     name = h.get('staff', f"/api/people/{h.seed['people'][0]}/card")['person']['display_name']
     context, page = sign_in(browser, live_server, 'coordinator', PHONE, phone_notice=True)
     try:

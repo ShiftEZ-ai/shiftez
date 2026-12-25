@@ -102,7 +102,7 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
       const e=others?.days.days[day]?.find(x=>x.source===others.source)||others?.days.days[day]?.find(x=>others.days.sources.find(s=>s.id===x.source)?.kind==='published');
       if(!e)return null;
       const have=e.people_on??e.places_filled??0,need=e.places_needed??0,short=(e.places_open??0)>0||have<need;
-      return {fix:e.sessions_to_fix??0,have,need,short,over:!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions};};
+      return {fix:e.sessions_to_fix??0,have,need,short,over:!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions,old:e.sessions_waiting??0};};
     const drawn=hoursLayout(host,b,{window:v.window,props:v.props,still:i.paper,week:i.paper?undefined:weekAround(i.days[0],b.weekStart),numbers});if(none)host.append(none);return drawn;}
   // Coverage and Board: their columns are days, buckets of days (week, weekday, month) or the values of a dimension.
   const by=v.columns==='day'||v.columns==='date'?'day':v.columns,places=new Map((i.ctx.catalogues.locations||[]).map(l=>[String(l.id),labelOf(l)]));

@@ -331,6 +331,8 @@ def summary(db, kind, row, zone, former=None):
             closed = {r['id'] for r in project_series_shifts(db, workspace, workspace_shifts(db, row.id)) if r.get('closed')}
         found = [r for r in found if r.id not in closed]
     ids = {r.id for r in found}
+    # Changed since the check, whose new check has not answered: what was found on them before says nothing now.
+    waiting = ids & set(check.get('stale_shift_ids') or ())
     people = {}
     for person_id, shift_id in db.execute(select(A.person_id, A.shift_id).join(S).where(*clauses)):
         if shift_id in ids:
@@ -338,9 +340,10 @@ def summary(db, kind, row, zone, former=None):
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(ZoneInfo(zone)).date().isoformat() for r in found},
             'people': people, 'people_on': _people_on(check), 'sessions': _session_open_split(check, rota_summary(check)['sessions']),
             # A gap several sessions share is one finding on one of them: `shared` names the others.
+            'waiting': waiting,
             'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
                           'shared': (finding.get('detail') or {}).get('affected_shift_ids') or []}
-                         for finding in check.get('findings', [])]}
+                         for finding in check.get('findings', []) if finding.get('shift_id') not in waiting]}
 
 
 def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False):
@@ -359,6 +362,10 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
                 "assignment_type_id": r.assignment_type_id, "start": aware(r.start).isoformat(), "end": aware(r.end).isoformat()})
     if staff or not days:
         return days
+    for shift_id in source.get('waiting', ()):
+        if shift_id in day_of:
+            entry = days[day_of[shift_id]]
+            entry['sessions_waiting'] = entry.get('sessions_waiting', 0) + 1
     to_fix = {shift_id for f in source['findings'] if f.get('severity') == 'error'
               for shift_id in (f['shift_id'], *f.get('shared', ())) if shift_id in day_of}
     for session in source['sessions']:

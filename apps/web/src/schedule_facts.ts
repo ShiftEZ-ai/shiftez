@@ -2,14 +2,14 @@
  *  read once per draw from the same check, absences and double bookings the grid reads. Pure: nothing here draws. */
 import {coverOf} from './planner_week.js';
 import {clashesOf} from './double_booking.js';
-import {absentFrom,findingAppliesTo,isClosed,staffingTally,type StaffingTally} from './planner_logic.js';
+import {absentFrom,findingAppliesTo,findingsNow,isClosed,knownAbsences,outOfDate,staffingTally,type StaffingTally} from './planner_logic.js';
 import {toLocal} from './dom.js';
 import type {Finding,Row,WorkspaceData} from './types.js';
 
 export type SessionState='fix'|'open'|'improve'|'ok'|'closed'|'unchecked';
 /** The one thing to say about a session that needs someone, most urgent first. */
 export type Trouble={kind:'away';person:string}|{kind:'clash';person:string}|{kind:'lead'}|{kind:'supervisor'}|{kind:'open';count:number}|{kind:'rule';words:string};
-export interface SessionFacts{day:string;state:SessionState;must:Finding[];could:Finding[];away:ReadonlySet<string>;clashes:number;open:number;have:number;need:number;known:boolean;trouble:Trouble|null}
+export interface SessionFacts{day:string;state:SessionState;must:Finding[];could:Finding[];away:ReadonlySet<string>;clashes:number;open:number;have:number;need:number;known:boolean;/** Changed since the last check (planner_logic outOfDate): never said to be fine. */old:boolean;trouble:Trouble|null}
 export interface ScheduleFacts{of(session:Row):SessionFacts;tally(sessions:readonly Row[]):StaffingTally;byDay(sessions:readonly Row[]):Map<string,Row[]>;
   /** Sessions with something that must be fixed (an open place a rule requires is a finding too). */toFix(sessions:readonly Row[]):number}
 
@@ -30,8 +30,8 @@ export function troubleOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Troub
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
   const cover=coverOf(data),status=data.workspace.status,checked=!!data.workspace.validation;
-  const found=new Map<string,Finding[]>();
-  for(const f of (data.workspace.validation?.findings||[]) as Finding[]){
+  const found=new Map<string,Finding[]>(),stale=outOfDate(data.workspace);
+  for(const f of findingsNow(data.workspace) as unknown as Finding[]){
     const shared=Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[];
     for(const id of new Set([...(f.shift_id?[String(f.shift_id)]:[]),...shared]))if(findingAppliesTo(f as unknown as Row,id)){const l=found.get(id);if(l)l.push(f);else found.set(id,[f]);}
   }
@@ -39,10 +39,10 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
   const of=(s:Row):SessionFacts=>{
     const kept=known.get(s);if(kept)return kept;
     const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
-    const closed=isClosed(s),c=closed?undefined:cover.get(s.id),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
-    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c};
+    const closed=isClosed(s),c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,[...mine,...knownAbsences(data.workspace,s.id)]),clashes=clashesOf(s).length;
+    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c&&(!old||c.required>0),old};
     const urgent=must.length||clashes||away.size;
-    const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':could.length?'improve':!checked?'unchecked':'ok';
+    const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
     const facts:SessionFacts={...base,state,trouble:closed?null:troubleOf(s,base)};
     known.set(s,facts);return facts;
   };

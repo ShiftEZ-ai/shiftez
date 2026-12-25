@@ -5,7 +5,7 @@ import {collator,colourOf,departmentTimeZone,formatTime,formatDay,labelOf,rankCo
 import {activeOn} from './forms.js';
 import {fullNameOf} from './person_label.js';
 import {coverOf,dutyColour,openPlaces,roleGap} from './planner_week.js';
-import {absentFrom,findingAppliesTo,isClosed} from './planner_logic.js';
+import {absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate} from './planner_logic.js';
 import {teamOf} from './planner_teams.js';
 import {timeOfDayAt} from './times_of_day.js';
 import {DIMENSIONS,isDim,personTags,priorityTag} from './schedule_dimensions.js';
@@ -57,16 +57,16 @@ export function dimensions(src:DimSource,view:ScheduleView){
   // ---- what the rota's last check says of each session, read once
   const checked=lazy(()=>{
     const cover=data?coverOf(data):new Map(),error=new Set<string>(),warning=new Set<string>(),wide:Row[]=[];
-    for(const f of (data?.workspace.validation?.findings||[]) as unknown as Row[]){
+    for(const f of findingsNow(data?.workspace)){
       if(f.shift_id)(f.severity==='error'?error:warning).add(f.shift_id);
       if(Array.isArray(f.detail?.affected_shift_ids))wide.push(f);}
     for(const f of wide)for(const s of shifts)if(findingAppliesTo(f,s.id))(f.severity==='error'?error:warning).add(s.id);
-    return {cover,error,warning,known:!!data?.workspace.validation};});
+    return {cover,error,warning,old:outOfDate(data?.workspace),known:!!data?.workspace.validation};});
   const isStatus=(s:Row,k:WbStatus):boolean=>{const c=checked();
     return k==='breaks'?c.error.has(s.id):k==='open'?!isClosed(s)&&!!c.cover.get(s.id)?.gap:k==='improve'?c.warning.has(s.id)
       :k==='away'?absentFrom(s,data?.workspace.status||'',(data?.workspace.validation?.findings||[])).size>0:k==='overtime'?(s.participants||[]).some((p:Row)=>p.overtime)
-      :k==='locked'?!!s.locked:!isClosed(s)&&c.known&&!c.cover.get(s.id)?.gap&&!c.error.has(s.id);};
-  const statusKey=(s:Row)=>isClosed(s)?'closed':isStatus(s,'breaks')?'breaks':isStatus(s,'open')?'open':isStatus(s,'improve')?'improve':checked().known?'staffed':NONE;
+      :k==='locked'?!!s.locked:!isClosed(s)&&c.known&&!c.old.has(String(s.id))&&!c.cover.get(s.id)?.gap&&!c.error.has(s.id);};
+  const statusKey=(s:Row)=>isClosed(s)?'closed':isStatus(s,'breaks')?'breaks':isStatus(s,'open')?'open':checked().old.has(String(s.id))?NONE:isStatus(s,'improve')?'improve':checked().known?'staffed':NONE;
   const openOf=(s:Row)=>openPlaces(checked().cover.get(s.id));
   const gapOf=(s:Row)=>data?roleGap(data,s.id,checked().cover.get(s.id)):'';
   /** Bigger is worse: what must be fixed, then open places, then what could improve. */

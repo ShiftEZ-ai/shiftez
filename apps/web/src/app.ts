@@ -34,7 +34,7 @@ import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {scheduleEmpty,SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
-import {calendarPeriod,addDays,copyDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
+import {calendarPeriod,addDays,copyDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,setCheckEnded,outOfDate,checkWords,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
 let schedSearch:SearchOptions|undefined;
@@ -5819,7 +5819,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const findings=((validation?.findings||[]) as Row[]).filter(f=>f.shift_id===s.id);
     const pub=String(s.publication_id||source?.publication.id||'');
     return JSON.stringify({s,hasActs,roles:me!.roles,checks:!!draftData||publishedChecks,fresh:draftData?fresh:true,kept:reading,
-      hasValidation:!!validation,findings,pub,changes:pub?sessionChangesSignature(pub,String(s.id)):'',
+      hasValidation:!!validation,findings,waits:outOfDate({id:w?.id,validation}).has(String(s.id))&&checkWords({id:w?.id,validation}),pub,changes:pub?sessionChangesSignature(pub,String(s.id)):'',
       held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:!!(s.leave_status_unknown&&leaveUnavailable),
       liveUnavailable:!!(!draftData&&!s.context&&publishedChecks&&liveUnavailable)});
   };
@@ -5841,7 +5841,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         const colleague=layer?.colleague_people?.[id];
         return people[id]??(colleague&&{...colleague,revision:0});
       };
-      const summary=(person?:(p:Row)=>Node|null)=>el('div',{class:'st-summary'},sessionSummary(sctx(),s,{validation:s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored),checks:!!draftData||publishedChecks,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh:draftData?fresh:true,kept:reading,person}),repeats());
+      const summary=(person?:(p:Row)=>Node|null)=>el('div',{class:'st-summary'},sessionSummary(sctx(),s,{rota:draftData?.workspace.id,validation:s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored),checks:!!draftData||publishedChecks,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh:draftData?fresh:true,kept:reading,person}),repeats());
       // The planner's panel has this as a tab; here it folds under the session.
       const repeats=()=>{const all=detailsSource()?.shifts||[],n=sameOnOtherDays(all,s,zone()).length;
         return n?el('details',{class:'st-other'},el('summary',{},`Other days · ${n}`),otherDays(sctx(),all,s,{name:id=>fullNameOf(dutyPerson(id))||'Someone',open:x=>{if(!openSession(x))readOnlySession(x);}})):null;};
@@ -5972,6 +5972,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.personOnly=about.length===1;weekHooks.windowOnly=partial(draftData);weekHooks.checking=checkingDraft(w)&&draft&&!fresh&&!checkStalled();
   // The check behind the latest edit has ended without a result (failed, not started, cancelled) or nobody runs it.
   // Only this very revision's check: another revision's stop, failed start, Cancel or stall says nothing here.
+  setCheckEnded(id=>id===w?.id&&weekHooks.checkEnded?.()===true);
   weekHooks.checkEnded=()=>!!w&&(!!checkStopFor(w)||checkUnstarted.startsWith(`${w.id}:${w.revision}:`)||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)||checkJob?.key.startsWith(`${w.id}:${w.revision}:`)===true&&checkStalled());
   // An edit's reply: a draft's held steps (data-step) wait at once on the one clock, before the page redraws.
   weekHooks.edited=holdCheckSteps;
@@ -6016,7 +6017,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           change:changeView,go:(day,to)=>{planDay=day;switchView(to);plannerViewId='';void redraw();},
           dimsOf:d=>dims.dimensions({catalogues:scheduleCatalogues,data:d,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},view),
           session:(s,d)=>dockPanel({key:'session-details',width:384,title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,sub:`${d.workspace.name} · ${shiftPlace(sctx(),s)}`,labelWithSub:true,mark:`[data-session="${CSS.escape(String(s.id))}"]`,
-            build:({body})=>body.append(sessionSummary(sctx(),s,{validation:d.workspace.validation as Row|undefined,checks:true,name:x=>fullNameOf(people[x]),code:x=>displayName(people[x]),refresh:()=>refresh(),fresh:d.workspace.validation_current===true||d.health?.fresh===true}))}),
+            build:({body})=>body.append(sessionSummary(sctx(),s,{rota:d.workspace.id,validation:d.workspace.validation as Row|undefined,checks:true,name:x=>fullNameOf(people[x]),code:x=>displayName(people[x]),refresh:()=>refresh(),fresh:d.workspace.validation_current===true||d.health?.fresh===true}))}),
           person:x=>{const p=rows('people').find(r=>r.id===x);if(p)personDetails(p);},
           close:()=>{layerMode='edit';void redraw();},openOther:()=>{layerMode='edit';chooseDraft(id);},merge:rotaOf(m,o)||rotaOf(o,m)});
       }catch(e){if(sessionChanged(e))throw e;if(current())two!.replaceChildren(readFailed('the two rotas',e,()=>void showTwo(id)));}};

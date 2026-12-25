@@ -115,6 +115,10 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   (`Tone`: ok, warn, err, info, draft, neutral; `badge()` accepts nothing else, a duty hue aside); a record's state goes
   through `statusBadge`, never a state name or a synonym as a class. `badge()` builds every badge (an icon, a tip, a
   button that opens something); nothing else writes `class:'badge …'` (`tests/test_web_ssot_guards.py`).
+- **A session changed since the last check never looks fine**: until the new check answers, every layout, total, panel,
+  card and page of paper shows the clock (`waitMark`, "Checking") and none of the old result; one that ended without an
+  answer keeps the clock ("Not checked since the last change") and shows what had to be fixed again. Read a check only
+  through `findingsNow`, `outOfDate` (`planner_logic.ts`) and `coverOf`; `tests/test_client_old_check.py` draws them all.
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
   rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
   couldn’t be read); "open places", "Fix list" and "session" are the

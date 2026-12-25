@@ -7,6 +7,7 @@ import {couldWords,mustWords} from './fix_list.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {fixCount,dayNumber,weekdayOf,dayKeys,type LayoutBoard} from './schedule_layout.js';
+import {waitingWords} from './planner_logic.js';
 import type {DateSetMarker} from './types.js';
 
 export type YearShow='fix'|'fill'|'away';
@@ -26,17 +27,18 @@ export interface YearDay{tone:'none'|'bad'|'better'|'short'|'ok'|'unchecked'|'co
 export function yearDay(list:readonly DayEntry[],show:YearShow,away:number,unchecked=false):YearDay{
   if(show==='away')return {tone:away?'count':'none',level:Math.min(4,Math.ceil(away/2)),count:away,words:away?`${away} away`:'nobody away'};
   if(!list.length)return {tone:'none',level:0,count:0,words:'not planned'};
-  const sum=(f:(e:DayEntry)=>number)=>list.reduce((n,e)=>n+f(e),0),open=sum(openPlacesOf);
+  const sum=(f:(e:DayEntry)=>number)=>list.reduce((n,e)=>n+f(e),0),open=sum(openPlacesOf),waits=sum(e=>e.sessions_waiting??0),
+    unknown=waits?waitingWords(waits):'not checked yet',also=waits?', '+unknown:'';
   if(show==='fix'){
     // Sessions, as every other layout counts them; an older server says only how many findings there are.
     const n=sum(e=>e.sessions_to_fix??Math.min(e.sessions,Math.max(e.errors,e.places_open_mandatory??0)));
     const errors=sum(e=>e.errors);  // of the day itself, on no session
-    return n?{tone:'bad',level:4,count:n,words:`${n} to fix`}:errors?{tone:'bad',level:4,count:0,words:mustWords(errors)}:unchecked?{tone:'unchecked',level:0,count:0,words:'not checked yet'}:open?{tone:'better',level:1,count:0,words:plural(open,'open place')}:sum(e=>e.warnings)?{tone:'better',level:1,count:0,words:couldWords(sum(e=>e.warnings))}:{tone:'ok',level:1,count:0,words:'nothing to fix'};
+    return n?{tone:'bad',level:4,count:n,words:`${n} to fix${also}`}:errors?{tone:'bad',level:4,count:0,words:mustWords(errors)+also}:unchecked?{tone:'unchecked',level:0,count:0,words:unknown}:open?{tone:'better',level:1,count:0,words:plural(open,'open place')}:sum(e=>e.warnings)?{tone:'better',level:1,count:0,words:couldWords(sum(e=>e.warnings))}:{tone:'ok',level:1,count:0,words:'nothing to fix'};
   }
   const need=sum(e=>e.places_needed??0),have=sum(e=>e.places_filled??0);
-  if(!need)return {tone:unchecked?'unchecked':'ok',level:0,count:0,words:unchecked?'not checked yet':plural(sum(e=>e.sessions),'session')};
-  const words=`${have} of ${need} places filled`;
-  return open||have<need?{tone:'short',level:Math.max(1,Math.min(4,Math.ceil((1-have/need)*4))),count:Math.max(open,need-have),words}:{tone:'ok',level:have>need?3:2,count:0,words};
+  if(!need)return {tone:unchecked?'unchecked':'ok',level:0,count:0,words:unchecked?unknown:plural(sum(e=>e.sessions),'session')};
+  const words=`${have} of ${need} places filled${also}`;
+  return open||have<need?{tone:'short',level:Math.max(1,Math.min(4,Math.ceil((1-have/need)*4))),count:Math.max(open,need-have),words}:waits?{tone:'unchecked',level:0,count:0,words}:{tone:'ok',level:have>need?3:2,count:0,words};
 }
 const monthName=(month:string)=>new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(month+'-15T12:00:00Z'));
 export const daysOfMonth=(month:string)=>{const [y,m]=month.split('-').map(Number);return Array.from({length:new Date(Date.UTC(y,m,0)).getUTCDate()},(_,i)=>`${month}-${String(i+1).padStart(2,'0')}`);};
@@ -55,7 +57,7 @@ export function daySummary(data:YearDays,day:string,o:{drafts:readonly string[];
     ...(own.length?[el('h3',{},'Your duties'),el('ul',{class:'wl-day-list'},...own.map(d=>el('li',{},el('strong',{},String(d.name)),el('small',{},`${formatTime(d.start,o.zone)}–${formatTime(d.end,o.zone)}`))))]:[]),
     ...(list.length?[el('h3',{},list.length===1?'Rota':'Rotas'),el('ul',{class:'wl-day-list'},...list.map(e=>{const s=source(e),open=openPlacesOf(e);
       return el('li',{},el('strong',{},s.name,' ',badge(s.kind==='draft'?statusLabel(s.status||'draft'):'Published',s.kind==='draft'?'draft':'ok')),
-        el('small',{},[plural(e.sessions,e.duties?'duty':'session',e.duties?'duties':'sessions'),...(o.checks?[open?plural(open,'open place'):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',s.kind==='draft'&&!s.checked?'Not checked yet':'']:[])].filter(Boolean).join(' · ')),
+        el('small',{},[plural(e.sessions,e.duties?'duty':'session',e.duties?'duties':'sessions'),...(o.checks?[open?plural(open,'open place'):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',s.kind==='draft'&&!s.checked?'Not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting):'']:[])].filter(Boolean).join(' · ')),
         o.checks&&e.issue?el('small',{},e.issue):null);}))]:[emptyLine('Not planned')]),
     el('div',{class:'actions'},step('Open the week','week','secondary'),step('Open the day','day','secondary'))];
 }
@@ -78,7 +80,7 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
     const grid=el('div',{class:'wl-yd',role:'group','aria-label':monthName(month)},...narrow.map(n=>el('small',{'aria-hidden':'true'},n)),
       ...Array.from({length:(weekdayOf(days[0])-b.weekStart+7)%7},()=>el('span',{'aria-hidden':'true'})));
     for(const day of days){
-      const list=entries(day),unchecked=list.some(e=>{const s=sources.get(e.source)!;return s.kind==='draft'&&!s.checked;}),marks=data.date_set_markers?.[day];
+      const list=entries(day),unchecked=list.some(e=>{const s=sources.get(e.source)!;return !!e.sessions_waiting||s.kind==='draft'&&!s.checked;}),marks=data.date_set_markers?.[day];
       const x=yearDay(numbers(day),show,b.away?.(day)||0,unchecked);
       const state=list.length>1?'both':list.length&&sources.get(list[0].source)!.kind==='draft'?'draft':'',planned=!list.length?'':state==='both'?'two rotas':state||'published';
       const cell=el('button',{type:'button',class:`wl-yc ${x.tone} l${x.level}${state?' '+state:''}${day===b.today?' today':''}${marks?.length?' marked':''}`,'data-day':day,'data-details':'day:'+day,...(day===b.today?{'aria-current':'date'}:{}),

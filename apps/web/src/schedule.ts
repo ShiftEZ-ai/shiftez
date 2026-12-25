@@ -4,11 +4,11 @@
 import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
-import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
+import {addDays,touchesDay,isWeekend,rangeWords,findingsNow,outOfDate,checkWords,waitingWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
 import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
-import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks} from './planner_week.js';
+import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks,waitMark} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
 import {issueGlyph} from './issue_marker.js';
@@ -386,7 +386,7 @@ type Source=PublishedScheduleSource|DraftScheduleSource;
 export type DayEntry={
   source:string;sessions:number;open?:number;places_needed?:number;places_filled?:number;
   places_open?:number;places_open_mandatory?:number;places_open_advisory?:number;
-  errors:number;warnings:number;/** Sessions with something that must be fixed. */sessions_to_fix?:number;/** People on, past the places needed when more are. */people_on?:number;issue:string|null;duties?:Row[];
+  errors:number;warnings:number;/** Sessions with something that must be fixed. */sessions_to_fix?:number;/** Sessions changed since their check. */sessions_waiting?:number;/** People on, past the places needed when more are. */people_on?:number;issue:string|null;duties?:Row[];
 };
 export type DayTone=''|'warn'|'err'|'unchecked';
 /** Single backend open-place value for a day entry (with mandatory/advisory split). */
@@ -400,7 +400,7 @@ const placesOf=(e:Pick<DayEntry,'places_open'|'places_open_mandatory'|'places_op
 export function dayTone(list:readonly DayEntry[],sources:ReadonlyMap<string,Pick<Source,'kind'|'checked'>>):DayTone{
   if(list.some(e=>e.errors>0||(e.places_open_mandatory??0)>0))return 'err';
   if(list.some(e=>e.warnings>0||openPlacesOf(e)>0))return 'warn';
-  if(list.some(e=>{const s=sources.get(e.source);return !!s&&s.kind==='draft'&&!s.checked;}))return 'unchecked';
+  if(list.some(e=>{const s=sources.get(e.source);return !!e.sessions_waiting||!!s&&s.kind==='draft'&&!s.checked;}))return 'unchecked';
   return '';
 }
 /** Assistive-tool description for one source on a day: includes open-place, must-fix and could-improve counts. */
@@ -413,7 +413,7 @@ export function describeDayEntry(e:DayEntry,s:Pick<Source,'name'|'kind'|'checked
     open?plural(open,'open place'):'',
     e.errors?mustWords(e.errors):'',
     e.warnings?couldWords(e.warnings):'',
-    s.kind==='draft'&&!s.checked&&!open&&!e.errors&&!e.warnings?'not checked yet':'',
+    s.kind==='draft'&&!s.checked&&!open&&!e.errors&&!e.warnings?'not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting):'',
   ].filter(Boolean).join(', ');
 }
 type Days={sources:Source[];days:Record<string,DayEntry[]>;date_set_markers?:Record<string,DateSetMarker[]>};
@@ -558,7 +558,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   ]))):hooks.name;
   // Bars and their team cards only use blocking findings on the sessions drawn here.
   const errorsByShift=new Map<string,Row[]>(shifts.map(s=>[s.id,[]]));
-  for(const finding of (data.workspace.validation?.findings||[]) as Row[]){
+  for(const finding of findingsNow(data.workspace)){
     const errors=errorsByShift.get(finding.shift_id);
     if(errors&&finding.severity==='error')errors.push(finding);
   }
@@ -614,13 +614,13 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const unshown=[s.type_snapshot.name,...(time?[]:[`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`]),...said,...(on('people')?[fullWho]:[])].filter(x=>!shownWords.includes(x));
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,
         // The bar's own words as drawn (what · who, when), so saying them names it; then what it does not show.
-        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
+        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${layer==='draft'&&outOfDate(data.workspace).has(String(s.id))?', '+checkWords(data.workspace).toLowerCase():''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
         notice?el('strong',{},notice):null,
         // Two lines: what and who over when, so a short bar still names its duty (its place on the axis says the time).
         time||text.length?el('span',{class:'sd-words'},text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,' ',time?el('time',{'data-part':'time'},time.text):null):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
-        open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
+        open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,layer==='draft'&&!s.cancelled&&outOfDate(data.workspace).has(String(s.id))?waitMark(data.workspace,key):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
       if(layer==='draft')bar.dataset.session=s.id;
       // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says.
       const hue=colours.seen(s,bar);bar.classList.add('duty-'+hue);

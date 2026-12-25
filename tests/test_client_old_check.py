@@ -1,0 +1,112 @@
+"""A session changed since the rota's last check never looks fine: every layout of the Schedule, its side panel, its
+totals and its paper show the clock and none of the old result. When the new check ends without an answer the clock
+stays, says so, and what had to be fixed shows again. Real compiled client; the layouts come from the code, so a new
+one is not forgotten."""
+import json
+from pathlib import Path
+import re
+import subprocess
+
+import pytest
+
+from .test_print_paper_layout_defects import PRINT_DOM
+
+SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
+OLD = 'Rest is 3 h short'
+
+SETUP = """
+  N.prototype.contains=function(n){for(;n;n=n.parentElement)if(n===this)return true;return false;};
+  if(!('placeholder' in N.prototype))Object.defineProperty(N.prototype,'placeholder',{get(){return this.getAttribute('placeholder')||'';}});
+  const {drawLayout}=lay,{dimensions}=wd,{scheduleDefaults}=wv;
+  const days=['2026-10-05','2026-10-06'],at=(d,h)=>`${d}T${String(h).padStart(2,'0')}:00:00Z`;
+  const staff=['a','b','c'].map(x=>({id:x,revision:1,active:true,display_name:`Staff ${x.toUpperCase()} Example`,short_code:'S'+x.toUpperCase(),tags:[]}));
+  const shift=(id,day,h,p)=>({id,workspace_id:'w',assignment_type_id:'t-'+id,type_snapshot:{name:'Duty '+id,short_code:id,definition:{}},service_ids:['sv-'+id],location_id:'l',start:at(day,h),end:at(day,h+3),
+    participants:[{id:'on-'+id,person_id:p,start:at(day,h),end:at(day,h+3),participation:'staff'}]});
+  // Changed: one had something to fix, one was fine. Unchanged: one that is fine.
+  const shifts=[shift('broke',days[0],8,'a'),shift('fine',days[0],12,'b'),shift('same',days[1],8,'c')];
+  const ctx={me:{identity_id:'i',person_id:null,organisation:{timezone:'UTC',week_start:0,input_revision:1,availability_revision:1},department:{}},permits:()=>false,navigate(){},
+    catalogues:{people:staff,assignment_types:shifts.map(s=>({id:s.assignment_type_id,name:s.type_snapshot.name,short_code:s.id,definition:{}})),services:shifts.map(s=>({id:s.service_ids[0],name:'Clinic '+s.id})),
+      locations:[{id:'l',name:'Room'}],categories:[],memberships:[],rotation_types:[],programmes:[],programme_memberships:[]}};
+  const full=id=>({shift_id:id,status:'covered',required:1,places_needed:1,places_filled:1,places_open:0,scheduled:1,available_eligible:1});
+  const data={workspace:{id:'w',name:'Draft',revision:2,status:'draft',starts_on:days[0],ends_on:'2026-10-07',validation:{findings:[{code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'}],
+    coverage:shifts.map(s=>full(s.id)),...(input.changed?{scope:'command_changes',stale_since:at(days[0],1),stale_shift_ids:['broke','fine']}:{})}},shifts,wishes:[],leave:[]};
+  pr.setCheckEnded?.(id=>id==='w'&&!!input.ended);
+  const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:true,dnd:n=>n,checkEnded:()=>!!input.ended};
+  const period={unit:'week',days,page:0,has_previous:false,has_next:false},host=()=>dom.el('div',{});
+  const lookOf=(more)=>Object.assign(scheduleDefaults(),{bench:{on:'off'}},more);
+  const other=(more,extra={})=>{const view=lookOf(more),at=host(),named=pl.displayName,dims=dimensions({catalogues:ctx.catalogues,data,times:[],zone:'UTC',name:named,test:()=>true},view);
+    drawLayout(at,{ctx,data,sessions:shifts,days,today:days[0],zone:'UTC',weekStart:0,view,dims,legend:dom.legend('Key'),name:named,open(){},go(){},change(){},hooks,...extra});return at;};
+  const source={id:'w',kind:'draft',name:'Draft',status:'draft',starts_on:days[0],ends_on:'2026-10-07',checked:true},entry=(n,wait)=>({source:'w',sessions:n,errors:0,warnings:0,sessions_to_fix:0,places_needed:n,places_filled:n,places_open:0,issue:null,...(wait?{sessions_waiting:wait}:{})});
+  const year=show=>other({layout:'year',range:'year',yearShow:show},{year:{of:2026,days:{sources:[source],days:{[days[0]]:[entry(2,input.changed?2:0)],[days[1]]:[entry(1,0)]}},drafts:['w'],checks:true}});
+  const grid=axes=>{const n=sg.scheduleGrid(ctx,data,shifts,days,{rows:'person',columns:'day',group:'rank',subgroup:'none',cells:'names',...axes},0,hooks);return n;};
+  const view=layout=>{const at=host();const n=pt.scheduleView(ctx,at,data,{},layout,'week',0,()=>{},hooks,period);if(n)at.append(n);return at;};
+  const paper=mode=>{pw.weekView.forPrint=true;try{const at=host();at.append(...[sp.renderSchedulePrint(sp.buildPrintData(ctx,data,{mode,days,weekStart:0,label:{parts:['full'],honorific:'dr'},tallies:true}))].flatMap(r=>[r.root,r.legend]));return at;}finally{pw.weekView.forPrint=false;}};
+  const DRAW={
+    grid:()=>pw.weekGrid(ctx,data,shifts,period,()=>{},hooks),matrix:()=>other({layout:'grid',rows:'type',columns:'day'}),matrixCounts:()=>other({layout:'grid',rows:'type',cells:'counts'}),
+    people:()=>grid({}),peopleCodes:()=>grid({cells:'codes'}),peopleCounts:()=>grid({rows:'type',group:'none',cells:'counts'}),
+    hours:()=>other({layout:'hours',range:'day'}),month:()=>other({layout:'month',range:'month'}),monthDiff:()=>other({layout:'month',range:'month',monthShow:'diff'}),monthMarks:()=>other({layout:'month',range:'month',monthShow:'marks'}),
+    monthPaper:()=>other({layout:'month',range:'month'},{paper:true}),coverage:()=>other({layout:'coverage'}),coveragePaper:()=>other({layout:'coverage'},{paper:true}),board:()=>other({layout:'board'}),boardStatus:()=>other({layout:'board',columns:'status'}),
+    boardPaper:()=>other({layout:'board'},{paper:true}),year:()=>year('fix'),yearFill:()=>year('fill'),list:()=>view('list'),todayCoverage:()=>view('coverage'),
+    agenda:()=>pw.dayAgenda(ctx,shifts,period,()=>{},hooks,{data}),day:()=>sch.dayTimeline(ctx,data,shifts,period,()=>{},hooks,()=>{},host()).root,
+    panel:()=>pw.sessionSummary(ctx,shifts[0],{rota:'w',validation:data.workspace.validation,name:id=>id,fresh:true}),weekPaper:()=>paper('week'),monthPrint:()=>paper('month'),
+    compare:()=>{const at=host();sc.compareLayout(at,{mine:{name:'Mine',data},other:{name:'Other',data},mode:'side',only:false,zone:'UTC',days,period:'this week',setMode(){},setOnly(){},close(){},draw(){}});return at;},
+  };
+"""
+LAYOUTS = ['grid', 'matrix', 'matrixCounts', 'people', 'peopleCodes', 'peopleCounts', 'hours', 'month', 'monthDiff', 'monthMarks',
+           'monthPaper', 'coverage', 'coveragePaper', 'board', 'boardStatus', 'boardPaper', 'year', 'yearFill', 'list', 'todayCoverage',
+           'agenda', 'day', 'panel', 'weekPaper', 'monthPrint', 'compare']
+READ = """
+  const out={};
+  for(const name of input.layouts){const root=dom.el('div',{});try{root.append(DRAW[name]());}catch(e){out[name]={error:String(e.stack||e).slice(0,600)};continue;}
+    const all=[...root.querySelectorAll('*')],said=[root.textContent,...all.flatMap(n=>[n.getAttribute?.('aria-label'),n.getAttribute?.('data-tip'),n.dataset?.tip])].filter(Boolean).join(' | ');
+    out[name]={clocks:root.querySelectorAll('.wk-pending').length,said,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,
+      ok:root.querySelectorAll('.wl-yc').filter(n=>n.classList.contains('ok')).length};}
+  return out;
+"""
+
+
+def drawn(client_modules, layouts=LAYOUTS, **state):
+    names = {'dom': 'dom', 'pl': 'person_label', 'pw': 'planner_week', 'sp': 'schedule_print', 'sg': 'schedule_grid', 'pt': 'planner_tools',
+             'sch': 'schedule', 'pr': 'planner_logic', 'sc': 'schedule_compare', 'lay': 'schedule_layouts', 'wd': 'wb_dims', 'wv': 'wb_view'}
+    imports = '\n'.join(f'const {name}=await import({json.dumps((client_modules / f"{file}.js").as_uri())});' for name, file in names.items())
+    script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=(()=>{{{SETUP}{READ}}})();console.log(JSON.stringify(got));process.exit(0);'
+    run = subprocess.run(['node', '--input-type=module', '-e', script,
+                          json.dumps({'old': OLD, 'layouts': layouts, 'changed': False, 'ended': False, **state})], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-3000:]
+    return json.loads(run.stdout)
+
+
+@pytest.fixture(scope='module')
+def states(client_modules):
+    return {'checked': drawn(client_modules), 'checking': drawn(client_modules, changed=True), 'ended': drawn(client_modules, changed=True, ended=True)}
+
+
+def test_the_test_knows_every_layout_of_the_schedule():
+    """A layout added to the view, or to today's page, is drawn here too before it can ship."""
+    view = (SRC / 'wb_view.ts').read_text(encoding='utf-8')
+    kinds = set(re.findall(r"'(\w+)'", re.search(r"^  layout:((?:'\w+'\|?)+);", view, re.M).group(1)))
+    assert kinds <= set(LAYOUTS), kinds - set(LAYOUTS)
+    # And nobody reads the stored findings past the shared rule: these few say why.
+    allowed = {'planner_logic.ts', 'planner_week.ts', 'app.ts', 'draft_impact.ts', 'edit_delta.ts', 'issues.ts', 'planner_people.ts', 'planner_rules.ts',
+               'rule_review.ts', 'wb_cover.ts', 'wb_dims.ts'}
+    raw = {p.name for p in SRC.glob('*.ts') if re.search(r'workspace\.validation\?*!*\.findings|\bw\.validation\?*!*\.findings', p.read_text(encoding='utf-8'))}
+    assert raw <= allowed, raw - allowed
+
+
+@pytest.mark.parametrize('layout', LAYOUTS)
+def test_a_session_changed_since_its_check_never_looks_fine(states, layout):
+    checked, checking, ended = (states[k][layout] for k in ('checked', 'checking', 'ended'))
+    for state in (checked, checking, ended):
+        assert 'error' not in state, state
+    assert checked['clocks'] == 0 and 'Checking' not in checked['said'], checked['said'][:600]
+    waits = r'checking|waiting for a check|not checked'
+    assert re.search(waits, checking['said'], re.I), checking['said'][:600]
+    # The old result is gone while the new one is on its way: neither its words nor its mark.
+    assert OLD not in checking['said'] and checking['marks'] == 0 and checking['fine'] == 0, checking
+    if layout == 'panel':
+        assert 'Covered' in checked['said'] and 'Covered' not in checking['said'] + ended['said'], (checking, ended)
+    # No answer came: the clock stays and says so.
+    assert re.search(r'not checked since the last change|waiting for a check|not checked', ended['said'], re.I) and 'Checking' not in ended['said'], ended['said'][:600]
+    assert ended['clocks'] == checking['clocks'], (checking, ended)
+    if OLD in checked['said'] or checked['marks']:
+        assert OLD in ended['said'] or ended['marks'], ended['said'][:600]  # what had to be fixed shows again

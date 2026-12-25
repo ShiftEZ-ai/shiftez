@@ -3,7 +3,7 @@
 import {el,formatDate,formatTime,groupToggle,LEGEND_ORDER,plural} from './dom.js';
 import {markToday,markWeekend,roving,scheduleWidths} from './planner_week.js';
 import {sessionCode} from './schedule_item.js';
-import {dayHead,dayNumber,dayNumbers,factsOf,weekdayName,type LayoutBoard} from './schedule_layout.js';
+import {dayHead,dayNumber,dayNumbers,factsOf,waitOf,waitWords,weekdayName,type LayoutBoard} from './schedule_layout.js';
 import {dressSessions,markPublished,outsideDraft} from './schedule_dress.js';
 import {sessionPeople} from './schedule_people.js';
 import {iconTile} from './wb_grid.js';
@@ -44,7 +44,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     const personal=at.length>0||byColumn,who=personal?about(s,at,column):null,time=formatTime(s.start,b.zone),type=b.duty(s),own=rows==='person',day=facts.of(s).day,
       // A column that is not a day (a weekday of several weeks, a rank) says which day each one is.
       when=o.columns[0]?.day?time:`${weekdayName(day)} ${dayNumber(day)} ${time}`;
-    const label=`${type.name}, ${formatDate(day,b.zone)} ${time}–${formatTime(s.end,b.zone)}`;
+    const label=`${type.name}, ${formatDate(day,b.zone)} ${time}–${formatTime(s.end,b.zone)}${facts.of(s).old&&waitWords(b,1)?', '+waitWords(b,1):''}`;
     // One person's row names the duty; every other row names the people, after the duty's time.
     const open=el('button',{type:'button',class:own?`mx-duty duty-${b.tint(s)}`:'mx-time','data-details':'session:'+s.id,'aria-label':label,...(b.hooks?{'data-ctip':label}:{'data-tip':label})},
       ...(own?[type.icon(),el('span',{class:'truncate'},v.cells==='codes'?sessionCode(b.ctx,s):type.name),o.columns[0]?.day?null:el('small',{},`${weekdayName(day)} ${dayNumber(day)}`)]:[when]));
@@ -52,7 +52,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     if(own&&at.some(([d,k])=>d==='person'&&k))dressSessions(b,open,[s],{person:at.find(([d])=>d==='person')![1],cell:false});else dressSessions(b,open,[s],{cell:false});
     // A row of one person's value cannot hold the session's open places: they belong to nobody yet.
     const names=own?[]:who?sessionPeople(coded,{...s,participants:who} as Row,{teams:false,gaps:at.some(([,key])=>key===''),still:o.still}):sessionPeople(coded,s,{limit:o.still?undefined:v.teamRows,still:o.still});
-    return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':'')+(s.context?' wl-ctx':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null),
+    return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':'')+(s.context?' wl-ctx':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null,waitOf(b,[s])),
       'c:'+type.key,el('span',{class:'wl-ico duty-'+type.hue,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
   }
   /** How many of a cell or a heading: places filled of those needed, or, for people's own values, their duties. An open
@@ -60,7 +60,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
   function count(list:readonly Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{
     const personal=at.length>0||byColumn,nobody=at.some(([dim,key])=>key===''&&OPEN_NAMED.has(dim)),own=personal?list.reduce((sum,s)=>sum+about(s,at,c.key).length,0):0,open=nobody?list.reduce((sum,s)=>sum+dims.openOf(s),0):0;
     const words=!personal?`${tally(list)} places filled`:[own||!open?plural(own,'duty','duties'):'',open?plural(open,'open place','open places'):''].filter(Boolean).join(', ');
-    return el('span',{class:'wg-sum '+((personal?open:short(list))?'short':'ok'),role:'img','aria-label':`${name}, ${c.label}: ${words}`},personal?String(own+open):tally(list));
+    return el('span',{class:'wg-sum '+((personal?open:short(list))?'short':'ok'),role:'img','aria-label':[`${name}, ${c.label}: ${words}`,waitWords(b,list)].filter(Boolean).join(', ')},personal?String(own+open):tally(list),waitOf(b,list));
   }
   const limit=o.still?Infinity:o.limit??12;
   function cell(list:Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{

@@ -2,12 +2,12 @@
  *  structured `PrintData` without cloning interactive screen DOM. Renders softly tinted service blocks with
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
-import {colourOf,el,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {colourOf,el,icon,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {absentFrom,addDays,isClosed,staffingTally} from './planner_logic.js';
+import {absentFrom,addDays,isClosed,staffingTally,findingsNow,knownAbsences,outOfDate} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
@@ -82,6 +82,8 @@ export interface PrintSession{
   role_gap?:'lead'|'role'|null;
   proposed_additions?:{person_id:string}[];
   required?:number;
+  /** Changed since the check, which has not answered yet. */
+  waiting?:boolean;
   /** Everyone who counts towards `required`, also past it, as the check says and the screen counts. */
   available?:number;
 }
@@ -363,13 +365,16 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
       if(s.context)stampCtx(n);
       out.push(n);
     }
+    // Paper has no hover: a session changed since its check says so in words.
+    if(s.waiting&&data.checks!==false)out.push(waitNote());
     return out;
   }
 
+  const waitNote=(n=1)=>key.mark(el('span',{class:'wk-pending'},icon('clock'),el('small',{},n>1?`${n} not checked`:'Not checked')),'waiting',el('span',{class:'wk-pending lg-mark','aria-hidden':'true'},icon('clock')),'Changed since the last check',3);
   function tally(list:readonly PrintSession[]){
     const live=list.filter(s=>!s.closed);
     // The screen's own count (planner_week.ts tally), so paper never says another number: 4/3 is over, not 3/3 filled.
-    return {...staffingTally(live.map(s=>s.required===undefined?undefined:{required:s.required,available:s.available||0,open:s.open_places||0}),live.length),sessions:live.length};
+    return {...staffingTally(live.map(s=>s.required===undefined?undefined:{required:s.required,available:s.available||0,open:s.open_places||0,old:s.waiting}),live.length),sessions:live.length};
   }
 
   const byDay=new Map<string,PrintSession[]>();
@@ -401,7 +406,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},cornerLabel));
     for(const d of days){
       const wknd=isWknd(d),out=outside(d),t=tally(onDay(d));
-      const cov=data.staffing&&!out?el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
+      const cov=data.staffing&&!out?el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions),t.old&&data.checks!==false?waitNote(t.old):''):null;
       const markers=(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name));
       const cell=el('div',{class:`wk-day${wknd?' weekend':''}${t.short?' short':t.over?' over':''}${out?' sd-ctx':''}${data.draft_bounds&&d===data.draft_bounds[0]?' sd-edge':''}`,role:'columnheader'},
         el('div',{class:'wk-day-top'},el('strong',{},dayName(d)),el('span',{},String(Number(d.slice(8)))),cov),
@@ -454,7 +459,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const t=tally(all.filter(s=>s.day===d));
         const showSum=data.staffing&&!out&&(ordered.length>1||sub);
         const cell=el('div',{class:`wk-cell${showSum?' wk-sum':''}${wknd?' weekend':''}${out?' sd-ctx':''}`,role:'cell'},
-          !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?el('span',{class:t.short?'short':t.over?'over':'ok'},el('b',{},`${t.have}/${t.need}`),t.short?' short':t.over?' over':' filled'):el('span',{class:'wk-none'},plural(t.sessions,'session')));
+          !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?el('span',{class:t.short?'short':t.over?'over':t.old?'wk-none':'ok'},el('b',{},`${t.have}/${t.need}`),t.short?' short':t.over?' over':t.old?'':' filled',t.old?waitNote(t.old):''):el('span',{class:'wk-none'},plural(t.sessions,'session')));
         if(wknd)stampWeekend(cell);
         row.append(cell);
       }
@@ -533,7 +538,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const daySessions=inMonth?[...onDay(d)].sort((a,b)=>a.start.localeCompare(b.start)):[];
         const num=Number(d.slice(8)),dayTag=num===1||d===days[0]?`${num} ${monthShort(d)}`:String(num);
         const t=tally(daySessions);
-        const cov=inMonth&&data.staffing&&!out&&t.sessions?el('span',{class:'wk-cov'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
+        const cov=inMonth&&data.staffing&&!out&&t.sessions?el('span',{class:'wk-cov'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions),t.old&&data.checks!==false?waitNote(t.old):''):null;
         const markers=inMonth?(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name)):[];
         const cell=el('div',{class:`wk-cell sp-cell sp-mo-cell${inMonth?'':' mo-out'}${wknd&&inMonth?' weekend':''}${out?' sd-ctx':''}`,role:'cell','data-day':d},
           el('div',{class:'sp-mo-dayhead'},el('span',{class:'sp-day-num'},dayTag),cov,markers.length?el('span',{class:'sp-date-marks'},...markers):''));
@@ -597,7 +602,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   const peopleMap=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const heldTags=personTags(ctx.catalogues);
   const cover=coverOf(data);
-  const findings=(w.validation?.findings||[]) as unknown as Row[];
+  const findings=findingsNow(w);
   const byShift=new Map<string,Row[]>(),errsByShift=new Map<string,Row[]>(),errsByPerson=new Map<string,Row[]>();
   for(const f of findings){
     if(!f.shift_id)continue;
@@ -609,7 +614,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   }
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10);
   const daySet=new Set(o.days);
-  const inPeriod=(data.shifts as Row[]).filter(s=>daySet.has(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||(errsByShift.get(s.id)?.length||0)>0));
+  const inPeriod=(data.shifts as Row[]).filter(s=>daySet.has(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||(errsByShift.get(s.id)?.length||0)>0||outOfDate(w).has(String(s.id))));
 
   // Membership & time-of-day lookups for Colour by (matching planner_week.ts colourRule).
   const firstDay=o.days[0]||'',lastDay=o.days.at(-1)||'';
@@ -669,7 +674,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const c=cover.get(s.id),base=sessionColour(s);
     const drawn=drawnPeople(s),removed=new Set((o.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
     const adds=(o.proposal?.additions||[]).filter(a=>a.shift_id===s.id);
-    const absent=absentFrom(s,data.workspace.status,byShift.get(s.id)||[]);
+    const absent=absentFrom(s,data.workspace.status,[...byShift.get(s.id)||[],...knownAbsences(w,s.id)]);
     const teams=showPairs?teamGroups(s.participants as Row[]):[];
     const boxShortfall=teams.some(t=>statesShortfall(teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[])));
     const errs=errsByShift.get(s.id)||[];
@@ -729,6 +734,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       role_gap:rg,
       proposed_additions:adds.map(a=>({person_id:String(a.participant.person_id)})),
       required:c?.required||0,
+      waiting:!s.context&&!isClosed(s)&&data.participantsFiltered!==true&&outOfDate(w).has(String(s.id)),
       available:c&&Number.isFinite(c.available)?c.available:0,
     };
   });

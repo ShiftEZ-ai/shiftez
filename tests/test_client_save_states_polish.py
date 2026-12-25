@@ -114,13 +114,13 @@ out.warnBtnClasses = warnBtn ? warnBtn.className.split(/\s+/).filter(Boolean) : 
 
 def test_affected_cell_replaces_stale_markers_with_clock_until_settled(client_modules):
     """Item 2: while a shift is in `stale_shift_ids` and checking is active, its cell hides earlier issue markers and
-    shows only the neutral clock; unaffected cells keep their markers, stopped checks keep their markers, and settled
-    cells restore the settled markers."""
+    shows only the neutral clock; unaffected cells keep their markers, a check that stopped shows them again beside the
+    clock, and settled cells restore the settled markers."""
     assert '--wk-pending-clear' not in CSS and '.iss-mark + .wk-pending' not in CSS
 
     out = _run_node(
         client_modules,
-        {'pw': 'planner_week.js'},
+        {'pw': 'planner_week.js', 'pr': 'planner_logic.js'},
         r"""
 const shift = (id, day, personId) => ({
   id,
@@ -182,6 +182,7 @@ const findings = [
   {shift_id: 's2', person_id: 'p2', severity: 'error', code: 'REST_SHORT', message: 'Rest gap too short'},
 ];
 const inspectCells = (validation, checkEnded) => {
+  pr.setCheckEnded(() => checkEnded);
   const data = makeData(validation);
   const grid = pw.weekGrid(ctx, data, data.shifts, period, () => {}, {
     editable: true,
@@ -199,6 +200,7 @@ const inspectCells = (validation, checkEnded) => {
     if (!sid) continue;
     byShift[sid] = {
       pending: cell.querySelectorAll('.wk-pending').length,
+      said: cell.querySelector('.wk-pending')?.attrs['aria-label'] ?? '',
       cellMarks: cell.querySelector('.wk-cell-mark')?.children.length ?? 0,
       issMarks: cell.querySelectorAll('.iss-mark').length,
       chipLabels: cell.querySelectorAll('.pchip[data-person]').map(c => c.attrs?.['aria-label'] || ''),
@@ -237,8 +239,11 @@ out.whenSettled = inspectCells({
     assert out['whileChecking']['s2']['pending'] == 0
     assert out['whileChecking']['s2']['issMarks'] == 1
 
-    # When stopped: checking is no longer active, so s1's real mandatory findings stay visible (no fake clock).
-    assert out['whenStopped']['s1']['pending'] == 0
+    assert out['whileChecking']['s1']['said'] == 'Checking'
+
+    # When stopped: s1's mandatory findings show again, and the clock stays to say that nothing checked the change.
+    assert out['whenStopped']['s1']['pending'] == 1
+    assert out['whenStopped']['s1']['said'] == 'Not checked since the last change'
     assert out['whenStopped']['s1']['issMarks'] >= 1
 
     # Once settled: clock disappears and settled markers render.

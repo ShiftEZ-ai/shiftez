@@ -9,7 +9,7 @@ import {onSessionReset,serverChecking} from './api.js';
 import {supervisedBy} from './planner_teams.js';
 import {describePerson,fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
-import {absentFrom,isClosed} from './planner_logic.js';
+import {absentFrom,isClosed,findingsNow,knownAbsences} from './planner_logic.js';
 import {attendance,benchFill,coverOf,hourFacts,NOT_ALONE,restFact,rotaWords,shortRest,SHORT_REST,dutyColour,lacking,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
 import {leftToChoose,moreReasons,reasonLines,reasonsCut,sayFinding as findingWords} from './findings.js';
 import {rankOn} from './team_view.js';
@@ -173,15 +173,15 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   /** Who is away from a duty they still hold on these days, and how many. */
   function away():Map<string,number>{
     const out=new Map<string,number>(),d=live(),found=new Map<string,Row[]>();
-    for(const f of (d.workspace.validation?.findings||[]) as unknown as Row[])if(f.shift_id)found.set(f.shift_id,[...(found.get(f.shift_id)||[]),f]);
-    for(const s of rota)if(!s.context&&!isClosed(s)&&!s.locked&&shown.has(h.dayOf(s)))for(const id of absentFrom(s,String(d.workspace.status),found.get(s.id)))if(people.has(id))out.set(id,(out.get(id)||0)+1);
+    for(const f of findingsNow(d.workspace))if(f.shift_id)found.set(f.shift_id,[...(found.get(f.shift_id)||[]),f]);
+    for(const s of rota)if(!s.context&&!isClosed(s)&&!s.locked&&shown.has(h.dayOf(s)))for(const id of absentFrom(s,String(d.workspace.status),[...found.get(s.id)||[],...knownAbsences(d.workspace,s.id)]))if(people.has(id))out.set(id,(out.get(id)||0)+1);
     return out;
   }
   function coverButton(id:string,name:string,n:number):HTMLElement{
     const b=button(n>1?`Cover all ${n}`:'Cover',()=>{cover={workspace:w.id,person:id};place=null;done=null;find='';redraw();kept();},'secondary small');
     b.setAttribute('aria-label',`${b.textContent}: ${name}`);return b;}
   const fillPlace=(s:Row,replace:string)=>{if(!choosePlace(w.id,s.id,replace))h.fill(s,replace||undefined);};
-  const found=(shift:string)=>((live().workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.shift_id===shift);
+  const found=(shift:string)=>findingsNow(live().workspace).filter(f=>f.shift_id===shift);
   /** Who the place needs: what the one leaving did for the others, or what the check says is missing. */
   const needs=(shift:Row,leaving?:Row):string=>leaving?.team_lead?'Team lead':leaving&&(shift.participants as Row[]).some(p=>p.supervisor_person_id===leaving.person_id)?'Supervisor':lacking(found(shift.id));
   const problems=()=>resolveQueue(live(),null).filter(i=>!i.shift.locked);
@@ -204,7 +204,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   }else if(chosen&&place){
     const open=openPlaces(coverOf(live()).get(chosen.id)),who=leaving?people.get(leaving.person_id):undefined,what=`${sessionName(chosen)}, ${formatDay(h.dayOf(chosen),'UTC')} ${h.time(chosen)}`;
     const name=el('button',{type:'button',class:'wg-name','aria-label':`${what}. Open the session`},iconTile(hourIcon(h.hour(chosen))),el('strong',{class:'truncate'},what));
-    name.addEventListener('click',()=>h.session(chosen));title.append(name,el('span',{class:'wg-say'},[who?absentFrom(chosen,String(live().workspace.status),found(chosen.id)).has(who.id)?`${fullNameOf(who)} is away`:`Instead of ${fullNameOf(who)}`:open?`${open} open ${open===1?'place':'places'}`:place.more?'Every place is filled, this is one more':'Every place is filled',needs(chosen,leaving)?`${needs(chosen,leaving)} needed`:''].filter(Boolean).join(' · ')));
+    name.addEventListener('click',()=>h.session(chosen));title.append(name,el('span',{class:'wg-say'},[who?absentFrom(chosen,String(live().workspace.status),[...found(chosen.id),...knownAbsences(live().workspace,chosen.id)]).has(who.id)?`${fullNameOf(who)} is away`:`Instead of ${fullNameOf(who)}`:open?`${open} open ${open===1?'place':'places'}`:place.more?'Every place is filled, this is one more':'Every place is filled',needs(chosen,leaving)?`${needs(chosen,leaving)} needed`:''].filter(Boolean).join(' · ')));
     const more=leaving?away().get(leaving.person_id)||0:0;
     if(who&&more>1)bar.append(coverButton(who.id,fullNameOf(who),more));
     bar.append(button('Everyone',clearPlace,'secondary small'));

@@ -2,7 +2,7 @@ import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,lege
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange,findingsNow,outOfDate,knownAbsences,checkWords} from './planner_logic.js';
 import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
@@ -10,7 +10,7 @@ import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
+import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend,waitMark} from './planner_week.js';
 import {dataTable,type Column} from './table_view.js';
 import {workbenchOn} from './wb_switch.js';
 import {teamParts,teamGroups} from './planner_teams.js';
@@ -273,6 +273,8 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
   }
 }
 
+/** Between what is known of a session in the List and that its check is out of date. */
+const WAITS=' · ';
 /** The new look's List (`?look=new`) also says how full each session is and how long it lasts, in columns like any other. */
 function listNumbers(data:WorkspaceData):Column<Row>[]{
   const cover=coverOf(data),checked=!!data.workspace.validation,tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
@@ -288,8 +290,8 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
   // The Schedule passes its own period (any days, not bounded by one rota).
   const zone=ctx.me.organisation.timezone,period=fixed||calendarPeriod(data.workspace,range,page,ctx.me.organisation.week_start);
   const v=data.workspace.validation;
-  const gaps=new Set((v?.coverage||[]).filter((r:Row)=>r.status==='gap').map((r:Row)=>r.shift_id)),errs=new Set((v?.findings||[]).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
-  const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id)));
+  const gaps=new Set((v?.coverage||[]).filter((r:Row)=>r.status==='gap').map((r:Row)=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
+  const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id)||outOfDate(data.workspace).has(s.id)));
   // Every planner layout registers the same panel owner; published renderers never enter this path.
   const narrowed=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||filters.person_id||weekView.onlyOpen||weekView.onlyIssues);
   const withPanels=(body:HTMLElement)=>{
@@ -316,15 +318,17 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // A double booking is a state of its own (the same clashesOf the grid's mark reads), never "Covered" (S-07).
     // Someone absent on it (the grid's absent chip, absentFrom) is never "Covered" either: a printed or CSV copy must not
     // show an absent doctor covering a clinic (SW3-C-02).
-    const findingsOf=new Map<string,Row[]>();for(const f of (v?.findings||[]) as Row[]){
+    const old=outOfDate(data.workspace),findingsOf=new Map<string,Row[]>();for(const f of findingsNow(data.workspace)){
       const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];
       for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
     }
-    const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
+    const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,[...findingsOf.get(s.id)||[],...knownAbsences(data.workspace,s.id)]);
     const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>(v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id) as Row[];
-    const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current);
-    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
-    const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';
+    const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
+    const found=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!errs.has(s.id)?c.headcount?coverageText(c):'':errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
+    // Changed since the check: said beside whatever is known without it, so the row never looks fine.
+    const state=(s:Row)=>[found(s),old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):''].filter(Boolean).join(WAITS);
+    const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
     const placesById=byId(ctx.catalogues.locations),servicesById=byId(ctx.catalogues.services),peopleById=byId(ctx.catalogues.people);
@@ -387,13 +391,13 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
   const checked=!!data.workspace.validation;
-  const findingsOf=new Map<string,Row[]>();
-  for(const f of (data.workspace.validation?.findings||[]) as Row[]){
+  const old=outOfDate(data.workspace),findingsOf=new Map<string,Row[]>();
+  for(const f of findingsNow(data.workspace)){
     const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];
     for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
   }
   // The same issues the Week grid marks: a blocking rule finding or a double booking is never "Fully staffed" (S-35).
-  const broken=new Set([...(data.workspace.validation?.findings||[]).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id),
+  const broken=new Set([...findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id),
     ...data.shifts.filter(s=>clashesOf(s).length).map(s=>s.id)]);
   const count=(items:Row[])=>staffingTally(items.map(s=>cover.get(s.id)),items.length);
   // Same rows as the week grid: duty · time · place, so a short cell points at one kind of session.
@@ -423,7 +427,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       // Every place filled but still short: a missing team lead, skill or supervisor, never counted as an open place (TL-02).
       const roleOnly=checked&&gaps>0&&t.need>0&&!t.short;
       const isShort=gaps>0||t.short,isOver=checked&&!isShort&&t.over;
-      const labels:string[]=checked&&hooks.checks!==false?[...new Set(items.flatMap(s=>coverageProjection((data.workspace.validation?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],hooks.fresh!==false).labels))]:['Unknown'];
+      const labels:string[]=checked&&hooks.checks!==false?[...new Set(items.flatMap(s=>coverageProjection((data.workspace.validation?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],hooks.fresh!==false&&!old.has(String(s.id))).labels))]:['Unknown'];
       const awayWords=[...new Set(items.map(usualAbsenceWords).filter(Boolean))];if(awayWords.length)labels.push(...awayWords);
       const stateWords=labels.join(' | ');
       // The cell leads with its gap in words; a covered one is a quiet tick and count (planner_logic coverageCell).
@@ -442,7 +446,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       if(!items.length){td.append(state(el('span',{class:'cov-cell none','aria-label':`${row.name}, ${formatDate(day,zone)}: no sessions`},'—')));}
       else{
         const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${shown}, ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},
-          ...(says.lead?[el('strong',{},says.lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
+          ...(says.lead?[el('strong',{},says.lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):'',t.old?waitMark(data.workspace,key,t.old):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
         const open=items.filter(s=>gapIds.has(s.id));
         cell.addEventListener('click',()=>{if(open.length===1&&fill){fill(open[0]);return;}popover(cell,(panel,close)=>{panel.classList.add('cov-popover');panel.append(el('div',{class:'popover-head'},el('strong',{},row.name),el('small',{},formatDate(day,zone)+' · '+what)),
           ...(fill&&open.length?[el('div',{class:'cov-fill'},...open.map(s=>button(`Fill ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,()=>{close();fill(s);},'primary small')))]:[]),

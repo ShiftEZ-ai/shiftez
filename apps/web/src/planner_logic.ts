@@ -181,6 +181,30 @@ const QUALIFICATION_CODES=new Set(['CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPER
 /** Findings that explicitly apply to a session, including an authorised shared-pool scope. */
 export const findingAppliesTo=(f:Row,shiftId:string)=>f.shift_id===shiftId
   ||(Array.isArray(f.detail?.affected_shift_ids)&&f.detail.affected_shift_ids.map(String).includes(String(shiftId)));
+type Checked={id?:unknown;validation?:unknown}|null|undefined;
+let endedCheck:(rota:string)=>boolean=()=>false;
+/** The page says here whether the new check of a rota ended without a result (it failed, was cancelled or never began). */
+export const setCheckEnded=(ended:(rota:string)=>boolean)=>{endedCheck=ended;};
+type Held={ended:boolean;old:ReadonlySet<string>;findings:Row[];away:ReadonlyMap<string,Row[]>};
+const heldChecks=new WeakMap<object,Held>();
+function heldCheck(w:Checked):Held{
+  const v=w?.validation as Row|null|undefined;if(!v)return {ended:false,old:new Set(),findings:[],away:new Map()};
+  const ids=(v.stale_shift_ids||[]) as unknown[],ended=!!ids.length&&endedCheck(String(w!.id)),kept=heldChecks.get(v);if(kept?.ended===ended)return kept;
+  const old=new Set(ids.map(String)),all=(v.findings||[]) as Row[],away=new Map<string,Row[]>(),is:Held={ended,old,away,findings:old.size&&!ended?all.filter(f=>!f.shift_id||!old.has(String(f.shift_id))):all};
+  if(is.findings!==all)for(const f of all)if(f.shift_id&&old.has(String(f.shift_id))&&ABSENCE_CODES.includes(String(f.code))){const l=away.get(String(f.shift_id));if(l)l.push(f);else away.set(String(f.shift_id),[f]);}
+  heldChecks.set(v,is);return is;}
+/** The sessions changed since the rota's last check, whose new check has not answered: they never look checked. Every
+ *  layout, count, panel and file reads a check through this and `findingsNow` (and planner_week.ts coverOf), and marks
+ *  these sessions (planner_week.ts waitMark), so none shows an old result as if it still held. */
+export const outOfDate=(w:Checked)=>heldCheck(w).old;
+/** What the last check found, without the sessions changed since. When the new check ended without a result nothing newer
+ *  will come: what must be fixed shows again, beside the mark that says it was not checked. */
+export const findingsNow=(w:Checked)=>heldCheck(w).findings;
+/** Absences the last check found on a session changed since: nobody comes back from leave because a duty changed, so
+ *  whoever is still on the session stays marked away (absentFrom leaves out those who are not). */
+export const knownAbsences=(w:Checked,shift:unknown):Row[]=>heldCheck(w).away.get(String(shift))||[];
+export const checkWords=(w:Checked)=>heldCheck(w).ended?'Not checked since the last change':'Checking';
+export const waitSays=(w:Checked,n=1)=>n>1?`${checkWords(w)}: ${n} sessions`:checkWords(w);
 /** One session's coverage projection. Interval deficits use peaks, never sums. `current` is false while the stored check is
  * stale. Explicit findings remain visible in that case, while an otherwise unproven session is Unknown. */
 export function coverageProjection(rows:readonly Row[],findings:readonly Row[],current=true):CoverageProjection{
@@ -251,15 +275,16 @@ export function coverageCell(t:Pick<StaffingTally,'open'|'over'>,labels:readonly
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';
 
-export type StaffingSlot={required:number;available:number;open?:number};
-export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number};
+export type StaffingSlot={required:number;available:number;open?:number;/** Its check is out of date (outOfDate). */old?:boolean};
+export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number;/** Sessions whose check is out of date. */old:number};
 /** Totals staffing across sessions: `have` is the uncapped count of assigned/available people (so 7 on a session
  *  needing 2 reads 7/2), while `filled` and `open` keep per-session shortfalls intact so an overfilled session never
  *  hides an underfilled one on the same day. `pct` is clamped to [0, 100] so progress bars never overflow. */
 export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions=items.length):StaffingTally{
-  let have=0,need=0,filled=0,open=0;
+  let have=0,need=0,filled=0,open=0,old=0;
   for(const c of items){
     if(!c)continue;
+    if(c.old)old++;
     const req=Math.max(0,Number.isFinite(c.required)?c.required:0);
     const avail=Math.max(0,Number.isFinite(c.available)?c.available:0);
     const itemOpen=c.open!=null?Math.max(0,c.open,req-avail):Math.max(0,req-avail);
@@ -268,8 +293,9 @@ export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions
   }
   const short=open>0||filled<need,over=need>0&&have>need;
   const pct=need?Math.min(100,Math.max(0,Math.round(filled/need*100))):sessions?100:0;
-  return {have,need,filled,open,short,over,pct};
+  return {have,need,filled,open,short,over,pct,old};
 }
 /** Plain staffing description shared by day headers, counts cells, Coverage and live updates. */
-export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>,sep=' · ')=>
-  `${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}`;
+export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>&{old?:number},sep=' · ')=>
+  `${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}${t.old?sep+waitingWords(t.old):''}`;
+export const waitingWords=(n:number)=>`${n} waiting for a check`;

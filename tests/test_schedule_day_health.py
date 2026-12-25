@@ -403,3 +403,26 @@ def test_a_gap_shared_by_sessions_is_one_to_fix_on_each_of_them():
     days = _day_summary(source, 'UTC', staff=False)
     assert [days[d]['sessions_to_fix'] for d in ('2026-10-05', '2026-10-06')] == [2, 0]
     assert days['2026-10-05']['errors'] == 1
+
+
+def test_a_day_changed_since_its_check_waits_for_the_new_one(h):
+    """What the last check found on a session says nothing once the session changed: its day waits, never "nothing to fix"."""
+    from apps.worker.main import process_one
+    from .test_be18_command_latency import edit, optional_type, worker_up
+
+    made = h.shift(h.refresh_draft_baseline(h.workspace()), people=[h.seed['people'][0]], typ=optional_type(h))
+    workspace = made['workspace']
+    path = '/api/schedule/days?start=2026-10-04&end=2026-10-11'
+
+    def day():
+        entries = [e for es in h.get('coordinator', path)['days'].values() for e in es if e['source'] == workspace['id']]
+        assert len(entries) == 1
+        return entries[0]
+    assert 'sessions_waiting' not in day()
+    worker_up(h)
+    shift = next(s for s in h.detail(workspace)['shifts'] if s['id'] == made['shift_id'])
+    edit(h, workspace, shift, [])
+    waiting = day()
+    assert (waiting['sessions_waiting'], waiting['errors'], waiting['warnings'], waiting['issue']) == (1, 0, 0, None)
+    assert process_one(h.app.state.engine)
+    assert 'sessions_waiting' not in day()

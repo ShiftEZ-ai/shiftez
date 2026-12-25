@@ -50,6 +50,18 @@ def test_nothing_is_called_staffed_before_a_check(client_modules):
     assert facts(client_modules, data, '[f.of(s[0]).state,f.of(s[0]).known]') == ['unchecked', False]
 
 
+def test_a_session_changed_since_its_check_waits_but_who_is_away_stays_away(client_modules):
+    """Nobody comes back from leave because a duty changed: only what the change can alter is unknown."""
+    away = [{'code': 'UNAVAILABLE', 'message': 'On leave', 'severity': 'error', 'shift_id': x, 'person_id': 'p1'} for x in ('still', 'replaced')]
+    data = workspace([session('still', ['p1']), session('replaced', ['p2']), session('open', []), session('advice', ['p3'])],
+                     [*away, {'code': 'REST', 'message': 'Short rest', 'severity': 'warning', 'shift_id': 'advice'}],
+                     [gap('still', 1, 1), gap('replaced', 1, 1), gap('open', 1, 0), gap('advice', 1, 1)])
+    data['workspace']['validation'] |= {'scope': 'command_changes', 'stale_shift_ids': [s['id'] for s in data['shifts']]}
+    said = facts(client_modules, data, 's.map(x=>[f.of(x).state,f.of(x).trouble&&f.of(x).trouble.kind,f.of(x).old])')
+    assert said == [['fix', 'away', True], ['unchecked', None, True], ['open', 'open', True], ['unchecked', None, True]]
+    assert facts(client_modules, data, 'f.tally(s).old') == 4
+
+
 def test_people_on_duty_through_the_day(client_modules):
     items = [{'from': 480, 'to': 720, 'have': 3, 'need': 1, 'open': 0}, {'from': 540, 'to': 780, 'have': 0, 'need': 2, 'open': 2}]
     # Extra people on one session never hide a shortfall on another at the same time.

@@ -441,6 +441,22 @@ def test_a_change_of_rank_leaves_the_new_ranks_period_only_its_own_days(rule, sa
     assert got[JUN] == (says, stops) and got[SEN][0] == 'covered'  # who keeps their rank has the whole period
 
 
+@pytest.mark.parametrize('rule, changes, first, last', [
+    # 9.5 hours a day. The month, 160 for each rank: 123.5 hours before the 28th and 38 from it on, 161.5 together.
+    ({'amount': 160, 'window_alignment': 'calendar_month'}, date(2026, 10, 28), date(2026, 10, 15), date(2026, 11, 1)),
+    # The week, 60 for each rank: 47.5 hours before the Saturday and 19 from it on, 66.5 together.
+    ({'amount': 60, 'window_alignment': 'calendar_week'}, date(2026, 10, 10), date(2026, 10, 5), date(2026, 10, 12)),
+])
+def test_the_count_follows_the_check_where_a_rank_changes_inside_the_period(rule, changes, first, last):
+    """The check counts the hours of each rank apart (#5044 makes it count all of them against both numbers). When this
+    turns red the check has learnt it: a period with a change of rank inside then stops the person, and `_within` and
+    `lasts` in packages/domain/work_limits.py must no longer cut the period at the change."""
+    rules = for_each_rank({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum', 'starts_on': '2026-10-01', 'repeat': True, **rule})
+    got = of_a_rank_until(changes, rules, first, last)
+    assert got[SEN] == ('covered', True)  # the same work, one rank throughout: too much
+    assert got[JUN] == ('partly', False), 'the check now counts the whole period: the count of people must do so too'
+
+
 def test_a_short_time_in_a_rank_is_too_short_for_its_days_in_a_row_and_its_week():
     first, last = date(2026, 10, 5), date(2026, 10, 17)
     in_a_row, week = for_each_rank({'kind': 'max_consecutive_days', 'maximum': 4}), for_each_rank({'kind': 'max_hours', 'hours': 60, 'window': 'week'})

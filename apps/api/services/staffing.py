@@ -929,7 +929,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     base = {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'shift_id': shift['id'],
             **({'assignment_stamp': stamp} if stamp else {}),
             'replace_assignment_id': value.replace_assignment_id, 'replace_refusal': fixed_refusal,
-            'slot': fill_slot(shift, replaced), 'source_fingerprint': source['fingerprint'],
+            'slot': fill_slot(shift, replaced, own_role=change_list), 'source_fingerprint': source['fingerprint'],
             'evaluated_at': m.now().isoformat(),
             'basis': 'Checked against every active rule for this session and each person’s neighbouring duties. '
                      'Best fit first: no new issues, then fewest hours this week. Nothing is saved until you assign.'}
@@ -980,14 +980,22 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
 
     rows, _ = check_people(source, shift, replaced, candidates, index=index, finding=finding,
                           supervisor_person_id=value.supervisor_person_id, include_reason_short=True,
-                          prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled)
+                          prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled,
+                          own_role=change_list)
     return {**base, 'evaluated_at': m.now().isoformat(), 'candidates': ready_rows(rows)}
 
 
-def fill_slot(shift, replaced=None):
-    """The exact participation checked and assigned, including a replacement's partial times."""
+def fill_slot(shift, replaced=None, *, own_role=False):
+    """The exact participation checked and assigned, including a replacement's partial times. `own_role`: a published duty,
+    where nobody takes over a role, and overtime only stays with the place on extra cover (published_changes.command)."""
     slot = {'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False, 'segments': []}
-    return {key: replaced.get(key, value) for key, value in slot.items()} if replaced else slot
+    if not replaced:
+        return slot
+    taken = {key: replaced.get(key, value) for key, value in slot.items()}
+    if own_role:
+        extra = shift['type_snapshot']['definition'].get('extra_cover', False)
+        taken.update(participation='staff', overtime=bool(extra and replaced.get('overtime')))
+    return taken
 
 
 def fill_options_workspace(db, actor, value, *, queued=False):
@@ -1288,7 +1296,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
 
 def check_people(source, shift, replaced, candidates, best=False, index=None, *, retain_assignment=False, finding=None,
                  supervisor_person_id=None, include_reason_short=False, session_safety=True, prohibits_override=None,
-                 progress=None, cancelled=None):
+                 progress=None, cancelled=None, own_role=False):
     """Each of `candidates` (not already on the session) checked for one place on it: eligibility, then only the
     findings adding them creates (see fill_options). Returns (rows in name order, the slot they would take).
 
@@ -1309,7 +1317,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         workload_selected, workload_gaps, workload_weekend_violations, participation_start_day, exception_for,
-        effective_type_definition, NOT_PERSON_RULES)
+        effective_type_definition, participation_for, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
     if index is None:
@@ -1318,7 +1326,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         index['fast']['_assignment_presence_cache'] = {}
     live, times, duties, rows_of = index['live'], index['times'], index['duties'], index['rows_of']
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
-    slot = fill_slot(shift, replaced)
+    slot = fill_slot(shift, replaced, own_role=own_role)
     start, end = aware(shift['start']), aware(shift['end'])
     lead_data = dict(index['fast'])
     leadership.prepare(lead_data)
@@ -1633,6 +1641,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                      'supervisor_person_id': replaced.get('supervisor_person_id') if retain_assignment and replaced else None,
                      'team_lead': bool(replaced.get('team_lead')) if retain_assignment and replaced else False,
                      'id': 'candidate-' + pid, 'shift_id': shift['id']}
+        if own_role:
+            candidate['participation'] = participation_for(index['fast'], pid, shift, start, end)
         lead_failures = leadership.nomination_failures(lead_data, lead_duty, candidate, boundaries=lead_boundaries)
         candidate_participants = kept + [candidate]
         info = {'person_id': pid, 'display_name': person['display_name'], 'rota_hours': round(hours, 1), 'week_hours': round(week, 1),

@@ -5,6 +5,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.time import aware
+from .test_fill_options import options
 from .test_overtime_extra_cover import extra_type
 from .test_reason_stays_with_its_person import FIRST, SECOND, change, errors, issued, rota, send, undo  # noqa: F401
 from .test_resources_calendars import update
@@ -91,3 +92,40 @@ def test_the_duty_as_it_was_published_decides_not_the_duty_type_of_today(rota, s
     h = rota
     _, added = added_to_extra_cover(h, {'overtime': True}, switch)
     assert seat(h, added['workspace'], h.seed['people'][2])['overtime'] is overtime
+
+
+def replaced(h, publication_id, one, after=None):
+    return change(h, publication_id, one, 'replace', person=2, after=after)
+
+
+def test_whoever_replaces_somebody_on_overtime_starts_without_it_and_undo_restores_it(rota):  # noqa: F811
+    h = rota
+    publication_id, one, _ = published(h, {'overtime': True})
+    first, _, new = h.seed['people']
+    changed = replaced(h, publication_id, one)
+    assert seat(h, changed['workspace'], new)['overtime'] is False and changed['change']['overtime_left'] is True
+    undone = undo(h, publication_id, changed, changed)
+    assert seat(h, undone['workspace'], first)['overtime'] is True
+
+
+def test_an_hours_limit_without_overtime_counts_the_replaced_duty_in_the_list_and_in_the_change(rota):  # noqa: F811
+    """The list and the change answer alike: on this duty the new person works ordinary hours."""
+    h = rota
+    new = h.seed['people'][2]
+    h.policy({'kind': 'max_hours', 'hours': 4, 'window': 'week', 'include_overtime': False}, {'person_id': new})
+    publication_id, one, _ = published(h, {'overtime': True})
+    ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Prepare a change'}, target=publication_id)
+    copy = next(row for row in ready['shifts'] if aware(row['start']) == aware(FIRST[0]))
+    result = options(h, ready['workspace'], copy['id'], replace_assignment_id=copy['participants'][0]['id'])
+    row = next(row for row in result['candidates'] if row['person_id'] == new)
+    assert (row['status'], result['slot']['overtime']) == ('blocked', False) and 'MAX_HOURS' in {f['code'] for f in row['findings']}
+    assert 'MAX_HOURS' in errors(send(h, publication_id, replaced(h, publication_id, one, ready), status=422), new)
+
+
+def test_extra_cover_keeps_the_overtime_of_the_place_for_a_replacement(rota):  # noqa: F811
+    h = rota
+    publication_id, one, _ = published(h, {'overtime': True}, extra_type(h, requirements=[{'minimum': 1}])['id'])
+    changed = replaced(h, publication_id, one)
+    assert seat(h, changed['workspace'], h.seed['people'][2])['overtime'] is True and changed['change']['overtime_left'] is False
+    # The permission is asked for the new person, as for anybody on extra cover.
+    assert {f['person_id'] for f in changed['validation']['findings'] if f['code'] == 'OVERTIME_NOT_ALLOWED'} == {h.seed['people'][2]}

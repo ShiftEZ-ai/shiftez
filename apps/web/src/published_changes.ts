@@ -114,8 +114,9 @@ const recordedReason=(label:string):AbsenceCategory=>REASONS.find(c=>c===label.t
 /** A change's absence reason as the server disclosed it to this reader, " · sick", or nothing (no dangling "·"). */
 const absentWhy=(c:{absence_reason?:string})=>{const why=absenceWords(c.absence_reason);return why&&!/^absent$/i.test(why)?` · ${why.toLowerCase()}`:'';};
 /** The new person's role, " · Trainee", when it is not ordinary staff: the server decided it, so it is read before sending. */
-export const roleWords=(c:Pick<PublishedChange,'role'|'supervisor_person_id'>|undefined,name:(id:string)=>string)=>
-  (c?.role&&c.role!=='staff'?` · ${PARTICIPATION[c.role]||c.role}`:'')+(c?.supervisor_person_id?` · supervised by ${name(c.supervisor_person_id)}`:'');
+export const roleWords=(c:Pick<PublishedChange,'role'|'supervisor_person_id'|'overtime_left'>|undefined,name:(id:string)=>string)=>
+  (c?.role&&c.role!=='staff'?` · ${PARTICIPATION[c.role]||c.role}`:'')+(c?.supervisor_person_id?` · supervised by ${name(c.supervisor_person_id)}`:'')
+  +(c?.overtime_left?' · as ordinary work, it was overtime before':'');
 /** A trainee whom several people there may supervise: one is chosen before Assign appears. The server already checked each
  *  of them; the change checks the chosen one again. */
 export function withSupervisor(c:Row,supervisor:string){const plan=c.supervision as StaffingSupervisionPlan,chosen=plan.choices.find(x=>x.supervisor_person_id===supervisor);

@@ -613,6 +613,14 @@ def change_reach(db, actor, publication, workspace, changes, settings):
     return result
 
 
+def overtime_left(change):
+    """Whether somebody was replaced who worked overtime there, and the new person does not."""
+    if change['kind'] != 'replace':
+        return False
+    before, after = ({p['person_id']: p['overtime'] for sh in change[side] for p in sh['participants']} for side in ('before', 'after'))
+    return any(overtime for person, overtime in before.items() if person not in after) and not after.get(change['person_id'])
+
+
 def public_changes(row, validation=None, *, db=None, actor=None):
     from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
@@ -677,6 +685,8 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                      # The new person's role on this duty: decided here, so the coordinator reads it before sending.
                      'role': next((p['participation'] for sh in change['after'] for p in sh['participants']
                                    if p['person_id'] == change.get('person_id')), None),
+                     # Said before sending: the first person's overtime did not go along, so these hours count.
+                     'overtime_left': overtime_left(change),
                      'can_edit': editable, 'can_undo': editable, 'can_resubmit': editable,
                      'sessions': sessions, 'must_fix': [f for f in findings if f['severity'] == 'error'], 'findings': findings})
     return rows
@@ -834,11 +844,15 @@ def command(db, actor, command, settings):
         from apps.api.auth import person_access
         person_access(db, actor, value.person_id)
         require(value.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
-        # A role and a supervisor were decided for the person who was there: this one gets their own role on this duty, and
-        # a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
+        # Role, supervisor and overtime were decided for the person who was there: this one gets their own role on this duty,
+        # and a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
+        # Only extra cover, by the duty as it was issued, keeps overtime with the place: the limits on overtime then count
+        # the new person too.
         from packages.domain.validation import participation_for, trainee_intervals
         data = domain_snapshot(db, workspace)
         role = participation_for(data, value.person_id, source, aware(source['start']), aware(source['end']))
+        first = selected or next(iter(source['participants']), {})
+        overtime = issued_type_definition(source).get('extra_cover', False) and first.get('overtime', False)
         if selected:
             source['participants'] = replaced_participants(source['participants'], {selected['id']: value.person_id})
         else:
@@ -846,13 +860,9 @@ def command(db, actor, command, settings):
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
                 'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
                 'participation': role,
-                # Only extra cover, by the duty as it was issued, keeps overtime with the place: the limits on overtime then
-                # count the new person too.
-                'overtime': bool(source['participants']) and issued_type_definition(source).get('extra_cover', False)
-                and source['participants'][0]['overtime'],
-                'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
+                'overtime': overtime, 'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
         seat = next(p for p in source['participants'] if p['person_id'] == value.person_id)
-        seat.update(participation=role, supervisor_person_id=value.supervisor_person_id)
+        seat.update(participation=role, supervisor_person_id=value.supervisor_person_id, overtime=overtime)
         require(value.supervisor_person_id is None or trainee_intervals(data, source, seat) and value.supervisor_person_id in {
             p['person_id'] for p in source['participants'] if p is not seat}, 'SUPERVISOR_SELECTION_INVALID',
             'Only a trainee gets a named supervisor, and only somebody on this duty', 422)

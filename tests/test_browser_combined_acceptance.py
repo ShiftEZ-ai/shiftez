@@ -232,10 +232,10 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
         finally:
             guest.close()
         panel.get_by_role('button', name='History', exact=True).click()
-        history = page.get_by_role('dialog', name='Name and logo history', exact=True)
+        history = page.get_by_role('region', name='Settings history', exact=True)
         expect(history).to_contain_text('Fictional acceptance branding')
         shot(page, f'combined-branding-history-{width}-{scheme}', full_page=False)
-        history.get_by_role('button', name='Close dialog', exact=True).click()
+        history.get_by_role('button', name='Close panel', exact=True).click()
         panel.get_by_role('button', name='Undo last change', exact=True).click()
         confirm(page, 'Undo the last name and logo change', 'Undo change', 'Restore fictional presentation')
         expect(panel.get_by_label('App name', exact=True)).to_have_value(original['app_name'])
@@ -247,32 +247,32 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
 
 
 @pytest.mark.usefixtures('branding_editor')
-def test_branding_history_show_more_continues_after_the_last_listed_version(browser, live_server, h):
+def test_settings_history_show_more_continues_after_the_last_listed_save(browser, live_server, h):
     from urllib.parse import parse_qs, urlsplit
     from .test_branding_configuration import names
 
     for revision in range(1, 4):
         h.command('admin', 'branding.update', names(app_name=f'Name {revision}'), revision=revision)
-    cursor = h.get('admin', '/api/admin/branding/history?limit=2')['next_cursor']
+    cursor = h.get('admin', '/api/settings/history?section=branding&limit=2')['next_cursor']
     asked = []
 
     def two_at_a_time(route):
-        # The real server pages, two versions at a time instead of the panel's 100.
+        # The real server pages, two saves at a time.
         asked.append(parse_qs(urlsplit(route.request.url).query))
-        route.continue_(url=route.request.url.replace('limit=100', 'limit=2'))
+        route.continue_(url=route.request.url + '&limit=2')
 
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        page.route('**/api/admin/branding/history?**', two_at_a_time)
+        page.route('**/api/settings/history?**', two_at_a_time)
         navigate(page, 'configuration/name-and-logo')
         page.locator('.brand-settings').get_by_role('button', name='History', exact=True).click()
-        history = page.get_by_role('dialog', name='Name and logo history', exact=True)
-        versions = history.locator('tbody tr td:first-child')
-        expect(versions).to_have_text(['4', '3'])
+        history = page.get_by_role('region', name='Settings history', exact=True)
+        saved = history.locator('.sh-row .sh-now')
+        expect(saved).to_have_text(['Name 3', 'Name 2'])
         history.get_by_role('button', name='Show more', exact=True).click()
-        expect(versions).to_have_text(['4', '3', '2', '1'])
+        expect(saved).to_have_text(['Name 3', 'Name 2', 'Name 1'])
         expect(history.get_by_role('button', name='Show more', exact=True)).to_be_hidden()
-        assert asked == [{'limit': ['100']}, {'limit': ['100'], 'before': [cursor]}]
+        assert asked == [{'section': ['branding']}, {'section': ['branding'], 'cursor': [cursor]}]
     finally:
         context.close()
 

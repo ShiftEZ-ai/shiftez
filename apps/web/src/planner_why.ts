@@ -9,6 +9,7 @@ import {request,onSessionReset} from './api.js';
 import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates,warningLines} from './findings.js';
 import {peopleChoices,type Context} from './forms.js';
 import {COMPONENT_LABELS} from './score.js';
+import {allRows} from './issue_marker.js';
 import type {Row,WorkspaceData} from './types.js';
 import {supervisedBy} from './planner_teams.js';
 
@@ -155,7 +156,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
         if(!items.length)return null;
         return el('section',{class:'why-group','aria-label':`${name} (${items.length})`},
           el('h3',{class:'why-head'},el('span',{class:'why-dot '+g,'aria-hidden':'true'}),el('strong',{},name),el('span',{class:'muted'},hint),el('span',{class:'wk-count'},String(items.length))),
-          el('ul',{class:'why-rows'},...items.slice(0,q?200:80).map(({r,s})=>row(r,s))));
+          allRows(items.map(({r,s})=>()=>row(r,s)),q?200:80,'why-rows'));
       }).filter(Boolean) as HTMLElement[];
       said.textContent=[`${found.length} ${mode==='person'?(found.length===1?'session':'sessions'):(found.length===1?'person':'people')}`,
         ...GROUPS.map(([g,name])=>[count(g),name] as const).filter(([n])=>n).map(([n,name])=>`${n} ${name.toLowerCase()}`)].join(', ');

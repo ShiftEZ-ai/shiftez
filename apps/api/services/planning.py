@@ -1824,6 +1824,7 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
              **value.model_dump(mode='json', exclude={'workspace_id', 'shift_id', 'override_reason'}),
              'id': existing.id if existing else command_id(db), 'cancelled': False, 'locked': False,
              'type_revision': typ.revision, 'type_snapshot': known['snapshot', typ.id]}
+    known['override_shift'] = shift
     from packages.domain.candidate_evidence import candidate_evidence
     evidence = {pid: candidate_evidence(data, pid, shift)['exclusions'] for pid in moved}
     known['override_findings'] = [
@@ -1924,6 +1925,40 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
             assignment_reason_allowed(data, finding)
             for finding in known['override_findings'] if finding['person_id'] == pid)}
     return blocked
+
+
+def rules_broken_by_placement(db, workspace, person_id, known):
+    """Every mandatory rule this person's place on the session breaks, for the record of a reasoned decision only.
+
+    The admission above stops at the first kind of block it meets (leave hides a zero limit), and stays as it is:
+    this runs once the decision is admitted and only names rules. Leave and rotations are named by the admission."""
+    from packages.domain.proposal_reconciliation import comparison as compare_checks
+    data, shift = known['assignment_inputs'], known['override_shift']
+    seats = [{**p, 'id': p.get('id') or f'placement-{index}', 'shift_id': shift['id'],
+              **({'override_reason': None} if p['person_id'] == person_id else {})}
+             for index, p in enumerate(shift['participants'])]
+    if known.get('own_shifts') is None:
+        known['own_shifts'] = workspace_shifts(db, workspace.id)
+    others = [row for row in [*known['own_shifts'], *(r for r in data['shifts'] if r.get('workspace_id') != workspace.id)]
+              if row['id'] != shift['id']]
+    own = {row['id'] for row in known['own_shifts']} | {shift['id']}
+
+    def trial(participants):
+        return {**data, '_active_policies': data['policies'], 'shifts': [*others, {**shift, 'participants': participants}],
+                'focus_ids': sorted(own), 'quota_subjects': {person_id},
+                '_partial': {'shifts': {shift['id']}, 'people': {person_id}},
+                **({'_check_budget': check} if (check := db.info.get('_check_budget')) else {})}
+    before, after = trial([p for p in seats if p['person_id'] != person_id]), trial(seats)
+
+    def compute():
+        checks = [{'valid': not any(f['severity'] == 'error' for f in rows), 'findings': rows}
+                  for rows in (evaluate(t, explain_findings=False)['person_findings'] for t in (before, after))]
+        found = [(f['code'], f.get('rule_id')) for f in compare_checks(*checks)['new_or_worse_findings']
+                 if f.get('severity') == 'error' and f.get('person_id') == person_id
+                 and f['code'] not in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}]
+        return [{'code': code, 'person_id': person_id, **({'rule_id': rule_id} if rule_id else {})}
+                for code, rule_id in dict.fromkeys(found)]
+    return command_compute(db, 'override_record', after, compute, options=['override_record', shift['id'], person_id])
 
 
 def zero_limit_blocked(checked):
@@ -2065,6 +2100,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             elif finding.get('rule_id'):
                 blocker['rule_id'] = finding['rule_id']
             blockers.append(blocker)
+        for person_id in sorted(needs_reason):
+            blockers += [rule for rule in rules_broken_by_placement(db, workspace, person_id, known) if rule not in blockers]
         db.info.setdefault('_assignment_override_blockers', []).extend(blockers)
     if existing:
         row = existing

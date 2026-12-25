@@ -15,7 +15,8 @@ from .test_todays_lists import add_entry, room, rule_for, step, stored_blank
 from .test_todays_lists_history import SEASON, SHARE, draft, named
 
 # Tags on people are not here: a draft always read their members of today, and a published rota reads them in its own way.
-LISTS = ('rank', 'skill', 'programme', 'cohort', 'rotation type', 'clinic tag', 'area', 'date set')
+GROUPS = {'place tag': ('locations', 'location_ids'), 'duty type tag': ('assignment_types', 'assignment_type_ids'), 'programme tag': ('programmes', 'programme_ids')}
+LISTS = ('rank', 'skill', 'programme', 'cohort', 'rotation type', 'clinic tag', 'area', 'date set', *GROUPS)
 KIND = {'rank': 'categories', 'skill': 'capabilities', 'programme': 'programmes', 'cohort': 'cohorts', 'rotation type': 'rotation_types'}
 DAYS = ('2026-10-05', '2026-10-06', '2026-10-09')
 LIMITS = {
@@ -35,6 +36,17 @@ def list_entry(h, about):
             now = catalogue(h, 'date_sets', row['id'])
             h.configure('date_sets', value(last), now['id'], now['revision'])
         return {'conditions': named('date_set_ids', row['id'])}, lambda: dated('2026-09-02'), lambda: dated('2026-10-31')
+    if about in GROUPS:
+        kind, field = GROUPS[about]
+        member = {'locations': lambda: h.seed['locations'][0], 'assignment_types': lambda: h.seed['type'],
+                  'programmes': lambda: add_entry(h, 'programme')['conditions']['conditions'][0]['values'][0]}[kind]()
+        tag = h.configure('tags', {'name': f'group-{kind}'[:24], 'labels': [kind]})['record']['id']
+
+        def held(change):
+            now = catalogue(h, 'tags', tag)
+            h.command('admin', 'tag.members', {change: [{'kind': kind, 'id': member}], 'reason': 'Synthetic'}, tag, now['revision'])
+        held('add')
+        return {'conditions': named(field, tag)}, lambda: held('remove'), lambda: held('add')
     scope = add_entry(h, 'area around the room' if about == 'area' else about)
     [ident] = scope['conditions']['conditions'][0]['values']
     if about == 'area':

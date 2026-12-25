@@ -165,3 +165,42 @@ def test_a_kept_strength_is_not_carried_between_the_lists_of_the_draft_and_of_to
     shared = {**snapshot, '_line_index_cache': {}, '_person_dates_cache': {}}
     for which in (first, *({'the draft', 'today'} - {first}), first):
         assert answers(which, shared) == alone[which], which
+
+
+@pytest.mark.parametrize('change', ['joins', 'leaves'])
+@pytest.mark.parametrize('about', ['place tag', 'duty type tag', 'programme tag'])
+def test_a_group_of_places_duty_types_or_programmes_reads_as_in_a_new_draft(h, about, change):
+    from .test_todays_lists_published import list_entry
+    scope, leave, join = list_entry(h, about)
+    rules = [h.policy(rule, scope)['id'] for rule in ORDINARY]
+    if change == 'joins':
+        leave()
+    old = worked(h, rota=h.workspace('Old'))
+    before = findings(h, old, rules)
+    (leave if change == 'leaves' else join)()
+    after = findings(h, old, rules)
+    assert after == findings(h, worked(h, rota=h.workspace('New')), rules) != before
+    codes = {row[0] for row in after if row[3] == 'error'} - {'QUOTA_BELOW_MINIMUM'}
+    assert bool(codes) == (change == 'joins'), codes
+
+
+@pytest.mark.parametrize('about', ['rank', 'skill', 'programme', 'cohort', 'rotation type', 'clinic tag', 'area', 'date set',
+                                   'place tag', 'duty type tag', 'programme tag'])
+def test_keep_this_draft_hides_no_limit(h, about):
+    """The planner refreshes and keeps the draft's lists. Advice follows them; a mandatory limit reads today's all the same."""
+    from .test_todays_lists_published import list_entry
+    scope, leave, join = list_entry(h, about)
+    rules = [h.policy(rule, scope)['id'] for rule in ORDINARY]
+    leave()
+    old = worked(h, rota=h.workspace('Old'))
+    join()
+    preview = h.command('coordinator', 'workspace.baseline.refresh.preview', {}, old['id'], h.detail(old)['workspace']['revision'])
+    kept = {row['source']: 'keep_draft' for row in preview['changes'] if row.get('keep_available') and not row['safety']}
+    assert kept, preview['changes']
+    h.command('coordinator', 'workspace.baseline.refresh.apply', {
+        'expected_baseline_hash': preview['baseline']['snapshot_hash'], 'expected_comparison_hash': preview['comparison_hash'],
+        'decisions': {**dict.fromkeys(preview['conflicts'], 'use_department'), **kept}, 'reason': 'Synthetic: keep this draft'}, old['id'], preview['revision'])
+    after = findings(h, old, rules)
+    assert after == findings(h, worked(h, rota=h.workspace('New')), rules)
+    assert {row[0] for row in after if row[3] == 'error'} >= {'CONSECUTIVE_DAYS', 'MAX_DUTIES'}
+    assert 'refused' in step(h, old, 'submit')

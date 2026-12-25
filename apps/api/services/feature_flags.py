@@ -108,7 +108,8 @@ def change(db, actor, flag_key, value, correlation_id):
     row.enabled, row.note, row.updated_by, row.updated_at = value.enabled, value.note, actor.identity_id, moment
     db.flush()
     record_event(db, actor, "feature_flag.update", target_id=row.id, target_label=flag_key,
-                 reason=value.note or f"Turned {'on' if value.enabled else 'off'} {flag_key}",
+                 # A note kept from an earlier save explains that one, not this.
+                 reason=(value.note if value.note != previous["note"] else None) or f"Turned {'on' if value.enabled else 'off'} {flag_key}",
                  changes={"enabled": (previous["enabled"], value.enabled), "note": (previous["note"], value.note)},
                  detail={"organisation_id": actor.organisation_id, "flag_key": flag_key,
                          "previous_enabled": previous["enabled"], "enabled": value.enabled,

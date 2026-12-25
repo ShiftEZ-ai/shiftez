@@ -115,8 +115,11 @@ def _(h, method, path):
 @route('DELETE /api/feature-rollouts/{flag_key}')
 def _(h, method, path):
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.FeatureRollout(flag_key='synthetic_feature', name='Synthetic feature'))
-    return Send('operator', None, path={'flag_key': 'synthetic_feature'}, params={'expected_revision': 1})
+        row = m.FeatureRollout(flag_key='synthetic_feature', name='Synthetic feature')
+        db.add(row)
+        db.flush()
+        rollout_id = row.id
+    return Send('operator', None, path={'flag_key': 'synthetic_feature'}, params={'rollout_id': rollout_id, 'expected_revision': 1})
 
 
 @route('POST /api/platform/organisations')

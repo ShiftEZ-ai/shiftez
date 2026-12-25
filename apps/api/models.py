@@ -140,6 +140,8 @@ class ReleaseNote(Record, Base):
     title: Mapped[str] = mapped_column(String(120))
     summary: Mapped[str] = mapped_column(String(1000), default="", server_default="")
     items: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The first publication, kept while the notes are taken back so that Undo restores the date readers saw.
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)

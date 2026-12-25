@@ -62,8 +62,9 @@ def test_an_edit_needs_the_revision_it_read_and_keeps_the_publication_date(h):
     for stale in (None, first["revision"]):
         assert note(h, "0.9.0", 409, expected_revision=stale)["error"]["code"] == "STALE_REVISION"
     assert note(h, "0.8.0", 404, expected_revision=1)["error"]["code"] == "NOT_FOUND"
-    note(h, "0.9.0", published=False, expected_revision=second["revision"])
-    assert versions(h, "staff") == []
+    draft = note(h, "0.9.0", published=False, expected_revision=second["revision"])
+    assert versions(h, "staff") == [] and draft["published_at"] is None
+    assert note(h, "0.9.0", expected_revision=draft["revision"])["published_at"] == first["published_at"]
 
 
 @pytest.mark.parametrize("version", ["1.2", "v1.2.3", "1.2.3-rc.1", "01.2.3", "1.2.3\n"])
@@ -112,12 +113,13 @@ def test_a_new_rollout_can_be_taken_back(tenants):  # noqa: F811
     put(h, "admin", f"{FLAGS}/{FLAG}", enabled=True)
     saved = rollout(h, "off")
     assert h.get("admin", "/api/me")["features"] == []  # the rollout decides now
-    remove = lambda role, revision: h.client(role).delete(f"{ROLLOUTS}/{FLAG}", params={"expected_revision": revision})
+    remove = lambda role, revision: h.client(role).delete(f"{ROLLOUTS}/{FLAG}", params={"rollout_id": saved["id"], "expected_revision": revision})
     assert remove("admin", saved["revision"]).status_code == 403
     assert remove("operator", saved["revision"] + 1).json()["error"]["code"] == "STALE_REVISION"
     assert remove("operator", saved["revision"]).status_code == 200
     assert h.get("admin", "/api/me")["features"] == [FLAG]  # and each organisation again
-    assert remove("operator", saved["revision"]).status_code == 404
+    again = rollout(h, "everyone")  # someone else's, under the same key and revision
+    assert again["revision"] == saved["revision"] and remove("operator", saved["revision"]).status_code == 404
 
 
 def test_the_first_turn_off_is_audited_as_a_change(h):
@@ -127,6 +129,16 @@ def test_the_first_turn_off_is_audited_as_a_change(h):
     with transaction(h.app.state.engine) as db:
         detail = db.scalar(select(m.AuditEvent.detail).where(m.AuditEvent.action == "feature_flag.update"))
     assert (detail["previous_enabled"], detail["enabled"]) == (True, False)
+
+
+def test_a_kept_note_is_not_the_reason_for_the_next_change(h):
+    grant_branding_editor(h)
+    put(h, "admin", f"{FLAGS}/{FLAG}", enabled=True, note="Pilot group")
+    put(h, "admin", f"{FLAGS}/{FLAG}", enabled=False, note="Pilot group")
+    with transaction(h.app.state.engine) as db:
+        reasons = list(db.scalars(select(m.AuditEvent.reason).where(
+            m.AuditEvent.action == "feature_flag.update").order_by(m.AuditEvent.created_at)))
+    assert reasons == ["Pilot group", f"Turned off {FLAG}"]
 
 
 def test_raising_the_share_only_adds_organisations():
@@ -160,3 +172,4 @@ def test_changes_are_audited_with_what_they_replaced(h):
     assert first == {"stage": (None, "gradual"), "percent": (None, 10), "organisations": (None, 1)}
     assert second == {"stage": ("gradual", "everyone"), "organisations": (1, 0)}
     assert h.seed["organisation_id"] not in str(rows[0][2])
+    assert [(r[2]["organisations_added"], r[2]["organisations_removed"]) for r in rows[:2]] == [(1, 0), (0, 1)]

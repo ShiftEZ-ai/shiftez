@@ -114,7 +114,7 @@ function rolloutDialog(r:FeatureRolloutEntry|null,all:FeatureRolloutList,h:Relea
       const saved=await saveRollout(key.input.value.trim(),body);
       saidWithUndo(`${saved.name} reaches ${plural(saved.reached,'organisation')}.`,()=>r
         ?saveRollout(r.flag_key,{expected_revision:saved.revision,name:r.name,description:r.description,stage:r.stage,percent:r.percent,organisation_ids:r.organisation_ids})
-        :request(`${rolloutPath(saved.flag_key)}?expected_revision=${saved.revision}`,{method:'DELETE'}),h);
+        :request(`${rolloutPath(saved.flag_key)}?rollout_id=${saved.id}&expected_revision=${saved.revision}`,{method:'DELETE'}),h);
       await h.refresh();
     };
   },'Save');

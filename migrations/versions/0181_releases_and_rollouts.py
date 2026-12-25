@@ -22,6 +22,7 @@ def upgrade():
         sa.Column('title', sa.String(120), nullable=False),
         sa.Column('summary', sa.String(1000), server_default='', nullable=False),
         sa.Column('items', sa.JSON(), server_default='[]', nullable=False),
+        sa.Column('published', sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column('published_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('updated_by', sa.String(36), sa.ForeignKey('identities.id'), nullable=True),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False))

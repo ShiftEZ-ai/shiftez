@@ -8,7 +8,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import json_value, record
 from apps.api.version import __version__
 from packages.contracts import schemas as s
 from .audit_log import record_event
@@ -30,7 +30,9 @@ def _require_manager(actor):
 
 
 def _note(row):
-    return {**record(row, exclude=("created_at", "updated_by")), "upcoming": _order(row.version) > _order(__version__)}
+    return {**record(row, exclude=("created_at", "updated_by", "published")),
+            "published_at": json_value(row.published_at) if row.published else None,
+            "upcoming": _order(row.version) > _order(__version__)}
 
 
 def listing(db, actor):
@@ -38,7 +40,7 @@ def listing(db, actor):
     manager = _can_manage(actor)
     query = select(m.ReleaseNote)
     if not manager:
-        query = query.where(m.ReleaseNote.published_at.is_not(None))
+        query = query.where(m.ReleaseNote.published)
     notes = sorted(map(_note, db.scalars(query)), key=lambda note: _order(note["version"]), reverse=True)
     return {"version": __version__, "can_manage": manager,
             "releases": [note for note in notes if manager or not note["upcoming"]]}
@@ -68,8 +70,8 @@ def save_note(db, actor, version, value, correlation_id):
     stored = db.scalar(select(m.ReleaseNote.published_at).where(m.ReleaseNote.version == version))
     row, previous = _save(db, actor, m.ReleaseNote, "version", version, value, {
         "title": value.title, "summary": value.summary, "items": [item.model_dump() for item in value.items],
-        "published_at": (stored or m.now()) if value.published else None})
-    was = bool(previous and previous["published_at"])
+        "published": value.published, "published_at": stored or (m.now() if value.published else None)})
+    was = bool(previous and previous["published"])
     record_event(db, actor, "release_note.update", target_id=row.id, target_label=version, correlation_id=correlation_id,
                  reason=f"{'Published' if value.published else 'Saved a draft of'} {version}",
                  changes={"title": (previous and previous["title"], row.title), "published": (was, value.published),
@@ -109,16 +111,20 @@ def save_rollout(db, actor, flag_key, value, correlation_id):
         "organisation_ids": chosen})
     after = _reach({**value.model_dump(), "organisation_ids": chosen})
     before = _reach(previous) if previous else dict.fromkeys(after)
+    named = set(previous["organisation_ids"]) if previous else set()
+    added, removed = len(set(chosen) - named), len(named - set(chosen))
     record_event(db, actor, "feature_rollout.update", target_id=row.id, target_label=row.name, correlation_id=correlation_id,
-                 reason=f"{row.name}: {value.stage}", changes={name: (before[name], after[name]) for name in after},
-                 detail={"flag_key": flag_key})
+                 reason=f"{row.name}: {value.stage}" + (f"; organisations named: {added} added, {removed} removed" if added or removed else ""), changes={name: (before[name], after[name]) for name in after},
+                 detail={"flag_key": flag_key, "organisations_added": added, "organisations_removed": removed})
     return _rollout(row, everyone)
 
 
-def remove_rollout(db, actor, flag_key, expected_revision, correlation_id):
+def remove_rollout(db, actor, flag_key, rollout_id, expected_revision, correlation_id):
     """Undo of a new rollout: the feature follows each organisation's own flag again."""
     _require_manager(actor)
-    row = db.scalar(select(m.FeatureRollout).where(m.FeatureRollout.flag_key == flag_key).with_for_update())
+    # By id too: a rollout someone added again under this key is not the one being taken back.
+    row = db.scalar(select(m.FeatureRollout).where(
+        m.FeatureRollout.flag_key == flag_key, m.FeatureRollout.id == rollout_id).with_for_update())
     require(row is not None, "NOT_FOUND", "This record no longer exists", 404)
     expected(row, expected_revision)
     removed = _rollout(row, organisations(db))

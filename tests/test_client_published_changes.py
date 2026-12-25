@@ -230,3 +230,89 @@ process.exit(0);
     assert diff['sharedChangedNodes'] == 1
     assert diff['changedNodeAttrs'] == {'sr': True, 'hidden': 'true', 'text': 'changed in this amendment'}
     assert diff['anyAriaDescription'] == 0
+
+
+FOLLOWS = r"""
+const {ApiError}=await import(__API_URI__),pc=await import(__PC_URI__);
+const at=(revision,...changes)=>({workspace:{id:'copy',revision},changes,urgent_route:{active:false,approver_count:0}});
+const change=(id,kind='cancel',more={})=>({id,kind,shift_id:'s1',status:'draft',workspace_id:'copy',...more});
+const live=changes=>window.dispatchEvent(Object.assign(new Event('live-changes'),{detail:changes}));
+const count=()=>pc.stagedCoverage({coverage:[{shift_id:'s1',status:'covered'}]}).coverage[0].status;
+const session={id:'s1',start:'2099-01-05T08:00:00Z',end:'2099-01-05T12:00:00Z',type_snapshot:{name:'Clinic'},participants:[{id:'a1',person_id:'Staff 01'}]};
+const second={...session,id:'s2',participants:[{id:'a2',person_id:'Staff 02'}]};
+const hooks={zone:'UTC',name:id=>id,place:()=>'Clinic A',sessions:()=>[session,second],sources:()=>[],redraw:()=>{},open:()=>{}};
+/** The published session's panel on "Close the session", its reason typed; the answer presses its button. */
+function closing(){
+  const panel=document.createElement('div'),dock=document.createElement('div');panel.append(dock);document.body.append(panel);
+  pc.publishedSession({body:dock,panel,setHead(){},clean(){}},session,'pub',hooks,()=>document.createElement('div'));
+  dock.querySelectorAll('button').find(b=>b.textContent==='Close the session…').click();
+  const form=dock.querySelector('form');dock.querySelector('input').value='Clinic moved';form.reportValidity=()=>true;
+  const confirm=dock.querySelectorAll('button').find(b=>b.textContent==='Close session');
+  return async()=>{form.dispatchEvent(new Event('submit',{cancelable:true}));
+    while(confirm.disabled&&dock.querySelector('form'))await new Promise(r=>setTimeout(r,5));
+    return {reason:dock.querySelector('input')?.value??null,said:dock.querySelector('.pc-failed')?.textContent??null};};
+}
+"""
+
+
+def follows(client_modules, body):
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+    script = (SET_PASSWORD_DOM + FOLLOWS + body + '\nprocess.exit(0);') \
+        .replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri())) \
+        .replace('__API_URI__', json.dumps((client_modules / 'api.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_a_colleagues_change_is_read_and_drawn(client_modules):
+    """A list read once is read again after somebody else's change names its publication or its working copy, also while
+    it is being read; a change to another rota, or no change at all, reads nothing."""
+    got = follows(client_modules, r"""
+let answer=()=>({workspace:null,changes:[],urgent_route:{active:false,approver_count:0}}),reads=0,drawn=0;
+globalThis.fetch=async()=>{reads++;return json(answer());};
+const page=async()=>{pc.loadChanges(['pub'],()=>drawn++);await settle();return [reads,drawn,count()];};
+const first=await page(),again=await page();
+live([{scope:'publication',id:'other'},{scope:'workspace',id:'other'},{scope:'people',id:'pub'}]);const other=await page();
+answer=()=>at(3,change('c1'));live([{scope:'publication',id:'pub'}]);const named=await page();
+answer=()=>at(4);live([{scope:'workspace',id:'copy'}]);const copy=await page();
+// Changed once more while the list is on its way.
+answer=()=>{answer=()=>at(6,change('c2'));live([{scope:'publication',id:'pub'}]);return at(5);};live(null);const during=await page();
+console.log(JSON.stringify({first,again,other,named,copy,during}));""")
+    assert got == {'first': [1, 0, 'covered'], 'again': [1, 0, 'covered'], 'other': [1, 0, 'covered'],
+                   'named': [2, 1, 'cancelled'], 'copy': [3, 2, 'covered'], 'during': [5, 3, 'cancelled']}
+
+
+def test_a_late_read_never_replaces_a_newer_answer(client_modules):
+    got = follows(client_modules, r"""
+let late;globalThis.fetch=(path,o)=>o?.method==='POST'?Promise.resolve(json({...at(5,change('c1')),change:change('c1')})):new Promise(ok=>{late=data=>ok(json(data));});
+pc.loadChanges(['pub'],()=>{});await settle();
+await closing()();const newer=count();
+late(at(4));await settle();
+console.log(JSON.stringify([newer,count()]));""")
+    assert got == ['cancelled', 'cancelled']
+
+
+def test_a_refused_change_keeps_what_was_typed_and_shows_the_colleagues_change(client_modules):
+    """Refused because the list moved on (409, or 428 when it was read empty): the list is read again, the reason stays,
+    the colleague's change is named, and only the next press sends, with the revision now held."""
+    got = follows(client_modules, r"""
+const theirs=change('c2','absence',{shift_id:'s2',assignment_id:'a2'}),sent=[];
+let answer={workspace:null,changes:[],urgent_route:{active:false,approver_count:0}},refuse=[428,'REVISION_REQUIRED'];
+globalThis.fetch=async(path,o)=>{
+  if(o?.method!=='POST')return json(answer);
+  const c=JSON.parse(o.body);sent.push([c.payload.kind,c.payload.reason,c.expected_revision??null]);
+  if(refuse)return new Response(JSON.stringify({error:{code:refuse[1],message:'refused'}}),{status:refuse[0],headers:{'Content-Type':'application/json'}});
+  return json({...at(9,theirs,change('c3')),change:change('c3')});};
+pc.loadChanges(['pub'],()=>{});await settle();
+const press=closing();
+answer=at(7,theirs);const first=await press(),once=sent.length;
+refuse=[409,'STALE_REVISION'];answer=at(8,theirs);const next=await press();
+refuse=null;const last=await press();
+console.log(JSON.stringify({first,once,next,last,sent}));""")
+    said = 'The session was not closed. The rota changed meanwhile. Check the changes, then try again.'
+    assert got['first']['reason'] == 'Clinic moved' and got['once'] == 1
+    assert got['first']['said'].startswith(said) and 'Staff 02 · absent' in got['first']['said']
+    assert got['next'] == {'reason': 'Clinic moved', 'said': said}
+    assert got['last']['reason'] is None
+    assert got['sent'] == [['cancel', 'Clinic moved', None], ['cancel', 'Clinic moved', 7], ['cancel', 'Clinic moved', 8]]

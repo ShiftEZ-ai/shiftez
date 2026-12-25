@@ -36,6 +36,11 @@ export function factsOf(b:Pick<LayoutBoard,'data'|'zone'>):ScheduleFacts{
   const held=kept.get(b.data);if(held?.zone===b.zone)return held.facts;
   const facts=scheduleFacts(b.data,b.zone);kept.set(b.data,{zone:b.zone,facts});return facts;
 }
+/** The sessions a layout that cannot draw one rota over another shows: in the draft's own dates the draft's alone,
+ *  outside them what is published. */
+export function planned(b:Pick<LayoutBoard,'data'|'zone'>,sessions:readonly Row[]):Row[]{
+  const w=b.data.workspace,facts=factsOf(b);
+  return sessions.filter(s=>{if(!s.context)return true;const day=facts.of(s).day;return !(day>=String(w.starts_on)&&day<String(w.ends_on));});}
 export const troubleOn=(b:LayoutBoard,f:SessionFacts)=>f.trouble?troubleWords(f.trouble,b.name):'';
 export const dayNumber=(day:string)=>String(Number(day.slice(8)));
 /** Monday 0 … Sunday 6. */

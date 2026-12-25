@@ -3,7 +3,7 @@
 import {el,formatDate,formatTime,plural,announce} from './dom.js';
 import {overflowMore} from './dom.js';
 import {addDays,isWeekend} from './planner_logic.js';
-import {markToday,markWeekend} from './planner_week.js';
+import {drawnPeople,markToday,markWeekend} from './planner_week.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode} from './schedule_item.js';
 import {factsOf,markYou,troubleOn,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
@@ -41,7 +41,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const me=String(b.ctx.me.person_id||'');
   /** The reader first, then team leads. */
   const people=(list:readonly Row[])=>{const seen=new Set<string>();
-    return list.flatMap(s=>[...(s.participants as Row[])].sort((x,y)=>Number(String(y.person_id)===me)-Number(String(x.person_id)===me)||Number(!!y.team_lead)-Number(!!x.team_lead))).map(p=>String(p.person_id)).filter(p=>!seen.has(p)&&!!seen.add(p));};
+    return list.flatMap(s=>[...drawnPeople(s).shown].sort((x,y)=>Number(String(y.person_id)===me)-Number(String(x.person_id)===me)||Number(!!y.team_lead)-Number(!!x.team_lead))).map(p=>String(p.person_id)).filter(p=>!seen.has(p)&&!!seen.add(p));};
   const times=(s:Row)=>`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`;
   // A pointer's short cut: the day's own button opens everything the lines say, so a keyboard has one stop per day.
   const line=(shown:Shown|null,words:string,more:string,tip:string,go:()=>void,bad=false,cls='',wanting=false):Line=>{

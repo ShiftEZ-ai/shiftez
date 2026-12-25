@@ -1259,6 +1259,7 @@ export function exportDialog(host:ExportHost){
       if(open){groupBox.firstElementChild!.replaceWith(list);groupBox.lastElementChild!.replaceWith(others.wrap);}
       else groupBox.replaceChildren(list,addField!,others.wrap);
     }
+    let monthAsked=false;  // whether the form offers Month shows: another view in What may be a Month, or no longer one
     const again=()=>{if(closed)return;applyDefault=false;if(bundling)return;drawn='';void draw();};  // the drawn view changed (Adjust what shows, People): draw it again
     const adjust:HTMLElement|null=host.adjust?withIcon(button('Adjust what shows…',()=>popover(adjust!,(panel,closeIt)=>host.adjust!(panel,closeIt,again),{label:'Adjust what shows',placement:'below'}),'secondary small'),'eye'):null;
     const sel=<K extends keyof Print>(label:string,key:K,options:[string,string][])=>{
@@ -1359,7 +1360,7 @@ export function exportDialog(host:ExportHost){
       const imagesFor=groupable()?segment('Images for',[['view','This view'],['groups','Each group']],each?'groups':'view',k=>setGroups(k==='groups'?keptGroups:null)):[];
       const whatField=el('div',{class:'field'},el('label',{'aria-hidden':'true'},'What'),what.wrap);
       const peopleField=people?(()=>{const f=select('People on each duty',people.options.map(([value,label])=>({value,label})),people.value());f.input.addEventListener('change',()=>{people.set(f.input.value);again();});return f.wrap;})():'';
-      const month=!tabular&&host.month?.shown()?host.month:null;
+      monthAsked=!!host.month?.shown();const month=!tabular&&monthAsked?host.month!:null;
       const monthField=month?(()=>{const f=select('Month shows',month.options.map(([value,label])=>({value,label})),month.value());f.input.addEventListener('change',()=>{month.set(f.input.value);again();});return f.wrap;})():'';
       const pageBreak=tabular?'':sel('Page break','page_break',BREAKS);
       const paper=tabular?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),
@@ -1566,7 +1567,7 @@ export function exportDialog(host:ExportHost){
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
           const next=await hostDraw(ask,active,want);
-          if(!next||!next.length||stale())return;sources=next;drawn=want;
+          if(!next||!next.length||stale())return;sources=next;drawn=want;if(!paged&&!!host.month?.shown()!==monthAsked)rebuild();
           if(sets.some((y,j)=>info[j]?.state==='failed'&&wantOf(y,s)===want)){
             for(let j=0;j<sets.length;j++)if(info[j]?.state==='failed'&&wantOf(sets[j],s)===want)info[j]={...info[j],state:undefined,error:''};paintSets();}
         }

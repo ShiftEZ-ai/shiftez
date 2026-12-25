@@ -2,12 +2,13 @@
  *  colours things) becomes the board each layout is drawn from. The page loads this only when it draws one of them. */
 import {el,labelOf,toLocal} from './dom.js';
 import {addDays,isWeekend} from './planner_logic.js';
+import {coverOf} from './planner_week.js';
 import {bucketsOf} from './schedule_grid.js';
 import {isTime} from './schedule_dimensions.js';
-import {fullNameOf} from './person_label.js';
+import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {wbIcon} from './wb_icons.js';
 import {wbDim,type Dims} from './wb_dims.js';
-import {dayNumbers,factsOf,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
+import {dayNumbers,factsOf,planned,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
 import {monthLayout} from './schedule_month.js';
 import {hoursLayout} from './schedule_hours.js';
 import {yearLayout,type YearDays} from './schedule_year.js';
@@ -27,6 +28,7 @@ export interface LayoutsInput{
   view:ScheduleView;dims:Dims;legend:Legend;name:(person:Row|undefined)=>string;
   open:(kind:OpenKind,id:string,siblings?:readonly string[])=>void;go:LayoutBoard['go'];fill?:(session:Row)=>void;
   /** Changes one option of the view (kept, or saved, by the page). */change:(edit:(view:ScheduleView)=>void,o?:{/** Opens or closes a part: a locked view allows it too. */showing?:boolean})=>void;
+  /** The Filter's own switches: sessions with open places, sessions that must be fixed. */only?:{open:boolean;fix:boolean};
   /** For paper: nothing to press, every name whole, no line for now. */paper?:boolean;
   /** The page's "nothing here" and its next step. */empty?:()=>HTMLElement;
   /** People away on a day, where this reader may see leave. */away?:(day:string)=>number;
@@ -34,16 +36,18 @@ export interface LayoutsInput{
   year?:{of:number;days:YearDays;drafts:readonly string[];create?:(month:string)=>void;checks:boolean}}
 
 /** "Heart failure": HF, "Room 12": R12. */
-export const initials=(name:string)=>{const words=name.match(/[\p{L}]+|\d+/gu)||[];return words.length===1?words[0].slice(0,2):words.slice(0,3).map(w=>/\d/.test(w)?w:w[0].toUpperCase()).join('').slice(0,3);};
+export const shortMark=(name:string)=>{const words=name.match(/[\p{L}]+|\d+/gu)||[];return words.length===1?words[0].slice(0,2):words.slice(0,3).map(w=>/\d/.test(w)?w:w[0].toUpperCase()).join('').slice(0,3);};
 export function boardOf(i:LayoutsInput):LayoutBoard{
   const {view:v,dims}=i,people=new Map((i.ctx.catalogues.people||[]).map(p=>[String(p.id),p])),names=new Map<string,string>();
+  // Two people whose short names are the same say more of them, as the grid does.
+  const said=i.name===displayName?(i.paper?paperLabels:distinctNames)(i.sessions.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id))))):i.name;
   // A value without an icon of its own is told apart by its initials: the same icon on every row would say nothing.
-  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},initials(name)):null};};
+  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},shortMark(name)):null};};
   const duties=new Map<string,Shown>(),wishes=new Map<string,number>();
   for(const w of i.data.wishes||[])for(let d=String(w.first_day);d<=String(w.last_day);d=addDays(d,1))wishes.set(d,(wishes.get(d)||0)+1);
   // A colour rule may name a person: the session takes the first of its own duties'.
   return {ctx:i.ctx,data:i.data,sessions:[...i.sessions].sort(dims.compare),days:i.days,today:i.today,zone:i.zone,weekStart:v.weekStart??i.weekStart,legend:i.legend,
-    name:id=>{let n=names.get(id);if(n===undefined)names.set(id,n=i.name(people.get(id)));return n;},fullName:id=>fullNameOf(people.get(id)),
+    name:id=>{let n=names.get(id);if(n===undefined)names.set(id,n=said(people.get(id)));return n;},fullName:id=>fullNameOf(people.get(id)),
     groupLabel:v.group==='none'?'':wbDim(v.group).label,
     groups:list=>dims.groups(list).filter(g=>g.sessions.length).map(g=>({shown:v.group==='none'?{key:g.key,name:g.name,hue:g.hue,icon:()=>null}:shown(v.group as WbDim,g.key),sessions:g.sessions})),
     duty:s=>{const k=String(s.assignment_type_id);let d=duties.get(k);if(!d)duties.set(k,d=shown('type',k));return d;},tint:s=>dims.tint(s),
@@ -75,17 +79,18 @@ export function awayByDay(leave:readonly {person_id:string;start:string;end:stri
 /** What the page's footer says of the layout drawn. */
 export interface Drawn{/** The layout's own switch, beside the key. */tools?:HTMLElement;/** Year: days that need attention. */attention?:number;/** Day: sessions that differ from what is published. */changes?:number}
 export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
-  const i={...given,sessions:inDays(given.sessions,given.days,given.zone,given.view.layout==='hours')},{view:v,dims}=i,b=boardOf(i);host.classList.add('wl-host');host.classList.toggle('wl-paper',!!i.paper);
+  const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0)),flat=given.view.layout==='month'||given.view.layout==='board';
+  const i={...given,sessions:inDays(flat?planned(given,kept):kept,given.days,given.zone,given.view.layout==='hours')},{view:v,dims}=i,b=boardOf(i);host.classList.add('wl-host');host.classList.toggle('wl-paper',!!i.paper);
   if(v.size.text)host.style.setProperty('--wl-text',v.size.text+'px');
   if(v.layout==='year'){if(i.year)return yearLayout(host,b,i.year.days,{year:i.year.of,show:v.yearShow,setShow:show=>i.change(x=>{x.yearShow=show;}),drafts:i.year.drafts,create:i.paper?undefined:i.year.create,checks:i.year.checks});return {};}
   const none=i.empty&&!i.sessions.length?i.empty():null;
   if(none&&v.layout!=='hours'&&v.layout!=='month'){host.replaceChildren(none);return {};}
   if(v.layout==='month'){
-    const around=factsOf(b).byDay(given.sessions);
+    const around=f.byDay(planned(given,kept));
     monthLayout(host,b,{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,whole:i.paper,usual:usualTimes(i.ctx),around:day=>around.get(day)||[]});if(none)host.append(none);return {};}
   if(v.layout==='hours'){
     // The day itself as drawn; the week's others from their summaries, which know nothing of a filter: then they say none.
-    const own=factsOf(b).byDay(i.sessions),others=i.week;
+    const own=factsOf(b).byDay(planned(b,i.sessions)),others=i.week;
     const numbers=(day:string):DayNumbers|null=>{
       if(i.days.includes(day))return dayNumbers(b,own.get(day)||[]);
       const e=others?.days.days[day]?.find(x=>x.source===others.source)||others?.days.days[day]?.find(x=>others.days.sources.find(s=>s.id===x.source)?.kind==='published');

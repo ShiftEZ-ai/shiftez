@@ -1,6 +1,6 @@
 /** Two drafts on the Schedule page: both drawn as the open view draws one (the week's cards, or the new layouts), with
  *  what differs marked. The page passes what it holds; comparing, words and marks live in schedule_compare.ts. */
-import {el,legend} from './dom.js';
+import {el,keepFocus,legend} from './dom.js';
 import {weekGrid,type WeekHooks} from './planner_week.js';
 import {compareLayout,THEIRS,type CompareMode,type CompareSide} from './schedule_compare.js';
 import {drawLayout,type LayoutsInput} from './schedule_layouts.js';
@@ -41,5 +41,5 @@ export function drawTwo(host:HTMLElement,i:TwoInput):void{
       drawLayout(at,{...i,data,sessions,marks,legend:key,dims:dimsOf(own),
         open:(kind,id)=>{const s=kind==='session'&&sessions.find(x=>String(x.id)===id);if(s)opened(s,side);else if(kind==='person')i.person(id);else if(kind==='day')i.go(id,'day');}});
     }});
-  host.replaceChildren(box,key.root);
+  keepFocus(host,()=>host.replaceChildren(box,key.root));
 }

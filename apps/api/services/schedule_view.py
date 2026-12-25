@@ -337,7 +337,9 @@ def summary(db, kind, row, zone, former=None):
             people.setdefault(person_id, set()).add(shift_id)
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(ZoneInfo(zone)).date().isoformat() for r in found},
             'people': people, 'people_on': _people_on(check), 'sessions': _session_open_split(check, rota_summary(check)['sessions']),
-            'findings': [{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')}
+            # A gap several sessions share is one finding on one of them: `shared` names the others.
+            'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
+                          'shared': (finding.get('detail') or {}).get('affected_shift_ids') or []}
                          for finding in check.get('findings', [])]}
 
 
@@ -357,7 +359,8 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
                 "assignment_type_id": r.assignment_type_id, "start": aware(r.start).isoformat(), "end": aware(r.end).isoformat()})
     if staff or not days:
         return days
-    to_fix = {f['shift_id'] for f in source['findings'] if f.get('severity') == 'error' and f['shift_id'] in day_of}
+    to_fix = {shift_id for f in source['findings'] if f.get('severity') == 'error'
+              for shift_id in (f['shift_id'], *f.get('shared', ())) if shift_id in day_of}
     for session in source['sessions']:
         if session['shift_id'] in day_of:
             if session['places_open_mandatory']:
@@ -381,8 +384,10 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
             days[d]["warnings"] += 1
     for d, counts in issues.items():
         days[d]["issue"] = counts.most_common(1)[0][0]
+    for entry in days.values():
+        entry["sessions_to_fix"] = 0
     for shift_id in to_fix:
-        days[day_of[shift_id]]["sessions_to_fix"] = days[day_of[shift_id]].get("sessions_to_fix", 0) + 1
+        days[day_of[shift_id]]["sessions_to_fix"] += 1
     return days
 
 

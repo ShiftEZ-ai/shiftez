@@ -208,8 +208,12 @@ function hits(r:MapRule,t:Target):'named'|'applies'|null{
 }
 /** Findings from the rota check that belong to this rule and this target. */
 function findingsFor(r:MapRule,t:Target):Row[]{
-  return findingsOf(t,((dataNow?.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.rule_id===r.id));
+  const all=(dataNow?.workspace.validation?.findings||[]) as unknown as Row[];
+  // By rule once per check: a hover card and the panel ask for every rule of the rota.
+  let by=ruleFindings.get(all);if(!by){by=new Map();ruleFindings.set(all,by);for(const f of all){const l=by.get(f.rule_id);if(l)l.push(f);else by.set(f.rule_id,[f]);}}
+  const mine=by.get(r.id);return mine?findingsOf(t,mine):[];
 }
+const ruleFindings=new WeakMap<Row[],Map<unknown,Row[]>>();
 /** The findings of `all` that belong to a target. A cell (a row on one day) holds only its own sessions' findings. */
 function findingsOf(t:Target,all:Row[]):Row[]{
   if(t.kind==='rota')return all;

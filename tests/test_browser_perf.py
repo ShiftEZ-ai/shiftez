@@ -436,6 +436,42 @@ def test_rule_marks_sweep_reads_indexes_not_every_mark_per_node(browser, live_se
         context.close()
 
 
+RULE_FINDINGS = """async () => {
+  const m = await window.importBundle('planner_rules.js'), days = ['2026-10-04'];
+  const rules = Array.from({length: 300}, (_, n) => ({id: 'r' + n, name: 'Rule ' + n, kind: 'max_duties', severity: 'mandatory', safety: false, off: false, adjusted: null,
+    number: null, workspace_only: false, overrides: [], overridden_by: [], named: {people: [], services: [], locations: [], types: [], weekdays: null, dated: false},
+    sessions: [], people: {p1: [[0, 1]]}, replaced: {}, days: [0], lines: [], status: {state: 'met', errors: 0, warnings: 0}}));
+  const map = {days, shifts: [], checked: true, fresh: true, rules, markers: []}, real = window.fetch;
+  window.fetch = (url, o) => String(url).includes('/rule-map') ? Promise.resolve(new Response(JSON.stringify(map), {status: 200, headers: {'Content-Type': 'application/json'}})) : real(url, o);
+  let reads = 0;
+  const findings = Array.from({length: 2000}, (_, n) => ({get rule_id() {reads++; return 'r' + (n % 299);}, person_id: n % 2 ? 'p1' : 'p2', severity: n % 3 ? 'warning' : 'error', message: 'Finding ' + n, code: 'X'}));
+  const data = {workspace: {id: 'perf-findings', revision: 1, status: 'draft', name: 'Perf', starts_on: days[0], ends_on: '2026-10-05', validation: {findings}}, shifts: [], current_fingerprint: 'f', current_availability_revision: 1};
+  const body = document.createElement('div'), main = document.createElement('div');
+  body.append(main); document.body.append(body);
+  try {
+    await m.loadRuleMap(data);
+    m.mountRules({me: {identity_id: 'me', organisation: {timezone: 'Etc/GMT-2'}}, catalogues: {people: []}}, data, body, main, {editable: true, canPropose: false, canRequestException: false,
+      policy: () => undefined, sentence: () => '', changeForEveryone: () => {}, rotaChanges: () => {}, refresh: async () => {}});
+    const card = () => {const box = document.createElement('div'); box.append(...m.ruleSummary({kind: 'person', label: 'P', person: 'p1', days})); return box.textContent;};
+    reads = 0;
+    const text = [card(), card(), card()];
+    return {text: text[0], same: new Set(text).size === 1, reads};
+  } finally {window.fetch = real; body.remove();}
+}"""
+
+
+def test_a_hover_card_reads_the_findings_once_per_check_not_per_rule(browser, live_server, h):
+    """300 rules and 2,000 findings: each hover card read every finding for every rule (600,000 reads)."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        out = page.evaluate(RULE_FINDINGS)
+        assert '300 rules apply' in out['text'] and out['same'], out
+        assert out['reads'] <= 2 * 2000, out
+    finally:
+        context.close()
+
+
 COLOUR_BY_RANK = """async (memberships) => {
   const m = await window.importBundle('planner_week.js'), dom = await window.importBundle('dom.js');
   const days = Array.from({length: 7}, (_, i) => `2026-10-${String(4 + i).padStart(2, '0')}`);

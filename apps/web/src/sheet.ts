@@ -147,8 +147,21 @@ function stageCells(collection:string,list:{row:SheetRow;key:string;value:unknow
     const now=staged.get(row.id);if(now&&pasted&&now.cells.has(key))(now.pasted??=new Set()).add(key);else now?.pasted?.delete(key);
     changedCells.delete(`${collection}|${row.id}|${key}`);}
 }
-/** A paste that replaces or clears a saved value is shown in Preview before it is saved, however small. */
-export const stageReview=(staged:Staged)=>[...staged.values()].some(s=>[...s.pasted||[]].some(k=>s.cells.has(k)&&!isBlank(s.row[k])));
+/** Pasted values are shown in Preview before they are saved, however few: they may be on rows further down the list. */
+export const stageReview=(staged:Staged)=>[...staged.values()].some(s=>[...s.pasted||[]].some(k=>s.cells.has(k)));
+type Outside={lines:number;columns:number};
+/** What pastes left out while their other cells are staged, per type: the bar and Preview name it. */
+const outsideOf=new Map<string,Outside>();
+/** Where a block pasted at a cell lands, in a list of `rows` rows (drawn or not) and `cols` columns; `outside` counts the
+ *  lines and columns that hold something but have no place there. */
+export function landing(block:string[][],at:{r:number;c:number},rows:number,cols:number){
+  const cells:{r:number;c:number;text:string}[]=[],wide=new Set<number>();let lines=0;
+  block.forEach((line,i)=>{const r=at.r+i;if(r>=rows){if(line.some(s=>s.trim()))lines++;return;}
+    line.forEach((text,j)=>{const c=at.c+j;if(c<cols)cells.push({r,c,text});else if(text.trim())wide.add(c);});});
+  return {cells,outside:{lines,columns:wide.size}};
+}
+const outsideWords=(x?:Outside)=>[x?.lines?`${plural(x.lines,'line')} ${x.lines===1?'has':'have'} no row here`:'',
+  x?.columns?`${plural(x.columns,'column')} ${x.columns===1?'is':'are'} outside this table`:''].filter(Boolean).join(' · ');
 /** A cell's value as the Sheet shows it: the staged one when staged (a staged clear included), else the record's. */
 /** The cell editor open in a Sheet: a redraw that replaces the grid (Search, Filter) stages its valid text first. */
 let openEdit:(()=>void)|null=null;
@@ -178,6 +191,7 @@ function previewStaged(collection:string,table:string,refresh:()=>void){
   const off=switchesOff(p.items.flatMap(i=>i.changes));
   return runBulk({collection,noun:nounOf(collection),ids:p.items.map(i=>i.target_id),revision:id=>staged.get(id)?.row.revision,rowOf:id=>staged.get(id)?.row,body,governed:p.governed,table,
     ...(off?{destructive:true,verb:'Switch off'}:{}),review:stageReview(staged),
+    ...(outsideOf.has(collection)?{reviewNote:`Not pasted: ${outsideWords(outsideOf.get(collection))}`}:{}),
     title:`Preview ${plural(p.items.reduce((a,i)=>a+i.changes.length,0),'staged change')}`,
     // Applied rows (the stable outcome "changed"), proposals sent for approval ("waiting") and rows that needed no change
     // ("unchanged"): the cells sent leave the stage, unless a newer value was staged in one since (it stays, on the record's
@@ -340,15 +354,17 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     catch{notify('Copying is blocked here; press Ctrl C to copy the selected cells.','info');}
   }
   /** Ctrl V: cells from the cursor; one value pasted over a range fills the whole range. A blank cell changes nothing
-   *  (Delete clears), as in Paste from Excel. */
+   *  (Delete clears), as in Paste from Excel. Rows of the list that are not drawn yet take their values too. */
   function pasteText(text:string){
     const block=parseTable(text,true);if(!block.length)return;  // by position: blank rows keep their place, commas stay in cells
-    const {r0,r1,c0,c1}=range(),one=block.length===1&&block[0].length===1,out:{row:SheetRow;key:string;value:unknown}[]=[];let bad=0,locked=0,blank=0;
-    const put=(r:number,c:number,s:string)=>{if(r>=cells.length||c>=cols.length)return;const f=editable(c);if(!f){locked++;return;}if(!s.trim()){if(!isBlank(stagedValue(o.collection,rows[r],f.key)))blank++;return;}const v=readValue(f,s);if(!v){bad++;return;}out.push({row:rows[r],key:f.key,value:v.value});};
-    if(one){for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++)put(r,c,block[0][0]);}else block.forEach((line,i)=>line.forEach((s,j)=>put(cur.r+i,cur.c+j,s)));
+    const {r0,r1,c0,c1}=range(),one=block.length===1&&block[0].length===1,out:{row:SheetRow;key:string;value:unknown}[]=[];let bad=0,locked=0,blank=0,left='';
+    const put=(r:number,c:number,s:string)=>{const f=editable(c);if(!f){locked++;return;}if(!s.trim()){if(!isBlank(stagedValue(o.collection,rows[r],f.key)))blank++;return;}const v=readValue(f,s);if(!v){bad++;return;}out.push({row:rows[r],key:f.key,value:v.value});};
+    if(one){for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++)put(r,c,block[0][0]);}else{const x=landing(block,cur,rows.length,cols.length),had=outsideOf.get(o.collection);
+      x.cells.forEach(p=>put(p.r,p.c,p.text));left=outsideWords(x.outside);
+      if(left)outsideOf.set(o.collection,{lines:(had?.lines||0)+x.outside.lines,columns:(had?.columns||0)+x.outside.columns});}
     stage(out,true);
-    const said=[`${plural(out.length,'cell')} pasted · not saved yet`,bad?`${bad} not recognised`:'',blank?`${blank} blank, left as they were`:'',locked?`${locked} read-only, left as they were`:''].filter(Boolean).join(' · ');
-    if(bad||locked)notify(said,'error');else if(blank)notify(said,'info');else announce(said);
+    const said=[`${plural(out.length,'cell')} pasted · not saved yet`,left,bad?`${bad} not recognised`:'',blank?`${blank} blank, left as they were`:'',locked?`${locked} read-only, left as they were`:''].filter(Boolean).join(' · ');
+    if(left||bad||locked)notify(said,'error');else if(blank)notify(said,'info');else announce(said);
   }
   // Copied as Excel does (quoted where a cell holds a tab, line break or quote): pasting it back gives the same cells.
   const copyText=()=>{const {r0,r1,c0,c1}=range(),lines:string[][]=[];for(let r=r0;r<=r1;r++)lines.push(cols.slice(c0,c1+1).map(f=>{const t=textOf(rows[r],f);return t===EMPTY_DASH?'':t;}));return toTable(lines);};
@@ -450,10 +466,12 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const n=[...staged.values()].reduce((a,s)=>a+s.cells.size,0);
     const msg=n?`${plural(n,'staged change')} · not saved`:'';
     if(o.onStatus)o.onStatus(msg);else footer.textContent=msg;
+    if(!stageReview(staged))outsideOf.delete(o.collection);  // nothing pasted is staged any more
     stageBar.hidden=!n;if(!n)return stageBar.replaceChildren();
+    const left=outsideWords(outsideOf.get(o.collection));
     const discard=armed(button('Discard…',()=>{staged.clear();repaint();announce('Staged changes discarded.');},'ghost small',{'aria-label':`Discard ${plural(n,'staged change')}`}),'Discard all?');
     // A clean change saves at once (the light path); one with problems opens Preview first.
-    stageBar.replaceChildren(icon('edit'),el('span',{},el('strong',{},`${plural(n,'change')} in ${plural(staged.size,'row')}`),' · not saved yet · marked cells'),el('span',{class:'grow'}),discard,
+    stageBar.replaceChildren(icon('edit'),el('span',{},el('strong',{},`${plural(n,'change')} in ${plural(staged.size,'row')}`),' · not saved yet · marked cells',left?` · ${left}`:''),el('span',{class:'grow'}),discard,
       button(`${stageReview(staged)?'Preview':'Save'} ${plural(n,'change')}`,()=>previewStaged(o.collection,o.table,o.refresh),'primary small'));
   }
   // Operator screens are desktop-only (mobile-scope decision 2026-10-09): on a phone width, also after a resize, the
@@ -482,7 +500,7 @@ async function sheetRows(collection:string,as_of:string,offset=0,limit=5000){
 let editorType='';
 const LAST_TYPE='rota.bulk.type';
 // Another account in this tab starts with nothing staged, marked or chosen by the one before.
-onSessionReset(()=>{openEdit=null;stagedByType.clear();changedCells.clear();shownRows.clear();editorType='';names=null;namesFrom=null;});
+onSessionReset(()=>{openEdit=null;stagedByType.clear();outsideOf.clear();changedCells.clear();shownRows.clear();editorType='';names=null;namesFrom=null;});
 // Another bulk change of a record (an Undo above all) leaves its cells as the server has them: their "changed" marks go
 // (a Save from the Sheet marks its cells again once its reply is in).
 window.addEventListener('rota-saved',e=>{const {kind,payload}=(e as CustomEvent).detail||{};if(kind!=='bulk.apply')return;

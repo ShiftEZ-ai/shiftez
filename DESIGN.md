@@ -1125,8 +1125,9 @@ and a desktop window narrowed below it gets the same rule at once.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
   - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
-    the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
-    that replaces or clears a saved value always opens Preview (the bar says "Preview N changes"). Pasted lines that give
+    the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. Pasted
+    values always open Preview (the bar says "Preview N changes"). Ctrl V fills every row of the list as it is filtered
+    and sorted, drawn or not; lines and columns with no place in it are counted in the bar and in Preview. Pasted lines that give
     one record different values are listed as "Same record" with both values, and none of them is staged.
   - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people

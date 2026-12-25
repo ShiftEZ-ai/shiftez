@@ -1509,7 +1509,7 @@ def test_tags_copied_and_pasted_in_the_sheet_keep_their_names_and_memberships(br
         paste_into(page, cell(grid, 'Tags', 'Staff 02(test)'), copied)
         paste_into(page, cell(grid, 'Tags', 'Staff 03(test)'), '#student, brandnew')
         expect(stage_bar(main)).to_contain_text('2 changes in 2 rows')
-        stage_bar(main).get_by_role('button', name='Save 2 changes').click()
+        stage_bar(main).get_by_role('button', name='Preview 2 changes').click()  # pasted: shown before it is saved
         page.locator('.dock-panel.bulk-panel').get_by_role('button', name=re.compile(r'^Apply ready rows \(2\)')).click()
         expect(page.locator('#toast-tray')).to_contain_text('2 people changed')
         now = {p['id']: p for p in h.get('admin', '/api/catalogues')['people']}
@@ -1594,8 +1594,7 @@ def test_a_tag_and_a_tag_named_with_a_hash_stay_apart_through_copy_and_paste(bro
             copied = page.evaluate("""() => { const cell = document.querySelector('[role=grid] td[tabindex="0"]'), data = new DataTransfer();
                 cell.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true})); return data.getData('text/plain'); }""")
             paste_into(page, cell(grid, 'Tags', 'Staff 02(test)'), copied)
-            # The second name replaces the first, so its paste is shown first.
-            stage_bar(main).get_by_role('button', name=re.compile('^(Save|Preview) 1 change$')).click()
+            stage_bar(main).get_by_role('button', name='Preview 1 change').click()
             page.locator('.dock-panel.bulk-panel').get_by_role('button', name=re.compile(r'^Apply ready rows \(1\)')).click()
             expect(page.locator('#toast-tray')).to_contain_text('1 person changed')
             now = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == jordan)

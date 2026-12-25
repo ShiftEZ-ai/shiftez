@@ -5,6 +5,9 @@ import subprocess
 
 import pytest
 
+from .test_client_bulk_change_form import FORM
+from .test_client_read_recovery import run
+
 FIELDS = {
     "pager": {"key": "pager", "label": "Pager", "kind": "text", "editable": True, "maxLength": 40},
     "until": {"key": "until", "label": "Last day", "kind": "date", "editable": True, "lastDay": True},
@@ -78,11 +81,76 @@ def test_two_lines_that_agree_or_complete_each_other_are_one_change(client_modul
 @pytest.mark.parametrize("saved, pasted, value, shown", [
     ("100", True, "200", True),   # replaces
     ("100", True, None, True),    # clears
-    (None, True, "200", False),   # fills an empty value: nothing is lost
+    (None, True, "200", True),    # fills an empty value, perhaps on a row that is not drawn
     ("100", False, "200", False),  # typed in the cell, not pasted
 ])
-def test_a_paste_that_replaces_or_clears_is_shown_first(client_modules, saved, pasted, value, shown):
+def test_a_paste_is_shown_before_it_is_saved(client_modules, saved, pasted, value, shown):
     assert node(client_modules, "sheet.js",
                 "m.stageReview(new Map([['a',{row:{id:'a',pager:input.saved},cells:new Map([['pager',input.value]]),"
                 "pasted:new Set(input.pasted?['pager']:[])}]]))",
                 {"saved": saved, "pasted": pasted, "value": value}) is shown
+
+
+@pytest.mark.parametrize("lines, at, rows, landed, outside", [
+    (150, 0, 150, 150, 0),    # every row, also those not drawn yet
+    (150, 0, 100, 100, 50),
+    (150, 90, 240, 150, 0),   # begun in the middle
+    (150, 200, 240, 40, 110),
+])
+def test_every_pasted_line_has_a_row_or_is_counted(client_modules, lines, at, rows, landed, outside):
+    got = node(client_modules, "sheet.js", "m.landing(input.block,{r:input.at,c:1},input.rows,3)",
+               {"block": [[f"v{n}"] for n in range(lines)], "at": at, "rows": rows})
+    assert [(c["r"], c["c"], c["text"]) for c in got["cells"]] == [(at + n, 1, f"v{n}") for n in range(landed)]
+    assert got["outside"] == {"lines": outside, "columns": 0}
+
+
+def test_columns_beyond_the_table_are_counted_and_blank_ones_are_not(client_modules):
+    got = node(client_modules, "sheet.js", "m.landing(input,{r:0,c:1},2,3)",
+               [["a", "b", "c", "", "d"], ["a", "b", "c", "", ""], ["", "", ""], ["e"]])
+    assert [(c["r"], c["c"]) for c in got["cells"]] == [(0, 1), (0, 2), (1, 1), (1, 2)]
+    # The blank line below the list left nothing out; the one with a value did.
+    assert got["outside"] == {"lines": 1, "columns": 2}
+
+
+SHEET = FORM + r"""
+const {sheetGrid,stagedItems}=await mod('sheet.js');
+answer=()=>json({items:sent.at(-1).items.map((i,index)=>({index,target_id:i.target_id,result:'ready',before:{title:null},after:{title:i.changes[0].value}})),
+  counts:{ready:sent.at(-1).items.length},groups:[],source_fingerprint:'f'});
+const sheet=(rows,columns=['title','staff_number'])=>{const grid=sheetGrid({collection:'people',table:'people',rows,columns,refresh(){}});main.append(grid);return grid;};
+const people=n=>Array.from({length:n},(_,i)=>({id:'p'+i,revision:1,display_name:`Staff ${String(i).padStart(3,'0')}(test)`,title:null,staff_number:null}));
+const drawn=grid=>grid.querySelector('tbody').querySelectorAll('tr');
+const pasteAt=(grid,r,c,text)=>{const cell=drawn(grid)[r].querySelectorAll('td')[c];cell.dispatchEvent(new Event('focusin',{bubbles:true}));
+  cell.dispatchEvent(Object.assign(new Event('paste',{bubbles:true,cancelable:true}),{clipboardData:{getData:()=>text}}));};
+const lines=n=>Array.from({length:n},(_,i)=>'T'+i).join('\n')+'\n';
+const titles=()=>stagedItems('people').items.map(i=>[i.target_id,i.changes.find(c=>c.field==='title')?.value]);
+const bar=grid=>grid.querySelector('.stage-bar');
+"""
+
+
+def test_a_paste_fills_the_rows_that_are_not_drawn_and_preview_shows_them_all(client_modules):
+    """A list in an order of its own (filtered, sorted): the values follow that order, past the drawn hundred."""
+    run(client_modules, SHEET + r"""
+const rows=people(150).reverse(),grid=sheet(rows);assert.equal(drawn(grid).length,100);
+pasteAt(grid,0,1,lines(150));
+assert.deepEqual(titles(),rows.map((r,i)=>[r.id,'T'+i]));
+assert.match(bar(grid).textContent,/150 changes in 150 rows/);assert.doesNotMatch(bar(grid).textContent,/no row here/);
+bar(grid).querySelectorAll('button').find(b=>b.textContent==='Preview 150 changes').click();await settle();
+assert.equal(sent.at(-1).items.length,150);assert.match(document.body.textContent,/nothing saved yet/);
+assert.doesNotMatch(document.body.textContent,/Not pasted/);
+""")
+
+
+def test_lines_and_columns_without_a_place_are_named_in_the_bar_and_in_preview(client_modules):
+    run(client_modules, SHEET + r"""
+const rows=people(120),grid=sheet(rows);
+pasteAt(grid,20,1,Array.from({length:150},(_,i)=>`T${i}\t${1000+i}\tmore`).join('\n')+'\n');
+assert.deepEqual(titles(),rows.slice(20).map((r,i)=>[r.id,'T'+i]));
+const said=/50 lines have no row here · 1 column is outside this table/;assert.match(bar(grid).textContent,said);
+bar(grid).querySelectorAll('button').find(b=>b.textContent==='Preview 200 changes').click();await settle();
+assert.match(document.body.textContent,new RegExp('Not pasted: '+said.source));
+// The next paste starts clean: nothing is left of the note once no pasted value is staged.
+pasteAt(grid,20,1,'');assert.match(bar(grid).textContent,said);
+bar(grid).querySelectorAll('button').find(b=>b.textContent==='Discard…').click();
+bar(grid).querySelectorAll('button').find(b=>b.textContent==='Discard all?').click();
+pasteAt(grid,0,1,lines(1));assert.match(bar(grid).textContent,/1 change in 1 row/);assert.doesNotMatch(bar(grid).textContent,/no row here/);
+""")

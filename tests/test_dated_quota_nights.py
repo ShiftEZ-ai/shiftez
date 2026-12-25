@@ -1,0 +1,177 @@
+"""A night belongs to the day on which it starts, also where one line of a quota follows another at that midnight (#4887).
+
+The judge counts by hand: a narrower line has the nights that start on its days, everyone's line all the others."""
+import copy
+import random
+from collections import Counter
+
+import pytest
+
+from packages.domain.cp_sat import generate as cp_sat
+from packages.domain.generation import generate as basic
+from packages.domain.validation import evaluate, finding_observations
+
+from .rota_strategies import DEPARTMENT, RANK, uid
+from .test_blank_dated import DAYS, KINDS, MUST, OTHER, OTHER_KINDS, WHO, on, rule, world
+from .test_dated_older_quota import judged as judged_older
+from .test_dated_older_quota import older, periods, planned, told
+
+ENGINES = [cp_sat, basic]
+ANY_SEVEN = 'a quota of any seven days'
+QUOTAS = [kind for kind in (*KINDS, *OTHER_KINDS) if kind.startswith('a quota')]
+
+
+def windows(kind):
+    return [(a, a + 7) for a in range(DAYS - 6)] if kind == ANY_SEVEN else periods(kind, 0, DAYS)
+
+
+def broken(kind, everyone, own, a, b, nights):
+    """The numbers these nights break."""
+    a, b = 0 if a is None else a, DAYS if b is None else b
+    mine = [d for d in nights if a <= d < b]
+    return {number for number, counted in ((everyone, [d for d in nights if d not in mine]), (own, mine))
+            for first, end in windows(kind) if sum(first <= d < end for d in counted) > number}
+
+
+@pytest.mark.parametrize('tier', [3, 2], ids=['person', 'rank'])
+@pytest.mark.parametrize('kind', QUOTAS)
+def test_drawn_nights_count_under_the_line_of_the_day_they_start(kind, tier):
+    rng, edge = random.Random(f'nights {kind} {tier}'), 0
+    for n in range(30):
+        everyone, own = rng.sample(range(4), 2)
+        a, b = rng.choice([(None, 10), (10, None), (14, None), (None, 14), (17, None), (None, 17), (7, 14), (10, 17), (3, 24), *([] if kind == ANY_SEVEN else [(9, 10)])])
+        nights = sorted({*rng.sample(range(DAYS), rng.randint(0, 6)), *(d - back for d in (a, b) if d for back in (1, 1, 2, 3) if rng.random() < .6)})
+        if n % 2:  # everyone's number is one less than the nights of their fullest period
+            free = [d for d in nights if not (a or 0) <= d < (b or DAYS)]
+            everyone = max(0, max(sum(first <= d < end for d in free) for first, end in windows(kind)) - 1)
+        policy = rule(kind, [(1, everyone, MUST, None, None), (tier, own, MUST, a, b)])
+        expected = broken(kind, everyone, own, a, b, nights)
+        assert {number for number, _ in told(world(nights, duty='night'), policy)} == expected, (everyone, own, a, b, nights)
+        edge += expected != broken(kind, everyone, own, a, b, [d for d in nights if d + 1 not in (a, b)])
+        if n < 3:
+            for engine in ENGINES:
+                placed = planned(engine, nights, policy, duty='night')
+                assert not broken(kind, everyone, own, a, b, placed), (engine.__module__, everyone, own, a, b, nights, placed)
+    assert edge >= 3  # the night over a border decides
+
+
+@pytest.mark.parametrize('kind', [kind for kind in QUOTAS if kind in KINDS])
+def test_drawn_nights_count_under_the_row_of_the_day_they_start(kind):
+    """The older format: a row is a block of its own."""
+    rng = random.Random(f'older nights {kind}')
+    for n in range(30):
+        everyone, cuts = rng.randint(0, 3), sorted(rng.sample((0, 3, 7, 10, 14, 17, 21, 24, DAYS), rng.randint(2, 4)))
+        rows = [(rng.randint(0, 4), a, b) for a, b in zip(cuts, cuts[1:]) if rng.random() < .7] or [(2, *cuts[:2])]
+        nights = sorted({*rng.sample(range(DAYS), rng.randint(3, 10)), *(d - 1 for d in cuts if d and rng.random() < .8)})
+        assert told(world(nights, duty='night'), older(everyone, rows, kind)) == judged_older(kind, everyone, rows, nights), (everyone, rows, nights)
+        if n < 3:
+            for engine in ENGINES:
+                placed = planned(engine, nights, older(everyone, rows, kind), duty='night')
+                assert not judged_older(kind, everyone, rows, placed), (engine.__module__, everyone, rows, nights, placed)
+
+
+BEGINS = {'on a Thursday': 10, 'on a Monday': 14}
+
+
+@pytest.mark.parametrize('begins', BEGINS.values(), ids=BEGINS)
+@pytest.mark.parametrize('form', ['person', 'rank', 'older format'])
+@pytest.mark.parametrize('everyone', [0, 2])
+def test_the_evening_before_an_own_line_begins_counts_for_everyone(everyone, form, begins):
+    policy = older(everyone, [(9, begins, None)]) if form == 'older format' else rule(
+        'a quota each calendar week', [(1, everyone, MUST, None, None), (3 if form == 'person' else 2, 9, MUST, begins, None)])
+    nights = list(range(begins - everyone - 1, begins))
+    assert told(world(nights, duty='night'), policy) == {(everyone, everyone + 1): 1}
+    for engine in ENGINES:
+        assert len(planned(engine, nights, policy, duty='night')) == everyone, engine.__module__
+
+
+@pytest.mark.parametrize('gains,lines', [
+    (True, [(None, 10)]), (True, [(None, None)]), (True, [(10, None)]), (False, [(None, 10)]), (False, [(None, None)]), (False, [(None, 9), (10, None)]),
+], ids=['a rank from the day its line ends', 'a rank from that day', 'a rank and its line from that day', 'a rank and its line until that day',
+        'a rank until that day', 'a rank until that day, its line with a gap'])
+def test_no_night_is_left_out_where_a_rank_changes_at_midnight(gains, lines):
+    """Nobody may work a night. The rank changes on day 10: each night is counted once, whichever line it falls to."""
+    policy = rule('a quota of the whole block', [(1, 0, MUST, None, None), *((2, 0, MUST, a, b) for a, b in lines)])
+    if not gains:
+        for row in policy['definition']['rule']['lines'][1:]:
+            row['who'] = {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [OTHER]}]}
+    for nights in ([9], [8, 9, 10], [10]):
+        data = world(nights, duty='night', rank_from=10)
+        found = told(data, policy)
+        assert sum(actual * times for (_, actual), times in found.items()) == len(nights), (nights, found)
+        for engine in ENGINES:
+            empty = {**world(nights, duty='night', rank_from=10, placed=False), 'policies': [copy.deepcopy(policy)]}
+            assert not engine(empty, 5, deterministic=True).get('additions'), engine.__module__
+
+
+def test_a_person_line_and_a_rank_that_begin_together_leave_the_night_before_to_everyone():
+    lines = [(1, 0, MUST, None, None), (2, 9, MUST, 10, None), (3, 9, MUST, 10, None)]
+    assert WHO[3]['conditions'][0]['values'] == [uid('p0')]
+    for nights, found in (([9], {(0, 1): 1}), ([10], {}), ([9, 10], {(0, 1): 1})):
+        assert told(world(nights, duty='night'), rule('a quota each calendar week', lines)) == Counter(found)
+
+
+GROUP, SKILL, P = uid('group'), uid('skill'), uid('p0')
+HELD = {'a group': ('programme_ids', GROUP), 'a skill': ('capability_ids', SKILL), 'a second rank': ('category_ids', OTHER)}
+
+
+def holding(what, a, b, nights, placed=True):
+    """One person who has the group, the skill or the second rank from day a until day b."""
+    data = world(nights, duty='night', placed=placed)
+    dates = {'starts_on': on(a) or '2020-01-01', 'ends_on': on(b) or '2029-01-01'}
+    always = {'starts_on': '2020-01-01', 'ends_on': None, 'active': True}
+    if what == 'a group':
+        data['programmes'] = {GROUP: {'id': GROUP, 'name': 'Synthetic group', **always}}
+        data['programme_memberships'] = [{'id': uid('in-group'), 'person_id': P, 'programme_id': GROUP, 'department_id': DEPARTMENT, 'active': True, **dates}]
+    elif what == 'a skill':
+        data['capabilities'] = {SKILL: {'id': SKILL, 'name': 'Synthetic skill', 'service_ids': [], 'expiry_required': False, **always}}
+        data['grants'] = [{'id': uid('grant'), 'person_id': P, 'capability_id': SKILL, 'department_id': DEPARTMENT, 'service_id': None, 'revoked': False, **dates}]
+    else:
+        [member] = data['memberships']
+        data['categories'][OTHER] = {**data['categories'][RANK], 'id': OTHER, 'name': 'Second synthetic rank'}
+        data['memberships'] = [member, {**member, 'id': uid('second'), 'category_id': OTHER, **dates}]
+    return data
+
+
+def held_rule(what, everyone, theirs, kind='a quota each calendar week'):
+    policy = rule(kind, [(1, everyone, MUST, None, None), (2, theirs, MUST, None, None)])
+    field, value = HELD[what]
+    policy['definition']['rule']['lines'][1]['who'] = {'conditions': [{'field': field, 'op': 'any', 'values': [value]}]}
+    return policy
+
+
+@pytest.mark.parametrize('dates,theirs', [((None, 9), True), ((9, None), False), ((None, None), True)], ids=['ends', 'begins', 'holds'])
+@pytest.mark.parametrize('what', HELD)
+def test_a_night_counts_under_what_the_person_holds_when_it_begins(what, dates, theirs):
+    """The night of day 8 runs into day 9, on which the group, the skill or the second rank ends or begins."""
+    for everyone, own in ((0, 5), (5, 0)):
+        policy, forbidden = held_rule(what, everyone, own), own == 0 if theirs else everyone == 0
+        assert told(holding(what, *dates, [8]), policy) == ({(0, 1): 1} if forbidden else {}), (everyone, own)
+        for engine in ENGINES:
+            empty = {**holding(what, *dates, [8], placed=False), 'policies': [copy.deepcopy(policy)]}
+            assert len(engine(empty, 5, deterministic=True).get('additions') or ()) == (not forbidden), (engine.__module__, everyone, own)
+
+
+@pytest.mark.parametrize('kind', QUOTAS)
+@pytest.mark.parametrize('what', HELD)
+def test_drawn_nights_count_under_what_the_person_holds_when_they_begin(what, kind):
+    rng, hit = random.Random(f'held {what} {kind}'), 0
+    for _ in range(12):
+        everyone, own = rng.sample(range(4), 2)
+        a, b = rng.choice([(None, 10), (10, None), (14, None), (None, 14), (17, None), (None, 17), (7, 14), (9, 10)])
+        nights = sorted({*rng.sample(range(DAYS), rng.randint(1, 7)), *(d - back for d in (a, b) if d for back in (1, 2) if rng.random() < .8)})
+        expected = broken(kind, everyone, own, a, b, nights)
+        assert {number for number, _ in told(holding(what, a, b, nights), held_rule(what, everyone, own, kind))} == expected, (everyone, own, a, b, nights)
+        hit += bool(expected)
+    assert hit > 3
+
+
+@pytest.mark.parametrize('dates,credited', [((None, 9), False), ((9, None), False), ((None, None), True)], ids=['ends', 'begins', 'holds'])
+@pytest.mark.parametrize('what', HELD)
+def test_a_minimum_gives_credit_only_for_what_holds_through_the_night(what, dates, credited):
+    """A limit counts the night of day 8 by its beginning; a minimum of the group is not met by a night that runs past it."""
+    policy = held_rule(what, 0, 1, 'a quota of the whole block')
+    for row in policy['definition']['rule']['lines']:
+        row['numbers'] = {'min': row['numbers']['max']}
+    found = finding_observations(evaluate({**holding(what, *dates, [8]), 'policies': [policy]}))
+    assert [f['detail']['line'] for f in found if f['code'] == 'QUOTA_BELOW_MINIMUM' and f['severity'] == 'error'] == ([] if credited else [1])

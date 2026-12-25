@@ -335,7 +335,8 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
                     scope['conditions'] = {'match': 'all', 'conditions': ([existing] if existing else []) + outside}
             policies[position] = {**base, 'definition': {**definition, 'scope': scope}}
         templates = dict(enumerate(base['definition'].get('per_person') or []))
-        replacements = _projected_facts(source_id, base.get('revision', 1), base.get('name'), templates, all_facts)
+        replacements = _projected_facts(source_id, base.get('revision', 1), base.get('name'), templates, all_facts,
+                                        _rule_numbers(base, all_facts))
         policies[position + 1:position + 1] = replacements
         shift = len(replacements)
         if shift:
@@ -365,9 +366,54 @@ def _outside_own_rows(source_id, days, facts):
             [{'field': OWN_LINE, 'op': 'none', 'values': [source_id]}] if len(whole) < len(spans) else [])
 
 
-def _projected_facts(source_id, revision, name, templates, all_facts):
+def _row_pin(fact):
+    return next(iter(((fact.get('data') or {}).get('line') or {}).get('source_bindings', {}).values()), {})
+
+
+def _rule_numbers(base, facts):
+    """{(row, person): (number key, number)} for the rows of an old rule that set no number: the rule's own holds on their days, as
+    in the written rule and after its conversion. A person's approved entry of the rule itself comes before the stored rule.
+    A rule for its listed rows only has no number of its own: one that was cleared there later means no limit."""
+    from packages.contracts.schemas import line_field
+    from .rule_catalogue_migration import CATALOGUE_BY_ID, entry_of, numbers_of, row_number_key
+
+    d = base['definition']
+    field = line_field(d)
+    if d['rule']['kind'] == 'catalogue' or field is None:
+        return {}
+    entry = CATALOGUE_BY_ID[entry_of(base)]
+    numbers, _ = numbers_of(entry, d['rule'], d, field)
+    key = row_number_key(entry, d['rule']['kind'], numbers, field)
+    if key is None:
+        return {}
+    approved = {fact.get('person_id'): fact['data']['line']['numbers'].get(key) for fact in facts if _row_pin(fact).get('line_index') is None}
+    rows = d.get('per_person') or []
+    out = {}
+    for fact in facts:
+        index = _row_pin(fact).get('line_index')
+        if d.get('listed_only') and index is not None and (index >= len(rows) or rows[index].get('amount') is not None):
+            continue
+        if index is not None and (fact['data']['line']['numbers'].get(key) or {}).get('value') is None:
+            own = approved.get(fact.get('person_id')) or {}
+            out[index, fact.get('person_id')] = (key, own if own.get('value') is not None else numbers[key])
+    return out
+
+
+def _with_rule_number(fact, rule_numbers):
+    held = rule_numbers.get((_row_pin(fact).get('line_index'), fact.get('person_id')))
+    if held is None:
+        return fact
+    key, number = held
+    fact = deepcopy(fact)
+    numbers = fact['data']['line']['numbers']
+    numbers[key] = {**number, **{k: v for k, v in (numbers.get(key) or {}).items() if v is not None}}
+    return fact
+
+
+def _projected_facts(source_id, revision, name, templates, all_facts, rule_numbers):
     """Project personal destinations while conversion records are still in transit."""
     replacements = []
+    all_facts = [_with_rule_number(fact, rule_numbers) for fact in all_facts]
     grouped = {}
     for fact in all_facts:
         line = (fact.get('data') or {}).get('line') or {}
@@ -408,6 +454,8 @@ def _projected_facts(source_id, revision, name, templates, all_facts):
         replacement = {**fact_policy(fact_for_policy), **({'_v2_base_exclusions': dated} if dated else {})}
         template = templates.get(index)
         replacement['_v2_template_line'] = {**template, 'line': index} if template is not None else None
+        if held := [[person, *number] for (row, person), number in rule_numbers.items() if row == index]:
+            replacement['_v2_rule_numbers'] = held
         replacements.append({**replacement, 'id': source_id, 'revision': revision,
                              'name': name or replacement.get('name')})
     return replacements
@@ -1408,12 +1456,14 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
     if repeated:
         for (ident, revision), rows in projections.items():
             supplied = assembled.get(ident, [])
-            templates = {}
+            templates, rule_numbers = {}, {}
             for policy in supplied:
                 template = policy.get('_v2_template_line') or policy.get('template_line')
                 if template and isinstance(template, dict) and type(template.get('line')) is int:
                     templates[template['line']] = template
-            expected = _projected_facts(ident, revision, None, templates, rows)
+                    for person, *number in policy.get('_v2_rule_numbers') or ():
+                        rule_numbers[template['line'], person] = number
+            expected = _projected_facts(ident, revision, None, templates, rows, rule_numbers)
             _check_personal_copies(expected, supplied, [({}, row) for row in rows], context)
         return original_policies
     remaining = []

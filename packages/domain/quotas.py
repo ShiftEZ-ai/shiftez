@@ -86,6 +86,7 @@ MAX_SUBJECTS = 2000
 MAX_SHIFTS = 10000
 MAX_PARTICIPANTS = 40000
 MAX_ROWS = 10000
+FEWER_ROWS = "What helps: count limits each calendar week instead of over any 7 days, plan a shorter rota, or remove limits that overlap."
 MAX_SUBJECT_CONTEXTS = SCOPE_CONTEXT_BUDGET  # one report-wide ceiling, not multiplied by people or quota windows
 DEPARTMENT_PRORATION_TEXT = ("Partial minimums and targets use department weekend days or the selected operating calendar "
                              "override and round up; maxima are unchanged.")
@@ -591,7 +592,8 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     from .validation import effective_type_definition, every_day_all_day, person_rows, qualified, supervision_scope
 
     rule = policy['definition']['rule']
-    full = dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum')
+    full = {**dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum'),
+            '_credit_throughout': rule['comparison'] != 'maximum'}
     session_scope = session_prefill_scope(full['definition']['scope'])
     selector = {**full, 'definition': {**full['definition'], 'scope': session_scope}}
     day_policy = full['definition']['rule']
@@ -599,6 +601,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     weekend_shape = [rule.get('weekend_start'), rule.get('weekend_days')] if rule['metric'] == 'weekends' else None
     selector_sig = json.dumps([
         session_scope, policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')), weekend_shape,
+        full['_credit_throughout'],
         {f: day_policy[f] for f in ('metric', 'assignment_type_ids', 'participation', 'overtime')}],
         sort_keys=True)
     # Usual assignees separate duties only when a line, or an internal selector's source lines, can read them.
@@ -1220,8 +1223,12 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
             return None
     if not overlaps(a, b, start, end):
         return None
-    # Credit requires the full scope throughout the assignment; its placement is owned at duty start.
-    if not scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start):
+    # A duty counts whole, on the day it starts. A maximum counts it for what the person is when it begins; a minimum or a
+    # target gives credit only for what holds for the whole duty. So neither is milder where something changes at midnight.
+    # A rank, group or skill can end at midnight; "everyone" cannot, so their minimum has the credit unless a narrower
+    # line has the duty.
+    from_start = rule.get('comparison') == 'maximum' and not policy.get('_credit_throughout')
+    if not scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, from_start=from_start):
         return None
     try:
         presence = presence_intervals(p)
@@ -1435,7 +1442,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         add('TARGET_OVERRIDE_STALE', message, person=person, rule=override['policy_id'], extra=detail)
 
     if catalogue_exceeded or len({p['id'] for p in policies}) > data.get("quota_policy_limit", MAX_POLICIES):
-        unresolved("QUOTA_SCOPE_LIMIT", "Quota evaluation exceeds its explicit bounded scope; no truncated result certifies compliance")
+        unresolved("QUOTA_SCOPE_LIMIT", "This rota has too many limits and counting periods to check, so it stays undecided. " + FEWER_ROWS)
         return report
     if context.get("complete") is not True:
         unresolved("QUOTA_CONTEXT_MISSING", "The complete quota block was not loaded; compliance is unresolved")
@@ -1551,7 +1558,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             continue
         subjects = {pid for pid in audience if witnesses[pid]}
         if len(subjects) > MAX_SUBJECTS or deferred_rows + len(report["rows"]) + len(subjects) > MAX_ROWS:
-            unresolved("QUOTA_SCOPE_LIMIT", "Quota subject/report bound exceeded (2,000 people per rule; 10,000 rows); no truncated certification", policy)
+            unresolved("QUOTA_SCOPE_LIMIT", f"This limit could not be checked: at most {MAX_SUBJECTS:,} people for one limit, and {MAX_ROWS:,} results (people × counting periods) for one rota. " + FEWER_ROWS, policy)
             continue
         if not subjects:
             report["empty_policy_ids"].append(policy_id)

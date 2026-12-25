@@ -1045,13 +1045,16 @@ def _val():
     return _VAL_MOD
 
 
-def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=None):
-    """Values throughout [a, b); quota attribution may bind placement to the duty's start instant."""
+def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, from_start=False, role_bindings=None):
+    """Values throughout [a, b). A quota counts a whole duty on the day it starts: `rotation_at`, the duty's start, says which
+    placement the person has and which narrower line has the duty. `from_start` (a maximum) reads their ranks, groups and
+    skills there too; a minimum gives credit only for what holds throughout."""
     v = _val()
     ancestor_ids, capabilities_for, categories_for, person_rows, valid_dates = (
         v.ancestor_ids, v.capabilities_for, v.categories_for, v.person_rows, v.valid_dates)
     zone = data['organisation']['timezone']
-    rotation_a, rotation_b = (rotation_at, rotation_at + timedelta(microseconds=1)) if rotation_at is not None else (a, b)
+    start_a, start_b = (rotation_at, rotation_at + timedelta(microseconds=1)) if rotation_at is not None else (a, b)
+    held_a, held_b = (start_a, start_b) if from_start else (a, b)
 
     def date_sets(set_ids=None, entry_names=None):
         if shift is None:
@@ -1061,14 +1064,14 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
         return matching_date_sets(data, day, set_ids, entry_names)
 
     def dated(name, key, definitions):
-        return {r[key] for r in person_rows(data, name, person_id) if r.get(key) and valid_dates(r, a, b, zone)
-                and valid_dates(data.get(definitions, {}).get(r[key], {'active': False}), a, b, zone)}
+        return {r[key] for r in person_rows(data, name, person_id) if r.get(key) and valid_dates(r, held_a, held_b, zone)
+                and valid_dates(data.get(definitions, {}).get(r[key], {'active': False}), held_a, held_b, zone)}
 
     def current_rotation(row):
         cohort = data.get('cohorts', {}).get(row['cohort_id'], {'active': False})
         programme = data.get('programmes', {}).get(cohort.get('programme_id'), {'active': False})
-        return (valid_dates(row, rotation_a, rotation_b, zone) and valid_dates(cohort, rotation_a, rotation_b, zone)
-                and (not cohort.get('programme_id') or valid_dates(programme, rotation_a, rotation_b, zone)))
+        return (valid_dates(row, start_a, start_b, zone) and valid_dates(cohort, start_a, start_b, zone)
+                and (not cohort.get('programme_id') or valid_dates(programme, start_a, start_b, zone)))
 
     def holds(field, values=()):
         if field == COUNT_BUCKET:
@@ -1100,13 +1103,13 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
         if field == 'roles':
             bindings = data.get('generation_role_bindings', {}) if role_bindings is None else role_bindings
             return {row['role'] for row in bindings.get(person_id, ())
-                    if valid_dates(row, a, b, zone)}
+                    if valid_dates(row, held_a, held_b, zone)}
         if field == OWN_LINE:
-            return {o['id'] for o in selector_policies(data, values, person_id=person_id) if valid_dates(o, a, b, zone)}
+            return {o['id'] for o in selector_policies(data, values, person_id=person_id) if valid_dates(o, start_a, start_b, zone)}
         if field == OUTRANKED:
             by_person, others = _winners(data, values)
-            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, a, b, zone)
-                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)
+            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, start_a, start_b, zone)
+                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at, from_start=rotation_at is not None)
                     and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day)
                                               for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:
@@ -1118,20 +1121,20 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
             person = data.get('_safety_person_tags', data['people']).get(person_id, {})
             return {t.lower() for t in person.get('tags') or []}
         if field == 'category_ids':
-            return categories_for(data, person_id, a, b)
+            return categories_for(data, person_id, held_a, held_b)
         if field == 'capability_ids':
             if shift is not None and not shift.get('_date_projection'):
-                return capabilities_for(data, person_id, shift, a, b, for_scope=True)
+                return capabilities_for(data, person_id, shift, held_a, held_b, for_scope=True)
             return {g['capability_id'] for g in person_rows(data, 'grants', person_id) if not g.get('revoked')
-                    and valid_dates(g, a, b, zone) and valid_dates(data['capabilities'].get(g['capability_id'], {'active': False}), a, b, zone)}
+                    and valid_dates(g, held_a, held_b, zone) and valid_dates(data['capabilities'].get(g['capability_id'], {'active': False}), held_a, held_b, zone)}
         if field == 'programme_ids':
             return dated('programme_memberships', 'programme_id', 'programmes')
         if field == 'eligible_service_ids':  # clinics the person may work throughout [a, b)
-            return {r['service_id'] for r in person_rows(data, 'eligibilities', person_id) if valid_dates(r, a, b, zone)}
+            return {r['service_id'] for r in person_rows(data, 'eligibilities', person_id) if valid_dates(r, held_a, held_b, zone)}
         if field == 'rotation_type_ids':
             return {r['rotation_type_id'] for r in person_rows(data, 'rotations', person_id)
                     if r.get('rotation_type_id') and current_rotation(r)
-                    and valid_dates(data.get('rotation_types', {}).get(r['rotation_type_id'], {'active': False}), rotation_a, rotation_b, zone)}
+                    and valid_dates(data.get('rotation_types', {}).get(r['rotation_type_id'], {'active': False}), start_a, start_b, zone)}
         if field == 'cohort_ids':
             # Cohort membership follows a current rotation, never one that ended or has not started.
             return {r['cohort_id'] for r in person_rows(data, 'rotations', person_id)
@@ -1796,10 +1799,10 @@ def _session_answer(data, scope, shift, a, b):
     return None if answer and timed else answer
 
 
-def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None):
+def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None, from_start=False):
     """Counting, qualification and relaxation require the scope throughout the window.
 
-    Quota contributions alone bind rotation/cohort placement to the duty start via rotation_at.
+    Quota contributions alone read placement, and for a maximum the whole person, at the duty's start (`rule_holds`).
     """
     if not scope and a is not None and b is not None:
         return a < b
@@ -1832,7 +1835,7 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
                 hit = cache.get(pkey)
                 if hit is not None and hit[0] is scope:
                     return hit[1]
-                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
+                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, from_start=from_start))
                 if len(cache) < _SCOPE_CACHE_LIMIT:
                     cache[pkey] = scope, result
                 return result
@@ -1848,23 +1851,23 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
                 hit = cache.get(pkey)
                 if hit is not None and hit[0] is scope:
                     return hit[1]
-                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
+                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, from_start=from_start))
                 if len(cache) < _SCOPE_CACHE_LIMIT:
                     cache[pkey] = scope, result
                 return result
     ancestors = (tuple(_val().ancestor_ids(data, shift['location_id']))
                  if shift is not None and shift.get('location_id') and data.get('locations') else ())
-    key = id(scope), person_id, id(shift), ancestors, a, b, rotation_at
+    key = id(scope), person_id, id(shift), ancestors, a, b, rotation_at, from_start
     if cache is not None and key in cache:
         return cache[key][2]
-    result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
+    result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, from_start=from_start))
     if cache is not None and len(cache) < _SCOPE_CACHE_LIMIT:
         # Keep identity-keyed inputs alive; this cache belongs to one immutable evaluation only.
         cache[key] = scope, shift, result
     return result
 
 
-def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, extra_points=()):
+def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, from_start=False, extra_points=()):
     """Yield (start, end, matched) using the one complete scope evaluator on each dated segment.
 
     Reach readers may add transitive rule boundaries without preparing the same scope again per segment.
@@ -1889,7 +1892,7 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
     def matches(lo, hi):
         if rotation_at is not None:
             # One full tree for quota credit, including flat fields and placement-aware precedence/buckets.
-            return not tree['conditions'] or evaluate(tree, rule_holds(data, person_id, shift, lo, hi, rotation_at=rotation_at))
+            return not tree['conditions'] or evaluate(tree, rule_holds(data, person_id, shift, lo, hi, rotation_at=rotation_at, from_start=from_start))
         if (person_scope_ids(scope) and person_id not in person_scope_ids(scope)
                 or category_scope_ids(scope) and not set(category_scope_ids(scope)) & categories_for(data, person_id, lo, hi)
                 or not conditions_match(data, tree, person_id, shift, lo, hi)):
@@ -2339,7 +2342,11 @@ def _copies(p, replaced_by, line_field, line_rule):
     # A rule for its listed people only has no copy for anyone else.
     listed = (template_people if template_people is not None
               else sorted({r['person_id'] for r in [*rows, *shadows] if r.get('person_id')}))
-    whole = (listed if template_people is not None else _listed_throughout(d['rule'], [*rows, *shadows])) if d['rule']['kind'] == 'block_quota' else []
+    # An approved entry can have other dates than the stored row it came from: the entry's own dates count.
+    approved = p.get('_v2_source_lines') or {}
+    held = [{**r, 'starts_on': entry.get('starts_on'), 'ends_on': entry.get('ends_on')} if (entry := approved.get(n, approved.get(str(n)))) else r
+            for n, r in enumerate(rows)]
+    whole = (listed if template_people is not None else _listed_throughout(d['rule'], [*held, *shadows])) if d['rule']['kind'] == 'block_quota' else []
     others = [] if not listed or safety_rule(d) else [
         *([{'field': 'person_ids', 'op': 'none', 'values': whole}] if whole else []),
         *([{'field': OWN_LINE, 'op': 'none', 'values': [p['id']]}] if len(whole) < len(listed) else [])]

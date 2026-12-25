@@ -13,10 +13,11 @@ from packages.contracts.schemas import PolicyDefinition
 from packages.domain.conditions import OWN_LINE, active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
-from packages.domain.rule_catalogue_migration import plan
+from packages.domain.rule_catalogue_migration import after_snapshot, plan, plan_v2
+from packages.domain.rule_lines import bound_policies
 from packages.domain.validation import evaluate, finding_observations
 
-from .rota_strategies import DEPARTMENT, uid
+from .rota_strategies import CLINIC, DEPARTMENT, uid
 from .test_blank_dated import DAYS, KINDS, WEEKS, on, world
 from .test_rule_catalogue_migration import same
 from .test_rule_simplification import WEEK_START
@@ -146,3 +147,152 @@ def test_no_duties_for_everyone_reaches_a_draft_outside_the_persons_own_row(kept
     after, inside = ({**world(days), 'policies': copy.deepcopy(policies)} for days in ([14], [1]))
     assert [f['code'] for f in evaluate(after)['findings'] if f['severity'] == 'error'] == ['QUOTA_ABOVE_MAXIMUM']
     assert not [f for f in evaluate(inside)['findings'] if f['severity'] == 'error']
+
+
+def converted(data, policy):
+    """The rule's rows as approved entries of the person, in the order of the rows, and the snapshot that holds them."""
+    before = {**data, 'policies': [policy], 'scheduling_facts': [], 'source_bindings': []}
+    plan_ = plan_v2([copy.deepcopy(policy)], department_id=DEPARTMENT)
+    assert plan_['blocked'] == []
+    after = after_snapshot(before, plan_)
+    entries = {next(iter(fact['data']['line']['source_bindings'].values()))['line_index']: fact for fact in after['scheduling_facts'] if fact.get('person_id')}
+    return after, [entries[n] for n in range(len(policy['definition']['per_person']))]
+
+
+def redated(entry, number, a, b):
+    """An approved change of one entry: its number and its days."""
+    entry['revision'] += 1
+    for dates in (entry, entry['data']['line']):
+        dates.update(starts_on=on(a), ends_on=on(b))
+    entry['data']['line']['numbers']['max']['value'] = number
+
+
+@pytest.mark.parametrize('duty', ['day', 'night'])
+@pytest.mark.parametrize('kind', [WEEKLY, 'a quota each calendar month', 'a quota of the whole block'])
+def test_an_entry_that_gets_other_days_later_gives_the_others_back_to_everyone(kind, duty):
+    """The entry holds its approved days, not those of the row it came from."""
+    rng, given_back = random.Random(f'entries {kind} {duty}'), 0
+    for n in range(25):
+        everyone, cut = rng.randint(0, 3), rng.choice((7, 10, 14, 17, 21))
+        rows = rng.choice([[(5, None, None)], [(5, 0, DAYS)], [(4, None, cut), (5, cut, None)]])
+        days = sorted(rng.sample(range(DAYS), rng.randint(4, 14)))
+        data, entries = converted(world(days, duty=duty), older(everyone, rows, kind))
+        assert told_of(data) == judged(kind, everyone, rows, days), (everyone, rows, days)
+        k = rng.randrange(len(rows))
+        a, b = (0 if rows[k][1] is None else rows[k][1]), (DAYS if rows[k][2] is None else rows[k][2])
+        now = [*rows]
+        now[k] = (rng.randint(0, 5), *rng.choice([(rows[k][1], rng.randint(a + 1, b - 1)), (rng.randint(a + 1, b - 1), rows[k][2])]))
+        redated(entries[k], *now[k])
+        assert told_of(data) == judged(kind, everyone, now, days), (everyone, rows, now, days)
+        given_back += judged(kind, everyone, now, days) != judged(kind, 99, now, days)
+    assert given_back > 5
+
+
+def told_of(data):
+    result = evaluate(copy.deepcopy(data))
+    assert result['quota_report']['complete'], result['findings'][:2]
+    return Counter((f['detail']['amount'], f['detail']['actual']) for f in finding_observations(result)
+                   if f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['severity'] == 'error')
+
+
+@pytest.mark.parametrize('engine', [cp_sat, basic], ids=['cp_sat', 'basic'])
+def test_the_schedulers_keep_to_everyones_number_after_an_entry_that_got_an_end(engine):
+    days = list(range(14, 19))
+    data, [entry] = converted(world(days, placed=False), older(2, [(5, None, None)]))
+    assert len(engine(copy.deepcopy(data), 5, deterministic=True)['additions']) == 5
+    redated(entry, 5, None, 14)
+    assert len(engine(copy.deepcopy(data), 5, deterministic=True)['additions']) == 2
+
+
+def states(data, policy):
+    """One rule as it is written, converted, and with the personal entries but no conversion records yet; each also bound a second time."""
+    full, _ = converted(data, policy)
+    without_records = {key: value for key, value in {**data, 'policies': [policy], 'scheduling_facts': full['scheduling_facts']}.items() if key != 'source_bindings'}
+    for name, state in (('written', {**data, 'policies': [policy]}), ('converted', full), ('records missing', without_records)):
+        yield name, state
+        bound = {**state, 'policies': bound_policies(copy.deepcopy(state['policies']), state), '_catalogue_v2_materialized': True}
+        yield f'{name}, bound', bound
+        yield f'{name}, read as copies', {**bound, 'policies': active_rules(copy.deepcopy(bound['policies']), context=bound)}
+
+
+@pytest.mark.parametrize('audience', ['everybody', 'the person by name', 'each clinic'])
+@pytest.mark.parametrize('kind', [WEEKLY, 'a quota each calendar month', 'a quota of the whole block'])
+def test_a_row_without_a_number_keeps_the_rules_number_in_every_state(kind, audience):
+    """The rule's own number holds on the days of the row, in the row's own periods."""
+    rng, hit = random.Random(f'no number {kind} {audience}'), 0
+    scope = {'everybody': {}, 'the person by name': {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [P]}]}},
+             'each clinic': {'conditions': {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': [CLINIC], 'count': 'each'}]}}}[audience]
+    for _ in range(12):
+        everyone, cut = rng.randint(0, 3), rng.choice((3, 7, 10, 14, 17, 21))
+        rows = rng.choice([[(None, None, None)], [(None, 0, cut)], [(None, cut, DAYS)], [(None, 0, cut), (4, cut, DAYS)], [(4, 0, cut), (None, cut, DAYS)]])
+        days = sorted(rng.sample(range(DAYS), rng.randint(4, 14)))
+        policy = older(everyone, rows, kind)
+        policy['definition'] = PolicyDefinition.model_validate({**policy['definition'], 'scope': scope}).model_dump(mode='json')
+        expected = judged(kind, everyone, rows, days)
+        for name, state in states(world(days), policy):
+            assert told_of(state) == expected, (name, everyone, rows, days)
+        hit += bool(expected)
+    assert hit > 5
+
+
+def quota_findings(data):
+    result = evaluate(copy.deepcopy(data))
+    assert result['quota_report']['complete'], result['findings'][:2]
+    return Counter((f['code'], f['severity'], f['detail'].get('amount'), f['detail'].get('actual')) for f in finding_observations(result) if f['code'].startswith('QUOTA'))
+
+
+@pytest.mark.parametrize('comparison', ['minimum', 'target', 'range', 'minimum with a target'])
+def test_every_side_of_the_rule_holds_for_a_row_without_a_number(comparison):
+    """Only the number that a row can set itself is missing in its entry; a range keeps its minimum as well."""
+    rng, hit = random.Random(f'sides {comparison}'), 0
+    for _ in range(12):
+        kind, cut = rng.choice([WEEKLY, 'a quota each calendar month', 'a quota of the whole block']), rng.choice((7, 10, 14, 17, 21))
+        policy = older(rng.randint(1, 3), rng.choice([[(None, None, None)], [(None, 0, cut)], [(None, cut, DAYS)], [(4, 0, cut), (None, cut, DAYS)]]), kind)
+        definition, rule = policy['definition'], policy['definition']['rule']
+        rule['comparison'] = comparison.split()[0]
+        if comparison == 'range':
+            rule['maximum_amount'] = 4
+        if comparison == 'minimum with a target':
+            rule.update(target_amount=4, target_strength='medium')
+        if comparison == 'target':
+            definition.update(severity='advisory', strength='medium')
+        policy['definition'] = PolicyDefinition.model_validate(definition).model_dump(mode='json')
+        (_, written), *others = states(world(sorted(rng.sample(range(DAYS), rng.randint(2, 12)))), policy)
+        expected = quota_findings(written)
+        for name, state in others:
+            assert quota_findings(state) == expected, (name, kind, definition['per_person'])
+        hit += bool(expected)
+    assert hit > 5
+
+
+@pytest.mark.parametrize('kind', [WEEKLY, 'a quota each calendar month', 'a quota of the whole block'])
+def test_a_row_without_a_number_takes_the_number_approved_for_the_person_since(kind):
+    """The rule names one person: their entry of the rule itself changes later, and the row follows it."""
+    policy = older(1, [(None, 7, 21)], kind)
+    policy['definition'] = PolicyDefinition.model_validate({**policy['definition'], 'scope': {
+        'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [P]}]}}}).model_dump(mode='json')
+    days = [0, 1, 2, 8, 9, 10, 11, 12, 18, 19, 20, 24, 25, 26]
+    for name, state in states(world(days), policy):
+        if name in ('converted', 'records missing'):
+            state = copy.deepcopy(state)
+            [entry] = [f for f in state['scheduling_facts'] if next(iter(f['data']['line']['source_bindings'].values()))['line_index'] is None]
+            entry['revision'] += 1
+            entry['data']['line']['numbers']['max']['value'] = 2
+            assert told_of(state) == judged(kind, 2, [(None, 7, 21)], days), name
+
+
+@pytest.mark.parametrize('listed', [False, True], ids=['with a number for everyone', 'for the listed person only'])
+def test_a_number_that_is_cleared_after_the_conversion_reads_the_same_in_every_state(listed):
+    """Everyone's number holds again where there is one; a rule for its listed people only has none, so there is no limit."""
+    policy, days = older(1, [(3, 7, 21)]), [0, 1, 2, 8, 9, 10, 11, 12, 18, 19, 20, 24, 25, 26]
+    policy['definition'] = PolicyDefinition.model_validate({**policy['definition'], 'listed_only': listed}).model_dump(mode='json')
+    for name, state in states(world(days), policy):
+        if name in ('converted', 'records missing'):
+            state = copy.deepcopy(state)
+            [entry] = [f for f in state['scheduling_facts'] if next(iter(f['data']['line']['source_bindings'].values()))['line_index'] == 0]
+            entry['revision'] += 1
+            entry['data']['line']['numbers']['max']['value'] = None
+            if listed:
+                assert not [f for f in evaluate(state)['findings'] if f['code'].startswith('QUOTA')], name
+            else:
+                assert told_of(state) == judged(WEEKLY, 1, [(None, 7, 21)], days), name

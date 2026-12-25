@@ -1,15 +1,20 @@
 """What an earlier build stored while a person's ended line hid everyone's maximum: a published rota keeps it, an open draft says the breach and can be solved."""
 import json
 from contextlib import contextmanager
+from copy import deepcopy
 
 import pytest
+from sqlalchemy import select
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain import conditions, rule_lines
 from tests.test_be18_command_latency import edit
 from tests.test_blank_strength_stored import breaches, finished_run, numbered, refused_at_apply, rota, stored
 from tests.test_generation_superseded_apply import _superseded_apply_sqlite_pool, h  # noqa: F401
 from tests.test_rule_catalogue_api import line, person
 from tests.test_rule_catalogue_in_force import add_policy
+from tests.test_rule_catalogue_v2_api import proposed
 
 RULE = 'Synthetic weekly duties'
 
@@ -113,3 +118,27 @@ def test_a_finished_result_of_the_earlier_build_is_never_applied(h, limits, monk
         draft = rota(h, [])
         job = finished_run(h, draft)
     refused_at_apply(h, draft, job)
+
+
+@pytest.mark.parametrize('everyone', [2, 0], ids=['two a week', 'none at all'])
+def test_a_personal_entry_that_gets_an_end_after_the_conversion_gives_the_later_weeks_back(h, everyone):  # noqa: F811
+    """Real commands: a row without dates becomes the person's entry; an approved change ends that entry before the week of the rota."""
+    someone = h.seed['people'][0]
+    source = add_policy(h, {'kind': 'block_quota', 'comparison': 'maximum', 'amount': everyone, **WEEKS}, name=RULE, approved_by=h.seed['identities']['approver'],
+                        definition={'per_person': [{'person_id': someone, 'amount': 5}]})
+    conversion = proposed(h)
+    h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'}, conversion['id'], conversion['revision'])
+    draft = rota(h, [someone])
+    assert h.lifecycle(draft, 'validate')['validation']['valid']
+    with transaction(h.app.state.engine) as db:
+        [entry] = [row for row in db.scalars(select(m.SchedulingFact).where(m.SchedulingFact.person_id == someone, m.SchedulingFact.status == 'active'))
+                   if any(pin['policy_id'] == source['id'] for pin in row.data['line'].get('source_bindings', {}).values())]
+        change = {**deepcopy(entry.data), 'kind': entry.kind, 'person_id': someone, 'replaces_id': entry.id, 'expected_revision': entry.revision,
+                  'reason': 'The agreement ends'}
+    change.pop('exception_allowed', None)
+    change['line']['ends_on'] = '2026-10-01'
+    revised = h.command('coordinator', 'person.workload.propose', change)['fact']
+    h.command('approver', 'person.workload.activate', {'reason': 'Independent workload review'}, revised['id'], revised['revision'])
+    later = h.lifecycle(rota(h, [someone]), 'validate')['validation']
+    assert not later['valid']
+    assert {(f['detail']['amount'], f['detail']['actual']) for f in later['findings'] if f['code'] == 'QUOTA_ABOVE_MAXIMUM'} == {(everyone, 3)}

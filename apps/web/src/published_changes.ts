@@ -29,6 +29,9 @@ const LIVE=new Set(['draft','submitted','approved']);
 const hasLive=(set:ChangeSet)=>set.changes.some(c=>LIVE.has(c.status));
 const setOf=(pub:string)=>outcomeData(sets.get(pub))||{workspace:null,changes:[],urgent_route:{active:false,approver_count:0}};
 const live=(pub:string)=>setOf(pub).changes.filter(c=>LIVE.has(c.status));
+/** Waiting changes that ended because another change was published first, until the planner takes their line away. */
+const endedIn=(set:ChangeSet)=>set.changes.filter(c=>c.ended&&!c.ended.dismissed);
+const ended=(pub:string)=>endedIn(setOf(pub));
 const keep=(pub:string,reply:{workspace?:Row|null;changes?:PublishedChange[];urgent_route?:ChangeSet['urgent_route']})=>{
   const was=outcomeData(sets.get(pub));
   const next:ChangeSet={workspace:reply.workspace??was?.workspace??null,changes:reply.changes??was?.changes??[],urgent_route:reply.urgent_route??was?.urgent_route??{active:false,approver_count:0}};
@@ -42,7 +45,7 @@ export function loadChanges(pubs:string[],redraw:()=>void){
     .then(outcome=>{sets.set(p,outcome);})
     .catch(e=>{if(!sessionChanged(e))throw e;})))
     // Redraw when any publication has live changes or an unavailable read (so an unread list never looks empty).
-    .then(()=>{missing.forEach(p=>reading.delete(p));if(missing.some(p=>live(p).length||sets.get(p)?.status==='unavailable'))redraw();});
+    .then(()=>{missing.forEach(p=>reading.delete(p));if(missing.some(p=>live(p).length||ended(p).length||sets.get(p)?.status==='unavailable'))redraw();});
 }
 /** Whether changes waiting for approval are marked on the rota (planners read them; app.ts followAccess). */
 export const holdsChanges=()=>[...sets.values()].some(s=>!!outcomeData(s)?.changes.length);
@@ -124,7 +127,7 @@ function changeWhat(c:PublishedChange,hooks:PublishedHooks,byId:Map<string,Row>)
 /** The top bar's chip: "2 changes · not sent" (teal, opens the list) or "1 change waiting" (gold). `shown` is the rota on
  *  screen: a change set that is that amendment has no chip, since the rota's own status badge already says its state. */
 export function changesChip(pubs:string[],hooks:PublishedHooks,shown?:string):HTMLElement|null{
-  const pub=pubs.find(p=>live(p).length&&(!shown||outcomeData(sets.get(p))?.workspace?.id!==shown));
+  const pub=pubs.find(p=>(live(p).length||ended(p).length)&&(!shown||outcomeData(sets.get(p))?.workspace?.id!==shown));
   if(!pub){
     const unavail=pubs.find(p=>sets.get(p)?.status==='unavailable');
     if(!unavail)return null;
@@ -134,8 +137,9 @@ export function changesChip(pubs:string[],hooks:PublishedHooks,shown?:string):HT
   }
   const unsent=live(pub).filter(c=>c.status==='draft').length,back=live(pub).filter(c=>c.returned).length,waiting=live(pub).length-unsent-back;
   // SW-06: a set the approver returned is never "waiting".
-  const words=unsent?`${plural(unsent,'change')} · not sent`:back?`${plural(back,'change')} returned`:`${plural(waiting,'change')} waiting`;
-  const chip=opens(el('button',{type:'button',class:`rota-status ${unsent||back?'draft':'info'} pc-chip`,'data-pubs':JSON.stringify(pubs)},unsent||back?el('span',{class:'dot','aria-hidden':'true'}):icon('clock'),words),'dialog');
+  const over=ended(pub).length,open=unsent||back||over;
+  const words=[unsent?`${plural(unsent,'change')} · not sent`:back?`${plural(back,'change')} returned`:waiting?`${plural(waiting,'change')} waiting`:'',over?`${over} ended`:''].filter(Boolean).join(' · ');
+  const chip=opens(el('button',{type:'button',class:`rota-status ${over?'warn':open?'draft':'info'} pc-chip`,'data-pubs':JSON.stringify(pubs)},open?el('span',{class:'dot','aria-hidden':'true'}):icon('clock'),words),'dialog');
   chip.addEventListener('click',()=>openChanges(pub,hooks));
   return chip;
 }
@@ -399,6 +403,23 @@ export function changedSessions(diff:ChangeDiff|null|undefined,h:{zone:string;na
 /** One change's state: Not sent, Returned (SW-06), or Waiting / approved. */
 const changeBadge=(c:PublishedChange,waiting='Waiting for approval')=>c.status==='draft'?badge('Not sent','draft'):c.returned?badge('Returned','warn')
   :statusBadge(c.status,c.status==='submitted'?`${waiting}${c.urgency==='urgent'?' · urgent':''}`:undefined);
+/** What the overtaken change was for, from its own record: its people may be on no session of this rota any more. */
+function wanted(c:PublishedChange,name:(id:string)=>string){
+  if(c.kind==='cancel')return 'Close the session';
+  const words=(c.sessions||[]).map(s=>{const out=s.before_person_ids.filter(p=>!s.after_person_ids.includes(p)),into=s.after_person_ids.filter(p=>!s.before_person_ids.includes(p));
+    return c.kind==='add'?`+ ${into.map(name).join(', ')}`:`${out.map(name).join(', ')||'Open place'} → ${into.map(name).join(', ')||'open place'}`;});
+  return c.kind==='absence'?`${words.join(' · ').split(' → ')[0]} · absent`:words.join(' · ');
+}
+/** Changes that ended: why, yours beside now, and one press to take the line away. */
+export function endedChanges(changes:PublishedChange[],h:{zone:string;name:(id:string)=>string},dismiss:(c:PublishedChange)=>unknown):HTMLElement|''{
+  if(!changes.length)return '';
+  return el('section',{class:'pc-ended','aria-label':'Changes that ended'},note(`${plural(changes.length,'change')} ended: the rota changed first`,'warning'),
+    el('ul',{class:'home-needs-list pc-changes'},...changes.map(c=>{const yours=wanted(c,h.name),s=c.ended!.sessions[0]||c.sessions?.[0];
+      const now=c.ended!.sessions.map(x=>x.person_ids.map(h.name).join(', ')||'open place').join(' · ')||'Removed';
+      return el('li',{},needText(c.ended!.message,s?formatDutySpan(s.start,s.end,h.zone,{weekday:true,sameDaySep:' · '}):''),
+        iconButton(`Take this ended change off the list: ${yours}`,'close',async()=>{await dismiss(c);},{class:'bare',once:true}),
+        el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Yours'),el('span',{},yours)),el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},now))));})));
+}
 const returnedWords=(r:NonNullable<PublishedChange['returned']>,zone:string)=>`${formatDay(r.at,zone)} ${formatTime(r.at,zone)} · “${r.reason}”`;
 /** A refusal said where it happened: what did not happen, then the server's words (Retry is the caller's). */
 const failure=(e:unknown,lead:string)=>note(`${lead} ${(e as Error).message||''}`.trim(),'error',e);
@@ -477,7 +498,7 @@ export function openChanges(pub:string,hooks:PublishedHooks){
         // SX-06: Find someone opens that session on its open place's picker (who can take it), not on the session.
         const fix=must.length&&s&&(c.kind==='absence'||c.kind==='move')?button('Find someone',()=>{fillFirst=String(s.id);hooks.open(s);},'secondary small'):'';
         return el('li',{},el('span',{class:'role-chip duty-slate home-kind'},el('span',{class:'chip-text'},KIND[c.kind]||c.kind)),
-          needText(what,where),closes?badge('Nobody left','warn'):'',state,fix,
+          needText(what,where),closes?badge('Nobody left','warn'):'',c.session_changed&&c.status==='draft'?tipped(badge('Session changed since','warn'),'Another change to this session was published after you prepared yours. Yours now applies to the session as it is.'):'',state,fix,
           c.status==='draft'?iconButton(`Undo this change: ${what}`,'undo',async()=>{after(await undoChange(pub,c.id,set()));draw();},{class:'bare',once:true}):el('span',{class:'pc-undo-gap','aria-hidden':'true'}));};
       const blocked=fixes.length?(places?'Fill the open place to send':`Fix ${plural(fixes.length,'change')} with a must fix to send`):errors?`Fix ${plural(errors,'must-fix finding')} to send`:'';
       const why=el('span',{class:'muted',id:'pc-list-why'},!navigator.onLine?'Offline. Send when the connection is back.':blocked);
@@ -489,9 +510,12 @@ export function openChanges(pub:string,hooks:PublishedHooks){
       const back=all.filter(c=>c.returned),ret=back[0]?.returned;
       const edit=back.length?button('Edit the changes',async()=>{after(await withdrawChanges(pub,set(),'Taken back to edit after it was returned'));draw();
         notify('Back in the list, not sent. Change or undo them, then send again.');},'primary small'):null;
+      const again=unsent.filter(c=>c.send_again).length;
       const unavailBanner=isUnavail?[unavailableNote('published changes',outcome.error,{retry:reload,what:'published changes',stale:outcome.last!==undefined,compact:true,after:outcome.last!==undefined?'Showing the last confirmed changes.':undefined})]:[];
       body.replaceChildren(...unavailBanner,...(ret?[note(`Returned by ${ret.by_name||'an approver'} · ${returnedWords(ret,hooks.zone)}`,'warning')]:[]),
-        all.length?el('ul',{class:'home-needs-list pc-changes'},...all.map(row)):hasConfirmed&&!isUnavail?emptyLine('No changes.'):'',
+        ...(again?[note(`Send again: the rota changed after you sent ${plural(again,'change')}`,'warning')]:[]),
+        endedChanges(ended(pub),hooks,async c=>{after(await undoChange(pub,c.id,set(),'Seen'));draw();}),
+        all.length?el('ul',{class:'home-needs-list pc-changes'},...all.map(row)):hasConfirmed&&!isUnavail&&!ended(pub).length?emptyLine('No changes.'):'',
         ...(unsent.length?[el('footer',{class:'rc-lp-foot pc-list-foot'},why,el('span',{class:'grow'}),send)]:edit?[el('footer',{class:'rc-lp-foot pc-list-foot'},el('span',{class:'grow'}),edit)]:[]));};
     reload();
   }});

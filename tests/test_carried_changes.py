@@ -1,0 +1,345 @@
+"""A waiting change of a published rota when another change of that rota is published first: it goes on, on the session as it
+is published now, or it ends with a reason and its author is told. A published swap is never taken back."""
+import copy
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services.carried_changes import ENDINGS, carry
+from apps.worker.main import deliver_notifications
+
+from .governance_support import identity
+from .unit_seed import fast_publish, fast_shift, fast_workspace
+
+
+# ---- What goes on and what ends, on plain sessions -------------------------------------------------------------------
+
+def person(name, **values):
+    return {'id': 'place-' + name, 'person_id': name, 'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T12:00:00+00:00',
+            'participation': 'staff', 'overtime': False, 'team_lead': False, 'supervisor_person_id': None, 'segments': [],
+            'override_reason': None, **values}
+
+
+def session(ident, *people, **values):
+    return {'id': ident, 'lineage_id': ident, 'assignment_type_id': 'type', 'type_revision': 1, 'type_snapshot': {'name': 'Clinic'},
+            'location_id': 'room', 'service_ids': ['clinic'], 'start': '2026-10-05T08:00:00+00:00',
+            'end': '2026-10-05T12:00:00+00:00', 'cancelled': False, 'locked': False, 'attributes': {}, 'series_id': None,
+            'participants': [p if isinstance(p, dict) else person(p) for p in people], **values}
+
+
+def republished(row, prefix='new'):
+    """The same session in the next publication: other ids, the same lineage."""
+    row = copy.deepcopy(row)
+    return {**row, 'id': f'{prefix}-{row["id"]}', 'participants': [
+        {**p, 'id': f'{prefix}-{row["id"]}-{p["person_id"]}'} for p in row['participants']]}
+
+
+def waiting(kind, before, after, **values):
+    return {'id': values.pop('ident', 'c1'), 'kind': kind, 'status': 'draft', 'actor_id': 'author', 'shift_id': before[0]['id'],
+            'assignment_id': None, 'target_shift_id': None, 'target_assignment_id': None, 'person_id': None,
+            'workspace_id': 'list', 'before': [republished(r, 'old') for r in before],
+            'after': [republished(r, 'old') for r in after], **values}
+
+
+def carried(changes, issued, now):
+    now = [republished(row) for row in now]
+    going, ended = carry(None, changes, issued, now, [republished(row, 'copy') for row in now])
+    # The ids are the ones of the new publication and of its copy.
+    for change in going:
+        assert change['shift_id'].startswith('new-') and all(row['id'].startswith('copy-new-') for row in change['after'])
+        assert not change.get('assignment_id') or change['assignment_id'].startswith('new-')
+        assert not change.get('target_assignment_id') or change['target_assignment_id'].startswith('new-')
+    return going, ended
+
+
+def people(row):
+    return sorted(p['person_id'] for p in row['participants'])
+
+
+A, B = session('s', 'ann'), session('t', 'bob', start='2026-10-06T08:00:00+00:00', end='2026-10-06T12:00:00+00:00')
+ADD = waiting('add', [A], [session('s', 'ann', 'cy')], person_id='cy')
+REPLACE = waiting('replace', [A], [session('s', 'cy')], assignment_id='place-ann', person_id='cy')
+ABSENCE = waiting('absence', [A], [session('s')], assignment_id='place-ann')
+CANCEL = waiting('cancel', [A], [session('s', 'ann', cancelled=True, cancellation_reason='Room closed')])
+MOVE = waiting('move', [A, B], [session('s'), {**B, 'participants': [person('bob'), person('ann')]}],
+               assignment_id='place-ann', target_shift_id='t')
+SWAP = waiting('swap', [A, B], [session('s', 'bob'), {**B, 'participants': [person('ann')]}],
+               assignment_id='place-ann', target_shift_id='t', target_assignment_id='place-bob')
+
+
+@pytest.mark.parametrize('change, now, expected', [
+    (ADD, [session('s', 'bob')], [['bob', 'cy']]),            # Ann was swapped for Bob: Cy joins Bob, Ann stays off
+    (ADD, [session('s')], [['cy']]),
+    (REPLACE, [session('s', 'ann', 'dee')], [['cy', 'dee']]),  # Dee joined meanwhile and stays
+    (ABSENCE, [session('s', 'ann', 'dee')], [['dee']]),
+    (MOVE, [session('s', 'ann', 'dee'), B], [['dee'], ['ann', 'bob']]),
+    (SWAP, [A, {**B, 'participants': [person('bob'), person('dee')]}], [['bob'], ['ann', 'dee']]),
+    (CANCEL, [A], [['ann']]),
+], ids=['add-after-swap', 'add-after-absence', 'replace', 'absence', 'move', 'swap', 'cancel'])
+def test_a_change_goes_on_with_the_people_of_today(change, now, expected):
+    issued = [A, B]
+    now = now if len(now) == 2 else [*now, B]
+    going, ended = carried([change], issued, now)
+    assert not ended and [people(row) for row in going[0]['after']] == expected
+    assert [people(row) for row in going[0]['before']] == [people(row) for row in now[:len(expected)]]
+    assert going[0]['session_changed'] == (change is not CANCEL)
+    assert going[0]['after'][0]['cancelled'] == (change is CANCEL)
+
+
+@pytest.mark.parametrize('change, now, code', [
+    (REPLACE, [session('s', 'bob')], 'person_left'),
+    (ABSENCE, [session('s', 'bob')], 'person_left'),
+    (MOVE, [session('s', 'dee')], 'person_left'),
+    (SWAP, [A, {**B, 'participants': [person('dee')]}], 'person_left'),
+    (REPLACE, [session('s', person('ann', end='2026-10-05T10:00:00+00:00'))], 'person_changed'),
+    (REPLACE, [session('s', person('ann', team_lead=True))], 'person_changed'),
+    (ADD, [session('s', 'ann', 'cy')], 'person_joined'),
+    (REPLACE, [session('s', 'ann', 'cy')], 'person_joined'),
+    (ADD, [session('s', 'ann', start='2026-10-05T09:00:00+00:00')], 'moved'),
+    (ADD, [session('s', 'ann', location_id='other')], 'moved'),
+    (ADD, [session('s', 'ann', cancelled=True)], 'closed'),
+    (ADD, [session('s', 'ann', locked=True)], 'locked'),
+    (CANCEL, [session('s', 'bob')], 'session_changed'),
+    (ADD, [B], 'removed'),
+    (MOVE, [A], 'removed'),
+])
+def test_a_change_ends_when_what_it_changes_is_gone_or_different(change, now, code):
+    now = now if len(now) == 2 or change in (ADD, MOVE) and code == 'removed' else [*now, B]
+    going, ended = carried([change], [A, B], now)
+    assert not going and (ended[0]['status'], ended[0]['ended']['code']) == ('withdrawn', code)
+    assert ended[0]['ended']['message'] == ENDINGS[code]
+
+
+def test_the_supervisor_of_a_replaced_trainee_may_have_been_replaced():
+    issued = session('s', person('ann', supervisor_person_id='sue'), 'sue')
+    now = session('s', person('ann', supervisor_person_id='tom'), 'tom')
+    change = waiting('replace', [issued], [session('s', person('cy', supervisor_person_id='sue'), 'sue')],
+                     assignment_id='place-ann', person_id='cy')
+    going, ended = carried([change], [issued], [now])
+    assert not ended
+    assert {p['person_id']: p['supervisor_person_id'] for p in going[0]['after'][0]['participants']} == {'cy': 'tom', 'tom': None}
+
+
+def test_a_replacement_keeps_its_own_origin_and_never_todays_reason():
+    now = session('s', person('ann', override_reason='Agreed for Ann'))
+    going, _ = carried([REPLACE], [A], [now])
+    assert going[0]['after'][0]['participants'][0]['override_reason'] is None
+
+
+def test_changes_to_one_session_end_together_and_others_go_on():
+    """The cover for an absence never stays as a second person beside the one who took the duty."""
+    cover = waiting('add', [session('s')], [session('s', 'cy')], person_id='cy', ident='c2')
+    other = waiting('add', [B], [{**B, 'participants': [person('bob'), person('dee')]}], person_id='dee', ident='c3')
+    going, ended = carried([ABSENCE, cover, other], [A, B], [session('s', 'eve'), B])
+    assert [c['id'] for c in going] == ['c3']
+    assert [(c['id'], c['ended']['code']) for c in ended] == [('c1', 'person_left'), ('c2', 'together')]
+
+
+def test_an_absence_and_its_cover_go_on_together():
+    cover = waiting('add', [session('s')], [session('s', 'cy')], person_id='cy', ident='c2')
+    going, ended = carried([ABSENCE, cover], [A], [session('s', 'ann', 'dee')])
+    assert not ended and [people(c['after'][0]) for c in going] == [['dee'], ['cy', 'dee']]
+    assert people(going[1]['before'][0]) == ['dee']
+
+
+def test_a_removed_session_never_passes_its_change_to_its_twin():
+    twin = session('twin', 'bob')
+    going, ended = carried([REPLACE, ], [A, twin], [twin])
+    assert not going and ended[0]['ended']['code'] == 'removed' and ended[0]['ended']['sessions'] == []
+
+
+# ---- Through the commands a coordinator, an approver and the staff use -----------------------------------------------
+
+def issued(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        department.swap_auto_prepare = department.swap_auto_publish = False
+    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    return pub, sessions(h, pub)
+
+
+def sessions(h, pub):
+    return h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
+
+
+def on(h, pub):
+    return [{p['person_id'] for p in row['participants']} for row in sessions(h, pub)]
+
+
+def pending(h, pub):
+    return h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+
+
+def prepare(h, pub, shift, kind='add', **values):
+    listed = pending(h, pub)['workspace']
+    values = {'person_id': h.seed['people'][2], **({'assignment_id': shift['participants'][0]['id']} if kind == 'replace' else {}), **values}
+    return h.command('coordinator', 'publication.change', {'kind': kind, 'shift_id': shift['id'], 'reason': 'Arrange cover', **values},
+                     target=pub, revision=listed['revision'] if listed else None)
+
+
+def send(h, pub):
+    return h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the change'}, target=pub,
+                     revision=pending(h, pub)['workspace']['revision'])['workspace']
+
+
+def approved(h, workspace):
+    return h.lifecycle(workspace, 'approve', 'approver')['workspace']
+
+
+def prepared_swap(h, pub, shift):
+    """Staff One gives the duty to Staff Two; approved, not published yet."""
+    def step(row, action, who='staff'):
+        return h.command(who, 'swap.' + action, {'reason': 'Agreed'}, row['id'], row['revision'])
+    row = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': pub, 'assignment_id': shift['participants'][0]['id'],
+        'recipient_person_id': h.seed['people'][1], 'expires_at': (m.now() + timedelta(hours=12)).isoformat(), 'reason': 'Please'})['swap']
+    row = step(row, 'accept', 'staff_two')['swap']
+    row = step(row, 'confirm')['swap']
+    return approved(h, h.lifecycle(step(row, 'prepare', 'coordinator')['workspace'], 'submit')['workspace'])
+
+
+def swapped(h, pub, shift):
+    return h.lifecycle(prepared_swap(h, pub, shift), 'publish')['publication_id']
+
+
+def overtaken_notice(h, pub):
+    """The notices of this publication's overtaken changes, delivered as the worker does."""
+    with transaction(h.app.state.engine, write=True) as db:
+        events = [e for e in db.scalars(select(m.Outbox).where(m.Outbox.kind == 'review'))
+                  if e.payload.get('action') == 'changes_overtaken' and e.payload['publication_id'] == pub]
+        for event in events:
+            deliver_notifications(db, event)
+        return [(note.identity_id, note.title, note.message) for event in events
+                for note in db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id))]
+
+
+def test_the_stored_change_names_the_sessions_of_the_new_list(h):
+    pub, shifts = issued(h)
+    prepare(h, pub, shifts[0])
+    new = swapped(h, pub, shifts[0])
+    with transaction(h.app.state.engine) as db:
+        row = db.scalar(select(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == new))
+        change, = row.changes
+        assert change['workspace_id'] == row.workspace_id
+        # As the rota's own reading projects them, which the copy made while publishing does not have yet.
+        from apps.api.snapshots import project_series_shifts, workspace_shifts
+        workspace = db.get(m.Workspace, row.workspace_id)
+        stored = {sh['id']: sh for sh in project_series_shifts(db, workspace, workspace_shifts(db, workspace.id))}
+        assert change['after'] == [stored[sh['id']] for sh in change['after']]
+
+
+def test_a_prepared_addition_never_takes_back_a_published_swap(h):
+    one, two, three = h.seed['people'][:3]
+    pub, shifts = issued(h)
+    prepare(h, pub, shifts[0])
+    new = swapped(h, pub, shifts[0])
+    change, = pending(h, new)['changes']
+    assert change['status'] == 'draft' and change['session_changed'] and not change['send_again']
+    assert change['sessions'][0]['before_person_ids'] == [two] and set(change['sessions'][0]['after_person_ids']) == {two, three}
+    assert overtaken_notice(h, new) == []
+    workspace = send(h, new)
+    seen, = h.get('approver', '/api/workspaces/' + workspace['id'])['change_diff']['sessions']
+    assert [p['person_id'] for p in seen['before']['participants']] == [two]
+    assert {p['person_id'] for p in seen['after']['participants']} == {two, three}
+    final = h.lifecycle(approved(h, workspace), 'publish')['publication_id']
+    assert on(h, final) == [{two, three}, {two}] and one not in on(h, final)[0]
+
+
+def test_a_prepared_replacement_of_somebody_who_left_ends_and_tells_its_author(h):
+    two, three = h.seed['people'][1:3]
+    pub, shifts = issued(h)
+    prepare(h, pub, shifts[0], 'replace')
+    prepare(h, pub, shifts[1])
+    new = swapped(h, pub, shifts[0])
+    ended, going = pending(h, new)['changes']
+    assert (ended['status'], ended['ended']['code'], going['status'], going['session_changed']) == ('withdrawn', 'person_left', 'draft', False)
+    assert ended['ended']['sessions'][0]['person_ids'] == [two] and ended['sessions'][0]['after_person_ids'] == [three]
+    # The same coordinator published the swap: they are told all the same, once, without anybody's name.
+    (reader, title, message), = overtaken_notice(h, new)
+    assert reader == h.seed['identities']['coordinator'] and title == 'A change you prepared ended'
+    assert 'Sun 04 Oct 2026 08:00' in message and ENDINGS['person_left'] in message
+    # The line goes away on request; the other change is sent alone.
+    seen = h.command('coordinator', 'publication.change.undo', {'change_id': ended['id'], 'reason': 'Seen'}, target=new,
+                     revision=pending(h, new)['workspace']['revision'])
+    assert seen['changes'][0]['ended']['dismissed'] and seen['changes'][1]['status'] == 'draft'
+    final = h.lifecycle(approved(h, send(h, new)), 'publish')['publication_id']
+    assert on(h, final) == [{two}, {two, three}]
+
+
+@pytest.mark.parametrize('state', ['submitted', 'approved'])
+def test_a_sent_change_goes_back_to_the_list_when_the_rota_changes_first(h, state):
+    two, three = h.seed['people'][1:3]
+    pub, shifts = issued(h)
+    swap = prepared_swap(h, pub, shifts[0])
+    prepare(h, pub, shifts[0])
+    sent = send(h, pub)
+    sent = approved(h, sent) if state == 'approved' else sent
+    new = h.lifecycle(swap, 'publish')['publication_id']
+    change, = pending(h, new)['changes']
+    assert change['status'] == 'draft' and change['send_again'] and not change['submitted_at']
+    (_, title, message), = overtaken_notice(h, new)
+    assert title == 'Send your changes again' and '1 of your changes' in message
+    # What was approved was a change of the earlier rota: neither step goes on with it.
+    current = h.detail(sent)['workspace']
+    assert current['archived_at']
+    step, role = ('publish', 'coordinator') if state == 'approved' else ('approve', 'approver')
+    assert h.lifecycle(current, step, role, status=409)['error']['code'] == 'WORKFLOW_STATE'
+    again = send(h, new)
+    assert not pending(h, new)['changes'][0]['send_again']
+    final = h.lifecycle(approved(h, again), 'publish')['publication_id']
+    assert on(h, final) == [{two, three}, {two}]
+
+
+@pytest.mark.parametrize('twin', [False, True])
+def test_a_session_with_a_waiting_change_can_be_removed(h, twin):
+    """The removal was refused as long as the change was not sent, and the change could pass to a session at the same time."""
+    one, two = h.seed['people'][:2]
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, *(() if twin else ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')), people=[two])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    source = next(row for row in sessions(h, pub) if row['participants'][0]['person_id'] == one)
+    prepare(h, pub, source)
+    w = h.detail(h.workspace('Without the session', base=pub))
+    gone = next(row for row in w['shifts'] if row['participants'][0]['person_id'] == one)
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['workspace']['id'], 'shift_ids': [gone['id']], 'action': 'remove',
+                  'reason': 'Not needed'}, revision=w['workspace']['revision'])['workspace']
+    new = h.publish(w)['publication_id']
+    change, = pending(h, new)['changes']
+    assert change['ended']['code'] == 'removed' and change['ended']['sessions'] == []
+    assert on(h, new) == [{two}] and len(overtaken_notice(h, new)) == 1
+
+
+@pytest.mark.postgres
+def test_two_publications_at_one_moment_keep_one_and_carry_the_other(pg):
+    h = pg
+    two, three = h.seed['people'][1:3]
+    pub, shifts = issued(h)
+    swap = prepared_swap(h, pub, shifts[0])
+    prepare(h, pub, shifts[0])
+    change = approved(h, send(h, pub))
+    start = threading.Barrier(2)
+
+    def publish(workspace):
+        start.wait()
+        return h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid4())}, json={
+            'kind': 'workspace.publish', 'target_id': workspace['id'], 'expected_revision': workspace['revision'],
+            'payload': {'reason': 'Publish now'}})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        by_swap, by_change = pool.map(publish, (swap, change))
+    assert sorted((by_swap.status_code, by_change.status_code)) in ([200, 409], [200, 422]), (by_swap.text, by_change.text)
+    current, = [p for p in h.get('coordinator', '/api/publications')['publications'] if p['current']]
+    if by_swap.status_code == 200:
+        assert on(h, current['id']) == [{two}, {two}]
+        waiting_change, = pending(h, current['id'])['changes']
+        assert waiting_change['send_again'] and set(waiting_change['sessions'][0]['after_person_ids']) == {two, three}
+    else:
+        assert on(h, current['id']) == [{h.seed['people'][0], three}, {two}]
+        assert not [c for c in pending(h, current['id'])['changes'] if c['status'] != 'withdrawn']

@@ -255,6 +255,8 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         return (f"{workspace.name if workspace else 'A rota'} returned to the coordinator",
                 f"{note.get('by_name') or 'An approver'} sent it back to draft"
                 + (f": “{note['reason'][:300]}”" if note.get('reason') else '') + ". Open Schedule to change it, check it and submit it again.")
+    if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
+        return overtaken_changes(db, event)
     if event.kind == "review":
         workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
@@ -307,6 +309,20 @@ def notification_summary(prefix, parts, suffix):
         words.append(label + clipped + '. ')
         room -= len(clipped)
     return prefix + ''.join(words).rstrip() + suffix
+
+
+def overtaken_changes(db, event):
+    """The author of waiting changes: another change was published first. Duties only, never who was on them."""
+    zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
+    ended, again = event.payload['ended'], event.payload['send_again']
+    if not ended:
+        return ('Send your changes again', f"The published rota changed first, so {again} of your changes went back to the list. "
+                'Open Schedule to check and send again.')
+    title = 'A change you prepared ended' if len(ended) == 1 else f'{len(ended)} changes you prepared ended'
+    parts = [('', f"{duty_text(row, zone)}: {row['message']}") for row in ended[:2]]
+    more = f' {len(ended) - 2} more.' if len(ended) > 2 else ''
+    return title, notification_summary('', parts, more + (f' {again} to send again.' if again else '')
+                                       + ' Open Schedule to see what is there now.')
 
 
 def duty_text(duty, zone):
@@ -367,6 +383,11 @@ def recipients_of(db, event, publication, roles, identities=None):
         identity_id = event.payload.get("reporter_identity_id")
         identity = db.get(m.Identity, identity_id) if identity_id in roles else None
         return {identity_id} if identity is not None and not identity.disabled else set()
+    if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
+        # The author; the coordinators once the author no longer plans here.
+        author = event.payload["recipient_id"]
+        planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
+        return {author} & planners or planners
     if event.kind == "announcement":
         from apps.api.services import audiences
         from apps.api.services.independence import today
@@ -444,7 +465,8 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     if publication is None:
         targets = notification_audience.filter_recipients(db, event, targets, identities,
             live_publication_id=cover_duty.publication_id if cover_duty is not None else None)
-    if event.kind != "feedback":
+    # Who publishes a change can be the author of another one that it ended.
+    if event.kind != "feedback" and event.payload.get("action") != "changes_overtaken":
         targets.discard(event.payload.get("actor_id"))
     done = set(db.scalars(select(m.Notification.identity_id).where(m.Notification.outbox_id == event.id)))
     remaining = sorted(targets - done)

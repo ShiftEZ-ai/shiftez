@@ -736,6 +736,13 @@ def restore_rows(db, actor, workspace, rows):
     db.flush()
 
 
+def mark_edited(kind, sh):
+    """A recurring session that a change touched is its own from then on."""
+    sh['series_modified'] = bool(sh.get('series_id')) or sh.get('series_modified', False)
+    if kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
+        sh['series_snapshot'] = {**sh['series_snapshot'], 'definition': {**sh['series_snapshot']['definition'], 'close_when_all_usual_unavailable': False}}
+
+
 def change_assignment_blockers(data, before, after):
     old = {row['id']: {p['id']: p['person_id'] for p in row['participants']} for row in before}
     findings = []
@@ -852,9 +859,7 @@ def command(db, actor, command, settings):
         for sh in changed:
             sh['participants'] = replaced_participants(sh['participants'], replacements)
     for sh in changed:
-        sh['series_modified'] = bool(sh.get('series_id')) or sh.get('series_modified', False)
-        if value.kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
-            sh['series_snapshot'] = {**sh['series_snapshot'], 'definition': {**sh['series_snapshot']['definition'], 'close_when_all_usual_unavailable': False}}
+        mark_edited(value.kind, sh)
     if value.kind in {'replace', 'add', 'move', 'swap'}:
         blockers = change_assignment_blockers(domain_snapshot(db, workspace), kept, changed)
         require(not blockers, 'PERSON_UNAVAILABLE',
@@ -888,6 +893,12 @@ def undo(db, actor, row, workspace, command):
     value = s.PublicationChangeUndo.model_validate(command.payload)
     changes = copy.deepcopy(row.changes)
     change = next((c for c in changes if c['id'] == value.change_id), None)
+    if change is not None and change.get('ended'):
+        # An ended change is already off the rota; this only takes its line off the list.
+        change['ended'] = {**change['ended'], 'dismissed': True}
+        row.changes, row.revision, workspace.revision = changes, row.revision + 1, workspace.revision + 1
+        history(db, actor, 'publication_change_lists', row, value.reason)
+        return pending(db, actor, row.publication_id)
     require(change is not None and change['status'] == 'draft', 'CHANGE_IN_REVIEW', 'Only an unsent change can be undone', 409)
     ids = {r['id'] for r in change['after']}
     index = changes.index(change)
@@ -945,7 +956,7 @@ def submit(db, actor, row, workspace, command):
     review_organisation = planning._lock_review_check_inputs(db, actor, check)
     row.changes = [{**c, 'status': 'submitted', 'workspace_id': candidate.id,
                     'urgency': value.urgency, 'submitted_at': candidate.submitted_at.isoformat(),
-                    'return_note': None}
+                    'return_note': None, 'send_again': False}
                    if c['id'] in selected_ids else c for c in row.changes]
     row.revision += 1
     workspace.revision += 1
@@ -1011,57 +1022,16 @@ def materialize_absences(db, actor, workspace, row, reason):
     return changed
 
 
-def draft_changes(row):
-    """Unsent items carry forward into a successor draft when an urgent subset is published."""
-    return [c for c in row.changes if c['status'] == 'draft'] if row else []
-
-
 def on_published(db, actor, workspace, publication, row, reason):
     if not workspace.base_publication_id:
         return {}
     person_changes = personal_changes(db, db.get(m.Publication, workspace.base_publication_id), publication)
     if row:
-        remaining = draft_changes(row)
         row.changes = [{**c, 'status': 'published'} if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
-        hidden = db.get(m.Workspace, row.workspace_id)
-        if remaining:
-            successor = new_workspace(db, actor, publication)
-            rows = workspace_shifts(db, successor.id)
-            changes = []
-            previous = db.get(m.Publication, workspace.base_publication_id)
-            issued, assignments = {}, {}
-            for old, new in pairs(previous.snapshot['shifts'], publication.snapshot['shifts']):
-                if old and new:
-                    issued[old['id']] = new['id']
-                    for person in old['participants']:
-                        matched = [p for p in new['participants'] if p['person_id'] == person['person_id']
-                                   and aware(p['start']) == aware(person['start']) and aware(p['end']) == aware(person['end'])]
-                        if len(matched) == 1:
-                            assignments[person['id']] = matched[0]['id']
-            for change in remaining:
-                before, after = [], []
-                for sh in change['after']:
-                    target = mapped_shift(rows, sh)
-                    before.append(target)
-                    after.append({**sh, 'id': target['id'], 'participants': [{**p, 'id': command_id(db), 'shift_id': target['id']} for p in sh['participants']]})
-                restore_rows(db, actor, successor, after)
-                rows = workspace_shifts(db, successor.id)
-                rebound = {key: (issued if key in {'shift_id', 'target_shift_id'} else assignments).get(value, value)
-                           for key, value in change.items() if key in {'shift_id', 'target_shift_id', 'assignment_id', 'target_assignment_id'}}
-                changes.append({**change, **rebound, 'workspace_id': successor.id, 'before': before, 'after': after})
-            db.add(m.PublicationChangeList(id=command_id(db), department_id=actor.department_id, publication_id=publication.id,
-                                          workspace_id=successor.id, changes=changes))
-            row.changes = [{**c, 'status': 'moved', 'moved_to_publication_id': publication.id}
-                           if c['id'] in {r['id'] for r in remaining} else c for c in row.changes]
-            row.revision += 1
-            history(db, actor, 'publication_change_lists', row, reason)
-            planning.revalidate(db, successor)
-        hidden.archive_state = planning._archive_state(hidden, access_record(db, hidden))
-        hidden.archived_at, hidden.archived_by = m.now(), actor.identity_id
-        hidden.archive_reason = reason
-        hidden.revision += 1
+        from .carried_changes import continue_waiting
+        continue_waiting(db, actor, workspace, publication, row, reason)
     continue_open_offers(db, actor, workspace.base_publication_id, publication)
     return person_changes
 

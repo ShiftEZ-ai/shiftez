@@ -1,0 +1,239 @@
+"""Waiting changes of a published rota when another change of that rota is published first.
+
+A waiting change carries what it changes (who goes, who comes, what closes), never the whole session it was made on. It is
+applied to the session as it is published now. When what it changes is no longer there, or changed meanwhile, it ends with a
+reason, and its author is told: nothing published is taken back, and no change is lost without a word."""
+import copy
+
+from apps.api import models as m
+from packages.domain.participation import replaced_participants
+from packages.domain.time import aware
+
+from .common import history, outbox
+from .planning_preparation import command_id
+from .published_changes import _duty_changed, mark_edited, pairs, slot
+
+WAITING = frozenset({'draft', 'submitted', 'approved'})
+# Why a change ended, as the list and the notice say it.
+ENDINGS = {
+    'removed': 'This session is no longer on the rota',
+    'closed': 'This session was closed',
+    'locked': 'This session was locked',
+    'moved': 'This session has another time, place, clinic or duty type now',
+    'person_left': 'The person it changes is no longer on this session',
+    'person_changed': 'The hours or role of the person it changes are different now',
+    'person_joined': 'The person it adds is on this session already',
+    'session_changed': 'This session changed since you prepared the closing',
+    'together': 'Another change to the same session ended',
+}
+PROVENANCE = ('source', 'source_run_id', 'source_actor_id', 'source_at', 'override_reason')
+
+
+def waiting(row, published_workspace_id):
+    """Changes that another publication of their rota overtakes: not sent, returned, in review or approved."""
+    return [c for c in row.changes if c['status'] in WAITING
+            and (c['status'] == 'draft' or c['workspace_id'] != published_workspace_id)] if row else []
+
+
+def _leaves(change):
+    """(session, place) of everybody the change takes from where they are."""
+    return [(change[shift], change[place]) for shift, place in
+            (('shift_id', 'assignment_id'), ('target_shift_id', 'target_assignment_id'))
+            if change['kind'] in {'replace', 'absence', 'move', 'swap'} and change.get(place)]
+
+
+def _sessions(change):
+    return [ident for ident in (change['shift_id'], change.get('target_shift_id')) if ident]
+
+
+def _place(p):
+    """What a person does on a session. Their supervisor is left out: it follows a replacement of the supervisor."""
+    return (p['person_id'], aware(p['start']), aware(p['end']), p['participation'], p['overtime'], p.get('team_lead', False),
+            [(aware(part['start']), aware(part['end'])) for part in p.get('segments') or []])
+
+
+def _ending(change, matched):
+    """Why this change no longer applies, or None. `matched`: issued session id -> (as it was issued, as it is now)."""
+    for ident in _sessions(change):
+        old, new = matched.get(ident, (None, None))
+        if new is None:
+            return 'removed'
+        if any(new.get(key) and not old.get(key) for key in ('cancelled', 'closed')):
+            return 'closed'
+        if new['locked'] and not old['locked']:
+            return 'locked'
+        if slot(old) != slot(new):
+            return 'moved'
+        if change['kind'] == 'cancel' and _duty_changed(old, new):
+            # Closing frees everybody on the session, so it stands only for the session its author saw.
+            return 'session_changed'
+    for ident, place in _leaves(change):
+        old, new = matched[ident]
+        was = next((p for p in old['participants'] if p['id'] == place), None)
+        now = next((p for p in new['participants'] if was and p['person_id'] == was['person_id']), None)
+        if now is None:
+            return 'person_left'
+        if _place(was) != _place(now):
+            return 'person_changed'
+    for ident, person in _joins(change, matched):
+        old, new = ({p['person_id'] for p in row['participants']} for row in matched[ident])
+        if person in new - old:
+            return 'person_joined'
+    return None
+
+
+def _joins(change, matched):
+    """(session, person) of everybody the change puts on a session."""
+    kind, source, target = change['kind'], change['shift_id'], change.get('target_shift_id')
+    if kind in {'replace', 'add'}:
+        return [(source, change['person_id'])]
+    people = [next(p['person_id'] for p in matched[ident][0]['participants'] if p['id'] == place)
+              for ident, place in _leaves(change)] if kind in {'move', 'swap'} else []
+    return [(target, people[0]), *((source, person) for person in people[1:])] if people else []
+
+
+def _endings(changes, matched):
+    """change id -> reason. Changes to one session are sent, undone and carried together, so they also end together: the
+    cover for an absence never stays behind as a second person."""
+    ended = {c['id']: code for c in changes if (code := _ending(c, matched))}
+    while True:
+        sessions = {ident for c in changes if c['id'] in ended for ident in _sessions(c)}
+        more = {c['id']: 'together' for c in changes if c['id'] not in ended and sessions & set(_sessions(c))}
+        if not more:
+            return ended
+        ended.update(more)
+
+
+def _apply(db, change, matched, current):
+    """Make the change on `current` (issued session id -> the successor's row). Its before and after, or None when the
+    record of an older release does not say whom it put there."""
+    idents = _sessions(change)
+    made = {old['id']: row for old, row in pairs([matched[ident][0] for ident in idents], change['after']) if old and row}
+    if len(made) != len(idents):
+        return None
+    before = [current[ident] for ident in idents]
+    after = {ident: copy.deepcopy(current[ident]) for ident in idents}
+    joining = {(ident, person): next((p for p in made[ident]['participants'] if p['person_id'] == person), None)
+               for ident, person in _joins(change, matched)}
+    if None in joining.values():
+        return None
+    leaving = {}
+    for ident, place in _leaves(change):
+        person = next(p['person_id'] for p in matched[ident][0]['participants'] if p['id'] == place)
+        leaving[ident] = next((p for p in after[ident]['participants'] if p['person_id'] == person), None)
+    if None in leaving.values():
+        return None
+    if change['kind'] in {'replace', 'swap'}:
+        for (ident, person), record in joining.items():
+            # The newcomer takes the place as it is now, with the origin recorded when the change was made.
+            after[ident]['participants'] = [
+                {**p, **{key: record.get(key) for key in PROVENANCE}} if p['id'] == leaving[ident]['id'] else p
+                for p in replaced_participants(after[ident]['participants'], {leaving[ident]['id']: person})]
+    else:
+        for ident, person in leaving.items():
+            after[ident]['participants'].remove(person)
+        for (ident, _), record in joining.items():
+            after[ident]['participants'].append({**record, 'id': command_id(db), 'shift_id': after[ident]['id']})
+    if change['kind'] == 'cancel':
+        row = after[change['shift_id']]
+        row.update(cancelled=True, cancellation_reason=made[change['shift_id']].get('cancellation_reason'))
+    for row in after.values():
+        mark_edited(change['kind'], row)
+    current.update(after)
+    return before, list(after.values())
+
+
+def carry(db, changes, previous, published, rows):
+    """(changes that go on, changes that ended) for the successor whose copied sessions are `rows`."""
+    matched = {old['id']: (old, new) for old, new in pairs(previous, published) if old and new}
+    copies = {new['id']: row for new, row in pairs(published, rows) if new and row}
+    matched = {ident: pair for ident, pair in matched.items() if pair[1]['id'] in copies}
+    ended = _endings(changes, matched)
+    current = {ident: copies[new['id']] for ident, (_, new) in matched.items()}
+    applied = {}
+    for change in changes:
+        if change['id'] not in ended and (made := _apply(db, change, matched, current)) is None:
+            ended[change['id']] = 'session_changed'
+        elif change['id'] not in ended:
+            applied[change['id']] = made
+    going, over = [], []
+    for change in changes:
+        pairs_of = [matched.get(ident) for ident in _sessions(change)]
+        now = {ident: matched[ident][1]['id'] for ident in _sessions(change) if ident in matched}
+        rebound = {key: now[change[key]] for key in ('shift_id', 'target_shift_id') if change.get(key) in now}
+        if change['id'] in ended:
+            code = ended[change['id']]
+            over.append({**change, **rebound, 'status': 'withdrawn', 'ended': {
+                'code': code, 'message': ENDINGS[code], 'at': m.now().isoformat(),
+                'sessions': [{'id': new['id'], 'start': new['start'], 'end': new['end'],
+                              'person_ids': [p['person_id'] for p in new['participants']]} for _, new in filter(None, pairs_of)]}})
+            continue
+        for key, (ident, place) in zip(('assignment_id', 'target_assignment_id'), _leaves(change)):
+            old, new = matched[ident]
+            person = next(p['person_id'] for p in old['participants'] if p['id'] == place)
+            rebound[key] = next(p['id'] for p in new['participants'] if p['person_id'] == person)
+        before, after = applied[change['id']]
+        going.append({**change, **rebound, 'status': 'draft', 'before': before, 'after': after,
+                      'session_changed': bool(change.get('session_changed')) or any(_duty_changed(*pair) for pair in pairs_of),
+                      'send_again': bool(change.get('send_again') or change.get('return_note'))
+                                    or change['status'] in {'submitted', 'approved'}})
+    return going, over
+
+
+def set_aside(db, actor, workspace, reason):
+    """A copy of the rota that was made for changes which now stand in the successor's list."""
+    from .planning import _archive_state
+    from .workspace_access import access_record
+    if workspace is None or workspace.archived_at is not None:
+        return
+    workspace.archive_state = _archive_state(workspace, access_record(db, workspace))
+    workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
+    workspace.archive_reason = reason
+    workspace.revision += 1
+
+
+def continue_waiting(db, actor, workspace, publication, row, reason):
+    """Carry the waiting changes of the superseded publication to `publication`, in the same transaction."""
+    from . import planning, published_changes
+    changes = waiting(row, workspace.id)
+    if changes:
+        from apps.api.snapshots import project_series_shifts, workspace_shifts
+        successor = published_changes.new_workspace(db, actor, publication)
+        previous = db.get(m.Publication, workspace.base_publication_id)
+        going, over = carry(db, changes, previous.snapshot['shifts'], publication.snapshot['shifts'],
+                            workspace_shifts(db, successor.id))
+        latest = {sh['id']: sh for change in going for sh in change['after']}
+        published_changes.restore_rows(db, actor, successor, list(latest.values()))
+        origin = {'workspace_id': successor.id, 'urgency': None, 'submitted_at': None, 'return_note': None}
+        going, over = ([{key: value for key, value in {**c, **origin}.items() if key != 'submitted_session_ids'}
+                        for c in rows] for rows in (going, over))
+        carried = {c['id']: c for c in [*going, *over]}
+        listed = m.PublicationChangeList(id=command_id(db), department_id=actor.department_id, publication_id=publication.id,
+                                         workspace_id=successor.id, changes=[carried[c['id']] for c in changes])
+        db.add(listed)
+        db.flush()
+        states = {sh['id']: sh for sh in project_series_shifts(db, successor, workspace_shifts(db, successor.id))}
+        # New records: a stored list that is changed in place looks unchanged and would not be written.
+        carried.update({change['id']: {**change, 'after': [
+            states[sh['id']] if latest[sh['id']] is sh else sh for sh in change['after']]} for change in going})
+        listed.changes = [carried[c['id']] for c in changes]
+        row.changes = [{**c, 'status': 'moved', 'moved_to_publication_id': publication.id} if c['id'] in carried else c
+                       for c in row.changes]
+        row.revision += 1
+        history(db, actor, 'publication_change_lists', row, reason)
+        for ident in sorted({c['workspace_id'] for c in changes} - {row.workspace_id}):
+            set_aside(db, actor, db.get(m.Workspace, ident), reason)
+        tell_authors(db, actor, publication, over, [carried[c['id']] for c in changes
+                                                     if c['status'] != 'draft' and not carried[c['id']].get('ended')])
+        planning.revalidate(db, successor)
+    set_aside(db, actor, db.get(m.Workspace, row.workspace_id), reason)
+
+
+def tell_authors(db, actor, publication, ended, resend):
+    """One notice for each author: what ended, and what has to be sent again. It names duties, never people."""
+    for author in sorted({c['actor_id'] for c in [*ended, *resend]}):
+        duties = [{'type': sh['type_snapshot']['name'], 'start': sh['start'], 'end': sh['end'], 'message': c['ended']['message']}
+                  for c in ended if c['actor_id'] == author for sh in c['before'][:1]]
+        outbox(db, actor, f'changes-overtaken:{publication.id}:{author}', 'review', {
+            'action': 'changes_overtaken', 'recipient_id': author, 'publication_id': publication.id, 'ended': duties,
+            'send_again': sum(c['actor_id'] == author for c in resend)})

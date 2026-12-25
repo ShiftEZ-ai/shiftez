@@ -13,7 +13,8 @@ from collections import defaultdict
 from math import isfinite
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, delete, func, select, or_
+from sqlalchemy import and_, case, delete, func, inspect, select, or_
+from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from packages.domain.weekends import weekend_shape
@@ -395,6 +396,33 @@ def multipliers(db, department_id, people, settings, before=None):
     return out
 
 
+def _issued_reservations(db, department_ids, lo, hi, base_id, replaces_id, replaces_on):
+    """Each rota in force in [lo, hi) with the wishes it reserves, without opening whole snapshots.
+
+    A rota a later one cuts short settles its wishes again from its own duties, so it needs the whole snapshot, as does
+    one PostgreSQL cannot look inside. Those are opened together, in one query."""
+    from apps.api.snapshots import holds_escaped_nul
+    from .schedule import current_publications, in_force_snapshot, until
+    P = m.Publication
+    whole = or_(P.effective_until.is_not(None), holds_escaped_nul(db, P.snapshot))
+    query = current_publications(db, department_ids, lo, hi, light=True, as_query=True)
+    if base_id:
+        query = query.where(P.id != base_id)
+    if replaces_id:
+        whole = or_(whole, P.id == replaces_id)
+    rows = db.execute(query.add_columns(whole, case((~whole, P.snapshot['wishes'])))).all()
+    if unopened := [pub.id for pub, opens, _ in rows if opens and 'snapshot' in inspect(pub).unloaded]:
+        db.scalars(select(P).where(P.id.in_(unopened)).options(defer(P.validation))).all()
+    reservations = []
+    for pub, opens, wishes in rows:
+        if replaces_id and pub.id == replaces_id:
+            pub = SimpleNamespace(id=pub.id, snapshot=pub.snapshot, department_id=pub.department_id,
+                starts_on=pub.starts_on, ends_on=pub.ends_on, effective_until=min(until(pub), replaces_on),
+                created_at=pub.created_at)
+        reservations.append((pub, in_force_snapshot(db, pub).get('wishes', []) if opens else wishes or []))
+    return reservations
+
+
 def snapshot_wishes(db, department_ids, workspace, until=None, *, wish_debt_cap=None, person_id=None, report=None,
                     scoring_settings=None):
     """The only standing expansion and budget allocation point, shared by all evaluators and usage.
@@ -481,8 +509,8 @@ def snapshot_wishes(db, department_ids, workspace, until=None, *, wish_debt_cap=
     candidates = defaultdict(list)
     frozen_keys, frozen_output_ids, closed_days = set(), set(), set()
     # Reserve settled charges once; edits elsewhere cannot fund or reclaim occurrences on closed days.
-    from .schedule import current_publications, in_force_snapshot, until as publication_until
-    reservations = current_publications(db, department_ids, lo, hi)
+    from .schedule import until as publication_until
+    reservations = _issued_reservations(db, department_ids, lo, hi, base_id, replaces_id, replaces_on)
     for settled in db.scalars(select(m.Workspace).outerjoin(m.Publication,
             m.Publication.workspace_id == m.Workspace.id).where(
             m.Workspace.department_id.in_(department_ids), m.Workspace.archived_at.is_(None),
@@ -490,19 +518,12 @@ def snapshot_wishes(db, department_ids, workspace, until=None, *, wish_debt_cap=
             m.Workspace.starts_on < hi, m.Workspace.ends_on > lo)):
         if settled.validation is None or 'wishes' not in settled.validation:
             continue  # shortcut: older checks expand live until revalidation records their allocation.
-        reservations.append(SimpleNamespace(id=None, snapshot=settled.validation,
-            starts_on=settled.starts_on, ends_on=settled.ends_on, effective_until=None,
-            created_at=settled.submitted_at or settled.created_at))
-    for publication in reservations:
-        if base_id and publication.id == base_id:
-            continue
-        if replaces_id and publication.id == replaces_id:
-            publication = SimpleNamespace(id=publication.id, snapshot=publication.snapshot,
-                department_id=publication.department_id, starts_on=publication.starts_on, ends_on=publication.ends_on,
-                effective_until=min(publication_until(publication), replaces_on), created_at=publication.created_at)
+        reservations.append((SimpleNamespace(starts_on=settled.starts_on, ends_on=settled.ends_on, effective_until=None,
+            created_at=settled.submitted_at or settled.created_at), settled.validation['wishes']))
+    for publication, reserved in reservations:
         first, last = max(lo, publication.starts_on), min(hi, publication_until(publication))
         closed_days.update(first + timedelta(days=i) for i in range((last - first).days))
-        for wish in in_force_snapshot(db, publication).get('wishes', []):
+        for wish in reserved:
             if person_id and wish['person_id'] != person_id:
                 continue
             wish_first = max(first, date.fromisoformat(wish['first_day']))

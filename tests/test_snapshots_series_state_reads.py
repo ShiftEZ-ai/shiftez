@@ -13,8 +13,8 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from apps.api import models as m, snapshots
 from apps.api.db import bind_organisation, transaction
-from apps.api.services import schedule_view
-from apps.api.services.schedule import current_publications
+from apps.api.services import schedule_view, wishes
+from apps.api.services.schedule import current_publications, in_force_snapshot, until
 from packages.domain.recurrence import SERIES_STATE_FIELDS
 from packages.domain.validation import check_contracts
 from .test_organisation_isolation import OTHER, second_organisation
@@ -251,6 +251,70 @@ def test_a_draft_reads_the_requested_neighbours_once(backend, monkeypatch):
     assert text(actual) == text(expected)
     assert {ident for week in weeks for ident in week.sessions} <= {row['id'] for row in actual}
     assert (len(today.batched), len(today.full)) == (1, 0)
+
+
+def reserved_from_snapshots(db, department_ids, lo, hi, base_id, replaces_id, replaces_on):
+    """The wish reservations as read before #4807, kept as the reference: every whole snapshot is opened."""
+    found = []
+    for pub in current_publications(db, department_ids, lo, hi):
+        if base_id and pub.id == base_id:
+            continue
+        if replaces_id and pub.id == replaces_id:
+            pub = SimpleNamespace(id=pub.id, snapshot=pub.snapshot, department_id=pub.department_id, starts_on=pub.starts_on,
+                                  ends_on=pub.ends_on, effective_until=min(until(pub), replaces_on), created_at=pub.created_at)
+        found.append((pub, in_force_snapshot(db, pub).get('wishes', [])))
+    return found
+
+
+def test_wish_reservations_open_only_the_rotas_cut_short(backend, monkeypatch):
+    h, person = backend, backend.seed['people'][0]
+    starts = [FIRST + timedelta(weeks=week) for week in range(4)]
+
+    def wished(week, days):
+        # The label is there for its bytes. The first wish ends before a cut on day 3, the last one starts after it.
+        return [{'id': f'standing:synthetic:{(starts[week] + timedelta(days=day)).isoformat()}', 'standing_wish_id': 'synthetic',
+                 'person_id': person, 'kind': 'prefer_off', 'points': points, 'label': 'Überstunden – 研修',
+                 'first_day': (starts[week] + timedelta(days=day)).isoformat(),
+                 'last_day': (starts[week] + timedelta(days=day)).isoformat()} for day, points in days]
+
+    weeks = [issue(h, 0, shifts=[], wishes=wished(0, [(1, 1), (5, 2)])), issue(h, 1, shifts=[], wishes=wished(1, [(1, 1), (5, 3)])),
+             issue(h, 2, shifts=[], wishes=wished(2, [(1, 2), (5, 1)])), issue(h, 3, shifts=[])]
+
+    def reserved(**links):
+        draft = SimpleNamespace(id=None, department_id=h.seed['department_id'], starts_on=FIRST, ends_on=LAST, **links)
+        with transaction(h.app.state.engine) as db, recorded(h) as sql:
+            report = []
+            rows = wishes.snapshot_wishes(db, [draft.department_id], draft, person_id=person, report=report)
+            return text([rows, report]), report[0]['used'], len(sql.full)
+
+    def check(used, opened, **links):
+        actual = reserved(**links)
+        with monkeypatch.context() as patch:
+            patch.setattr(wishes, '_issued_reservations', reserved_from_snapshots)
+            expected = reserved(**links)
+        assert actual[0] == expected[0] and actual[1:] == (used, opened)
+
+    check(10, 0)
+    check(6, 0, base_publication_id=weeks[1].id)
+    check(8, 1, replaces_publication_id=weeks[0].id, replacement_starts_on=starts[0] + timedelta(days=3))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Publication, weeks[1].id).effective_until = starts[1] + timedelta(days=3)
+    check(7, 1)
+    # Two rotas to open are still one query.
+    check(5, 1, replaces_publication_id=weeks[0].id, replacement_starts_on=starts[0] + timedelta(days=3))
+
+
+def test_wishes_beside_an_escaped_nul_are_still_reserved(backend):
+    h, person = backend, backend.seed['people'][0]
+    day = (FIRST + timedelta(days=1)).isoformat()
+    issue(h, 0, shifts=[], note='A synthetic\x00 note', wishes=[
+        {'id': 'synthetic', 'person_id': person, 'kind': 'prefer_off', 'points': 4, 'first_day': day, 'last_day': day}])
+    draft = SimpleNamespace(id=None, department_id=h.seed['department_id'], starts_on=FIRST, ends_on=LAST)
+    with transaction(h.app.state.engine) as db, recorded(h) as sql:
+        report = []
+        wishes.snapshot_wishes(db, [draft.department_id], draft, person_id=person, report=report)
+    assert report[0]['used'] == 4
+    assert len(sql.full) == (1 if h.app.state.engine.dialect.name == 'postgresql' else 0)
 
 
 def test_requested_sessions_bound_what_the_database_returns(backend):

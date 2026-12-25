@@ -478,6 +478,11 @@ def _issued_series_states(publication, ids):
     return {row['id']: row for row in publication.snapshot.get('shifts') or [] if row.get('series_state_frozen')}
 
 
+def holds_escaped_nul(db, document):
+    """Whether a stored JSON document holds an escaped NUL, which PostgreSQL's JSON operators refuse to look past."""
+    return func.strpos(cast(document, Text), '\\u0000') > 0 if db.get_bind().dialect.name == 'postgresql' else false()
+
+
 def _read_series_states(db, publications, ids=None):
     """Read the issued closure facts of already authorised publications in one query, `ids` only when given."""
     P = m.Publication
@@ -487,7 +492,7 @@ def _read_series_states(db, publications, ids=None):
         # a snapshot, which Python then opens itself. CASE keeps the failing operator from running, and leaves
         # anything but a list (missing, null, an object) without rows, where json_array_elements would raise.
         listed = P.snapshot['shifts']
-        shifts = case((func.strpos(cast(P.snapshot, Text), '\\u0000') > 0, literal([{'series_state_frozen': True}], JSON)),
+        shifts = case((holds_escaped_nul(db, P.snapshot), literal([{'series_state_frozen': True}], JSON)),
                       (func.json_typeof(listed) == 'array', listed))
         issued = func.json_array_elements(shifts).table_valued(
             column('value', JSON), with_ordinality='ordinality', joins_implicitly=True).alias('issued_shift')

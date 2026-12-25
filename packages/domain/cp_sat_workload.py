@@ -18,8 +18,11 @@ from .validation import (ancestor_ids, exception_for, named_people, policy_appli
                          workload_day_groups, workload_weekend_groups, consecutive_day_count)
 
 
-def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance=None):
-    """`penalise(expression, policy, worst, bound)` puts an advisory breach on the common scale."""
+def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance=None, limits=None, told=None):
+    """`penalise(expression, policy, worst, bound)` puts an advisory breach on the common scale.
+
+    `limits`: count these instead of the rota's own rules (a maximum beside a minimum, quotas.RealPeriods), only where
+    `told(limit, person, start, end)` says that the check has a row for the period."""
     check = data.get('_check_budget', lambda: None)
     original_penalise = penalise
     zone, focus = data['organisation']['timezone'], set(data['focus_ids'])
@@ -79,7 +82,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 model.add(excess == 0).only_enforce_if(flag.Not())
         return excess
 
-    for policy in counting_views(data, data['policies']):
+    for policy in counting_views(data, data['policies']) if limits is None else limits:
         check()
         rule, scope = policy['definition']['rule'], policy['definition']['scope']
         if rule['kind'] not in {'max_hours', 'max_duties', 'max_consecutive_days', 'travel_buffer', 'max_consecutive_weekends'}:
@@ -101,7 +104,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             if not focal:
                 continue
             # Every mandatory row here cites the same rule, person and sessions: name it once, on first use.
-            focal_name = cache(lambda: policy_name(policy, data=data, person_ids=[pid],
+            focal_name = cache(lambda: policy_name(policy.get('_counts_for', policy), data=data, person_ids=[pid],
                                                    session_ids=[row[0]['id'] for row in focal]))
             selected = [row for row in entries if workload_matches(data, policy, pid, row[0], row[2], row[3])
                 and (rule.get('include_overtime', True) or not row[1]['overtime'])]
@@ -116,6 +119,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     or scope.get('weekdays', list(range(7))) != list(range(7))
                     or scope.get('start_time', '00:00') != '00:00' or scope.get('end_time', '24:00') != '24:00'
                     or not rule.get('include_overtime', True) or has_session_lines(scope_tree(scope)))
+                if unknown and limits is not None:
+                    continue  # the quota's own count leaves it out too
                 if unknown:
                     near = [x for _, _, c, d, x in focal if a < d + timedelta(days=31) and c - timedelta(days=31) < b]
                     if policy['definition']['severity'] == 'mandatory':
@@ -298,7 +303,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             for (a, b), origins in sorted(windows.items()):
                 nearby = [row for row in selected[bisect_left(starts, a - longest):bisect_left(starts, b)] if a < row[3]]
                 focal_here = [row[4] for row in nearby if id(row) in focal_ids]
-                if not focal_here or exception_for(data, policy, pid, a, b):
+                if not focal_here or exception_for(data, policy, pid, a, b) or told is not None and not told(policy, pid, a, b):
                     continue
                 gate = []
 

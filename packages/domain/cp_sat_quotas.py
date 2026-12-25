@@ -6,7 +6,7 @@ from fractions import Fraction
 
 from .quota_capacity import DutyCapacity
 from .conditions import reported_rule_id
-from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution,
+from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, row_of_period,
                      quota_loss_terms, quota_window_amount)
 from .fairness import quota_target_key
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
@@ -95,6 +95,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     closed_const = model.new_constant(1)
                 closed_by_person[participant['person_id']].append(
                     (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
+    real_periods = {}  # {id of a maximum's real periods: (them, {person: the rows the check has})}
     for row in report['rows']:
         check()
         if row.get('status') == 'unresolved' or row.get('amount') is None or '_evaluation_policy' not in row:
@@ -113,6 +114,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
             continue
+        if (real := policy.get('_real_periods')) and row['severity'] == 'mandatory':
+            real_periods.setdefault(id(real), (real, defaultdict(set)))[1][pid].add(row['starts_on'])
         members = [m for m in data['memberships'] if m['department_id'] == data['workspace']['department_id']
             and membership_overlaps(m, row['starts_on'], row['ends_on'])
             and (not category_scope_ids(scope) or m['category_id'] in category_scope_ids(scope))]
@@ -308,6 +311,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 staffing_targets.append(score_weight * loss)
             if score_strengths is not None:
                 score_strengths.append(score_strength)
+    if real_periods:
+        from .cp_sat_workload import add_workload_limits
+        by_limit = {id(real['limit']): (real, rows) for real, rows in real_periods.values()}
+
+        def told(limit, pid, start, _):
+            real, rows = by_limit[id(limit)]
+            return row_of_period(data, real, pid, start) in rows.get(pid, ())
+        people = {pid for _, rows in by_limit.values() for pid in rows}
+        add_workload_limits(model, data, {pid: entries for pid, entries in by_person.items() if pid in people}, {}, penalise,
+                            limits=[real['limit'] for real, _ in by_limit.values()], told=told)
     for rows in targets.values():
         if len(rows) < 2:
             continue

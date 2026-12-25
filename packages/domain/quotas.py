@@ -287,6 +287,145 @@ def mandatory_minimum(policy):
     return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
 
 
+_QUOTA_ONLY_FIELDS = ('assignment_type_ids', 'participation', 'prorate_partial_windows', 'prorate_department_days', 'proration_bounds',
+                      'workload_mode', 'exclude_fixed_schedule')
+
+
+def as_limit(policy):
+    """The limit that a mandatory maximum is when nothing stands beside it, or None: only a quota can count it (issue 4633).
+
+    The quota stays what it is: this view is read for its counting alone, on top of the quota's own (`RealPeriods`), and is never
+    stored, validated or shown."""
+    definition, rule = policy['definition'], policy['definition']['rule']
+    kind, field = {'duties': ('max_duties', 'maximum'), 'scheduled_hours': ('max_hours', 'hours')}.get(rule.get('metric'), (None, None))
+    days, alignment, amount = rule.get('window_days'), rule.get('window_alignment') or 'rolling', rule.get('amount')
+    window = ('week' if alignment == 'calendar_week' and not days
+              else None if alignment != 'rolling' or type(days) is not int or not 1 <= days <= 31
+              else 'day' if days == 1 else 'rolling')
+    if (kind is None or window is None or definition.get('severity') != 'mandatory' or rule.get('comparison') != 'maximum'
+            or type(amount) not in (int, float) or (rule.get('overtime') or 'include') not in ('include', 'exclude')
+            or any(rule.get(key) for key in _QUOTA_ONLY_FIELDS)):
+        return None
+    starts = [day for day in (policy.get('starts_on'), rule.get('starts_on')) if day]
+    ends = [day for day in (policy.get('ends_on'), rule.get('ends_on')) if day]
+    return {**policy, 'starts_on': max(starts, default=None), 'ends_on': min(ends, default=None), '_counts_for': policy,
+            'definition': {**definition, 'rule': {
+                'kind': kind, field: math.floor(amount + 1e-9) if kind == 'max_duties' else amount, 'window': window,
+                'window_days': days if window == 'rolling' else 7, 'include_overtime': rule.get('overtime') != 'exclude',
+                **({'group_by': 'all'} if kind == 'max_duties' else {})}}}
+
+
+def _with_real_periods(policy, windows):
+    """These windows of a policy, each also with the limit that counts for it. They share one, unless a condition is bound to the
+    dates of its window (a blank strength, a line that takes over): then the limit reads it as its row does."""
+    limit = as_limit(policy)
+    if limit is None or not windows:
+        return windows
+    rows, people, shared = [(w['definition']['rule']['starts_on'], w['definition']['rule']['ends_on']) for w in windows], {}, None
+    out = []
+    for window in windows:
+        scope = window['definition']['scope']
+        if scope.get('conditions') == policy['definition']['scope'].get('conditions'):
+            real = shared = shared or {'limit': limit, 'rows': rows, 'people': people, 'row': None}
+        else:
+            real = {'limit': {**limit, 'definition': {**limit['definition'], 'scope': scope}}, 'rows': rows, 'people': people,
+                    'row': window['definition']['rule']['starts_on']}
+        out.append({**window, '_real_periods': real})
+    return out
+
+
+def row_of_period(data, real, person_id, start):
+    """The row (its first day) that tells of the real period beginning at `start`: the row that begins that day, or the nearest
+    one this person can have. A period can begin before the first row or end after the last."""
+    scope = real['limit']['definition']['scope']
+    from .validation import category_scope_ids, person_rows
+    known = real['people']
+    if person_id not in known:
+        categories = category_scope_ids(scope)
+        members = [m for m in person_rows(data, 'memberships', person_id) if m['department_id'] == data['workspace']['department_id']
+                   and (not categories or m['category_id'] in categories)]
+        known[person_id] = [first for first, last in real['rows'] if any(membership_overlaps(m, first, last) for m in members)]
+    rows = known[person_id]
+    day = start.astimezone(zone_info(data['organisation']['timezone'])).date().isoformat()
+    at = bisect_left(rows, day)
+    return rows[min(at, len(rows) - 1)] if rows else None
+
+
+class RealPeriods:
+    """What a mandatory maximum counts when it stands alone, for the rows of the same maximum beside a minimum or a target:
+    N times 24 real hours for a rolling period, and all of a person's work, in other departments and recorded outside the rota
+    too. The check's own functions for a limit count it. A period without a counted duty of this rota says nothing: nobody could
+    repair it here. Work a narrowed line cannot place stays out, as in the quota's own count."""
+
+    def __init__(self, data, person_shifts=None):
+        self.data, self.person_shifts, self.focus = data, person_shifts, set(data.get('focus_ids') or ())
+        self.entries, self.counted = {}, {}
+
+    def _duties(self, person_id):
+        if person_id not in self.entries:
+            if self.person_shifts is None:
+                if not self.entries:
+                    self.entries = defaultdict(list)
+                    for shift in self.data['shifts']:
+                        if not inactive(shift):
+                            for p in shift['participants']:
+                                self.entries[p['person_id']].append((shift, p, aware(p['start']), aware(p['end'])))
+                    for rows in self.entries.values():
+                        rows.sort(key=lambda row: (row[2], row[3]))
+                self.entries.setdefault(person_id, [])
+            else:
+                self.entries[person_id] = sorted(
+                    ((shift, p, aware(p['start']), aware(p['end'])) for shift in self.person_shifts(person_id) if not inactive(shift)
+                     for p in shift['participants'] if p['person_id'] == person_id), key=lambda row: (row[2], row[3]))
+        return self.entries[person_id]
+
+    def _count(self, real, person_id, entries):
+        from .validation import _focal_workload_windows, policy_applies, workload_actual, workload_selected
+        data, limit = self.data, real['limit']
+        rule, zone = limit['definition']['rule'], data['organisation']['timezone']
+        focal = [row for row in entries if row[0]['id'] in self.focus and (rule['include_overtime'] or not row[1].get('overtime'))
+                 and policy_applies(data, limit, person_id, row[0], row[2], row[3])]
+        if not focal:
+            return {}
+        selected, _ = workload_selected(data, limit, person_id, entries)
+        starts, longest = [row[2] for row in selected], max((row[3] - row[2] for row in selected), default=timedelta(0))
+        hours, worst = rule['kind'] == 'max_hours', {}
+        for a, b in _focal_workload_windows(data, rule, selected, focal, zone):
+            if not any((overlaps(a, b, lo, hi) if hours else a <= lo < b) for _, _, lo, hi in focal):
+                continue
+            near = selected[bisect_right(starts, a - longest):bisect_left(starts, b)]
+            amount = workload_actual(rule, near, a, b, zone)[0][1]
+            row = row_of_period(data, real, person_id, a)
+            if row is not None and real['row'] in (None, row) and (row not in worst or amount > worst[row][0]):
+                worst[row] = amount, a, b, [r for r in near if overlaps(a, b, r[2], r[3])] if hours else near
+        return worst
+
+    def worst(self, real, person_id, row, *, without=None):
+        """(amount, start, end, counted work) of the fullest real period this row tells of, or None. `without`: a duty to leave out."""
+        if without is not None:
+            return self._count(real, person_id, [r for r in self._duties(person_id) if not without(r[0], r[1])]).get(row)
+        key = id(real), person_id
+        if key not in self.counted:
+            self.counted[key] = self._count(real, person_id, self._duties(person_id))
+        return self.counted[key].get(row)
+
+    def said(self, real, period):
+        """What a row and its finding say of the period: this department's duties by name, everything else as one sum."""
+        amount, a, b, rows = period
+        department = self.data['workspace']['department_id']
+        own = [(shift, p, max(a, lo), min(b, hi)) for shift, p, lo, hi in rows
+               if (self.data['types'].get(shift.get('assignment_type_id')) or {}).get('department_id') == department]
+        hours = real['limit']['definition']['rule']['kind'] == 'max_hours'
+        here = union_hours([(lo, hi) for _, _, lo, hi in own]) if hours else len({shift['id'] for shift, _, _, _ in own})
+        present = union_hours([(max(a, lo), min(b, hi)) for shift, p, c, d in rows
+                               for lo, hi in (presence_intervals(p) if p.get('segments') else [(c, d)]) if overlaps(a, b, lo, hi)]) if hours else amount
+        elsewhere, gap = round(amount - here, 4), round(amount - present, 4)
+        return ({'counted_from': a.isoformat(), 'counted_to': b.isoformat(), **({'elsewhere': elsewhere} if elsewhere > 0 else {}),
+                 **({'gaps': gap} if gap > 0 else {})},
+                tuple({'shift_id': shift['id'], 'assignment_id': p['id'], 'contribution': round(duration_hours(lo, hi), 4) if hours else 1}
+                      for shift, p, lo, hi in sorted(own, key=lambda row: (row[0]['start'], row[0]['id'], row[1]['id']))))
+
+
 def applicable_policies(data):
     w = data["workspace"]
     policies = workspace_quotas(w, active_rules(data.get("policies", []), context=data))
@@ -336,6 +475,7 @@ def applicable_policies(data):
                     final = hi - timedelta(days=1)
                     horizon = date(final.year + final.month // 12, final.month % 12 + 1, 1)
                 last = min(last, horizon) if last else horizon
+            windows = []
             for start, end in window_blocks(first, last, alignment,
                                             rule.get('window_days'), data['organisation'].get('week_start', 0), anchor):
                 if start < hi and lo < end:
@@ -353,9 +493,12 @@ def applicable_policies(data):
                         full_start = start.replace(day=1)
                         full_end = date(start.year + start.month // 12, start.month % 12 + 1, 1)
                     window['_quota_full_window'] = (full_start.isoformat(), full_end.isoformat())
-                    result.append(window)
-                    if len(result) > MAX_ROWS:
-                        return result
+                    windows.append(window)
+                    if len(result) + len(windows) > MAX_ROWS:
+                        break
+            result += _with_real_periods(policy, windows)
+            if len(result) > MAX_ROWS:
+                return result
             continue
         days = rule.get('window_days')
         if not days:
@@ -367,13 +510,17 @@ def applicable_policies(data):
         last = date.fromisoformat(w['ends_on']) - timedelta(days=1)
         if rule.get('ends_on'):
             last = min(date.fromisoformat(rule['ends_on']) - timedelta(days=days), last)
+        windows = []
         for offset in range((last-first).days+1):
             start = first + timedelta(days=offset)
             window = dated(policy, starts_on=start.isoformat(), ends_on=(start+timedelta(days=days)).isoformat(),
                            **({'repeat': False} if repeat else {}))
-            result.append({**window, '_quota_full_window': (start.isoformat(), (start+timedelta(days=days)).isoformat())})
-            if len(result) > MAX_ROWS:
-                return result  # The caller rejects this bound; never certify a prefix.
+            windows.append({**window, '_quota_full_window': (start.isoformat(), (start+timedelta(days=days)).isoformat())})
+            if len(result) + len(windows) > MAX_ROWS:
+                break
+        result += _with_real_periods(policy, windows)
+        if len(result) > MAX_ROWS:
+            return result  # The caller rejects this bound; never certify a prefix.
     return result
 
 
@@ -1388,7 +1535,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     if data.get("quota_dates"):
         # Candidate checks: only quota windows that contain the session can change; full evaluations never set this.
         lo, hi = data["quota_dates"]
-        policies = [p for p in policies if p["definition"]["rule"]["starts_on"] <= hi and lo < p["definition"]["rule"]["ends_on"]]
+        # A real period can begin in the evening of its row's first day and so end on the day after the row.
+        policies = [p for p in policies if p["definition"]["rule"]["starts_on"] <= hi
+                    and (lo < p["definition"]["rule"]["ends_on"] or '_real_periods' in p and lo == p["definition"]["rule"]["ends_on"])]
     if not policies and not catalogue_exceeded:
         return None
     basis = BASIS
@@ -1481,6 +1630,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                               if data['types'][shift['assignment_type_id']]['department_id'] == dept
                               for p in shift['participants'] if p['person_id'] == pid]
     from .validation import category_scope_ids, named_people, scope_intervals
+    real_periods = RealPeriods(data, person_shifts)
     quality_measurements = {}
     measure_quality = not include_evaluation_policy and data.get('quota_subjects') is None
     deferred_rows = 0
@@ -1637,6 +1787,15 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 deferred_rows += 1
                 continue
             actual = _measured(metric, duties, weekends, session_units, credits, intervals)
+            real, period, in_department, told = policy.get('_real_periods'), None, actual, {}
+            if real and not invalid:
+                period = real_periods.worst(real, pid, rule['starts_on'])
+                if period and period[0] > actual + 1e-9:
+                    actual = period[0]
+                    told, contributing = real_periods.said(real, period)
+                    told = {'in_department': round(in_department, 4), **told}
+                else:
+                    period = None
             if proration and proration.get('status') is not None:
                 # Outside the planning population only the cap applies.
                 if comparison == 'maximum' and planning_people is not None and pid not in planning_people:
@@ -1658,7 +1817,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 state = "above_" + comparison
             elif delta < -1e-9 and comparison in {"minimum", "target"}:
                 state = "below_" + comparison
-            exc = exception_for(data, policy, pid, a, b) if state not in {"met", "unresolved"} else None
+            outside_row = period and rule.get('window_days') is None and not overlaps(a, b, period[1], period[2])
+            exc = (exception_for(data, policy, pid, *(period[1:3] if outside_row else (a, b)))
+                   if state not in {"met", "unresolved"} else None)
             row = {"policy_id": policy_id, "policy_revision": policy["revision"], "policy_name": policy["name"],
                    "person_id": pid, "display_name": person_name,
                    "starts_on": rule["starts_on"], "ends_on": rule["ends_on"], "metric": metric,
@@ -1671,7 +1832,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                    "scope": dict(policy.get('_count_scope', scope)), "exception_id": exc["id"] if exc else None,
                    "line": (policy.get("template_line") or {}).get("line"), "line_id": (policy.get("template_line") or {}).get("id"),
                    "slot": (policy.get("template_line") or {}).get("slot"),
-                   **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {})}
+                   **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {}), **told}
             if quality_key is not None and (deficit := quota_row_deficit(row)) is not None:
                 prior = quality_measurements.get(quality_key)
                 if prior is None or prior['worst_row'] is None or deficit > prior['worst_deficit']:
@@ -1735,6 +1896,10 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                                 base_actual = _measured(metric, base_contrib[2], base_contrib[5],
                                                         base_contrib[4], base_contrib[1], base_contrib[0])
                                 overridden = base_actual <= amount + 1e-9
+                                if overridden and real:
+                                    left = real_periods.worst(real, pid, rule['starts_on'], without=lambda s_row, p_row: (
+                                        has_override_reason(p_row) and (s_row.get('id'), pid) not in overlap_pairs))
+                                    overridden = left is None or left[0] <= amount + 1e-9
                 severity = "warning" if exc or overridden or comparison == "target" or row["severity"] == "advisory" else "error"
                 add(code, "Approved full-block quota exception applies" if exc else policy["name"],
                     shift=single_shift, person=pid, a=a, b=b, severity=severity, rule=policy, extra={
@@ -1745,7 +1910,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         'quota_bound': bound,
                         'affected_shift_ids': affected_shift_ids,
                         'contributing_assignments': [dict(item) for item in contributing],
-                        **({'override_applied': True} if overridden else {}),
+                        **({'override_applied': True} if overridden else {}), **told,
                         **({'slot': row['slot']} if row['slot'] is not None else {}),
                         **({'count_bucket': row['count_bucket']} if 'count_bucket' in row else {}),
                         # Keep each line's observation when the validator groups the visible issue.

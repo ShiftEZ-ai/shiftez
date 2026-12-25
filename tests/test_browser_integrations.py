@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 from packages.domain.time import now as clock_now
 from .governance_support import developer
-from .test_browser import browser, live_server, sign_in, navigate, wait_held  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 1000}
@@ -97,7 +97,7 @@ def test_a_typed_token_asks_before_leaving_the_page(github, browser, live_server
         navigate(page, 'configuration/integrations')
         panel = page.locator('.config-pane .integration')
         panel.get_by_label('Token', exact=True).fill('github_pat_123good')
-        tags = page.locator('.config-nav [data-section=tags]')
+        tags = config_section(page, 'tags')
         tags.click()
         # One unsaved-changes guard (dom.ts leaveGuard): Keep editing keeps the token; Discard changes leaves.
         guard = page.get_by_role('dialog', name='Leave this page?', exact=True)
@@ -123,13 +123,13 @@ def test_a_late_test_answer_keeps_the_next_pages_unsaved_guard(github, browser, 
         page.route('**/api/commands', lambda route: held.append(route), times=1)
         panel.get_by_role('button', name='Test').click()
         wait_held(page, held)
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
+        config_section(page, 'Department details').click()
         leave = page.get_by_label('Leave on planning issues', exact=True)
         leave.select_option('details')
         held[0].continue_()
         expect(page.get_by_role('status').filter(has_text='GitHub accepted the token').first).to_be_visible()
         # The Test answer arrived after leaving: Department settings still asks before its edit is lost.
-        page.locator('.config-nav [data-section=tags]').click()
+        config_section(page, 'tags').click()
         page.get_by_role('dialog', name='Leave this page?', exact=True).get_by_role('button', name='Keep editing', exact=True).click()
         expect(leave).to_have_value('details')
     finally:
@@ -150,7 +150,7 @@ def test_a_late_first_load_keeps_the_next_pages_unsaved_guard(github, browser, l
         with page.expect_response('**/api/integrations/github'):
             held[0].continue_()
         # Integrations loaded after the admin moved on: Department settings still asks before its edit is lost.
-        page.locator('.config-nav [data-section=tags]').click()
+        config_section(page, 'tags').click()
         page.get_by_role('dialog', name='Leave this page?', exact=True).get_by_role('button', name='Keep editing', exact=True).click()
         expect(leave).to_have_value('details')
     finally:

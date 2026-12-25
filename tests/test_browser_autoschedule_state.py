@@ -905,7 +905,7 @@ def test_failed_auto_check_is_said_once(browser, cp_server, h):
         expect(line).to_have_count(1)
         expect(line).to_contain_text(re.compile(r'^The check stopped( after \d+:\d\d)?\. ' + re.escape(why['what'])))
         line.get_by_role('button', name='Check again', exact=True).click()
-        expect(line).to_contain_text(re.compile(r'^The check stopped after \d+:\d\d\. (Check unavailable|No clear answer came back\. The rota was not changed)\.'))
+        expect(line).to_contain_text(re.compile(r'^The check stopped after \d+:\d\d\. (Check unavailable|No clear answer came back\. A check does not change the rota)\.'))
         expect(line).not_to_contain_text('saved')  # a check saves nothing on the rota
         expect(line).to_have_count(1)
         expect(line.get_by_role('button', name='Check again', exact=True)).to_be_visible()

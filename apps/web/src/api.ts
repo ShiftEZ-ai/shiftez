@@ -550,7 +550,7 @@ export const staleSessionInputs=(error:unknown,fingerprint?:string)=>error insta
 /** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (just as
  *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). A check saves
  *  nothing on the rota: its words follow "The check stopped after m:ss.". */
-export const unconfirmedWords=(kind:string)=>kind==='workspace.validate'?'No clear answer came back. The rota was not changed.':/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
+export const unconfirmedWords=(kind:string)=>kind==='workspace.validate'?'No clear answer came back. A check does not change the rota.':/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
   :'Couldn’t confirm whether it saved. Check it before trying again.';
 let confirming=0;
 /** The person's own saves whose outcome is being confirmed (the footer's "Checking whether it saved…"; D-4). */

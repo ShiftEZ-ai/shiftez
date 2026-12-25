@@ -12,7 +12,7 @@ import pytest
 
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
 from packages.contracts.schemas import PolicyDefinition
-from packages.domain.conditions import active_rules, with_tags
+from packages.domain.conditions import ScopeContextLimit, active_rules, with_tags
 from packages.domain.person_day import holds_on_day, night_duties, night_duty
 from packages.domain.time import local_midnight
 from packages.domain.validation import applicable_restriction_intervals, index_person_rows, policy_applies
@@ -186,6 +186,32 @@ def test_many_clinics_in_one_line_stay_one_question(h, facts, monkeypatch):
     ask = person_day.scope_applies
     monkeypatch.setattr(person_day, 'scope_applies', lambda *args: tried.append(1) or ask(*args))
     assert not listed(data, a, MONDAY) and len(tried) < 20
+
+
+def test_a_line_with_too_many_kinds_of_session_is_named_not_guessed(h, facts, monkeypatch):
+    """A line that cannot be settled is neither "holds" nor "does not hold"; the lines after it keep their answer."""
+    from packages.domain import person_day
+    a, clinic, other = h.seed['people'][0], *h.seed['services'][:2]
+    never = limit(3, who=tree(among('capability_ids', str(uuid.uuid4()))), where=tree(among('service_ids', clinic)))
+    easy, wrong_day = limit(2, where=tree(among('service_ids', other))), limit(1, weekdays=[1], where=tree(among('service_ids', clinic)))
+    data = resolved(facts, rule(h, 'workload_limit', never, easy, wrong_day))
+    by_line = {c['template_line']['id']: c for c in data['policies']}
+    monkeypatch.setattr(person_day, 'MAX_SESSIONS', 1)
+
+    def answer(source, budget):
+        data['_quota_subject_context_budget'] = [budget]
+        try:
+            return holds_on_day(data, by_line[source['id']], a, *bounds(data, MONDAY))
+        except ScopeContextLimit:
+            return None
+    assert answer(wrong_day, 0) is False  # needs no session: settled without the budget
+    assert answer(easy, 0) is None and answer(easy, 9) in (True, None)
+    monkeypatch.setattr(person_day, 'MAX_SESSIONS', 4096)
+    assert answer(easy, 9) is True and answer(easy, 0) is None
+    night = {'assignment_type_id': h.seed['type'], 'start': bounds(data, MONDAY)[0] + timedelta(hours=20), 'end': bounds(data, MONDAY)[1] + timedelta(hours=6)}
+    data['_quota_subject_context_budget'] = [0]
+    with pytest.raises(ScopeContextLimit):
+        night_duty(data, by_line[easy['id']], a, [night])
 
 
 def test_duties_over_midnight_give_the_answer_of_the_rota_check(h, facts):

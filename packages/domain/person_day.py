@@ -4,9 +4,10 @@ Quotas ask a different question (conditions.scope_has_duty_witness): whether a p
 answer leaves a line's days and hours out on purpose, so it cannot say what holds on a Monday.
 """
 from datetime import datetime, time, timedelta
-from itertools import combinations, islice
+from itertools import combinations
 
-from .conditions import ScopeContextLimit, _requirements, absolute_values, scope_applies, selector_scopes
+from .conditions import (ScopeContextLimit, SubjectContextBudgetExhausted, _requirements, absolute_values, scope_applies,
+                         selector_scopes)
 from .time import LocalTimeUnresolved, aware, zone_info
 from .validation import (ancestor_ids, applicable_restriction_intervals, person_rows, policy_applies, scope_intervals,
                          within_dates)
@@ -70,6 +71,19 @@ def _possible_sessions(data, scope, person_id, department_id, a, b, kind=None):
                            'location_id': lid, 'service_ids': service_ids, 'start': a, 'end': b}
 
 
+def _sessions_to_try(data, *of):
+    """The possible sessions, each paid from the budget that all lines of one request share with the quota reader."""
+    budget = data.get('_quota_subject_context_budget')
+    for tried, session in enumerate(_possible_sessions(data, *of)):
+        spent = budget is not None and budget[0] <= 0
+        if tried >= MAX_SESSIONS or spent:
+            raise (SubjectContextBudgetExhausted if spent else ScopeContextLimit)(
+                'Too many kinds of session to try: this line needs a narrower scope')
+        if budget is not None:
+            budget[0] -= 1
+        yield session
+
+
 def _in_period(rule, a, b, zone):
     return rule['kind'] not in ('block_quota', 'balance_goal') or within_dates(
         {field: rule.get(field) for field in ('starts_on', 'ends_on')}, a, b, zone)
@@ -85,7 +99,7 @@ def holds_on_day(data, copy, person_id, a, b):
     A session that runs past midnight is asked about on its own (`night_duty`).
 
     A line that depends on the person's leave is included without reading their leave, which not every reader may see.
-    When too many kinds of session would have to be tried, the line is included rather than left out."""
+    Raises ScopeContextLimit when too many kinds of session would have to be tried: then neither answer is known."""
     zone, rule, scope = data['organisation']['timezone'], copy['definition']['rule'], copy['definition']['scope']
     if not within_dates(copy, a, b, zone) or not _in_period(rule, a, b, zone):
         return False
@@ -101,14 +115,8 @@ def holds_on_day(data, copy, person_id, a, b):
             windows = [found for lo, hi in windows for found in scope_intervals(data, clock, None, lo, hi)]
         if not windows:
             return False
-        tried = 0
-        for shift in islice(_possible_sessions(data, scope, person_id, copy['department_id'], a, b), MAX_SESSIONS):
-            tried += 1
-            if scope_applies(data, scope, person_id, shift, *windows[0]):
-                return True
-        return tried == MAX_SESSIONS
-    except ScopeContextLimit:
-        return True
+        return any(scope_applies(data, scope, person_id, shift, *windows[0])
+                   for shift in _sessions_to_try(data, scope, person_id, copy['department_id'], a, b))
     except LocalTimeUnresolved:  # its hours begin or end at a time that the clocks skip or repeat
         day = a.astimezone(zone_info(zone)).weekday()
         return all(day in clock.get('weekdays', range(7)) for clock in clocks)
@@ -133,20 +141,21 @@ def night_duties(data, sessions, day, a, b):
 
 
 def night_duty(data, copy, person_id, duties):
-    """The first of these `night_duties` that the rota check applies this copy to, else None."""
+    """The first of these `night_duties` that the rota check applies this copy to, else None. Raises ScopeContextLimit as
+    `holds_on_day` does."""
     zone = data['organisation']['timezone']
     restriction = _without_leave(copy) if copy['definition']['rule']['kind'] == 'restriction' else None
     for duty in duties:
         start, end = duty['start'], duty['end']
         if not _in_period(copy['definition']['rule'], start, end, zone):
             continue
-        sessions = [duty] if 'service_ids' in duty else islice(_possible_sessions(
-            data, copy['definition']['scope'], person_id, copy['department_id'], start, end, duty['assignment_type_id']), MAX_SESSIONS)
+        sessions = [duty] if 'service_ids' in duty else _sessions_to_try(
+            data, copy['definition']['scope'], person_id, copy['department_id'], start, end, duty['assignment_type_id'])
         try:
             for session in sessions:
                 if policy_applies(data, copy, person_id, session, start, end) and (
                         restriction is None or next(applicable_restriction_intervals(data, restriction, person_id, session, start, end), None)):
                     return duty
-        except (ScopeContextLimit, LocalTimeUnresolved):
+        except LocalTimeUnresolved:
             return duty  # rather one line too many than one left out
     return None

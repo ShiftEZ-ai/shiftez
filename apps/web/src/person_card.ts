@@ -109,8 +109,8 @@ function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLEle
   const away=((card.availability?.availability||[]) as Row[]).filter(r=>Date.parse(String(r.end))>Date.now()).slice(0,2);
   if(away.length)facts.push(['Leave',el('span',{class:'pc-lines'},...away.map(r=>{const last=new Date(Date.parse(String(r.end))-1).toISOString();
     return el('span',{},`${formatDate(String(r.start),zone)} – ${formatDate(last,zone)}${r.label?' · '+r.label:''}`);}))]);
-  if(card.rules){const n=card.rules.length,words=`${n} appl${n===1?'ies':'y'}`;
-    facts.push(['Rules',n&&hooks.tab?button(words,()=>hooks.tab!('rules'),'',{class:'link-button'}):words]);}
+  if(card.rules){const n=card.rules.length,left=card.rules_incomplete||0,words=`${n} appl${n===1?'ies':'y'}${left?` · ${left} could not be worked out`:''}`;
+    facts.push(['Rules',(n||left)&&hooks.tab?button(words,()=>hooks.tab!('rules'),'',{class:'link-button'}):words]);}
   const links=[card.actions.includes('schedule.open')?button('Open in Schedule',()=>ctx.navigate(`schedule/week/${next?toLocal(next.start,zone).slice(0,10):today}?person=${encodeURIComponent(p.id)}`),'',{class:'link-button'}):null,
     card.actions.includes('availability.record')&&hooks.leave?button('Add leave',hooks.leave,'',{class:'link-button'}):null].filter(Boolean) as HTMLElement[];
   if(!facts.length&&!links.length)return null;

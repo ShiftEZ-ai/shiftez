@@ -119,7 +119,8 @@ def read(db, actor, person_id, upcoming=3, *, person=None):
         result['permitted_sections'].append('can_work')
     if actor.permits(*s.TEAM_READER_ROLES):
         from .policies import rules_for_person
-        result['rules'] = rules_for_person(db, actor, person_id, day)['rules']
+        found = rules_for_person(db, actor, person_id, day)
+        result['rules'], result['rules_incomplete'] = found['rules'], len(found['incomplete'])
         result['permitted_sections'].append('rules')
     if actor.permits(*s.PERMISSIONS['audit.read']):
         result['permitted_sections'].append('history')

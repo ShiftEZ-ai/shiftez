@@ -388,3 +388,25 @@ def test_only_this_hint_reads_every_day_and_only_when_two_lines_could_cover(h, a
     assert checked(h, exception) == before and asked == []
     checked(h, [*exception, line('max', 5, settings=WEEK, who=one('person_ids', b), weekdays=[0, 1])])
     assert asked == [1]  # once for the whole rule
+
+
+def test_a_copy_beside_a_covered_line_only_moves_the_numbers(h):
+    """The hint reads the lines without their copies and counts them as they were sent."""
+    a, b = h.seed['people'][:2]
+    at = one('service_ids', h.seed['services'][0])
+    third, everyone, own = lines = [line('max', 1, settings=WEEK, who=one('person_ids', b), where=at), line('max', 2, settings=WEEK),
+                                    line('max', 4, settings=WEEK, who=one('person_ids', a), where=at)]
+
+    def hint(sent):
+        response = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': sent})
+        assert response.status_code == 200 and len(response.json()['duplicates']) == len(sent) - len(lines), response.text
+        [found] = [w for w in response.json()['warnings'] if w['kind'] == 'no_effect']
+        assert sent[found['line']]['id'] == found['line_id'] and sent[found['other']]['id'] == found['other_id'] == found['behind'][0]
+        assert found['message'] == f"Covered by line {found['other'] + 1}: at most 2 is always reached first, as planned today"
+        return found['line_id'], found['other_id']
+    assert hint(lines) == (own['id'], everyone['id'])
+    for place in range(4):
+        assert hint([*lines[:place], {**third, 'id': str(uuid.uuid4())}, *lines[place:]]) == (own['id'], everyone['id']), place
+    # Of two alike that are both new, the first stands: it is the one that covers.
+    first = {**everyone, 'id': str(uuid.uuid4())}
+    assert hint([first, *lines]) == (own['id'], first['id'])

@@ -28,8 +28,8 @@ class Held:
     """A job this worker works on. `leaving`: it is being handed over, so only the hand-over still writes to it.
 
     Either its work has ended by itself and the result may be stored, or the stop breaks it off: whichever comes first."""
-    def __init__(self, job_id, attempt, brief=False):
-        self.job_id, self.attempt, self.brief = job_id, attempt, brief
+    def __init__(self, job_id, attempt, organisation_id=None, brief=False):
+        self.job_id, self.attempt, self.organisation_id, self.brief = job_id, attempt, organisation_id, brief
         self.stopped, self.leaving, self.handed = threading.Event(), threading.Event(), threading.Event()
         self.save = None  # stores what was found since the last heartbeat, until the time it is given
         self._lock, self._storing = threading.Lock(), False
@@ -68,15 +68,15 @@ class Held:
 
 
 class OrderlyStop:
-    """`hand_over(job_id, attempt, deadline=…)` writes one hand-over."""
+    """`hand_over(job_id, attempt, organisation_id=…, deadline=…)` writes one hand-over."""
     def __init__(self, hand_over=None):
         self.asked = threading.Event()
         self.sleeping = False  # the main thread only waits for its next pass
         self._write, self._lock = hand_over, threading.Lock()
         self._held, self._threads, self._deadline = set(), [], None
 
-    def hold(self, job_id, attempt, *, brief=False):
-        held = Held(job_id, attempt, brief)
+    def hold(self, job_id, attempt, *, organisation_id=None, brief=False):
+        held = Held(job_id, attempt, organisation_id, brief)
         with self._lock:
             self._held.add(held)
             if self.asked.is_set():  # claimed at the very moment of the stop: not even a short job begins
@@ -124,7 +124,7 @@ class OrderlyStop:
             saver.start()
             saver.join(max(0, until - time.monotonic()))
         try:  # a job that has ended meanwhile is left alone
-            self._write(held.job_id, held.attempt, deadline=self._deadline)
+            self._write(held.job_id, held.attempt, organisation_id=held.organisation_id, deadline=self._deadline)
         finally:
             held.handed.set()
 

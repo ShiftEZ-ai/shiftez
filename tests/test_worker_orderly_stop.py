@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import object_session
 
 from apps.api import models as m
 from apps.api.db import DatabaseCommitUnconfirmed, retry_write, transaction
@@ -54,7 +55,7 @@ def soon(seconds=5):
 
 
 def give_up(engine, claim):
-    worker.hand_over_job(engine, claim['id'], claim['attempt'], deadline=soon())
+    worker.hand_over_job(engine, claim['id'], claim['attempt'], organisation_id=claim['organisation_id'], deadline=soon())
 
 
 @BOTH
@@ -115,7 +116,7 @@ def test_linked_scheduling_counts_its_own_tries_the_same_way(h, two):
             row.status, row.attempts, row.worker_id, row.heartbeat_at = 'running', row.attempts + 1, 'old', m.now()
             attempt = row.attempts
         if how == 'stopped':
-            worker.hand_over_job(engine, job_id, attempt, deadline=soon())
+            worker.hand_over_job(engine, job_id, attempt, organisation_id=h.seed['organisation_id'], deadline=soon())
         retry_write(engine, lambda db: worker.recover_job(db, db.get(m.Job, job_id)))
         row = columns(h, job_id)
         return row['status'], row['read_metadata']['attempt_history'][-1]['status']
@@ -150,7 +151,7 @@ def test_every_late_write_of_the_stopped_worker_is_refused(h, two, when):
     assert not retry_write(engine, lambda db: worker.finish_job(db, claim, None, 'Cancelled'))
     with pytest.raises(worker.Problem, match='no longer current'):
         worker.prepare_deferred_generation(engine, first, settings)
-    worker.hand_over_job(engine, job_id, claim['attempt'], deadline=soon())  # not even a second hand-over
+    worker.hand_over_job(engine, job_id, claim['attempt'], organisation_id=claim['organisation_id'], deadline=soon())  # not even a second hand-over
     assert columns(h, job_id) == before
 
 
@@ -265,7 +266,7 @@ def test_a_database_that_is_away_leaves_the_run_to_its_lease(h, two, monkeypatch
 
     monkeypatch.setattr(worker, 'retry_write', away)
     until = soon(1.2)
-    worker.hand_over_job(engine, job_id, claim['attempt'], deadline=until)
+    worker.hand_over_job(engine, job_id, claim['attempt'], organisation_id=claim['organisation_id'], deadline=until)
     assert set(tries) == {until}
     said = [record.getMessage() for record in caplog.records]
     if trouble == 'away for a moment':
@@ -280,7 +281,7 @@ def test_a_database_that_is_away_leaves_the_run_to_its_lease(h, two, monkeypatch
 def stopped_in_the_search(h, monkeypatch, solving):
     """One pass of the old worker, stopped by `solving`; returns its stop."""
     engine = h.app.state.engine
-    stop = OrderlyStop(lambda job_id, attempt, deadline: worker.hand_over_job(engine, job_id, attempt, deadline=deadline))
+    stop = OrderlyStop(lambda job_id, attempt, **given: worker.hand_over_job(engine, job_id, attempt, **given))
     monkeypatch.setattr(cp_sat, 'generate', lambda snapshot, **kwargs: solving(stop, **kwargs))
     settings = replace(h.settings, generation_engine='cp_sat')
     worker.process_one(engine, settings=settings, stop=stop)
@@ -296,6 +297,26 @@ def reached(state, seconds=10):
             return False
         pause.wait(.03)
     return True
+
+
+@BOTH
+def test_the_hand_over_names_the_organisation_of_its_job(h, two, monkeypatch):
+    """Like every other write of a claimed job: its transaction is bound before it reads the row."""
+    job_id, bound, noted = generation_job(h), [], worker.with_hand_over
+
+    def note(job, *args, **kwargs):
+        bound.append((job.id, object_session(job).info.get('rota_organisation_id')))
+        return noted(job, *args, **kwargs)
+
+    monkeypatch.setattr(worker, 'with_hand_over', note)
+
+    def solving(stop, *, cancelled, **kwargs):
+        stop.ask()
+        cancelled_search(cancelled)
+
+    two('old')
+    stopped_in_the_search(h, monkeypatch, solving)
+    assert bound == [(job_id, h.seed['organisation_id'])] and columns(h, job_id)['worker_id'] is None
 
 
 def cancelled_search(cancelled):
@@ -391,7 +412,7 @@ def test_the_end_of_the_search_is_never_stored_as_the_result(h, two, monkeypatch
 def test_a_run_that_is_still_being_prepared_is_handed_over(h, two, monkeypatch):
     """The preparation holds the row of the job throughout: it ends before its next statement."""
     job_id, engine = generation_job(h), two('old')
-    stop = OrderlyStop(lambda job_id, attempt, deadline: worker.hand_over_job(engine, job_id, attempt, deadline=deadline))
+    stop = OrderlyStop(lambda job_id, attempt, **given: worker.hand_over_job(engine, job_id, attempt, **given))
     bind = worker.bind_organisation
     asked = []
 
@@ -410,7 +431,7 @@ def test_a_run_that_is_still_being_prepared_is_handed_over(h, two, monkeypatch):
 
 def test_a_job_claimed_at_the_very_moment_of_the_stop_is_handed_over_too():
     done = []
-    stop = OrderlyStop(lambda job_id, attempt, deadline: done.append((job_id, attempt)))
+    stop = OrderlyStop(lambda job_id, attempt, **_: done.append((job_id, attempt)))
     stop.ask()
     held = stop.hold('late', 3)
     stop.wait()
@@ -763,7 +784,7 @@ def test_the_schedule_is_as_good_as_without_the_stop(h, two, monkeypatch, moment
     _, whole = finish(job('In one go'))
     assert whole[0] == 'candidate_feasible' and whole[1] and len(whole[2]) == 6
     job_id, engine = job('With a stop'), two('old')
-    stop = OrderlyStop(lambda job_id, attempt, deadline: worker.hand_over_job(engine, job_id, attempt, deadline=deadline))
+    stop = OrderlyStop(lambda job_id, attempt, **given: worker.hand_over_job(engine, job_id, attempt, **given))
     place, name = {'being prepared': (worker, 'prepare_deferred_generation'), 'searching': (SolverControl, 'solve'),
                    'storing the result': (worker, 'prepare_generation_finish')}[moment]
     real, calls = getattr(place, name), []
@@ -817,7 +838,7 @@ def queued_check(h):
 def test_a_signal_never_throws_away_a_computed_result(h, two, monkeypatch, kind):
     job_id, engine = generation_job(h) if kind == 'generation' else queued_check(h), two('old')
     monkeypatch.setattr(cp_sat, 'generate', lambda *args, **kwargs: {'status': 'needs_more_time', 'additions': [], 'removals': []})
-    stop = OrderlyStop(lambda job_id, attempt, deadline: worker.hand_over_job(engine, job_id, attempt, deadline=deadline))
+    stop = OrderlyStop(lambda job_id, attempt, **given: worker.hand_over_job(engine, job_id, attempt, **given))
     with when_computed(stop.ask):
         assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'), stop=stop)
     stop.wait()
@@ -856,7 +877,7 @@ def test_how_long_a_stop_waits_for_a_job(monkeypatch, job):
     monkeypatch.setattr(orderly_stop, 'BRIEF_SECONDS', .2)
     monkeypatch.setattr(orderly_stop, 'STORE_SECONDS', .4)
     written, ends = [], job == 'a short job that ends'
-    stop = OrderlyStop(lambda job_id, attempt, deadline: written.append((job_id, held.leaving.is_set())))
+    stop = OrderlyStop(lambda job_id, attempt, **_: written.append((job_id, held.leaving.is_set())))
     held = stop.hold('job', 1, brief=job.startswith('a short job'))
     if job == 'a result that is never stored':
         assert held.computed()

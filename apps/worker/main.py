@@ -1331,7 +1331,7 @@ def end_lease(engine, job_id, attempt):
         log.warning('job_lease_end_failed', extra={'job_id': job_id, 'error_code': failure_code(exc)})
 
 
-def hand_over_job(engine, job_id, attempt, *, deadline):
+def hand_over_job(engine, job_id, attempt, *, organisation_id, deadline):
     """Give up a job of this worker, which is being stopped, so that the next worker recovers it at once.
 
     One short write, tried until `deadline`. The job keeps its attempt number and loses its owner, so whatever this worker
@@ -1350,7 +1350,7 @@ def hand_over_job(engine, job_id, attempt, *, deadline):
         live.signal(db, live.job_topic(job.department_id, job.id), scope=live.WORKER_JOB_WAKE_SCOPE, id=job.id)
         return True
 
-    engine = engine.execution_options(rota_defer_busy_writer=False)
+    engine = organisation_engine(engine.execution_options(rota_defer_busy_writer=False), organisation_id)
     while True:
         try:  # the row's own lock is enough, as for a sign of life
             if retry_write(engine, write, serialize=False, deadline=deadline):
@@ -2827,7 +2827,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         departments = set() if claim_first else housekeeping(engine, settings)
         claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
         claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
-    held = stop.hold(claim['id'], claim['attempt'], brief=claim['kind'] != 'generation') if claim else None
+    held = (stop.hold(claim['id'], claim['attempt'], organisation_id=claim['organisation_id'], brief=claim['kind'] != 'generation')
+            if claim else None)
     if recovered is not None:
         recovered()
     # Recover a crash after final validation before TTL pruning can release its private checkpoint.
@@ -3923,7 +3924,7 @@ def main():
                                   name='score-check-worker', daemon=True)
     notification_stopped = threading.Event()
     job_wake = wakes = threading.Event()
-    stop = OrderlyStop(lambda job_id, attempt, deadline: hand_over_job(engine, job_id, attempt, deadline=deadline))
+    stop = OrderlyStop(lambda job_id, attempt, **given: hand_over_job(engine, job_id, attempt, **given))
     short_lanes = []
     if not args.once and not args.push_only:
         # One check lane per check slot, so with three or more interactive slots checks such as two drafts' proofs

@@ -28,6 +28,14 @@ export const PEOPLE_SORTS=[{key:'hours',label:'Hours'},{key:'name',label:'Name'}
 /** Whether the People search finds a person (`q` trimmed, lower case): their name, code or one of their tags. Print or
  *  export reads the same when it lists a People view's sessions as data. */
 export const findsPerson=(p:Row,q:string,code:(p:Row)=>string)=>fullNameOf(p).toLowerCase().includes(q)||code(p).toLowerCase().includes(q)||((p.tags||[]) as string[]).some(t=>t.toLowerCase().includes(q));
+/** A person's first two tags. A tag chip's words are its whole meaning (its hue only repeats the tag): no key entry of its own. */
+export const tagChips=(p:Row)=>((p.tags||[]) as string[]).slice(0,2).map(t=>{const c=tagChip(t);c.dataset.lgSelf='';return c;});
+/** Each person's must-fix findings on a session, by "person:session". */
+export function dutyIssues(w:WorkspaceData['workspace']):Map<string,Row[]>{
+  const out=new Map<string,Row[]>();for(const f of (w.validation?.findings||[]) as unknown as Row[])if(f.person_id&&f.shift_id&&f.severity==='error'){const k=f.person_id+':'+f.shift_id;out.set(k,[...(out.get(k)||[]),f]);}
+  return out;}
+/** A trainee's recorded supervisor on the same session (never rank or team lead): their id, or ''. */
+export const supervisorOn=(s:Row,p:Row):string=>p.participation==='trainee'&&p.supervisor_person_id&&(s.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?String(p.supervisor_person_id):'';
 let redrawPeople:(()=>void)|null=null;
 /** Redraw the open People view after its find, group or sort changed (no reload). */
 export function refreshPeople(){redrawPeople?.();}
@@ -58,7 +66,8 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
     const block=a.counts_as_unavailable!==false,name=leaveTypeName(a);
     const words=block?'On leave or away'+(name?' · '+name:''):`${name||'Leave'} · does not block duties`;
     cell.classList.add(block?'leave':'leave-soft');cell.setAttribute('data-tip',words);
-    cell.querySelector(':scope>.pg-rot')?.remove();  // a rotation is named only on a day with no leave (rotationLayer)
+    // A rotation is named only on a day with no leave (rotationLayer).
+    const rot=cell.querySelector(':scope>.pg-rot');if(rot){const said=cell.getAttribute('aria-label');if(said)cell.setAttribute('aria-label',said.replace(' · '+rot.getAttribute('aria-label'),''));rot.remove();}
     const pt=cell.querySelector<HTMLElement>(':scope>.pg-pt[data-own]');if(pt){pt.setAttribute('aria-label',pt.dataset.own!);pt.dataset.tip=pt.dataset.own!;}  // so PT no longer names it
     // The cell is the drawn mark (its pattern), stamped as its key entry (dom.ts legend `mark`).
     if(block)key.mark(cell,'leave',el('span',{class:'pg-leave-key','aria-hidden':'true'}),'Leave or away');else key.mark(cell,'leave-soft',el('span',{class:'pg-leave-key soft','aria-hidden':'true'}),'Leave that does not block duties');
@@ -128,6 +137,8 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   const shortOf=new Map((ctx.catalogues.rotation_types||[]).map(r=>[r.id,r.short_name as string|undefined]));
   const covers=(x:TimelineItem,d:string)=>x.starts_on<=d&&(!x.ends_on||d<x.ends_on);
   const ptKey=()=>el('span',{class:'pg-pt','aria-hidden':'true'},'PT');
+  // A cell with a name of its own (the grid of codes) says it there: that name replaces what the cell holds.
+  const say=(cell:HTMLElement,words:string)=>{const l=cell.getAttribute('aria-label');if(l)cell.setAttribute('aria-label',l+' · '+words);};
   const mark=(cell:HTMLElement,pid:string,d:string,oneLine:boolean)=>{
     const mine=(items?.get(pid)||[]).filter(x=>covers(x,d));
     const r=mine.find(x=>x.kind==='rotation');
@@ -135,13 +146,14 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
     if(r&&!cell.querySelector(':scope>.pg-chip')&&!cell.classList.contains('leave')&&!cell.classList.contains('leave-soft')){
       const short=shortOf.get(String(r.details?.rotation_type_id))||r.label,words='Rotation · '+r.label;
       cell.prepend(rot=key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot','aria-hidden':'true'},short),short===r.label?'Rotation':words,2));
+      say(cell,words);
       run={pid,next:addDays(d,1),short,n:run.pid===pid&&run.next===d&&run.short===short?run.n+1:0};
       if(weekView.look&&!weekView.forPrint)rot.classList.add(run.n%7?'on':'named');}
     if(!mine.some(x=>x.kind==='protected_time'))return;
     const kept=mine.filter(x=>x.kind==='protected_time').map(x=>x.label).filter(x=>x&&x!=='Protected time');
     const words=['Protected time',...new Set(kept)].join(' · ');
     const pt=key.mark(el('span',{class:'pg-pt',role:'img','aria-label':words,'data-tip':words},'PT'),'pt',ptKey(),'Protected time',2);
-    cell.append(pt);
+    cell.append(pt);say(cell,words);
     if(!oneLine)return;
     const duty=cell.querySelector<HTMLElement>(':scope>.pg-more')||cell.querySelector<HTMLElement>(':scope>.pg-chip');
     if(duty){
@@ -193,7 +205,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   const byPerson=new Map<string,{shift:Row;p:Row}[]>();
   for(const s of visible)for(const p of s.participants){if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
   // A person's must-fix findings on a session, as the one issue item (issue_marker.ts; UIUX-AUDIT L5: no "!" chip of its own).
-  const issues=new Map<string,Row[]>();for(const f of (w.validation?.findings||[]) as unknown as Row[])if(f.person_id&&f.shift_id&&f.severity==='error'){const k=f.person_id+':'+f.shift_id;issues.set(k,[...(issues.get(k)||[]),f]);}
+  const issues=dutyIssues(w);
   // A breach of the person's own rule (a quota) with its cause: said on their row in words, the cause on hover and in
   // the rules panel the row opens (findings.ts causeText).
   const breaches=personBreaches(w),breachMark=(list:string[])=>breachTag(key,list);
@@ -237,8 +249,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     const personById=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
     let people=ctx.catalogues.people.filter(p=>byPerson.has(p.id)||(!filtered&&p.active!==false));
     if(q)people=people.filter(p=>findsPerson(p,q,hooks.code));
-    // A trainee's recorded supervisor on the same session (never rank or team lead).
-    const leadOf=(shift:Row,p:Row)=>p.participation==='trainee'&&p.supervisor_person_id&&(shift.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?personById.get(p.supervisor_person_id):undefined;
+    const leadOf=(shift:Row,p:Row)=>personById.get(supervisorOn(shift,p));
     // The view's names: only people whose labels clash among the rows shown expand (person_label.ts distinctNames); on
     // paper, among the supervisors its duties name too, so a supervisor reads the same on every duty and on their row.
     // A duty's supervisor line is their name only (the label without contact parts); clashes are read in that label for
@@ -247,7 +258,9 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     const nameFn=weekView.forPrint?paperLabels:distinctNames;
     const all=[...people,...leads],bare=withoutContact(),leadName=nameFn(all,bare);
     const hours=new Map(people.map(p=>[p.id,hoursOf(p.id)])),named=nameFn(all,undefined,leads.length?bare:undefined);
-    people.sort((a,b)=>state.sort==='name'?fullNameOf(a).localeCompare(fullNameOf(b)):state.sort==='name-desc'?fullNameOf(b).localeCompare(fullNameOf(a)):state.sort==='hours-asc'?hours.get(a.id)!-hours.get(b.id)!:hours.get(b.id)!-hours.get(a.id)!);
+    // The new look sorts by any of its fields; today's by name or hours.
+    const byView=weekView.look?.table?.people(id=>({hours:hours.get(id)||0,duties:(byPerson.get(id)||[]).length}),days[0]);
+    people.sort((a,b)=>byView?byView(a.id,b.id):state.sort==='name'?fullNameOf(a).localeCompare(fullNameOf(b)):state.sort==='name-desc'?fullNameOf(b).localeCompare(fullNameOf(a)):state.sort==='hours-asc'?hours.get(a.id)!-hours.get(b.id)!:hours.get(b.id)!-hours.get(a.id)!);
     const groups=new Map<string,Row[]>(),groupName=new Map<string,string>();
     // Supervision teams (CA-03) come from each assignment's recorded supervisor on that same session (planner_teams.ts
     // teamOf): a trainee supervised by B one day and C the next is in both teams, each with only its own duties. Team
@@ -308,12 +321,10 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         const only=scopeOf(person.id),mine=(byPerson.get(person.id)||[]).filter(x=>!only||only.has(x.shift.id));
         // A team's row counts that team's duties only, so the person's whole-rota quotas are not set against it.
         const part=!!only&&only.size<(byPerson.get(person.id)||[]).length;
-        // A tag chip's words are its whole meaning (its hue only repeats the tag): no key entry of its own.
-        const tags=((person.tags||[]) as string[]).slice(0,2).map(t=>{const c=tagChip(t);c.dataset.lgSelf='';return c;});
         // Colour by person: the dot is that hue's mark (Colour by person reads no session).
         const dot=weekView.colourBy==='person'?el('span',{class:'person-dot','aria-hidden':'true'}):null;dot?.classList.add('duty-'+colours.seenChip({} as Row,person.id,dot));
         const row=el('div',{class:'pg-row person-group'+(name.startsWith('team:')&&name!=='team:'+person.id?' pg-under':''),role:'row','data-row-person':person.id},attachMenu(tag(el('div',{class:'pg-name',role:'rowheader'},describePerson(el('strong',{class:'truncate'},dot,named(person)),person.id,fullNameOf(person)),
-          el('small',{class:'truncate'},breaches.has(person.id)?breachMark(breaches.get(person.id)!):'',hooks.code(person),...tags)),{kind:'person',person:person.id,label:fullNameOf(person),sub:[rankOf(person.id),hooks.code(person)].join(' · '),days,shifts:mine.map(x=>x.shift.id)},{pin:true}),hooks.menu,{person_id:person.id,day:days[0]},'Actions for '+fullNameOf(person)));
+          el('small',{class:'truncate'},breaches.has(person.id)?breachMark(breaches.get(person.id)!):'',hooks.code(person),...tagChips(person))),{kind:'person',person:person.id,label:fullNameOf(person),sub:[rankOf(person.id),hooks.code(person)].join(' · '),days,shifts:mine.map(x=>x.shift.id)},{pin:true}),hooks.menu,{person_id:person.id,day:days[0]},'Actions for '+fullNameOf(person)));
         const onDay=new Map<string,typeof mine>();for(const x of mine){const d=dayOf(x.shift);onDay.set(d,[...(onDay.get(d)||[]),x]);}
         for(const d of days){
           const items=onDay.get(d)||[],more=uniform&&items.length>1;

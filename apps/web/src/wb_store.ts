@@ -75,6 +75,8 @@ export class ViewStore<V extends WbView=WbView>{
     if(!this.#tab(id)||id===this.#open)return;
     // Chosen again: shown as it is now, whoever changed it (keepShown).
     this.#ghost=null;this.#rows=takeView(this.#rows,id);this.#build();this.#open=this.#kept.open=id;this.#view=this.#shown(id);this.#keep();this.#say('tabs');this.#say('view');}
+  /** Opens the view a link names. One not known was perhaps shared since the views were read: they are read again. */
+  async reach(id:string):Promise<void>{if(!this.#tab(this.#standing(id)))await this.refresh(true);this.open(id);}
   /** Back to the view as it was saved. */
   discard(){delete this.#kept.drafts[this.#open];this.#rows=takeView(this.#rows,this.#open);this.#build();this.#view=this.#shown(this.#open);this.#keep();this.#say('view');this.#say('tabs');}
   /** Back to how it came: a built-in view's own options, or a plain view with this layout. Not saved. */
@@ -147,7 +149,10 @@ export class ViewStore<V extends WbView=WbView>{
   /** Whether this person has a default of their own for this screen size, which can be cleared for the department's. */
   get ownDefaultSet():boolean{return !!ownDefault(this.#defaults).set;}
   /** The view's address: its page with this view open, on the draft it shows now. */
-  link():string{const [base,route='']=location.href.split('#'),[path,query='']=route.split('?'),draft=new URLSearchParams(query).get('edit');
+  link():string{const [base,route='']=location.href.split('#'),[path,query='']=route.split('?'),asked=new URLSearchParams(query),draft=asked.get('edit');
+    // The Schedule names its view in the path, with the day and the draft or published version it shows.
+    if(this.page==='schedule'){const day=/\/(\d{4}-\d{2}-\d{2})$/.exec(path)?.[1],keep=new URLSearchParams();for(const k of ['edit','source'])if(asked.get(k))keep.set(k,asked.get(k)!);
+      return `${base}#schedule/v.${encodeURIComponent(this.#open)}${day?'/'+day:''}${keep.size?'?'+keep:''}`;}
     return `${base}#${path}?${draft?`edit=${encodeURIComponent(draft)}&`:''}view=${encodeURIComponent(this.#open)}`;}
 
   /** The saved views read again; the one on screen keeps what it shows until it is chosen again. */
@@ -158,7 +163,7 @@ export class ViewStore<V extends WbView=WbView>{
   /** Asked again when the tabs are opened: a colleague may have shared or changed one. */
   async look():Promise<void>{try{this.#take(await viewsNow<Definition>(KEY[this.page]));this.#say('tabs');}catch{/* the list known stays */}}
 
-  async #load(asked:string){await this.refresh();
+  async #load(asked:string){await this.refresh();if(asked&&!this.error&&!this.#tab(this.#standing(asked)))await this.refresh(true);
     const own=ownDefault(this.#defaults),d=this.#defaults,has=(id:string)=>!!id&&!!this.#tab(id);
     const standard=own.set?own.id||this.#kept.first||this.#builtIns[0].id:d.department_set?d.department_view_id||this.#builtIns[0].id:'';
     // The address first, then what this visit left open, then the default, then the first tab.

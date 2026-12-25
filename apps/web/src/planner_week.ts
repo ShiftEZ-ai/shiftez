@@ -23,7 +23,7 @@ import {routeHash} from './routes.js';
 import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
-import type {ToolbarSpec,SortKey} from './table_view.js';
+import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {listFacts,tagChips,whoChips} from './person_chips.js';
@@ -131,7 +131,7 @@ export interface WeekHooks {
   /** Lock or unlock a draft session in one click (Undo in the message; no reason or preview for a draft). */
   lock?:(shift:Row,on:boolean)=>Promise<void>;
   /** The List view's table: the planner's toolbar offers its Group and Sort. */
-  onTable?:(parts:{group?:TableParts['group'];sort?:TableParts['sort'];view?:TableParts['view']})=>void;
+  onTable?:(parts:{group?:TableParts['group'];sort?:TableParts['sort'];view?:TableParts['view'];/** What may be hidden and moved. */columns?:{key:string;label:string}[]})=>void;
   /** The Why tab's rule names, rule sheet and "Allow once…" (the exception form). */
   why?:WhyRules;
   /** Exchange this assignment with another (the Exchange dialog, first side filled): the chip menu's Exchange with… */
@@ -145,6 +145,15 @@ export interface WeekHooks {
 type TableParts=Omit<ToolbarSpec,'label'>;
 export type MenuTarget={shift?:Row;day?:string;person_id?:string;shifts?:Row[]};
 export type MenuEntry={label:string;icon:IconName;run:()=>void;hint?:string};
+/** Replace, Exchange, Remove and Move for a person on a session, in every layout's menu. */
+export const assignmentEntries=(hooks:WeekHooks,s:Row,p:Row,w:Row,open:(next:Omit<Panel,'workspace'>)=>void=next=>openCurrent?.open(next)):MenuEntry[]=>!hooks.editable||hooks.open||s.locked||isClosed(s)||heldFixed(hooks,p)?[]:[
+  {label:'Replace…',icon:'people',run:()=>open({kind:'fill',shift:s.id,replace:p.id})},
+  ...(hooks.exchange?[{label:'Exchange with…',icon:'swap' as IconName,run:()=>hooks.exchange!(p.id)}]:[]),
+  {label:'Remove from this session',icon:'trash',run:()=>void removeFromPanel(hooks,w,s,p.id).catch(reportError)},
+  ...(hooks.move?[{label:'Move to…',icon:'route' as IconName,run:()=>hooks.move!(p.id)}]:[])];
+/** Lock / Unlock this session: one click, Undo in the message. */
+export const lockEntries=(hooks:WeekHooks,s:Row):MenuEntry[]=>hooks.editable&&hooks.lock&&!isClosed(s)?[{label:s.locked?'Unlock this session':'Lock this session',icon:'lock',
+  hint:hooks.sessionsHeld?onlyRotaCoordinator('lock'):s.locked?'Lets you and auto-schedule change it':'Auto-schedule keeps it as it is',run:()=>void hooks.lock!(s,!s.locked)}]:[];
 /** Row, day and person heads get a ⋯ button (shown on hover) and a right-click menu. */
 export function attachMenu(node:HTMLElement,menu:WeekHooks['menu'],target:MenuTarget,label:string){
   if(!menu)return node;
@@ -199,7 +208,7 @@ export type SummaryCell={shut:boolean;sessions:Row[];have:number;need:number;sta
 export type DayNumbers={have:number;need:number;short:boolean;over:boolean;pct:number;fix:number};
 export type TableLook={/** People with no duty in these days have a row too. */everyone:()=>boolean;/** Leave and wishes on a person's days. */leave:()=>boolean;
   day:(head:HTMLElement,day:string,n:DayNumbers|null,/** More days than a week: the number of people away has no room. */narrow:boolean)=>void;chip:(chip:HTMLElement,session:Row,timed:boolean)=>void;
-  /** The view's sort on two people; 0 leaves them to their names. */people:(a:{hours:number;duties:number;name:string},b:{hours:number;duties:number;name:string})=>number};
+  /** The view's sort on people by id, given each one's load; ties by name. `day`: the one their rank is read on. */people:(load:(id:string)=>{hours:number;duties:number},day:string)=>(a:string,b:string)=>number};
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
   /** The colour of a session, or of one duty on it (the view's palette and colour rules). */tint?:(s:Row,p?:Row)=>string;
   /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;
@@ -208,6 +217,7 @@ export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,session
   /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;
   /** A day's heading, for what the view adds to it. */day?:(head:HTMLElement,day:string)=>void;
   /** The grid of codes and counts (schedule_grid.ts), dressed. */table?:TableLook;
+  /** The List's columns and how the open view arranges its table. */list?:(columns:Column<Row>[],sessions:Row[])=>Pick<TableSpec<Row>,'columns'|'arrange'>;
   /** A group was opened or closed by hand. */folded?:()=>void;
   summary:(cell:SummaryCell)=>HTMLElement[];
   /** What stands under the grid on its days (the people panel), and the choice of a place to fill in it: false leaves it
@@ -579,16 +589,17 @@ export const markWeekend=<E extends Element>(key:Legend,n:E)=>key.mark(n,'weeken
 export const markToday=<E extends Element>(key:Legend,n:E)=>key.mark(n,'today',el('span',{class:'lg-swatch lg-today','aria-hidden':'true'}),'Today',LEGEND_ORDER.day);
 /** A chip's wish mark: the shared outline star; one that goes against the wish is also struck through
  *  (shape and words, never colour alone). */
-const wishMark=(kind:'grants'|'against')=>el('span',{class:'wk-wish-mark '+kind,'aria-hidden':'true'},icon('star'));
+export const wishMark=(kind:'grants'|'against')=>el('span',{class:'wk-wish-mark '+kind,'aria-hidden':'true'},icon('star'));
 /** A double booking's key entry (Week's mark and the agenda's tag). */
 const CLASH_SWATCH=()=>el('span',{class:'clash-tag','aria-hidden':'true'},icon('alert')),CLASH_WORDS='Double-booked: someone is on two sessions at once';
-const line=(tone:'ok'|'err'|'warn'|'info'|'na',title:string,detail='')=>el('li',{class:'hc-line '+tone},el('span',{class:'hc-icon','aria-hidden':'true'},tone==='ok'?'✓':tone==='na'?'–':tone==='info'?'i':'!'),el('span',{},el('strong',{},title),detail?el('small',{},detail):null));
+/** One line of a hover card. */
+export const line=(tone:'ok'|'err'|'warn'|'info'|'na',title:string,detail='')=>el('li',{class:'hc-line '+tone},el('span',{class:'hc-icon','aria-hidden':'true'},tone==='ok'?'✓':tone==='na'?'–':tone==='info'?'i':'!'),el('span',{},el('strong',{},title),detail?el('small',{},detail):null));
 /** "Why here" in an assignment's hover card: the score with this person on the session (fair share, preferences) and
  * each wish it grants or goes against, from the server's Why (the same answer as the session panel's Why tab). Asked only
  * after the pointer rests on the name (SI-04): sweeping across the grid reads nothing; shown when it arrives, never a
  * loading line. */
 const WHY_DWELL=700;
-function whyHere(w:Row,s:Row,personId:string):HTMLElement{
+export function whyHere(w:Row,s:Row,personId:string):HTMLElement{
   const list=el('ul',{class:'hc-lines','aria-label':'Why here'});list.hidden=true;
   window.setTimeout(()=>{if(!list.isConnected)return;
     whyOne(w,s.id,personId).then(r=>{
@@ -601,8 +612,14 @@ function whyHere(w:Row,s:Row,personId:string):HTMLElement{
     }).catch(()=>{});},WHY_DWELL);
   return list;
 }
+/** A person's hours and rest around a session, and what else they do that day: the lines of a name's card. */
+export function workLines(mine:Duty[],s:Row,dayOf:(s:Row)=>string,weekFrom:number,time:(s:Row)=>string,windowOnly=false):HTMLElement[]{
+  const f=workFacts(mine,s,dayOf,weekFrom),today=mine.filter(x=>x.s.id!==s.id&&dayOf(x.s)===dayOf(s));
+  return [...windowOnly?[]:[line('info',`${f.week} h this week · ${f.rota} h this rota`,f.rest===null?'No earlier duty':f.rest>=48?`Off ${Math.round(f.rest/24)} days before`:`Rested ${Math.round(f.rest)} h`)],
+    ...(today.length?[line('info','Also today',today.map(x=>`${x.s.type_snapshot.name} ${time(x.s)}`).join(' · '))]:[])];
+}
 const iconBtn=(label:string,glyph:'chevronLeft'|'chevronRight',run:()=>void,disabled:boolean)=>{const b=el('button',{type:'button',class:'icon-button','aria-label':label,'data-tip':label},icon(glyph)) as HTMLButtonElement;b.disabled=disabled;b.addEventListener('click',run);return b;};
-const hcHead=(badge:string,title:string,sub:string,cls='')=>el('div',{class:'hc-head'},el('span',{class:'hc-badge '+cls},badge),el('div',{},el('strong',{},title),el('small',{},sub)));
+export const hcHead=(badge:string,title:string,sub:string,cls='')=>el('div',{class:'hc-head'},el('span',{class:'hc-badge '+cls},badge),el('div',{},el('strong',{},title),el('small',{},sub)));
 
 /** Previous / period / next. The planner moves it into its toolbar beside the view picker; elsewhere it sits above the grid.
  *  The weekday names are their own spans: a narrow container drops them ("27 Sept – 10 Oct"), so the period fits whatever the font. */
@@ -1426,22 +1443,14 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       location:labelOf(locations.get(s.location_id)),service:svc,groupBy:weekView.groupBy,thenBy,rowTimeShown:!!prop('time').on});
   }
   /** Replace, Exchange, Remove and Move on a person's chip (LIVE-36, SR-14): a coordinator's draft session that may change. */
-  const chipEntries=(s:Row,p:Row,lw:Row):MenuEntry[]=>!hooks.editable||hooks.open||s.locked||isClosed(s)||heldFixed(hooks,p)?[]:[
-    {label:'Replace…',icon:'people',run:()=>openPanel({kind:'fill',shift:s.id,replace:p.id})},
-    ...(hooks.exchange?[{label:'Exchange with…',icon:'swap' as IconName,run:()=>hooks.exchange!(p.id)}]:[]),
-    {label:'Remove from this session',icon:'trash',run:()=>void removeFromPanel(hooks,lw,s,p.id).catch(reportError)},
-    ...(hooks.move?[{label:'Move to…',icon:'route' as IconName,run:()=>hooks.move!(p.id)}]:[])];
+  const chipEntries=(s:Row,p:Row,lw:Row)=>assignmentEntries(hooks,s,p,lw,openPanel);
   // A person's hours and rest from the whole rota before the toolbar's filters and My duties (the hover card's facts, SI-03).
   const weekFrom=((ctx.me.organisation.week_start??6)+1)%7;let rota=hooks.rota||hooks.unfiltered||data.shifts,facts=new Map<string,Duty[]>();
   function personFacts(s:Row,pid:string):HTMLElement[]{
     let mine=facts.get(pid);if(!mine){mine=attendance(rota,pid);facts.set(pid,mine);}
-    const f=workFacts(mine,s,dayOf,weekFrom),today=mine.filter(x=>x.s.id!==s.id&&dayOf(x.s)===dayOf(s));
-    return [...hooks.windowOnly?[]:[line('info',`${f.week} h this week · ${f.rota} h this rota`,f.rest===null?'No earlier duty':f.rest>=48?`Off ${Math.round(f.rest/24)} days before`:`Rested ${Math.round(f.rest)} h`)],
-      ...(today.length?[line('info','Also today',today.map(x=>`${x.s.type_snapshot.name} ${time(x.s)}`).join(' · '))]:[])];
+    return workLines(mine,s,dayOf,weekFrom,time,hooks.windowOnly);
   }
-  /** Lock / Unlock this session: one click, Undo in the message (a person's right-click menu). */
-  const lockEntry=(s:Row):MenuEntry[]=>hooks.editable&&hooks.lock&&!isClosed(s)?[{label:s.locked?'Unlock this session':'Lock this session',icon:'lock',
-    hint:hooks.sessionsHeld?onlyRotaCoordinator('lock'):s.locked?'Lets you and auto-schedule change it':'Auto-schedule keeps it as it is',run:()=>void hooks.lock!(s,!s.locked)}]:[];
+  const lockEntry=(s:Row)=>lockEntries(hooks,s);
   /** How many chips cellContent draws for a session, without drawing them (keep the two in step). */
   function chipCount(s:Row):number{
     if(isClosed(s))return 1;
@@ -2124,7 +2133,7 @@ async function removeFromPanel(hooks:WeekHooks,w:Row,shift:Row,assignment:string
   panelSaved(hooks,state,saved,removed&&state.tab!=='why'?{workspace:w.id,kind:'fill',shift:shift.id}:state);
 }
 /** What a save's reply says of the whole rota: nothing when it checked only the edit (the complete check follows). */
-const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
+export const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
 interface PanelInfo{when:string;place:string;cover:Cover|undefined;rulesFor:(s:Row)=>Promise<Row>;close:()=>void;/** Asks about a typed reason first, then goes on. */leave:Leave;/** × and Esc. */closeAsked:()=>void;open:(p:Omit<Panel,'workspace'>)=>void;range:Row[];
   /** Moves the schedule's ring to what the panel now explains, without drawing anything again (SI-40). */highlight:()=>void}
 function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks:WeekHooks,info:PanelInfo){
@@ -2369,23 +2378,30 @@ export const reasonRefusal=(code:string):'retry'|'final'|null=>['PERSON_UNAVAILA
  *  Coordinator's: shown, never offered as a change the server then refuses. */
 const heldFixed=(hooks:WeekHooks,p:Row)=>!!hooks.fixedHeld&&!!p.fixed;
 const FIXED_HELD='Fixed assignment. Only the Rota Coordinator changes it on this rota.';
+/** A candidate's break before the session; one under 11 hours is marked, though no rule blocks it. */
+export const restFact=(c:Row)=>c.rest_before_hours==null?'No earlier duty':c.rest_before_hours>=48?`Off ${Math.round(c.rest_before_hours/24)} days before`:`Rested ${Math.round(c.rest_before_hours)} h`;
+export const shortRest=(c:Row)=>c.rest_before_hours!=null&&c.rest_before_hours<11;
+export const SHORT_REST='Short break before this session. No rule blocks it, but check it is reasonable.';
+/** Their hours with this session, as the server counted them. */
+export const hourFacts=(c:Row):string[]=>[`${c.week_hours} h this week`,`${c.rota_hours} h this rota`];
+export const NOT_ALONE='Does not close the gap alone';
 /** The new Schedule's people panel (wb_bench.ts): the same ask, save and refusals as the session panel, for one place. */
 export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
   const key=`${w.id}:${w.revision}:${shift.id}:${replace}:`;
   const held=asks.held('bench',key,()=>({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision,...(replace?{replace_assignment_id:replace}:{})}));
   return {held,forget:()=>asks.forget(key),
-    /** True once saved; a refusal is said, and the rota read again when it moved on. */
-    assign:async(candidate:Row,result:Row):Promise<boolean>=>{
+    /** What the save says once saved; null after a refusal, which is said, and the rota read again when it moved on. */
+    assign:async(candidate:Row,result:Row):Promise<Saved|null>=>{
       const state=replace&&panel?.workspace===w.id&&panel.shift===shift.id&&panel.assignment===replace?panel:null;
       try{const saved=await assignCandidate(w,shift,candidate,result,'',replace?`${nameOf(candidate)} replaces ${leaver}`:`${nameOf(candidate)} added to ${shift.type_snapshot.name}`);
         asks.forget(key);
         // The one replaced was open beside the grid: whoever took the place is now, or the session until that is read.
         const now=((hooks.live?.().shifts||[]) as Row[]).find(s=>s.id===shift.id)?.participants.find((p:Row)=>p.person_id===candidate.person_id);
-        panelSaved(hooks,state,saved,state&&{workspace:w.id,shift:shift.id,...(now?{kind:'person',assignment:now.id}:{kind:'session'})});return true;}
+        panelSaved(hooks,state,saved,state&&{workspace:w.id,shift:shift.id,...(now?{kind:'person',assignment:now.id}:{kind:'session'})});return saved;}
       catch(error){asks.forget(key);
         if(error instanceof ReconcileRefusal){notify(error.message,'warning');void hooks.refresh().catch(reportError);}
         else notify((error as Error).message,'error',undefined,error);
-        return false;}}};
+        return null;}}};
 }
 /** Who can take a place (the draft fill panel, and Replace or Add on a published session): the server's candidates in its
  *  order, searchable, with their facts. The first who passes every rule is the one primary Assign; each Assign is named
@@ -2419,8 +2435,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     counted=[`${ok.length} can ${o.replace?'take over':'work this session'}`,...(warn.length?[`${warn.length} with a warning`]:[]),...(blocked.length&&!o.brief?[`${blocked.length} not available`]:[])].join(', ');
     const resolvesText=(c:Row)=>!issue||result.issue_gone?'':c.resolves===true?'Resolves '+issue.title:c.resolves===false?'Does not resolve '+issue.title+' alone':'';
     const resolves=(c:Row)=>resolvesText(c)?el('li',{class:c.resolves===true?'':'warn'},resolvesText(c)):null;
-    const facts=(c:Row)=>[c.rest_before_hours!=null?(c.rest_before_hours>=48?`Off ${Math.round(c.rest_before_hours/24)} days before`:`Rested ${Math.round(c.rest_before_hours)} h`):'No earlier duty',`${c.week_hours} h this week`,`${c.rota_hours} h this rota`,...(c.can_lead?['Can lead']:[])];
-    const shortRest=(c:Row)=>c.rest_before_hours!=null&&c.rest_before_hours<11;
+    const facts=(c:Row)=>[restFact(c),...hourFacts(c),...(c.can_lead?['Can lead']:[])];
     const others=(c:Row)=>c.status==='warn'?reasonLines(c).length-1+reasonsCut(c):0;
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
@@ -2430,7 +2445,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
-        reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
+        reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?SHORT_REST:undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},NOT_ALONE)):
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...warningLines(c,nameOf(c),({finding:f,text})=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?text:f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+text))),
         choose?supervisorPick(c,plan!):'');
     };

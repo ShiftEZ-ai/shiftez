@@ -49,7 +49,7 @@ export function filterWords(store:ViewStore<any>,fields:ConditionField[],group?:
 /** The weekdays a view leaves out, and the hours it is cut to, in words. */
 export const daysHidden=(v:ScheduleView)=>v.weekdays?weekOrder().filter(d=>!v.weekdays!.includes(d)).map(d=>WEEKDAYS[d].slice(0,3)).join(', '):'';
 export const QUICK_RULES:readonly {key:RulesView['quick'][number];name:string;icon:WbIcon}[]=[{key:'safety',name:'Safety',icon:'lock'},{key:'advisory',name:'Advisory and targets',icon:'target'},{key:'waiting',name:'Waiting for approval',icon:'hourglass'},{key:'recent',name:'Recently changed',icon:'history'}];
-const SORT_NAMES:Record<string,string>={time:'Time',service:'Service',type:'Duty type',location:'Location',trouble:'Needs fixing',filled:'Places filled',name:'Name',rank:'Rank',duties:'Duties',hours:'Hours',code:'Short code',reach:'People reached',lines:'Lines',attention:'To settle',own:'Own order',
+const SORT_NAMES:Record<string,string>={time:'Time',service:'Service',type:'Duty type',location:'Location',trouble:'Needs fixing',filled:'Places filled',name:'Name',rank:'Rank',duties:'Duties',hours:'Hours',code:'Short code',people:'People',reach:'People reached',lines:'Lines',attention:'To settle',own:'Own order',
   where:'Lines by where',measure:'Lines by measure',period:'Lines by period',numbers:'Lines by numbers',days:'Lines by days',valid:'Lines by valid'};
 export const sortName=(key:string)=>SORT_NAMES[key]||key;
 
@@ -89,7 +89,7 @@ const BENCH:Record<ScheduleView['bench']['on'],string>={always:'Always',auto:'Wh
 export const propsOf=(saved:ScheduleView['props'],surface:ItemSurface)=>propertiesOf(saved,surface).map(p=>p.key==='supervisor'&&!saved?.some(x=>x.key==='supervisor')?{...p,form:'box' as const}:p);
 export const surfaceOf=(v:ScheduleView):ItemSurface=>v.layout==='people'||v.cells==='codes'?'chip':v.layout==='month'?'pill':v.layout==='hours'?'bar':v.layout==='list'||v.layout==='coverage'?'agenda':'card';
 const PROP_ICONS:Record<PropKey,WbIcon>={label:'user',time:'clock',lead:'crown',overtime:'clock-plus',supervisor:'network',open:'plus',rule:'info',code:'type',location:'map-pin',duty:'tag',service:'service',hours:'hourglass',places:'percent',tags:'hash',people:'users',leave:'palmtree'};
-const SORT_WAYS:Record<string,[string,string]>={time:['Early','Late'],trouble:['First','Last'],filled:['Low','High'],duties:['Few','Many'],hours:['Few','Many'],lines:['Few','Many'],reach:['Few','Many'],attention:['Few','Many'],rank:['Own order','Reversed']};
+const SORT_WAYS:Record<string,[string,string]>={time:['Early','Late'],trouble:['First','Last'],filled:['Low','High'],duties:['Few','Many'],hours:['Few','Many'],people:['Few','Many'],lines:['Few','Many'],reach:['Few','Many'],attention:['Few','Many'],rank:['Own order','Reversed']};
 const moveTo=<T>(list:readonly T[],keys:readonly string[],key:(x:T)=>string)=>keys.map(k=>list.find(x=>key(x)===k)!).filter(Boolean);
 
 /** The panel. The page places it over its view; it is hidden until a page of it is opened. */
@@ -103,7 +103,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   const quietly=(edit:(v:any)=>void)=>{quiet=true;try{store.change(edit);}finally{quiet=false;}foots();};
 
   // ---- parts several pages share
-  const people=()=>S().rows!=='none'&&S().rows!=='duty'&&wbDim(S().rows as WbDim).person;
+  const people=()=>S().layout!=='list'&&S().rows!=='none'&&S().rows!=='duty'&&wbDim(S().rows as WbDim).person;
   const grid=()=>S().layout==='grid'||S().layout==='people'||S().layout==='coverage';
   const dimChoices=(slot:'rows'|'columns'|'group'|'then'):Choice[]=>{const v=S(),taken=takenBy(v,slot),cover=v.layout==='coverage';
     const where=(k:string)=>v.rows===k?'already the rows':v.columns===k?'already the columns':v.group===k?'already the group':'already Then by';
@@ -165,7 +165,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
         labelled('Show',el('div',{class:'wb-chips'},...props().filter(p=>offered(p.key)).map(p=>chipToggle(PROPERTY_NAMES[p.key].replace(/ \(.*\)$/,''),!!p.on,on=>toggleProp(p.key,on),{icon:PROP_ICONS[p.key]}))),wbIconButton('Order and style','sliders-horizontal',()=>go('details'),{size:14,cls:'small'})),el('hr',{}),
         labelled('Colour',colourChips(),wbIconButton('Icons, colours and colour rules','sliders-horizontal',()=>go('colour'),{size:14,cls:'small'})),
         labelled('Size',segmentRow<Density>('Size',DENSITY,v.size.density,k=>setS(x=>{x.size.density=k;})),wbIconButton('Text, columns and rows','sliders-horizontal',()=>go('size'),{size:14,cls:'small'})),el('hr',{}),
-        settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter')),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),
+        ...(host.planner||host.fields().length?[settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter'))]:[]),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),
         ...(wide()?[]:[settingsRow('Groups','layers',v.group==='none'?'None':({all:'All open',trouble:'Trouble open',none:'All closed'} as const)[v.open],()=>go('group'))]),settingsRow('Headings','rows-3',`${headCount()} shown`,()=>go('heads')),
         ...(teams&&offered('supervisor')?[settingsRow('Supervision teams','network',!teams.on?'Off':v.teamRows===0?'Number':teams.form==='box'?'Joined':'List',()=>go('teams'))]:[]),...(host.totals&&people()?[settingsRow('Totals for each person','gauge',`${totalsOf(v.totals).filter(t=>t.on!==false).length} shown`,()=>go('totals'))]:[]),
         ...(v.layout==='list'&&host.columns?[settingsRow('Columns','columns-3',v.columnsShown.hidden.length?`${v.columnsShown.hidden.length} hidden`:'',()=>go('columns'))]:[]),
@@ -183,7 +183,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       b.append(filterPart(()=>S().filter,(x,next)=>{x.filter=next;}));
       if(personPicked(v))b.append(groupHead('Show'),segmentRow<ScheduleView['personDisplay']>('Show',Object.entries(PLANNER_PERSON_DISPLAYS) as [ScheduleView['personDisplay'],string][],v.personDisplay,k=>setS(x=>{x.personDisplay=k;})));
       b.append(result());},
-    sort(b){sortPage(b,(people()?['name','rank','code','duties','hours']:['time','service','type','location','code','hours',...(host.planner?['trouble','filled']:[])]) as SortField[]);},
+    sort(b){sortPage(b,(people()?['name','rank','code','duties','hours']:['time','service','type','location','code','hours',...(S().layout==='list'?['people']:[]),...(host.planner?['trouble','filled']:[])]) as SortField[]);},
     group(b){const v=S();b.append(el('div',{class:'wb-axes'},axis('group','Group by'),wbIconButton('Swap Group by and Then by','arrow-left-right',()=>setS(x=>{if(x.then==='none')return;const {group,then,groupDir,thenDir}=x;Object.assign(x,{group:then,then:group,groupDir:thenDir,thenDir:groupDir,ownOrder:[],hiddenGroups:[],flipped:[]});}),{cls:'small',why:v.then==='none'?'Choose Then by first.':''}),v.group==='none'?el('span',{}):axis('then','Then by')));
       if(v.group==='none')return;
       b.append(groupHead('Order'),segmentRow<ScheduleView['groupOrder']>('Order',[['own','Own'],['az','By name'],...(host.planner?[['trouble','Trouble']] as ['trouble',string][]:[]),['most','Most']],v.groupOrder,k=>setS(x=>{x.groupOrder=k;})),

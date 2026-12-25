@@ -229,6 +229,7 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
  *  yet, columns of time or of a dimension). Cells a duty can be drawn in carry it as `data-units` ("session~person", start
  *  order); a count of places has `data-count` and its `data-sessions`; a row's hours `data-hours`, its duties `data-duties`. */
 export type LiveGrid={
+  /** Draws the rows still waiting for their batch: the live view reads every row once, when it starts. */ready?:()=>void;
   /** The cells a person's duty is drawn in (each row and column it is in); `make` adds the person's row where they have none. */
   cells:(shift:string,person:string,make:boolean)=>HTMLElement[];
   /** A session's places as drawn (a checked draft), or nothing. */cover:(shift:string)=>{required:number;available:number}|undefined;
@@ -248,7 +249,8 @@ const pairsOf=(op:Op):[[string,string][],[string,string][]]=>op.t==='fill'?[[],[
 /** The grid's code cells (a chip per duty code, "2×A" for repeats, past two codes the first and "+N") and Counts
  *  (numbers): what changed is drawn again in place; a duty given to another person flies when it is a chip in both cells. */
 export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
-  const counts=grid.classList.contains('ct-grid');
+  g.ready?.();
+  const counts=grid.classList.contains('ct-grid'),folds=grid.classList.contains('uniform')?1:2;
   const ids=(n:HTMLElement)=>(n.dataset.sessions||'').split(' ').filter(Boolean);
   const units=(n:HTMLElement)=>(n.dataset.units||'').split(' ').filter(Boolean);
   const sid=(u:string)=>u.split('~')[0],start=(u:string)=>String(c.shift(sid(u))?.start||'');
@@ -273,6 +275,8 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     if(h.hasAttribute('aria-label'))h.setAttribute('aria-label',`${Math.round(now)} hours`);};
   // The grid's name stamps the chip as what it now shows; the stamps of what it showed before go first.
   const named=(chip:HTMLElement,s:string,p:string,cell:HTMLElement,n:number)=>{chip.dataset.session=s;chip.dataset.person=p;chip.removeAttribute('data-lg');
+    // What was wrong with the duty it showed, and its supervisor, are not known of this one.
+    chip.querySelectorAll('.iss-mark,.clash-tag,.pr').forEach(x=>x.remove());chip.classList.remove('alone');
     chip.className=chip.className.replace(/\bduty-\S+/,'').trim()+' duty-'+c.duty(s).hue;chip.setAttribute('aria-label',g.name(s,cell,n,chip));};
   let carried=new Map<string,HTMLElement>();  // chips flying to their new cell (during one change's write)
   /** A cell: its duties in start order as the grid draws them; in Counts, how many. */
@@ -280,7 +284,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     cell.dataset.units=list.join(' ');
     if(counts){number(cell,list.length?String(list.length):'',style,m);said(cell,!list.length?'none':`${list.length} dut${list.length>1?'ies':'y'}`);return;}
     const byCode=new Map<string,string[]>();for(const u of list){const k=c.duty(sid(u)).code;byCode.set(k,[...(byCode.get(k)||[]),u]);}
-    const codes=[...byCode.entries()],drawn=codes.length>2?codes.slice(0,1):codes;
+    const codes=[...byCode.entries()],drawn=codes.length>folds?codes.slice(0,1):codes;
     const chips=[...cell.querySelectorAll<HTMLElement>(':scope>.pg-chip')];let prev:HTMLElement|null=null;
     drawn.forEach(([code,us],i)=>{
       const [s,p]=us[0].split('~'),text=us.length>1?`${us.length}×${code}`:code,x=chips[i],flown=us.length===1?carried.get(s):undefined;
@@ -324,8 +328,31 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
         play:()=>list.forEach((x,i)=>{const l=lasts[i];if(l)glide(x.chip,firsts[i],l,1,m);else flying--;})});
       return list.length;}};
 }
+/** Live lines a day of the Month draws before they are a number. */
+const LIVE_LINES=4;
+/** Month, Coverage, Board, Day by the hour and the grids of names: a Month day lists who joins and who leaves, Coverage
+ *  counts its places up, and in all of them what changed is ringed. The page draws the result when the run is done. */
+export function layoutView(grid:HTMLElement,c:Ctx):View{
+  const counts=new Map<string,HTMLElement[]>(),at=(s:string)=>[...grid.querySelectorAll<HTMLElement>(`[data-session~="${esc(s)}"]`)];
+  for(const n of grid.querySelectorAll<HTMLElement>('[data-have]'))for(const s of (n.dataset.sessions||'').split(' '))counts.set(s,[...(counts.get(s)||[]),n]);
+  const card=(s:string)=>grid.classList.contains('wl-month')?grid.querySelector<HTMLElement>(`.wl-day-head[data-day="${esc(c.day(s))}"]`)?.closest<HTMLElement>('.wl-day'):null;
+  const change=(s:string,p:string,sign:number,style:Style,m:Motion)=>{
+    for(const n of counts.get(s)||[]){n.dataset.have=String(Math.max(0,Number(n.dataset.have)+sign));const to=`${n.dataset.have}/${n.dataset.need}`,num=n.querySelector<HTMLElement>('.wl-n');
+      if(num&&num.textContent!==to){num.textContent=to;enter(num,style==='none'?style:'roll',m);}}
+    const day=card(s);if(!day)return;
+    const list=day.querySelector<HTMLElement>(':scope>.wl-live')||day.appendChild(el('div',{class:'wl-live','data-live-preview':''})),k=`${s}~${p}`,was=[...list.children].find(n=>(n as HTMLElement).dataset.line===k);
+    // Someone the run takes off again, or gives back, leaves no line.
+    if(was)was.remove();
+    else{const n=el('span',{class:'wl-line '+(sign>0?'proposed-add':'proposed-remove'),'data-line':k},el('b',{class:'truncate'},(sign>0?'+ ':'')+c.name(p)));list.append(n);enter(n,style==='fly'?'fade':style,m);}
+    const lines=[...list.children].filter(n=>n.matches('[data-line]')) as HTMLElement[];lines.forEach((n,i)=>{n.hidden=i>=LIVE_LINES;});
+    list.querySelector('.wl-more')?.remove();if(lines.length>LIVE_LINES)list.append(el('span',{class:'wl-more'},'+'+(lines.length-LIVE_LINES)));};
+  return {kind:'week',grid,rows:()=>0,
+    ring:op=>pairsOf(op).flat().flatMap(([s])=>{const day=card(s);return day?[day]:at(s);}),
+    apply(op,style,f,m){const [removes,adds]=pairsOf(op);f.add({write:()=>{for(const [s,p] of removes)change(s,p,-1,style,m);for(const [s,p] of adds)change(s,p,1,style,m);}});return 0;}};
+}
 function viewIn(root:ParentNode,c:Ctx):View|null{
-  const grid=root.querySelector<LiveHost>('.people-grid,.wk-grid');if(!grid)return null;
+  const grid=root.querySelector<LiveHost>('.people-grid,.wk-grid:not(.mx-grid)');
+  if(!grid){const other=root.querySelector<HTMLElement>('.wl-month,.wl-cover,.wl-board,.wl-hours,.mx-grid');return other&&layoutView(other,c);}
   return grid.live?rowsView(grid,c,grid.live):grid.classList.contains('wk-grid')?weekView(grid,c):peopleView(grid,c);
 }
 /** Shows a list of changes on a view in one frame: each in its style, flights within the cap, the rest in place.

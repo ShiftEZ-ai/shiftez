@@ -339,7 +339,6 @@ let enteredCollection=0, toolbarCalls=0, readViewsCalls=0, notifications=[];
 const permits=(...ks)=>ks.some(k=>hasAccess(me.roles,k));
 const phoneLite=()=>phoneQuery.matches;
 const phoneDraftOpen=()=>false;
-const workbenchOn=()=>false, routeView='';
 const zone=()=>me.organisation.timezone;
 const rangeNow=()=>schedView==='year'?'year':'week';
 const periodNow=(day,ws)=>periodFor(rangeNow(),day,ws);

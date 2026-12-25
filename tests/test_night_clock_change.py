@@ -119,3 +119,127 @@ def test_a_recurring_session_that_is_too_long_is_left_out_with_its_limit(h):
     saved = h.command('coordinator', 'series.expand', {'workspace_id': w['id'], 'series_ids': [long['id'], good['id']]}, revision=w['revision'])
     assert saved['created_count'] == 1 and [(row['name'], row['message']) for row in saved['left_out']] == [
         (long['name'], 'This session lasts 4 hours. The duty type Short duty allows 3 (Configuration › Duty types).')]
+
+
+TOO_LONG = ('This session lasts 14 hours, because the clocks go back during it. '
+            'The duty type Night allows 12 (Configuration › Duty types).')
+
+
+def night_shift(h, w, typ, first, person, **more):
+    """20:00 to 08:00 in London, starting on `first`."""
+    day = date.fromisoformat(first)
+    start, end = local_stamp(day, '20:00', 'Europe/London'), local_stamp(day + DAY, '08:00', 'Europe/London')
+    return h.shift(w, start.isoformat(), end.isoformat(), people=[person], typ=typ['id'], seed_restricted=True, **more)['workspace']
+
+
+def findings(h, w, person=None):
+    return [f for f in h.detail(w)['workspace']['validation']['findings'] if person is None or f.get('person_id') == person]
+
+
+def test_saving_a_recurring_session_is_refused_in_the_words_of_its_preview(london):
+    """The reviewer's example: 20:00 to 09:00 over 30 October 2027, at most 12 hours."""
+    from .test_series_overlap_api import preview
+    h = london
+    typ = h.configure('assignment_types', {'name': 'Night', 'starts_on': '2020-01-01', 'definition': {'maximum_duration_minutes': 720}})['record']
+    value = {'name': 'Long nights', 'starts_on': '2027-10-25', 'ends_on': '2027-11-05', 'assignment_type_id': typ['id'],
+             'location_id': h.seed['locations'][0], 'definition': {'timezone': 'Europe/London', 'anchor': '2027-10-25',
+             'service_ids': [h.seed['services'][0]], 'days': [{'weekday': 5, 'start_time': '20:00', 'end_time': '09:00'}]}}
+    shown = preview(h, value)
+    refused = h.configure('recurring_series', value, status=422)['error']
+    assert refused['code'] == 'SERIES_DURATION_INVALID'
+    assert refused['message'] == f'Sat 30 Oct 2027: {TOO_LONG} Change the weekly hours or exclude this date.'
+    assert refused['details']['invalid_duration_dates'] == ['2027-10-30']
+    assert refused['details']['invalid_duration_reasons'] == shown['invalid_duration_reasons'] == {'2027-10-30': TOO_LONG}
+
+
+def test_several_refused_dates_name_the_first_and_count_the_others():
+    from apps.api.errors import Problem
+    from apps.api.services.time_resolution import require_series_times
+    for dates, said in ((['2027-10-30', '2028-10-28'], ' 1 more date does not fit.'), (['2027-10-30', '2028-10-28', '2029-10-27'], ' 2 more dates do not fit.')):
+        with pytest.raises(Problem) as refused:
+            require_series_times([], dates, dict.fromkeys(dates, TOO_LONG))
+        assert refused.value.message == f'Sat 30 Oct 2027: {TOO_LONG}{said} Change the weekly hours or exclude these dates.'
+    require_series_times([], [], {})
+
+
+def test_the_rota_check_and_the_client_say_the_same_sentence(london, client_modules):
+    import json
+    import subprocess
+    from packages.domain.validation import evaluate
+    h = london
+    typ = h.configure('assignment_types', {'name': 'Night', 'starts_on': '2020-01-01', 'definition': {'maximum_duration_minutes': 900}})['record']
+    w = h.shift(h.workspace(start='2027-10-25', end='2027-11-08'), '2027-10-30T20:00:00+01:00', '2027-10-31T09:00:00+00:00',
+                people=[h.seed['people'][0]], typ=typ['id'], seed_restricted=True)['workspace']
+    data = h.snapshot(w)
+    for holder in (data['types'][typ['id']], data['shifts'][0]['type_snapshot']):
+        holder['definition']['maximum_duration_minutes'] = 720
+    found, = [f for f in evaluate(data)['findings'] if f['code'] == 'DURATION_LIMIT']
+    assert found['message'] == TOO_LONG and found['severity'] == 'error'
+    shown = subprocess.run(['node', '--input-type=module', '-e', """
+        globalThis.document={cookie:''};
+        const {plainFindings,findingMessage}=await import(process.argv[1]),f=JSON.parse(process.argv[2]);
+        console.log(JSON.stringify([findingMessage(f),plainFindings(f).message]));""",
+        (client_modules / 'findings.js').as_uri(), json.dumps(found)], capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(shown.stdout) == [TOO_LONG, TOO_LONG]
+
+
+@pytest.mark.parametrize('starts,ends,rest,refused', [
+    ('2027-10-31T07:00:00+00:00', '2027-10-31T11:00:00+00:00', 12, False),  # 11 hours on the wall, 12 real ones
+    ('2027-10-31T06:59:00+00:00', '2027-10-31T11:00:00+00:00', 12, True)])
+def test_rest_over_the_change_counts_real_hours(london, starts, ends, rest, refused):
+    """A day until 20:00 on Saturday, then Sunday morning: the hour that comes twice is an hour of rest."""
+    h = london
+    own = h.seed['people'][0]
+    h.policy({'kind': 'min_rest', 'hours': rest})
+    w = h.workspace(start='2027-10-25', end='2027-11-08')
+    w = h.shift(w, '2027-10-30T16:00:00+01:00', '2027-10-30T20:00:00+01:00', people=[own])['workspace']
+    w = h.shift(w, starts, ends, people=[own], seed_restricted=True)['workspace']
+    assert ('MIN_REST' in {f['code'] for f in findings(h, w, own)}) is refused
+
+
+@pytest.mark.parametrize('rest,refused', [(11, False), (12, True)])
+def test_rest_after_the_night_begins_at_its_real_end(london, rest, refused):
+    h = london
+    own = h.seed['people'][0]
+    typ, _ = nights(h)
+    h.policy({'kind': 'min_rest', 'hours': rest})
+    w = night_shift(h, h.workspace(start='2027-10-25', end='2027-11-08'), typ, '2027-10-30', own)
+    w = h.shift(w, '2027-10-31T19:00:00+00:00', '2027-10-31T22:00:00+00:00', people=[own], seed_restricted=True)['workspace']
+    assert ('MIN_REST' in {f['code'] for f in findings(h, w, own)}) is refused
+
+
+@pytest.mark.parametrize('rule,code,refused', [
+    ({'kind': 'max_consecutive_duty_days', 'maximum': 3}, 'CONSECUTIVE_DUTY_DAYS', False),
+    ({'kind': 'max_consecutive_duty_days', 'maximum': 2}, 'CONSECUTIVE_DUTY_DAYS', True),
+    ({'kind': 'rest_after_duty_run', 'run_days': 3, 'hours': 11}, 'REST_AFTER_DUTY_RUN', False),
+    ({'kind': 'rest_after_duty_run', 'run_days': 3, 'hours': 12}, 'REST_AFTER_DUTY_RUN', True)])
+def test_a_run_of_nights_counts_the_night_of_the_change_like_the_others(london, rule, code, refused):
+    """Three nights, the last one over the change, then a clinic 11 real hours after it."""
+    h = london
+    own = h.seed['people'][0]
+    typ, _ = nights(h)
+    h.policy({**rule, 'assignment_type_ids': [typ['id']]})
+    w = h.workspace(start='2027-10-25', end='2027-11-08')
+    for first in ('2027-10-28', '2027-10-29', '2027-10-30'):
+        w = night_shift(h, w, typ, first, own)
+    w = h.shift(w, '2027-10-31T19:00:00+00:00', '2027-10-31T22:00:00+00:00', people=[own], seed_restricted=True)['workspace']
+    assert (code in {f['code'] for f in findings(h, w, own)}) is refused
+
+
+@pytest.mark.parametrize('engine', ['cp_sat', 'generation'])
+@pytest.mark.parametrize('limit,filled', [(48, 0), (49, 1)])
+def test_auto_schedule_counts_thirteen_hours_for_the_night(london, engine, limit, filled):
+    """The only person has three nights of 12 hours: the night of the change makes 49 hours, not 48."""
+    from importlib import import_module
+    h = london
+    own = h.seed['people'][0]
+    typ, _ = nights(h, requirements=[{'minimum': 0, 'target': 1}])
+    h.policy({'kind': 'max_hours', 'hours': limit, 'window': 'rolling', 'window_days': 7})
+    w = h.workspace(start='2027-10-25', end='2027-11-08')
+    for first in ('2027-10-26', '2027-10-27', '2027-10-28'):
+        w = night_shift(h, w, typ, first, own)
+    w = h.shift(w, '2027-10-30T20:00:00+01:00', '2027-10-31T08:00:00+00:00', people=[], typ=typ['id'])['workspace']
+    data = h.snapshot(w)
+    data['people'] = {own: data['people'][own]}
+    result = import_module('packages.domain.' + engine).generate(data, 5)
+    assert result['validation']['valid'] and len(result['additions']) == filled, result['status']

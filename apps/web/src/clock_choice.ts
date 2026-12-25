@@ -138,7 +138,7 @@ export function seriesClockEditor(form:HTMLFormElement,zone:string,days:()=>Seri
           if(current.start!==stamps.start||current.end!==stamps.end||body!==JSON.stringify(proposal({...values(),[day]:stamps})))
             throw new Error('The times changed. Check them again.');
           if(result.invalid_duration_dates?.includes(day)||result.unresolved_times?.some(i=>i.occurrence_on===day))
-            throw new Error('These times do not fit the duty duration. Adjust the start or end, or exclude the date.');
+            throw new Error([result.invalid_duration_reasons?.[day]||'These times do not fit the duty type.','Adjust the start or end, or exclude the date.'].join(' '));
           const evaluated=result.occurrences.find(o=>o.occurrence_on===day);
           if(!evaluated||Date.parse(evaluated.start)!==Date.parse(stamps.start)||Date.parse(evaluated.end)!==Date.parse(stamps.end))
             throw new Error('This occurrence was not checked with those times. Review the current pattern.');

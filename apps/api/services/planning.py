@@ -4019,7 +4019,9 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
                                     occurrences, issues, invalid_dates)
         issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
         if time_issues is None:
-            require_series_times(issues, invalid_dates)
+            from .series_conflicts import duration_reasons
+            require_series_times(issues, invalid_dates, duration_reasons(
+                definition, snapshot['types'][series.assignment_type_id], invalid_dates, snapshot['organisation']['timezone']))
         return usable
     except SeriesResourceUnknown as error:
         require(False, 'RESOURCE_UNKNOWN', str(error), 422, {'resource_pool_id': error.pool_id})

@@ -98,6 +98,7 @@ def test_people_by_duty_agrees_with_every_person_and_duty_asked_alone(seed):
 @pytest.mark.parametrize('scope,asked', [
     ({'service_ids': ['c0'], 'category_ids': ['r1']}, 1),
     ({'conditions': {'match': 'all', 'conditions': [LINES[0], {'field': 'usual_assignee_ids', 'op': 'any', 'values': ['p0']}]}}, 1),
+    ({'conditions': {'match': 'any', 'conditions': [LINES[0], {'field': 'usual_assignee_ids', 'op': 'none', 'values': ['p0']}]}}, 5),
     ({'capability_ids': ['k0']}, 18),  # A skill may hold at one clinic only: once for each clinic, place and type.
 ])
 def test_people_are_asked_once_for_the_duty_facts_a_scope_reads(monkeypatch, scope, asked):

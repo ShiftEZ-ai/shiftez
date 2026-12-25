@@ -351,7 +351,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // A gap in the words Week and Coverage use ("1 open · Role gap"); the full state is read out, searched, exported and its tip.
     const cover=coverOf(data),shortState=(s:Row,said:string)=>{if(said!==coverageText(coverage(s))||said==='Covered'||said==='Unknown')return said;
       const c=coverageCell(staffingTally([cover.get(s.id)]),coverage(s).labels,1);return [c.lead,c.note].filter(Boolean).join(' · ')||said;};
-    const statusCell=(s:Row)=>{const said=state(s),seen=shortState(s,said),n=said==='Covered'?el('span',{class:'dt-ok',role:'img','aria-label':said,'data-tip':said},icon('check')):badge(seen,toneOf(said),'',seen===said?{}:{tip:said});
+    const statusCell=(s:Row,card=false)=>{const said=state(s),seen=shortState(s,said),n=said==='Covered'?card?el('span',{class:'dt-ok',role:'img','aria-label':said,'data-tip':said},icon('check')):el('span',{class:'dt-ok'},icon('check'),said):badge(seen,toneOf(said),'',seen===said?{}:{tip:said});
       if(seen!==said)n.replaceChildren(el('span',{class:'sr-only'},said),el('span',{'aria-hidden':'true'},seen));return s.locked?el('span',{class:'tag-row'},n,badge('Locked')):n;};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
@@ -361,7 +361,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       groupLabel:(k,rows)=>rows.length&&formatDate(rows[0].start,zone)===k?formatDay(rows[0].start,zone):k,
       selection:week?.editable?{set:week.selected,changed:week.onSelect}:undefined,
       // A phone: what, when, where and who, with no labels; the day only where its heading does not say it.
-      card:(s,view)=>({title:el('div',{class:'ses-card'},dutyCell(s),statusCell(s)),
+      card:(s,view)=>({title:el('div',{class:'ses-card'},dutyCell(s),statusCell(s,true)),
         line:el('div',{class:'ses-card-facts'},el('span',{},el('span',{class:'mono'},(view.group==='when'?'':formatDate(s.start,zone)+' · ')+hoursOf(s)),
           ...[...new Set([place(s),services(s).join(', ')].filter(x=>x&&x!=='—'))].map(x=>' · '+x)),peopleCell(s))}),
       columns:[
@@ -370,7 +370,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         {key:'place',label:'Place',once:true,text:place,facet:place,cell:place},
         {key:'service',label:'Service',once:true,text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
         {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:peopleCell},
-        {key:'status',label:'Status',text:state,facet:state,cell:statusCell},
+        {key:'status',label:'Status',text:state,facet:state,cell:s=>statusCell(s)},
       ],
       onOpen:s=>week?.details(s),
       // Each row is a session for the rule highlight; exception markers sit in its first cell.

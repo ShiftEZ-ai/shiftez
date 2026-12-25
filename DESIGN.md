@@ -1200,7 +1200,8 @@ and a desktop window narrowed below it gets the same rule at once.
   away stays in words. A session nobody is on has one issue marker, beside its open place.
 - **People × Days**: a person is one line, name then code; a name that fills the column keeps its code and tags under
   it. A group's people and hours sit beside its name. Paper keeps two lines. A phone keeps them too (44 px targets).
-- **List**: a long duty, place or service gives way (at most 26 characters or 15 % of the window, the whole in its tip) before the people on it leave
+- **List**: the Status column says **Covered** beside its tick (a phone's card has the tick alone, named), and who of the
+  usual team is away stands under the people, once. A long duty, place or service gives way (at most 26 characters or 15 % of the window, the whole in its tip) before the people on it leave
   the view; a column the reader has sized wins.
 - Overlap choice (`overlapChoice` in `schedule.ts`), one component in New rota (under the
   dates, which stay editable), the footer overlap pill and Publish…: a radio group — Start

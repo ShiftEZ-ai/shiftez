@@ -2133,6 +2133,41 @@ def both_apply(policy, *, same=None, include_safety=False):
     return sorted(out)
 
 
+def weaker_lines(policy, would):
+    """[(n, k, numbers)]: a more specific safety line that allows more than a broader one counting the same, for somebody both
+    reach today (`would`: line id → people). Safety lines all apply, so the broader number holds there. The one reading, for
+    Needs attention and the check as you edit."""
+    from packages.contracts.schemas import line_key
+    rule = policy['definition']['rule']
+    entry, lines = _entry(rule), rule.get('lines') or []
+    tiers = [tier(line) for line in lines]
+    if not entry['safety'] or len(set(tiers)) < 2:
+        return []
+    # Where, days, hours and what a line counts; how specific its who is.
+    same = {}
+    for n, line in enumerate(lines):
+        counted = line_key(rule['id'], {**line, 'who': None}), json.dumps(measure(rule, line), sort_keys=True, default=str)
+        same.setdefault(counted, {}).setdefault(tiers[n], []).append(n)
+    kinds = [{key: _slot(entry, key, rule, line, line['numbers'])['kind'] for key in ('min', 'max') if has_value(line, key)} for line in lines]
+    dates, out = {}, []
+
+    def on(n):
+        if n not in dates:
+            dates[n] = when(rule, lines[n])
+        return dates[n]
+    for by_tier in same.values():
+        for own, members in by_tier.items():
+            broader = sorted(k for t, others in by_tier.items() if t < own for k in others)
+            for n, k in ((n, k) for n in members for k in broader):
+                # A more specific minimum cover counts a different pool, so it is a separate requirement.
+                numbers = [key for key, kind in kinds[n].items() if kind in NEVER_OVERRIDDEN and kind == kinds[k].get(key)
+                           and (lines[n]['numbers'][key]['value'] > lines[k]['numbers'][key]['value'] if key == 'max' else
+                                kind != 'minimum_cover' and lines[n]['numbers'][key]['value'] < lines[k]['numbers'][key]['value'])]
+                if numbers and would.get(lines[n]['id'], set()) & would.get(lines[k]['id'], set()) and _overlap(on(n), on(k)):
+                    out.append((n, k, numbers))
+    return sorted(out)
+
+
 def inherited(policy, would=None):
     """{line id: {number: {value, level, from}}} — the numbers a line leaves blank and takes from a broader line that
     counts the same thing there (`_group`: where, days, hours and the measure the number would write on this line; the
@@ -2608,7 +2643,7 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None, *, prepare
 
 # Needs attention: what the checks above find in the rules in force, with fixes. ------
 
-ATTENTION = ('impossible', 'inherits', 'shadowed', 'both', 'duplicate', 'ending', 'counting_ends', 'calendar_day', 'nobody', 'blocks')
+ATTENTION = ('impossible', 'inherits', 'shadowed', 'both', 'weaker', 'duplicate', 'ending', 'counting_ends', 'calendar_day', 'nobody', 'blocks')
 
 
 def counting_attention(policy):
@@ -2653,7 +2688,9 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
     then the rule's catalogue order, then its lines). Read through the same checks as propose: `both_apply`,
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
     impossible (two staffing lines no session can meet together; `data`: the places and date sets they name),
-    shadowed (every number replaced for everyone today), both (equal tiers both apply), duplicate,
+    shadowed (every number replaced for everyone today), both (equal tiers both apply), weaker (a safety line that allows
+    more than a broader one, which holds all the same; `covers`: the strictest such line for each number and, where it is
+    shorter, its dates; `always`: for all of the line's people on every day; `today`: for how many of them today), duplicate,
     ending (its last day within `soon` days; also a mandatory limit the app ends that is over, or that a rota being
     planned outlasts: `planned`, the day after the last of them), calendar_day (a mandatory maximum of hours or duties
     in one day beside a minimum or target: it counts from midnight to midnight, not any 24 hours), nobody (valid today, holds for no one: keep, as dated memberships may change),
@@ -2713,6 +2750,33 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
             fixes = [_fix('remove', False, [{'line_id': ids[x], 'remove': True}], line_id=ids[x]) for x in (k, n)]
             out.append(issue('both', [k, n], {'same_numbers': same, 'covered': False}, count=len(met),
                              fixes=fixes + [_fix('acknowledge', True)]))
+        weaker = {}
+        for n, k, numbers in weaker_lines(row, would):
+            for key in numbers:
+                value, held = lines[k]['numbers'][key]['value'], weaker.setdefault(n, {}).get(key)
+                if held is None or (value < held[0] if key == 'max' else value > held[0]):
+                    weaker[n][key] = value, k
+        if weaker:
+            from .rule_no_effect import Selector, without_effect
+            # Nobody's groups are known to stay as they are today, so only what holds for anybody on any day counts as proof.
+            idle, spans, who = without_effect(row, would, same_groups=frozenset(), only=weaker), _spans(rule, lines, row), {}
+        for n, held in weaker.items():
+            # Removing the line is offered only where the rota check says the same without it, for everybody and every day.
+            idle_here = idle.get(n) if held.keys() == lines[n]['numbers'].keys() else None
+            held = {key: (lines[idle_here[key][0]]['numbers'][key]['value'], idle_here[key][0]) for key in held} if idle_here else held
+            covers, always, reach = [], True, []
+            for key, (value, k) in sorted(held.items()):
+                for x in (n, k):
+                    who.setdefault(x, Selector(lines[x].get('who')))
+                shorter = spans[k][0] > spans[n][0] or spans[k][1] < spans[n][1]
+                always = always and not shorter and who[n].inside(who[k])
+                reach.append(len(people[n] & people[k]))
+                covers.append({'number': key, 'value': value, 'line_id': ids[k],
+                               **({edge: str(day) for edge, day in zip(('starts_on', 'ends_on'), when(rule, lines[k])) if day} if shorter else {})})
+            at = sorted({k for _, k in held.values()})
+            gone = [_fix('remove', False, [{'line_id': ids[n], 'remove': True}], line_id=ids[n])] if idle_here else []
+            out.append(issue('weaker', [n, *at], {'covers': covers, 'always': always, 'today': {'reach': reach, 'of': len(people[n])}},
+                             count=len(people[n] & set().union(*(people[k] for k in at))), fixes=[_fix('acknowledge', True), *gone]))
         for k, n in duplicates(rule):
             out.append(issue('duplicate', [k, n], fixes=[_fix('remove', True, [{'line_id': ids[n], 'remove': True}], line_id=ids[n]),
                                                        _fix('remove', False, [{'line_id': ids[k], 'remove': True}], line_id=ids[k])]))
@@ -2771,7 +2835,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
 
 
 # Facts that move with the day or a rota, not with the rule: they never expire an acknowledgement.
-_VOLATILE = frozenset({'days', 'count', 'drafts', 'covered'})
+_VOLATILE = frozenset({'days', 'count', 'drafts', 'covered', 'today'})
 
 
 def fingerprint(issue, lines):

@@ -50,20 +50,21 @@ def last_change(data, a, b):
     return max((change_points(data, person, a, b)[-1] for person in data['people']), default=a)
 
 
-def without_effect(policy, would, parents=None, same_groups=None):
+def without_effect(policy, would, parents=None, same_groups=None, only=None):
     """{line: {number: the lines that always come before it}} for each covered line. `would`: the people each line reaches on
     some day of its dates (line id -> set), or a function giving them and `same_groups`, asked only when two lines could cover;
     `same_groups`: those whose groups do not change in that time (`settled`; None: everybody, as on one single day); `parents`:
     each place's place above it, as a line at a site holds in its rooms. A number of one person may be behind another line than
     that of the next; a need or a limit of a whole session is behind one line. An exception, a line that takes a number from a
-    broader one, is never covered. Two lines that say the same of the same people are never both covered."""
+    broader one, is never covered. Two lines that say the same of the same people are never both covered.
+    `only`: the lines asked about, when not all are."""
     rule = policy['definition']['rule']
     lines, entry = rule.get('lines') or [], _entry(rule)
     setters = {key: [n for n, line in enumerate(lines) if (line.get('numbers') or {}).get(key, {}).get('value') is not None] for key in ('min', 'max')}
     if not any(len(found) > 1 for found in setters.values()):
         return {}
     winners, spans, out, parents = outranking_by_number(policy), _spans(rule, lines, policy), {}, parents or {}
-    wheres, whos = ([_Selector(line.get(side)) for line in lines] for side in ('where', 'who'))
+    wheres, whos = ([Selector(line.get(side)) for line in lines] for side in ('where', 'who'))
     measures, theirs, times = {}, {}, [(_days(line), _hours(line)) for line in lines]
     # Only lines that count the same thing at a clinic they share are ever compared, the tightest first: many lines stay quick.
     alike = defaultdict(list)
@@ -141,7 +142,7 @@ def without_effect(policy, would, parents=None, same_groups=None):
             if everyone & both:
                 everyone, used = everyone - both, [*used, k]
         return used if used and not everyone else None
-    for n in sorted({*setters['min'], *setters['max']}):
+    for n in sorted({*setters['min'], *setters['max']} if only is None else {*setters['min'], *setters['max']} & set(only)):
         numbers = lines[n]['numbers']
         if set(numbers) <= {'min', 'max'} and all(number.get('value') is not None for number in numbers.values()):
             found = {}
@@ -174,7 +175,7 @@ def _provable(kind, settings, key, time, other, who, their_who):
     return kind == 'min_rest' or kind == 'minimum_cover' and settings.get('aggregation') == 'assignment' and who.tree == their_who.tree
 
 
-class _Selector:
+class Selector:
     """A line's who or where, read once: its canonical form, and its plain choices where it has no other."""
     __slots__ = ('tree', 'choices', 'groups', 'clinics')
 

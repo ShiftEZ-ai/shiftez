@@ -217,3 +217,38 @@ def test_people_see_an_archived_rota_no_more_than_before(rotas):
     assert len(h.get('staff', window)['shifts']) == len(h.get('coordinator', window)['shifts']) == 1
     archive(h, over)
     assert h.get('staff', window)['shifts'] == h.get('coordinator', window)['shifts'] == []
+
+
+def test_a_check_stored_before_the_update_is_out_of_date_and_says_the_short_rest_when_made_again(rest, monkeypatch):
+    """Until this release an archived rota counted nowhere, so a stored check beside one can lack its last night."""
+    from apps.api.services import schedule
+    from packages.domain import generation, solver_rules, validation
+    from .test_blank_strength_stored import numbered
+    h = rest
+    archive(h, h.publish(rota(h, 'September rota', '09-26', '10-03', (2, '18:00', '24:00')))['workspace'])
+    with numbered(monkeypatch, 'manual-core-91', solver_rules.COMPILER_VERSION, generation.ALGORITHM_VERSION) as before:
+        before.setattr(schedule, 'counted_publications', schedule.current_publications)
+        draft = rota(h, 'Next rota', '10-03', '10-10', (3, '06:00', '10:00'))
+        assert short_rests(h, draft) == []
+        assert h.detail(draft)['workspace']['validation_current'] is True
+    assert validation.ENGINE_VERSION != 'manual-core-91'
+    assert h.detail(draft)['workspace']['validation_current'] is False
+    assert short_rests(h, draft) == [6.0]
+    assert h.lifecycle(h.detail(draft)['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_the_rest_noted_beside_a_duty_counts_worked_duties_and_no_withdrawn_one(rotas):
+    from packages.domain.time import aware
+    h = rotas
+    # Yesterday's night was worked; the one before the next rota's first morning is withdrawn.
+    old = h.publish(rota(h, 'Archived rota', '10-01', '10-09', (2, '18:00', '24:00'), (8, '18:00', '24:00')))['workspace']
+    old = archive(h, old)
+    h.publish(rota(h, 'Next rota', '10-09', '10-16', (9, '06:00', '10:00')))
+
+    def noted():
+        [event] = [e for e in h.get('staff', '/api/calendar?start=2026-10-04&end=2026-10-16')['events'] if e['kind'] == 'duty']
+        assert aware(event['start']).day == 9
+        return event['turnaround']['rest_before_hours']
+    assert noted() == 150.0  # since midnight after 2 October, not the 6 hours since the withdrawn night
+    h.command('coordinator', 'workspace.worked', {'worked': False, 'reason': 'Only a trial'}, old['id'], old['revision'])
+    assert noted() is None  # nobody worked that rota

@@ -183,7 +183,9 @@ def effect(db, actor, workspace, publication):
             counted = in_window(data, finding, sessions, rules)
             closed = bool(finding.get('end')) and aware(finding['end']) <= now
             if counted is None:
-                over = all(aware(sessions[sid]['end']) <= now for sid in ids) if ids else closed
+                # A finding about a whole group names no session, only which ones it adds up.
+                about_all = ids or set((finding.get('detail') or {}).get('affected_shift_ids') or ()) & sessions.keys()
+                over = all(aware(sessions[sid]['end']) <= now for sid in about_all) if about_all else closed
             else:
                 # Over with its window, or when nothing that counts in it can be changed any more. What can is named.
                 left = {sid for sid in counted if aware(sessions[sid]['end']) > now}

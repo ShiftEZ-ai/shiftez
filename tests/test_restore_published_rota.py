@@ -396,3 +396,44 @@ def test_a_limit_added_meanwhile_leaves_the_rota_as_published_and_a_safety_rule_
     h.policy({'kind': 'max_consecutive_duty_days', 'assignment_type_ids': [h.seed['type']], 'maximum': 1})
     assert {(c['code'], c['kind']) for c in effect(h, archived)['conflicts']} == {('CONSECUTIVE_DUTY_DAYS', 'solve')}
     assert restore(h, archived, status=409)['error']['code'] == 'RESTORE_CONFLICTS'
+
+
+def test_a_rota_comes_back_where_a_goal_a_quota_and_a_sharing_rule_find_something(rotas):  # noqa: F811
+    """Their findings can lack a session, a person or an end. None of them is a reason to fail."""
+    h = rotas
+    a, b = h.seed['people'][:2]
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'}, severity='advisory')
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties', 'comparison': 'target',
+              'amount': 9}, {'person_id': a}, severity='advisory')
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1}, {'person_id': b}, severity='advisory')
+    h.policy({'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'calendar_week', 'mode': 'levelled', 'maximum_gap': 1},
+             severity='advisory')
+    archived = archive(h, duties(h, 'October rota', '2026-10-04', '2026-10-11', *((f'10-0{n}', '08:00', '12:00') for n in (4, 5, 6))))
+    duties(h, 'Next rota', '2026-10-11', '2026-10-18', *((f'10-{n}', '08:00', '12:00') for n in (11, 12, 13)))
+    found = effect(h, archived)
+    assert found['unchanged'] is False and found['conflicts'] == []
+    assert restore(h, archived)['workspace']['archived_at'] is None
+
+
+@pytest.mark.parametrize('without', [('shift_id',), ('shift_id', 'end'), ('shift_id', 'start', 'end'), ('shift_id', 'person_id'),
+                                     ('shift_id', 'person_id', 'start', 'end'), ('person_id', 'end'), ('detail',), ('start',)])
+@pytest.mark.parametrize('kind', ['solve', 'reason', 'advice'])
+def test_every_shape_of_finding_is_answered(h, monkeypatch, without, kind):
+    """Whatever a rule leaves out, Restore answers, and a finding with no end in sight is never called over."""
+    from apps.api.services import restore_check
+    archived = archive(h, with_night(h))
+    h.policy({'kind': 'max_consecutive_days', 'maximum': 9})  # something changed, so it is looked at
+    own = restore_check.own_findings
+
+    def one(db, workspace, publication):
+        *_, data = own(db, workspace, publication)
+        [duty] = [s for s in data['shifts'] if s['workspace_id'] == workspace.id]
+        finding = {'code': 'SYNTHETIC', 'severity': 'error', 'message': 'Synthetic finding', 'rule_id': None, 'shift_id': duty['id'],
+                   'person_id': duty['participants'][0]['person_id'], 'start': duty['start'], 'end': duty['end'], 'detail': {}}
+        finding.update(dict.fromkeys(without))
+        return *([finding] if kind == name else [] for name in ('solve', 'reason', 'advice')), data
+    monkeypatch.setattr(restore_check, 'own_findings', one)
+    found = effect(h, archived)
+    [row] = found['advice'] if kind == 'advice' else found['conflicts']
+    assert row['kind'] == kind and row['what'] == 'Synthetic finding'

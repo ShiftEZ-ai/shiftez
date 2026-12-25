@@ -120,18 +120,24 @@ def current_publications(db, department_ids, start=None, end=None, light=False, 
     return query if as_query else list(db.scalars(query))
 
 
-def running_publications(db, department_id, start, end=None, *, zone, light=False):
+def running_publications(db, department_id, start, end=None, *, zone, light=False, person_id=None):
     """The publications a duty of which can run in [start, end): the current ones in force then, and one whose last day
     is over while a duty that began on it still runs. The one answer for every reader of what runs in a window; a duty
-    stays with the rota it began in (in_force_clause), so it is never found twice."""
+    stays with the rota it began in (in_force_clause), so it is never found twice. `person_id`: only that person's own
+    duties keep an ended rota in view, for a reader who may see no others."""
     if start <= date.min + timedelta(days=3):
         return current_publications(db, [department_id], start, end, light=light)
     lo = local_midnight(start, zone)
     reach = (lo - MAX_DUTY_DURATION).astimezone(zone_info(zone)).date()
     found = current_publications(db, [department_id], reach, end, light=light)
     over = [p for p in found if until(p) <= start]
-    running = set(db.scalars(select(m.Shift.workspace_id).where(or_(*(in_force_clause(p, zone) for p in over)),
-        m.Shift.cancelled.is_(False), m.Shift.end > lo).distinct())) if over else set()
+    running = set()
+    if over:
+        query = select(m.Shift.workspace_id).where(or_(*(in_force_clause(p, zone) for p in over)),
+                                                   m.Shift.cancelled.is_(False), m.Shift.end > lo)
+        if person_id is not None:
+            query = query.where(m.Shift.id.in_(select(m.Assignment.shift_id).where(m.Assignment.person_id == person_id)))
+        running = set(db.scalars(query.distinct()))
     return [p for p in found if until(p) > start or p.workspace_id in running]
 
 

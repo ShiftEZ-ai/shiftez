@@ -7,6 +7,7 @@ import pytest
 
 from apps.api.db import transaction
 from apps.api.services.published_changes import absence_attention
+from packages.contracts.schemas import MAX_DUTY_DURATION_MINUTES
 from packages.domain import time as clock
 
 NIGHT = ('2026-10-07T20:00:00+02:00', '2026-10-08T08:00:00+02:00')
@@ -83,3 +84,58 @@ def test_a_reported_absence_stays_with_the_coordinator_until_the_night_ends(h, r
         assert reported() is running, moment
         if running:
             assert 'absence_reported' in json.dumps(h.get('coordinator', '/api/home')), moment
+
+
+def replace(h, publication, start, name, *shifts):
+    w = h.command('coordinator', 'workspace.create', {'name': name, 'starts_on': start, 'ends_on': '2026-10-15',
+                                                      'replaces_publication_id': publication})['workspace']
+    for begin, end, person in shifts:
+        w = h.shift(w, begin, end, people=[person])['workspace']
+    return h.publish(w)['publication_id']
+
+
+def test_a_rota_replaced_twice_shows_each_night_with_its_own_rota_and_once(h, at):
+    own, colleague, _ = h.seed['people']
+    a = h.publish(h.shift(h.workspace('Rota A'), *NIGHT, people=[own])['workspace'])['publication_id']
+    b = replace(h, a, '2026-10-08', 'Rota B', ('2026-10-08T20:00:00+02:00', '2026-10-09T08:00:00+02:00', own),
+                ('2026-10-10T08:00:00+02:00', '2026-10-10T12:00:00+02:00', own))
+    # From the same morning a rota cannot be replaced again, only changed.
+    again = h.command('coordinator', 'workspace.create', {'name': 'Same morning', 'starts_on': '2026-10-08', 'ends_on': '2026-10-15',
+                                                          'replaces_publication_id': b}, status=409)
+    assert again['error']['code'] == 'REPLACEMENT_SCOPE'
+    c = replace(h, b, '2026-10-09', 'Rota C', ('2026-10-09T13:00:00+02:00', '2026-10-09T17:00:00+02:00', colleague))
+    first, second, third = ('2026-10-07T18', a), ('2026-10-08T18', b), ('2026-10-09T11', c)
+    for start, end, expected in (('2026-10-08', '2026-10-09', [first, second]), ('2026-10-09', '2026-10-10', [second, third]),
+                                 ('2026-10-07', '2026-10-15', [first, second, third]), ('2026-10-10', '2026-10-15', [])):
+        assert shown(h, 'coordinator', start, end) == expected
+        assert shown(h, 'staff', start, end) == [row for row in expected if row != third]
+
+
+def test_the_longest_allowed_duty_is_shown_on_every_day_it_runs(h, at):
+    typ = h.configure('assignment_types', {'name': 'Longest duty', 'starts_on': '2020-01-01', 'definition': {
+        'maximum_duration_minutes': MAX_DUTY_DURATION_MINUTES, 'requirements': [{'minimum': 1}]}})['record']['id']
+    assert MAX_DUTY_DURATION_MINUTES == 36 * 60
+    w = h.shift(h.workspace('Rota A'), '2026-10-07T23:59:00+02:00', '2026-10-09T11:59:00+02:00', people=[h.seed['people'][0]], typ=typ)['workspace']
+    a = h.publish(w)['publication_id']
+    b = replace(h, a, '2026-10-08', 'Rota B', ('2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', h.seed['people'][1]))
+    for role in ('coordinator', 'staff'):
+        assert shown(h, role, '2026-10-08', '2026-10-09') == shown(h, role, '2026-10-09', '2026-10-10') == [('2026-10-07T21', a)]
+        assert shown(h, role, '2026-10-10', '2026-10-11') == []
+    assert shown(h, 'coordinator', '2026-10-09', '2026-10-15') == [('2026-10-07T21', a), ('2026-10-12T06', b)]
+
+
+def test_staff_who_see_their_own_duties_only_learn_nothing_of_a_colleagues_night(h, at):
+    own, colleague, _ = h.seed['people']
+    w = h.shift(h.workspace('Rota A'), *NIGHT, people=[colleague])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[own])['workspace']  # staff is on rota A
+    night, = (r for r in h.detail(w)['shifts'] if r['start'].startswith('2026-10-07'))
+    a = h.publish(w)['publication_id']
+    replace(h, a, '2026-10-08', 'Rota B', ('2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', own))
+    name = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == colleague)['display_name']
+    path = '/api/schedule/sessions?start=2026-10-08&end=2026-10-15'
+    body = h.get('staff', path)
+    assert a not in {r['publication_id'] for r in body['shifts']} | {s['id'] for s in body['sources']}
+    text = json.dumps(body)
+    assert not [private for private in (night['id'], colleague, name) if private in text]
+    # Where the department lets staff see each other's duties, the night is there as every other one.
+    assert ('2026-10-07T18', a) in shown(h, 'staff', '2026-10-08', '2026-10-15', '&include_colleagues=true')

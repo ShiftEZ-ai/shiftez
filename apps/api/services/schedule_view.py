@@ -217,7 +217,8 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
     zone = schedule.zone_of(db, actor.department_id)
     if not can_read_duties(actor, team=planner):
         return zone, []
-    found = (schedule.running_publications(db, actor.department_id, start, end, zone=zone, light=True) if running
+    found = (schedule.running_publications(db, actor.department_id, start, end, zone=zone, light=True,
+             person_id=None if planner or include_colleagues else actor.person_id) if running
              else schedule.current_publications(db, [actor.department_id], start, end, light=True))
     pubs = [p for p in found
             if p.id not in exclude and p.workspace_id not in exclude]

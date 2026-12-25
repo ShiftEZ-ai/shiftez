@@ -4946,7 +4946,7 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .fx-changes li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);padding:var(--space-2) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-size:var(--text-sm)}
 .fx-changes li>*,.fx-issues li>span:last-child{min-width:0;overflow-wrap:anywhere}
 .fx-spot{display:flex;flex-direction:column;font-variant-numeric:tabular-nums}.fx-spot small,.fx-issues small,.fx-rest>small{color:var(--muted);font-size:var(--text-xs)}
-.fx-arrow{color:var(--accent-text);font-weight:600}
+.fx-to{display:flex;align-items:center;gap:var(--space-3)}.fx-arrow{color:var(--accent-text);font-weight:600}
 .fx-what{display:flex;flex-wrap:wrap;gap:var(--space-1)}.fx-what>span{padding:var(--space-0-5) var(--space-2);border-radius:var(--r-sm);background:var(--sub);color:var(--ink-2)}
 .fx-what>.fx-in{background:var(--ok-soft);color:var(--ok-text)}.fx-what>.fx-out{background:var(--err-soft);color:var(--err-text)}
 .fx-effect{display:flex;flex-direction:column;gap:var(--space-3);margin-top:var(--space-3)}.fx-effect h4{margin:0 0 var(--space-1);font-size:var(--text-sm)}

@@ -107,7 +107,9 @@ export function changeLines(ctx:Context,changes:Row[],links:boolean):HTMLElement
     for(const id of now.keys())if(!was.has(id))put(into,id,c);}
   const moved=new Set([...out].filter(([id,from])=>from.length===1&&into.get(id)?.length===1).map(([id])=>id));
   const rows:HTMLElement[]=[...moved].map(id=>{const from=out.get(id)![0],to=into.get(id)![0];
-    return el('li',{class:'fx-move'},el('strong',{},...seat(seats(to.after).get(id)!),presence(seats(from.before).get(id)!,seats(to.after).get(id)!)),spot(from.before,false),el('span',{class:'fx-arrow'},el('span',{'aria-hidden':'true'},'→'),el('span',{class:'sr-only'},'to')),spot(to.after));});
+    return el('li',{class:'fx-move'},el('strong',{},...seat(seats(to.after).get(id)!),presence(seats(from.before).get(id)!,seats(to.after).get(id)!)),spot(from.before,false),
+      // The arrow stays with where they go, on a phone too.
+      el('span',{class:'fx-to'},el('span',{class:'fx-arrow'},el('span',{'aria-hidden':'true'},'→'),el('span',{class:'sr-only'},'to')),spot(to.after)));});
   for(const c of changes){
     const {before,after}=c,row=(after||before) as Row,was=seats(before),now=seats(after),what:HTMLElement[]=[];
     if(!before||!after){what.push(mark('is',el('b',{},before?'Session removed':'New session')));

@@ -258,7 +258,7 @@ def test_a_run_shows_the_settings_it_was_accepted_with_not_the_forms(browser, cp
         line = panel.locator('.rl-done').first
         expect(panel.locator('.auto-stage')).to_contain_text('2/5 Preparing')
         expect(line).to_contain_text(re.compile(r'^Run of .* · keeps existing assignments · .* · after 8 minChange$'))
-        shot(page, 'run-settings-running-1440', full_page=False)
+        shot(page, 'run-settings-running-1440')
         stream.on = False
         process_one(h.app.state.engine)
         expect(panel.get_by_role('region', name='Review')).to_be_visible(timeout=20000)
@@ -272,7 +272,7 @@ def test_a_run_shows_the_settings_it_was_accepted_with_not_the_forms(browser, cp
         dialog = page.get_by_role('dialog', name='Auto-schedule results')
         dialog.locator('details.auto-run-details > summary').click()
         expect(dialog.locator('.run-phases')).to_have_text(re.compile(r'^Preparing .* · Searching .* · Final checks '))
-        shot(page, 'run-settings-details-1440', full_page=False)
+        shot(page, 'run-settings-details-1440')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

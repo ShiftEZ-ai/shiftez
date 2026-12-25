@@ -31,7 +31,7 @@ export type SheetRow={id:string;revision:number;[key:string]:unknown};
 /** Edits not saved yet, by record: the row they were made on (its revision binds the change) and the new values. */
 /** `rebase`: the record was just saved with some of its cells; the cells staged since keep waiting, on the record as
  *  the Sheet next reads it (its new revision). */
-export type Staged=Map<string,{row:SheetRow;cells:Map<string,unknown>;rebase?:boolean}>;
+export type Staged=Map<string,{row:SheetRow;cells:Map<string,unknown>;pasted?:Set<string>;rebase?:boolean}>;
 
 /** Types the Sheet can edit: a registry entry with bulk fields and an update command. */
 // Only types this person may read (the registry's `readers`, the roles the rows endpoint itself allows).
@@ -137,14 +137,18 @@ const stagedByType=new Map<string,Staged>(),changedCells=new Set<string>(),shown
 /** How many cells are staged in any Sheet (the page's unload guard asks before they would be lost). */
 export const sheetStagedCount=()=>[...stagedByType.values()].reduce((a,t)=>a+[...t.values()].reduce((b,s)=>b+s.cells.size,0),0);
 const stagedOf=(collection:string)=>{if(!stagedByType.has(collection))stagedByType.set(collection,new Map());return stagedByType.get(collection)!;};
-/** Stage values, from a cell edit, fill or paste alike (a value back to what is saved un-stages it). */
-function stageCells(collection:string,list:{row:SheetRow;key:string;value:unknown}[]){
+/** Stage values, from a cell edit, fill or paste alike (a value back to what is saved un-stages it). `pasted` is kept with
+ *  the cell: see stageReview. */
+function stageCells(collection:string,list:{row:SheetRow;key:string;value:unknown}[],pasted=false){
   const staged=stagedOf(collection);
   for(const {row,key,value:v} of list){const e=staged.get(row.id);
     if(same(v,row[key])){e?.cells.delete(key);if(e&&!e.cells.size)staged.delete(row.id);}
     else{const x=e||{row,cells:new Map()};x.cells.set(key,v);staged.set(row.id,x);}
+    const now=staged.get(row.id);if(now&&pasted&&now.cells.has(key))(now.pasted??=new Set()).add(key);else now?.pasted?.delete(key);
     changedCells.delete(`${collection}|${row.id}|${key}`);}
 }
+/** A paste that replaces or clears a saved value is shown in Preview before it is saved, however small. */
+export const stageReview=(staged:Staged)=>[...staged.values()].some(s=>[...s.pasted||[]].some(k=>s.cells.has(k)&&!isBlank(s.row[k])));
 /** A cell's value as the Sheet shows it: the staged one when staged (a staged clear included), else the record's. */
 /** The cell editor open in a Sheet: a redraw that replaces the grid (Search, Filter) stages its valid text first. */
 let openEdit:(()=>void)|null=null;
@@ -173,7 +177,7 @@ function previewStaged(collection:string,table:string,refresh:()=>void){
   // Switching records off is destructive, as in the Change form: never the light path, Apply is the armed confirm.
   const off=switchesOff(p.items.flatMap(i=>i.changes));
   return runBulk({collection,noun:nounOf(collection),ids:p.items.map(i=>i.target_id),revision:id=>staged.get(id)?.row.revision,rowOf:id=>staged.get(id)?.row,body,governed:p.governed,table,
-    ...(off?{destructive:true,verb:'Switch off'}:{}),
+    ...(off?{destructive:true,verb:'Switch off'}:{}),review:stageReview(staged),
     title:`Preview ${plural(p.items.reduce((a,i)=>a+i.changes.length,0),'staged change')}`,
     // Applied rows (the stable outcome "changed"), proposals sent for approval ("waiting") and rows that needed no change
     // ("unchanged"): the cells sent leave the stage, unless a newer value was staged in one since (it stays, on the record's
@@ -305,7 +309,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       preset:(keys.length?keys:[undefined]).map(k=>k?{field:k,how:'set'}:{}),onDone:()=>o.refresh()});
   }
   function move(r:number,c:number,extend=false){cur={r:Math.max(0,Math.min(cells.length-1,r)),c:Math.max(0,Math.min(cols.length-1,c))};if(!extend)anchor={...cur};paint();}
-  function stage(list:{row:SheetRow;key:string;value:unknown}[]){stageCells(o.collection,list);repaint();}
+  function stage(list:{row:SheetRow;key:string;value:unknown}[],pasted=false){stageCells(o.collection,list,pasted);repaint();}
   /** Ctrl D / the corner handle: the first `from` rows of the range repeat down the rest of it (editable columns). */
   function fillDown(from:number,to:{r0:number;r1:number;c0:number;c1:number}){
     const out:{row:SheetRow;key:string;value:unknown}[]=[];
@@ -335,15 +339,16 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     try{await navigator.clipboard.writeText(copyText());notify('Copied.');}
     catch{notify('Copying is blocked here; press Ctrl C to copy the selected cells.','info');}
   }
-  /** Ctrl V: cells from the cursor; one value pasted over a range fills the whole range. */
+  /** Ctrl V: cells from the cursor; one value pasted over a range fills the whole range. A blank cell changes nothing
+   *  (Delete clears), as in Paste from Excel. */
   function pasteText(text:string){
     const block=parseTable(text,true);if(!block.length)return;  // by position: blank rows keep their place, commas stay in cells
-    const {r0,r1,c0,c1}=range(),one=block.length===1&&block[0].length===1,out:{row:SheetRow;key:string;value:unknown}[]=[];let bad=0,locked=0;
-    const put=(r:number,c:number,s:string)=>{if(r>=cells.length||c>=cols.length)return;const f=editable(c);if(!f){locked++;return;}const v=readValue(f,s);if(!v){bad++;return;}out.push({row:rows[r],key:f.key,value:v.value});};
+    const {r0,r1,c0,c1}=range(),one=block.length===1&&block[0].length===1,out:{row:SheetRow;key:string;value:unknown}[]=[];let bad=0,locked=0,blank=0;
+    const put=(r:number,c:number,s:string)=>{if(r>=cells.length||c>=cols.length)return;const f=editable(c);if(!f){locked++;return;}if(!s.trim()){if(!isBlank(stagedValue(o.collection,rows[r],f.key)))blank++;return;}const v=readValue(f,s);if(!v){bad++;return;}out.push({row:rows[r],key:f.key,value:v.value});};
     if(one){for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++)put(r,c,block[0][0]);}else block.forEach((line,i)=>line.forEach((s,j)=>put(cur.r+i,cur.c+j,s)));
-    stage(out);
-    const said=[`${plural(out.length,'cell')} pasted · not saved yet`,bad?`${bad} not recognised`:'',locked?`${locked} read-only, left as they were`:''].filter(Boolean).join(' · ');
-    if(bad||locked)notify(said,'error');else announce(said);
+    stage(out,true);
+    const said=[`${plural(out.length,'cell')} pasted · not saved yet`,bad?`${bad} not recognised`:'',blank?`${blank} blank, left as they were`:'',locked?`${locked} read-only, left as they were`:''].filter(Boolean).join(' · ');
+    if(bad||locked)notify(said,'error');else if(blank)notify(said,'info');else announce(said);
   }
   // Copied as Excel does (quoted where a cell holds a tab, line break or quote): pasting it back gives the same cells.
   const copyText=()=>{const {r0,r1,c0,c1}=range(),lines:string[][]=[];for(let r=r0;r<=r1;r++)lines.push(cols.slice(c0,c1+1).map(f=>{const t=textOf(rows[r],f);return t===EMPTY_DASH?'':t;}));return toTable(lines);};
@@ -449,13 +454,13 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const discard=armed(button('Discard…',()=>{staged.clear();repaint();announce('Staged changes discarded.');},'ghost small',{'aria-label':`Discard ${plural(n,'staged change')}`}),'Discard all?');
     // A clean change saves at once (the light path); one with problems opens Preview first.
     stageBar.replaceChildren(icon('edit'),el('span',{},el('strong',{},`${plural(n,'change')} in ${plural(staged.size,'row')}`),' · not saved yet · marked cells'),el('span',{class:'grow'}),discard,
-      button(`Save ${plural(n,'change')}`,()=>previewStaged(o.collection,o.table,o.refresh),'primary small'));
+      button(`${stageReview(staged)?'Preview':'Save'} ${plural(n,'change')}`,()=>previewStaged(o.collection,o.table,o.refresh),'primary small'));
   }
   // Operator screens are desktop-only (mobile-scope decision 2026-10-09): on a phone width, also after a resize, the
   // Sheet is the desktop notice (staged edits stay staged for the desktop).
   const fit=()=>{if(phoneQuery.matches)root.replaceChildren(desktopNotice('Sheet view'));else draw();};
   watchWidth(root,fit);fit();
-  return Object.assign(root,{stage,paste:(list:{row:SheetRow;key:string;value:unknown}[])=>stage(list)});
+  return Object.assign(root,{stage,paste:(list:{row:SheetRow;key:string;value:unknown}[])=>stage(list,true)});
 }
 
 // One width listener for every Sheet drawn; Sheets no longer on the page are dropped as others are drawn.
@@ -601,7 +606,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:key,names,where:{as_of:asOf||departmentToday()}})})).matches||[],
       text:(r,k)=>{const f=fields.find(x=>x.key===k);const v=r[k];if(!f)return '';if(Array.isArray(v))return v.map(x=>shownValue({...f,kind:'text'},x)).join(', ');const t=shownValue(f,v);return t===EMPTY_DASH?'':t;},
       differs:(r,k,v)=>!same(v,stagedValue(key,r,k)),
-      stage:list=>{stageCells(key,list);draw();},add:adding(key)});
+      stage:list=>{stageCells(key,list,true);draw();},add:adding(key)});
   }
   /** Add rows: each line a new record, sent as one bulk change that always opens its review (New rows), with one Undo and
    *  one audit entry; a person is named as the server's name matcher reads people. */

@@ -561,6 +561,10 @@ and a desktop window narrowed below it gets the same rule at once.
   keep best (the primary: it keeps the best schedule for review), Add time (only when minutes can still be added) and
   Cancel (it discards: the same-button armed confirm), each with its "?". Times read as people read them, one format
   (`duration` in `dom.ts`: "2 min 4 s", "55 min"); while searching, time used and "up to … left" of the allowance.
+  A run says the settings it was accepted with (`runStops`, its stored options) while it runs and when it is finished,
+  never the form's or the department's of now. Every time beside the search is on the search's clock; Run details give
+  preparing, searching and final checks, which add up to the run (`runTimes`). A step has one name in the panel, the
+  footer and Recent runs (`runStage`), and nothing says Ready before the run is done.
   Every length of time is typed in the same words too (`durationField`: "15 min", "45 s"; a bare number is minutes),
   one input per time, its label, help and bounds from the contract (`GENERATION_TIME_FIELDS`), never a unit in the label.
   Who a run schedules is one short line everywhere (`conditionsSummary`: "Everyone", "9 ranks · 80 people"), the whole
@@ -829,6 +833,10 @@ and a desktop window narrowed below it gets the same rule at once.
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
+- A rule that counts can always be found and read to the end. While an older rule keeps the list on the first catalogue, one
+  short row names the others ("3 more rules in force: …") and each opens its ordinary page, with the editor. The sheet of
+  an earlier version (a draft holds one) leads to the same line in the rule in force. Who may not edit reads who can.
+  Everyone with `rules.read` has the page; **Preview impact** is in its ⋯ menu and in the sheet, for the same roles.
 - Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,

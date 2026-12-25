@@ -62,7 +62,7 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
-from .failure_logging import failure_code, job_exception_fields
+from .failure_logging import database_was_away, failure_code, job_exception_fields
 
 log = logging.getLogger("rota.worker")
 
@@ -2094,8 +2094,14 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
 SCHEMA_REFUSALS = frozenset({'DATABASE_NOT_READY', 'MIGRATION_REQUIRED'})
 
 
+# So often in a row may storing one run's result lose the connection of a database that answers everybody else.
+OWN_LOSSES = 3
+
+
 def database_answers(engine):
-    """Asked after a failure, as after a failed recovery (recover_lost_jobs): without an answer it was no job's own fault."""
+    """Asked after a failure, as after a failed recovery (recover_lost_jobs): without an answer it was no job's own fault.
+
+    One small statement on a connection the pool has just tested; a lost one is replaced by a new one."""
     try:
         with transaction(engine) as db:
             db.scalar(select(1))
@@ -3003,14 +3009,19 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
         def store_candidate(result):
             """Store a finished result before its presentation is worked out, trying again within the lease as the finish does."""
+            nonlocal own_losses
             until, delay = lease_deadline, .1  # as it stands now: the heartbeat's renewals never prolong the tries
             hand_over_places()  # again, for the case that the first time met a heartbeat or a busy row
             while True:
                 try:
-                    return attempt_write(persist_generation_candidate, engine, claim, result, deadline=until)
+                    stored = attempt_write(persist_generation_candidate, engine, claim, result, deadline=until)
+                    own_losses = 0
+                    return stored
                 except DatabaseCommitUnconfirmed:
                     raise  # it may be saved, so it is never written again
-                except DatabaseWriteTimeout:
+                except Exception as exc:
+                    if not isinstance(exc, DatabaseWriteTimeout) and (not database_was_away(exc) or lost_by_this_result()):
+                        raise
                     remaining = until - time.monotonic()
                     if remaining <= 0:
                         # The finish stores the same result while the lease lasts; after that the job is taken up again.
@@ -3019,6 +3030,18 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         return False
                     time.sleep(min(delay, remaining))
                     delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
+        own_losses = 0  # in a row; see lost_by_this_result
+        def lost_by_this_result():
+            """Asked each time that storing a run's result lost the database. True once the result itself is to blame.
+
+            If the database does not answer now either, it is away: that is nobody's fault, and the count begins again.
+            If it does, only this result loses it, and waiting longer would keep every other job waiting for nothing."""
+            nonlocal own_losses
+            own_losses = own_losses + 1 if database_answers(engine) else 0
+            if own_losses < OWN_LOSSES:
+                return False
+            own_losses = 0  # the short record of the failure has tries of its own
+            return True
         def show_alive(*, within=10, ping=True):
             """Write the worker's own sign once the monitor has ended and a large result still takes time to store.
 
@@ -3051,7 +3074,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             portions already stored stay. The monitor has ended by then, so each portion this finish had not come to before
             renews the lease here, read back or written. Going through the same ones again does not, and so a finish that
             makes no progress gives up when the lease ends."""
-            nonlocal evidence_reached
+            nonlocal evidence_reached, own_losses
             from . import generation_evidence
             evidence = (result or {}).get('candidate_evidence')
             if not (evidence and validated_proposal(result, claim.get('input_fingerprint'))):
@@ -3080,7 +3103,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     show_alive()
                     if stored <= evidence_reached:
                         continue
-                    evidence_reached = stored
+                    evidence_reached, own_losses = stored, 0
                     if time.monotonic() - renewed_at >= JOB_HEARTBEAT_SECONDS:
                         try:
                             if not renew_lease():
@@ -3094,7 +3117,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     'job_id': claim['id'], 'portions_written': stored, 'error_code': type(exc).__name__})
                 if not finishing:
                     return result
-                if isinstance(exc, OperationalError):
+                if isinstance(exc, OperationalError) and not database_was_away(exc):  # else the finish tells whose fault it is
                     raise DatabaseWriteTimeout() from exc  # tried again while the lease lasts, never a failed run
                 raise
             result, claim['evidence_counts'] = generation_evidence.reference_evidence(result)
@@ -3295,16 +3318,17 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                 attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
                     except DatabaseCommitUnconfirmed:
                         raise  # The attempt defers below; the stored checkpoint or receipt decides.
-                    except DatabaseWriteTimeout:
-                        log.warning('generation_terminal_receipt_write_timeout',
-                                    extra={'error_code': 'DatabaseWriteTimeout'})
                     except Exception as exc:
-                        if not unscored:
+                        if isinstance(exc, DatabaseWriteTimeout) or database_was_away(exc):
+                            log.warning('generation_terminal_receipt_write_timeout',
+                                        extra={'error_code': 'DatabaseWriteTimeout'})
+                        elif not unscored:
                             raise
-                        with checkpoint_lock:
-                            pending_checkpoint = encoded_preparation = None  # refused as it is: never tried again
-                        log.warning('generation_checkpoint_refused', extra={
-                            'job_id': claim['id'], 'error_code': type(exc).__name__})
+                        else:
+                            with checkpoint_lock:
+                                pending_checkpoint = encoded_preparation = None  # refused as it is: never tried again
+                            log.warning('generation_checkpoint_refused', extra={
+                                'job_id': claim['id'], 'error_code': type(exc).__name__})
                 if isinstance(result.get('validation'), dict) and {'findings', 'coverage'} <= result['validation'].keys():
                     presentation_error = result.pop('_fix_list_presentation_error', None)
                     if validated_proposal(result, claim.get('input_fingerprint')):
@@ -3621,8 +3645,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     claim.pop('_generation_finish', None)
                     refused, code = isinstance(exc, Problem), failure_code(exc)
                     other_schema = refused and code in SCHEMA_REFUSALS
-                    if (other_schema or not refused) and not database_answers(engine):
-                        # Nobody's fault: the result is kept and stored once the database is back, while the lease lasts.
+                    # A finished search is worth more than a check that can be asked again: a run that only lost the
+                    # database for a moment is stored on a later try (lost_by_this_result says when it is its own fault).
+                    lost = claim['kind'] == 'generation' and database_was_away(exc)
+                    if (not lost_by_this_result() if lost
+                            else (other_schema or not refused) and not database_answers(engine)):
+                        # The result is kept and stored once the database is back, while the lease lasts.
                         _touch_alive_file()
                         time.sleep(max(0, min(delay, lease_deadline - time.monotonic())))
                         delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
@@ -3633,8 +3661,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         'job_id': claim['id'], 'kind': claim['kind'], 'lane': lane, 'error_code': code, **job_exception_fields(exc)})
                     if barely:
                         return True  # not even that can be stored: lease recovery takes it, as after a crash
-                    # A refusal would be refused again. A run whose search is over ends at once if the database failed it.
-                    if not (refused or tried_again or claim['kind'] == 'generation' and code == 'DATABASE_UNAVAILABLE'):
+                    if not (refused or lost or tried_again):  # a refusal would be refused again
                         tried_again = True
                     elif error is not None:
                         barely = True

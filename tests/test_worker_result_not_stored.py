@@ -137,6 +137,18 @@ def stack():
         yield entered
 
 
+def queues_another(h):
+    """A solver during whose search somebody asks for a rota check; `waiting` has its id."""
+    workspace, waiting = h.workspace('Synthetic rota that waits'), []
+    drain(h)
+
+    def solve(snapshot, **_kwargs):
+        if not waiting:
+            waiting.append(queue_check(h, workspace)['id'])
+        return dict(SOLVED)
+    return solve, waiting
+
+
 def works(h, job_id, kinds=None):
     """Passes of the worker until this job is over. None of them may end with an error."""
     for _ in range(4):
@@ -207,8 +219,13 @@ def test_an_unknown_error_that_does_not_come_back_costs_nothing(h, monkeypatch, 
 @pytest.mark.parametrize('back', [True, False], ids=['comes back', 'stays away'])
 @pytest.mark.parametrize('kind', ['validation', 'generation'])
 def test_a_database_that_is_away_while_storing_is_nobodys_fault(h, monkeypatch, caplog, stack, kind, back):
-    """The result waits for it. If it stays away, the attempt is left to its lease, with no error in the job."""
+    """The result waits for it. If it stays away, the attempt is left to its lease, with no error in the job.
+
+    Either way the job that waits meanwhile gets its turn as soon as the database is back."""
+    solve, waiting = queues_another(h)
     job_id = queue(h, kind, monkeypatch, stack)
+    if kind == 'validation':
+        solve({})
     away, returned, offset = [False], [False], [0.0]
 
     def gone():
@@ -238,15 +255,79 @@ def test_a_database_that_is_away_while_storing_is_nobodys_fault(h, monkeypatch, 
     monkeypatch.setattr(worker, 'transaction', transact)
     monkeypatch.setattr(worker, 'retry_write', write)
     monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], sleep=sleep))
+    assert worker.process_one(h.app.state.engine, scheduler=solve, settings=h.settings)
     if back:
-        works(h, job_id)
         assert waits == [.1, .2, .4]
-    else:
-        assert worker.process_one(h.app.state.engine, scheduler=solver, settings=h.settings)
-        away[0] = False
+    away[0] = False
     ended = job(h, job_id)
     assert (ended['status'], ended['error_code'], ended['attempts']) == ('succeeded' if back else 'running', None, 1)
     assert storing.computed == 1 and not [record for record in caplog.records if 'finish_failed' in record.getMessage()]
+    works(h, waiting[0])
+    assert job(h, waiting[0])['status'] == 'succeeded'
+
+
+def loses_the_connection():
+    return OperationalError('COMMIT', None, Exception('connection reset'))
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    """Without the pauses between two tries, and with one transaction a try: a write repeats a lost one by itself."""
+    pauses, write = [], worker.retry_write
+    monkeypatch.setattr(worker, 'retry_write', lambda *args, **kwargs: write(*args, **{**kwargs, 'attempts': 1}))
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=time.monotonic, sleep=pauses.append))
+    return pauses
+
+
+@both
+@pytest.mark.parametrize('receipt', ['stored', 'loses it too'])
+def test_a_run_whose_own_result_loses_the_connection_ends_and_the_next_job_gets_its_turn(
+        h, monkeypatch, caplog, stack, quick, receipt):
+    """The database answers everybody else, so waiting for the end of the lease would only hold up the others."""
+    solve, waiting = queues_another(h)
+    job_id = queue(h, 'generation', monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, loses_the_connection)
+    stack.callback(storing.end)
+    if receipt == 'loses it too':
+        finish = worker.finish_job
+
+        def neither(db, claim, result, error, **kwargs):
+            stored = finish(db, claim, result, error, **kwargs)
+            if claim['id'] == job_id and error is not None:
+                raise loses_the_connection()
+            return stored
+        monkeypatch.setattr(worker, 'finish_job', neither)
+    assert worker.process_one(h.app.state.engine, scheduler=solve, settings=h.settings)
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('failed', 'DATABASE_UNAVAILABLE', 1)
+    assert storing.tries == worker.OWN_LOSSES == 3 and storing.receipts == (1 if receipt == 'stored' else 3)
+    assert sum(quick) < 2  # seconds, not the lease
+    seen = h.get('coordinator', '/api/jobs/' + job_id)['job']
+    assert seen['recovery']['message'] == s.job_stop('generation', 'DATABASE_UNAVAILABLE')['message']
+    works(h, waiting[0])
+    assert job(h, waiting[0])['status'] == 'succeeded'
+    while worker.process_one(h.app.state.engine, scheduler=solve, settings=h.settings):
+        pass
+    assert storing.computed == 1 and job(h, job_id)['attempts'] == 1  # no later attempt takes the same result up again
+
+
+@both
+def test_only_losses_in_a_row_count_against_a_run(h, monkeypatch, caplog, stack, quick):
+    """Twice its own, then the database is away, then twice again: the fifth and last loss is only the second in a row."""
+    job_id = queue(h, 'generation', monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, loses_the_connection, times=5)
+    stack.callback(storing.end)
+    answers, asked = worker.database_answers, []
+
+    def answers_but_once(engine):
+        asked.append(True)
+        return answers(engine) and len(asked) != 3
+
+    monkeypatch.setattr(worker, 'database_answers', answers_but_once)
+    works(h, job_id)
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('succeeded', None, 1)
+    assert storing.computed == 1 and storing.tries == 6 and len(asked) == 5
 
 
 @both

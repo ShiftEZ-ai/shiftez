@@ -92,7 +92,7 @@ export function refusalText(message:string,details:unknown):string{
   return first&&generic?[prefix,generic.lead,first].filter(Boolean).map(end).join(' '):message;
 }
 
-/** How leave shows (Configuration › Department settings): the server only sends `leave` as far as the setting allows
+/** How leave shows (Configuration › Department details): the server only sends `leave` as far as the setting allows
  *  (apps/api/services/leave_disclosure.py); this only words what arrived. */
 export type Leave={type:string;starts_on:string;ends_on:string;note?:string};
 export const LEAVE_DISPLAY_CHOICES=[{value:'none',label:'Hidden: only “on leave or away”'},{value:'type',label:'Type and dates'},{value:'details',label:'Type, dates and note'}];

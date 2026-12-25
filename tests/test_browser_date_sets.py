@@ -502,6 +502,8 @@ def test_removing_final_date_set_hours_requires_explicit_repair_before_save(brow
         assert sorted(saved['definition']['week'], key=lambda day: day['weekday']) == sorted(
             calendar['definition']['week'], key=lambda day: day['weekday'])
         assert saved['definition']['overrides'] == calendar['definition']['overrides']
+        # On a phone the notice of the save lies over the first rows until it is dismissed.
+        page.locator('#toast-tray').get_by_role('button', name='Dismiss message', exact=True).first.click()
         page.locator('[data-row]').filter(has_text=calendar['name']).get_by_role('button', name='Edit', exact=True).click()
         dialog = page.get_by_role('dialog')
         rule = dialog.locator('fieldset.nested-card').filter(has=page.get_by_label('On these days', exact=True))

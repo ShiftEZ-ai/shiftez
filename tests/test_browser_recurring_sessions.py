@@ -142,14 +142,14 @@ def test_clinic_week_grid_at_department_scale(department_scale_recurring_grid):
     # Sunday morning has two sessions, each with its own person; Monday one.
     evening = rows.filter(has_text='16:00–24:00')
     expect(evening).to_contain_text('2 people each')
-    expect(evening.get_by_role('button', name=re.compile(r'Evening shift 16:00–24:00: .*From 1 Nov 2026'))).to_have_count(1)
-    expect(evening.get_by_role('button', name=re.compile(r'Evening shift 16:00–24:00: .*, Off[,.]'))).to_have_count(1)
+    expect(evening.get_by_role('button', name=re.compile(r'\bFrom 1 Nov 2026: .*Evening shift 16:00–24:00'))).to_have_count(1)
+    expect(evening.get_by_role('button', name=re.compile(r'\bOff: .*Evening shift 16:00–24:00'))).to_have_count(1)
     expect(table.get_by_role('button', name=re.compile(r'Ended 31 Aug 2026'))).to_have_count(1)
     # A gap in the pattern is one click from a new session for that day and time.
     expect(morning.get_by_role('button', name='Add Poly Urgent Clinic, Morning 08:30–12:00 on Friday', exact=True)).to_have_count(1)
     shot(page, f'recurring-grid-{scheme}')
     # A cell opens its series.
-    morning.get_by_role('button', name=re.compile(r'^Poly Urgent Clinic, Morning 08:30–12:00: .*one of 2 sessions')).first.click()
+    morning.get_by_role('button', name=re.compile(r'\bPoly Urgent Clinic, Morning 08:30–12:00\b.*one of 2 sessions')).first.click()
     dialog = page.get_by_role('dialog', name='Edit recurring session')
     expect(dialog).to_be_visible()
     expect(dialog.get_by_label('Name', exact=True)).to_have_value(re.compile(r'^Poly Urgent Clinic · \w+ · 08:30$'))

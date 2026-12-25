@@ -84,7 +84,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "notification.preferences.update", "notification.unack", "person.contact.set",
         "push.rotate", "push.subscribe", "push.test", "push.unsubscribe", "request.undo",
         "session.revoke", "table_view.create", "table_view.delete", "table_view.set_default",
-        "table_view.update",
+        "table_view.set_tabs", "table_view.update",
     ), ALL),
     **dict.fromkeys((
         "calendar.protection.decline", "calendar.protection.restore_proposal",

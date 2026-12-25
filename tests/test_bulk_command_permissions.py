@@ -270,6 +270,7 @@ HEAD_ROLES = {
     'table_view.create': ('staff', 'coordinator', 'approver', 'credentialer', 'admin', 'auditor', 'programme_lead', 'operator'),
     'table_view.delete': ('staff', 'coordinator', 'approver', 'credentialer', 'admin', 'auditor', 'programme_lead', 'operator'),
     'table_view.set_default': ('staff', 'coordinator', 'approver', 'credentialer', 'admin', 'auditor', 'programme_lead', 'operator'),
+    'table_view.set_tabs': ('staff', 'coordinator', 'approver', 'credentialer', 'admin', 'auditor', 'programme_lead', 'operator'),
     'table_view.update': ('staff', 'coordinator', 'approver', 'credentialer', 'admin', 'auditor', 'programme_lead', 'operator'),
     'tag.members': ('admin', 'coordinator'),
     'timeline.rotation': ('staff', 'coordinator', 'programme_lead', 'admin'),

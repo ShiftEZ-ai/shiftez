@@ -82,6 +82,10 @@ def change(db, actor, command):
             else:
                 row.values, row.revision = chosen, row.revision + 1
         organisation.revision += 1
+        from .audit_log import note_changes
+        note_changes(db, {**{DETAILS[name]: (previous[name], details[name]) for name in changed},
+                          **{key: (stored.get(key, defaults.get(key)), chosen.get(key, defaults.get(key)))
+                             for key in {*stored, *chosen}}})
         if 'timezone' in changed:
             # Events are materialised in the organisation's timezone: every department checks its own again.
             db.execute(update(m.Department).where(m.Department.organisation_id == organisation.id)

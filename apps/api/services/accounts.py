@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import (digest, live_session_clause, password_work, reconcile_session_limits, require_permission,
+from apps.api.auth import (clear_account_delay, digest, live_session_clause, password_work, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
 from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
@@ -56,6 +56,14 @@ def open_links(db, identity_id, purpose=None):
     return [link for link in db.scalars(query) if aware(link.expires_at) > m.now()]
 
 
+def revoke_links_on_grant(db, identity_id, department_id, role):
+    """Another department's admin may no longer reset this sign-in (managed), nor by a link made before the grant."""
+    lock_link_account(db, identity_id)
+    for link in open_links(db, identity_id):
+        if role in s.EXPLICIT_ROLES or link.purpose == "reset" and link.department_id != department_id:
+            link.revoked_at, link.revision = m.now(), link.revision + 1
+
+
 def lock_link_account(db, identity_id):
     # Link writers and acceptance share this row lock, including liveness writes.
     return db.scalar(select(m.Account).where(m.Account.identity_id == identity_id).with_for_update()
@@ -94,12 +102,16 @@ def issue_link(db, actor, identity_id, purpose, settings):
     return {"id": link.id, "purpose": purpose, "expires_at": aware(link.expires_at).isoformat()}
 
 
-def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None):
+def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None, method=None):
     person_id = lock_agent_identity(db, identity_id)
     moment = m.now()
     scope = [m.Session.identity_id == identity_id, m.Session.revoked.is_(False)]
     if keep:
         scope.append(m.Session.id != keep)
+    if method:
+        # Sessions from before the method was recorded: an identity the provider issued signs in only through it.
+        issued = select(m.Identity.id).where(m.Identity.id == identity_id, m.Identity.issuer != LOCAL_ISSUER).exists()
+        scope.append((m.Session.auth_method == method) | (m.Session.auth_method.is_(None) & issued))
     # Count and audit live sessions as before. Fence every targeted credential against in-flight activity.
     live = set(db.scalars(select(m.Session.id).where(*scope, live_session_clause(moment, db=db))))
     ended = list(db.scalars(update(m.Session).where(*scope)
@@ -112,6 +124,8 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None)
             session_event(db, session, person_id, "auth.session_revoke",
                           actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
             counted += 1
+    if method:
+        return counted  # agents and other sign-in methods keep their own access
     # A retained browser session may start a new connection after revocation. Its pending approvals end here.
     session_ids = select(m.Session.id).where(m.Session.identity_id == identity_id)
     db.execute(update(m.AgentConsent).where(m.AgentConsent.session_id.in_(session_ids),
@@ -162,8 +176,11 @@ def account_command(db, actor, command, settings):
     identity, account = managed(db, actor, command.target_id, need_account=kind != "account.end_sessions")
     if kind == "account.end_sessions":
         require(identity.id != actor.identity_id, "OWN_SESSIONS", "Use Sign out to end your own session", 409)
+        # Somebody who held a session may also hold a calendar link made in it.
+        links = db.execute(update(m.CalendarFeed).where(m.CalendarFeed.identity_id == identity.id,
+            m.CalendarFeed.revoked.is_(False)).values(revoked=True, revision=m.CalendarFeed.revision + 1)).rowcount
         return {"record": record(identity, exclude=("password_hash",)),
-                "ended": end_sessions(db, identity.id, actor=actor)}
+                "ended": end_sessions(db, identity.id, actor=actor), "calendar_links_ended": links}
     if kind == "account.revoke_invite":
         lock_link_account(db, identity.id)
         links = open_links(db, identity.id, "invite")
@@ -372,6 +389,7 @@ def accept_link(db, token, password, settings, correlation_id, *, password_hash)
     account.accepted_at = account.accepted_at or moment
     account.password_changed_at, account.revision = moment, account.revision + 1
     ended = end_sessions(db, identity.id, correlation_id=correlation_id)
+    clear_account_delay(db, account.username, settings)
     audit(db, link.department_id, identity.id, "account.invite_accepted" if first else "account.password_reset",
           "Invitation accepted; password set" if first else "Password reset with a one-time link",
           correlation_id, link_id=link.id, sessions_ended=ended)

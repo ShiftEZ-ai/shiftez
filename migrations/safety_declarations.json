@@ -810,9 +810,13 @@
     "sha256": "0c053d7761d522f7a5b942147750ce49243d1f33be654cb8ce35b6e54e31a36f",
     "review": "Creates the empty department-owned publication_rules relation, its immutability guard and, on PostgreSQL, forced row-level security on that new table only, plus one unique index on publications (department_id, id) for its composite foreign key. No existing column or row changes; the class reflects the row-security and trigger statements, which the source classifier does not prove additive."
   },
-  "0179_organisation_settings": {
+  "0179_view_tabs": {
+    "class": "additive",
+    "sha256": "b3f1b532b046920100f2f37f6b312d62e19e15b188296db3fa844e950a438451"
+  },
+  "0181_organisation_settings": {
     "class": "destructive",
-    "sha256": "74afa53bd427d480a5b3b6ecbed2314668b7ee257213f98ea032bbbee6942ed5",
+    "sha256": "89e0c8811c5d35d1d0d06b6687a6af1ecffa11a340bb83f040ff3c8a34d3c461",
     "review": "Creates the empty organisation-owned organisation_settings relation and, on PostgreSQL, enables and forces row-level security on that new table only, with an organisation_owner policy keyed on rota.organisation_id. No existing table, column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
   }
 }

@@ -78,6 +78,8 @@ export interface RuleLines{ctx:Context;entry:Entry;draft:Draft;/** The draft's l
 export interface RuleHead{entry:Entry;family:string;about:string;facts:HTMLElement;state:Child[];settings:Child;history:HTMLElement;impact:Child;review:Child;retire:Child;discard:Child;/** Proposes this rule alone, with its settings and any lead conversion. */propose:()=>Promise<void>}
 /** The new Rules page (wb_rules.ts) draws these parts itself; rules, drafts, checks and approvals stay in this file and
  *  rules_tree.ts, so both pages always act alike. */
+/** Days a line still holds, its last day not counted; null: no end. */
+export const endsIn=(l:Pick<RuleLine,'ends_on'>,day:string)=>l.ends_on?Math.round((Date.parse(l.ends_on+'T12:00:00Z')-Date.parse(day+'T12:00:00Z'))/86400000)-1:null;
 export interface RuleBench{list:RuleBenchList;lines:(rule:RuleLines,table:()=>LinesView)=>LinesView;head:(h:RuleHead)=>(Node|string)[];/** The open rule's draft or its check changed. */changed:()=>void;/** A line opened in its editor. */opened:(line:string)=>void}
 export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;navigate:(view:string)=>void;
   /** The dirty-close guard: leaving asks first while this says there are changes not yet proposed. */setLeave?:(dirty:(()=>boolean|string)|null)=>void;
@@ -95,6 +97,7 @@ export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;nav
   source?:{workspace:string};
   frame?:()=>void;
   bench?:RuleBench;
+  /** Reads the rules of earlier versions, which an exception may still name; then finds any rule by its id. */earlierRules?:()=>Promise<(id:string)=>Row|undefined>;
   /** The Rules list's catalogue read, started at boot (readRulesAhead): taken by the first draw instead of asking again. */ahead?:Promise<Catalogue>|null};
 
 export const WAITING='Waiting for approval',ENDS_SOON=`Ends within ${LINE_ENDING_DAYS} days`,CURRENT='Current or later';
@@ -3500,6 +3503,8 @@ export function bulkNumberLevel(e:Pick<RuleCatalogueEntry,'levels'|'numbers'>,k:
   if(choice==='medium')return advisory();
   return mandatoryNumber(e as RuleCatalogueEntry,k)?'mandatory':advisory();
 }
+/** Said after Numbers… asked for a strength that a safety limit cannot have. */
+const stayMandatory=(pinned:Map<string,Set<string>>)=>`${[...pinned].map(([name,ids])=>`${name}: ${plural(ids.size,'line')}`).join(', ')} still Mandatory. Safety limits are always Mandatory.`;
 /** Numbers… for the selected lines: Min, Max, Target (blank keeps each line's own; None removes it; Inherit leaves it
  *  blank, taken from a broader line), Keep / Mandatory / Advisory / Inherit, checked before it is applied. */
 export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
@@ -3516,16 +3521,19 @@ export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
     const said=el('p',{class:'muted rc-numbers-said',role:'status'},`${chosenWords(groups)} · checked before applying`);
     const apply=button('Apply',async()=>{
       apply.disabled=true;said.textContent='Checking…';
+      const pinned=new Map<string,Set<string>>();  // rule name: its lines that hold a safety limit, whatever was asked
       try{
         const why=await checkedChange(groups,g=>g.draft.lines.map(l=>{if(!g.ids.has(l.id))return l;const c=clone(l);
           for(const x of inputs){if(!(x.k in g.e.numbers))continue;const was=c.numbers[x.k];
             if(x.mode()==='None')c.numbers[x.k]={value:null,level:(was?was.level:defaultNumberLevel(g.e,x.k)) as LineNumber['level']};
             else if(x.mode()==='Inherit')delete c.numbers[x.k];
             else if(x.f.input.value!=='')c.numbers[x.k]={value:Number(x.f.input.value),level:(was?was.level:defaultNumberLevel(g.e,x.k)) as LineNumber['level']};}
-          if(level)for(const [k,n] of Object.entries(c.numbers))n.level=bulkNumberLevel(g.e,k,n.level,level,c);
+          if(level)for(const [k,n] of Object.entries(c.numbers)){n.level=bulkNumberLevel(g.e,k,n.level,level,c);
+            if(level!=='mandatory'&&hardSafetyNumber(g.e,k,c))pinned.set(g.e.name,(pinned.get(g.e.name)||new Set()).add(l.id));}
           return c;}));
         if(why){said.textContent='⚠ '+why;said.classList.add('warn-text');return;}
         close();done();
+        if(pinned.size)notify(stayMandatory(pinned),'info');
       }catch(err){said.textContent='⚠ '+(err as Error).message;}finally{apply.disabled=false;}
     },'primary small');
     panel.append(el('div',{class:'dt-pop-label'},`Numbers · ${plural(groups.reduce((a,g)=>a+g.ids.size,0),'line')}`),el('p',{class:'muted'},'Blank keeps each line’s own · Inherit takes it from the broader line'),

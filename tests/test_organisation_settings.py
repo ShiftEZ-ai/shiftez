@@ -261,3 +261,29 @@ def test_the_history_names_only_what_a_save_changed_after_an_older_release(h):
     save(h, week_start=(organisation(h)['week_start'] + 1) % 7)
     entry = h.get('admin', '/api/settings/history?section=organisation')['entries'][0]
     assert [change['field'] for change in entry['changes']] == ['week_start']
+
+
+def test_a_save_is_one_audit_event_with_its_values(h):
+    grant_branding_editor(h)
+    before = organisation(h)
+    save(h, organisation_name='Renamed organisation', settings={'password_reset_hours': 48, 'invitation_email_domains': ['example.org']})
+    with transaction(h.app.state.engine) as db:
+        [event] = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'organisation.settings'))
+        assert {row['field']: (row['before'], row['after']) for row in event.detail['changes']} == {
+            'name': (before['name'], 'Renamed organisation'), 'password_reset_hours': (24, 48),
+            'invitation_email_domains': ([], ['example.org'])}
+
+
+def test_a_revoked_role_in_another_organisation_keeps_the_sign_in_out_of_reach(tenants):  # noqa: F811
+    h, owner, other, *_ = tenants
+    staff = h.seed['identities']['staff']
+    with transaction(owner, write=True) as db:
+        first = db.scalar(select(m.RoleBinding.starts_on).where(m.RoleBinding.identity_id == staff).limit(1))
+        db.add(m.RoleBinding(identity_id=staff, department_id=other['department_id'], role='staff', starts_on=first, revoked=True))
+        revision = db.get(m.Identity, staff).revision
+    for wide in (False, True):
+        if wide:
+            grant_branding_editor(h)
+        refused = h.command('admin', 'identity.disable', {'reason': REASON}, staff, revision, status=404)
+        assert refused['error']['code'] == 'NOT_FOUND'
+        h.command('admin', 'account.end_sessions', {'reason': REASON}, staff, status=404)

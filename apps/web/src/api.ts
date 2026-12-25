@@ -635,7 +635,7 @@ export const automatic=(kind:string,payload?:Record<string,unknown>)=>READ_ONLY_
 /** Explicit allowlist of non-automatic commands that do NOT mutate rota/domain data (UI views, read dismissals,
  *  previews, job/session controls). Every other command — including unknown / newly added kinds — counts as a save. */
 const NON_SAVE_COMMANDS=new Set([
-  'table_view.create','table_view.update','table_view.delete',
+  'table_view.create','table_view.update','table_view.delete','table_view.set_tabs',
   'notification.ack','notification.ack_all','notification.acknowledge',
   'notification.preferences.update','notification.preferences.undo',
   'workspace.merge.preview','import.preview','import.reference_preview','staff_import.preview',
@@ -1074,7 +1074,8 @@ type Row={id:string;revision:number;[k:string]:any};
 // `done`: what the message says once undone (else the general "Undone.").
 /** An undo step. A bound draft edit keeps the content revision it left, even if a later check changes the rota revision. */
 type Step=Command&{edit?:number};
-type Undo={said:string;undo:Step[];now?:boolean;done?:string};
+/** `together`: what one Undo of several such changes says. */
+type Undo={said:string;undo:Step[];now?:boolean;done?:string;together?:string};
 export const WITHDRAWN='Withdrawn with Undo by the person who proposed it';
 const back=(kind:string,payload:Record<string,unknown>,row?:Row):Command[]=>row?.id?[{kind,payload,target_id:row.id,expected_revision:row.revision}]:[];
 /** The server's own reverse of a command, as it returned it (its receipt binding, e.g. `undo_of`, included): never rebuilt here. */
@@ -1184,6 +1185,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // SW3-D-08 (D42): a notifications save is undone by restoring the version before it (the server's own rollback).
   'notification.policy.update':(p,x)=>({said:'Notifications saved',done:'Undone. The earlier notifications settings are back.',
     undo:x?.previous_version_id?[{kind:'notification.policy.undo',payload:{department_id:p.department_id,version_id:x.previous_version_id,reason:'Undo'},expected_revision:x.revision} as Command]:[]}),
+  // A view made of a built-in one stands in its place: Undo brings the built-in one back.
+  'table_view.create':(_,x)=>x?.view?.definition?.look?.replaces?{said:'View saved',undo:back('table_view.delete',{},x.view)}:{said:'',undo:[]},
   'table_view.update':(_,x)=>({said:'View updated',undo:x?.previous_view?back('table_view.update',x.previous_view,x.view):[]}),
   'table_view.delete':(_,x)=>({said:'View deleted',undo:x?.previous_view?[{kind:'table_view.create',payload:x.previous_view}]:[]}),
   'table_view.set_default':(_,x)=>({said:'Default saved',undo:x?.previous_default?back('table_view.set_default',x.previous_default,x.default):[]}),
@@ -1223,7 +1226,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
   'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
-    :({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
+    :({said:'Rule proposed',done:'Proposal withdrawn.',together:'Proposals withdrawn. The changes are unsent again.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Only a catalogue rule's: the legacy Rules page sends declines inside its own flows (a corrected proposal, its own
   // Undo), where a decline ends the undo batch rather than offering a second Undo.
   'policy.decline':(p,x)=>({said:p?.reason===WITHDRAWN?'Proposal withdrawn':'Proposal declined',done:'The proposal is waiting for approval again.',undo:x?.record?.kind==='catalogue'?back('policy.restore_proposal',{reason:'Undo'},x.record):[]}),
@@ -1272,7 +1275,8 @@ let undoBatch:Undo[]=[],undoTimer=0,undoing=false,holding=0;
 const unclaimed=()=>{window.clearTimeout(undoTimer);if(holding||!undoBatch.length)return;
   undoTimer=window.setTimeout(()=>{if(undoBatch.length&&!holding)window.dispatchEvent(new CustomEvent('undo-unclaimed',{detail:undoBatch.at(-1)!.said}));},undoBatch.at(-1)!.now?0:1200);};
 function rememberUndo(kind:string,payload:Record<string,unknown>,result:unknown){
-  if(undoing||automatic(kind,payload))return;
+  // Arranging one's own tabs follows a save by itself: it never takes that save's Undo away.
+  if(undoing||automatic(kind,payload)||kind==='table_view.set_tabs')return;
   const u=UNDO[kind]?.(payload,result);
   // Anything that cannot be put back ends the batch: Undo never skips over a later change.
   if(!u?.undo.length){undoBatch=[];window.clearTimeout(undoTimer);return;}
@@ -1404,7 +1408,8 @@ export async function withdrawApprovals(replies:any[]){
  *  each undo command with its reply (a governed one may come back waiting for approval: see awaitingApproval). */
 export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|null{
   if(!undoBatch.length)return null;
-  const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,done=undoBatch.length===1?undoBatch[0].done:undefined,generation=sessionGeneration;
+  const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,together=undoBatch[0].together,
+    done=undoBatch.length===1?undoBatch[0].done:undoBatch.every(u=>u.together===together)?together:undefined,generation=sessionGeneration;
   undoBatch=[];window.clearTimeout(undoTimer);
   // How many steps were handed over to be sent: each of those is told by its own answer. The app started again before the
   // others were, so they are never sent.

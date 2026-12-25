@@ -115,9 +115,10 @@ def test_the_hours_of_the_night_count_once_in_the_week_they_fall_in(h, limit, br
 def test_a_usual_assignee_booked_on_the_morning_after_is_left_out_and_named(h):
     """template_bookings ended at the rota's last midnight: it did not see a duty that only the last night's end meets."""
     own = h.seed['people'][0]
-    h.publish(h.shift(h.workspace('Rota B', *B), '2026-10-11T06:00:00+02:00', '2026-10-11T10:00:00+02:00', people=[own])['workspace'])
+    series = nightly(h, people=[own], excluded_dates=[f'2026-10-{day:02}' for day in range(4, 10)])
+    h.publish(h.shift(h.workspace('Rota B', *B), '2026-10-11T06:00:00+02:00', '2026-10-11T10:00:00+02:00', people=[own], service=1)['workspace'])
     w = h.workspace('Rota A', *A)
-    saved = expand(h, w, nightly(h, people=[own], excluded_dates=[f'2026-10-{day:02}' for day in range(4, 10)]))
+    saved = expand(h, w, series)
     [night] = h.detail(w)['shifts']
     assert night['occurrence_on'] == '2026-10-10' and night['participants'] == []
     assert [(r['person_id'], r['code']) for r in saved['template_skipped']] == [(own, 'TIME_OVERLAP')]

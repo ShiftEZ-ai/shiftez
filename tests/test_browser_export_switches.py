@@ -29,7 +29,7 @@ TWINS = {'coverage': 'places', 'totals': 'hours'}
 KEPT = {('service', 'bars', 'csv'): 'the coverage these bars show, chosen as such, has a column of its own'}
 # Settings that are a choice between things or how the page looks, not something shown or left out. "Each bar" is tested by itself.
 CHOICES = {'kind', 'rows', 'columns', 'group_by', 'cells', 'sort', 'colour_by', 'label', 'title', 'properties', 'compact', 'bars'}
-LOOKS = {'schema_version', 'paper', 'orientation', 'scale', 'scale_percent', 'margins', 'colour', 'text_size', 'repeat_headers', 'page_break', 'range', 'view_id', 'format', 'image_dpi', 'wrap', 'groups', 'layout', 'include'}
+LOOKS = {'schema_version', 'paper', 'orientation', 'scale', 'scale_percent', 'margins', 'colour', 'text_size', 'repeat_headers', 'page_break', 'range', 'view_id', 'format', 'image_dpi', 'wrap', 'groups', 'layout', 'include', 'page'}  # the interactive page's own parts: tests/test_client_page_data.py
 # The dialog's own controls, by name: each switch above, and those that show or hide nothing.
 NAMES = {'coverage': 'Places filled / needed', 'closed': 'Closed sessions', 'totals': 'Totals', 'overnight': 'Overnight',
          'title': 'Title', 'period': 'Period', 'status': 'Status', 'key': 'Key', 'filters': 'Active filters', 'page_numbers': 'Page numbers', 'printed_by': 'Printed by and date', 'signature': 'Signature line'}
@@ -60,6 +60,8 @@ def test_the_table_has_every_switch_of_the_contract():
     assert set(s.PrintSettings.model_fields) == LOOKS
     assert set(s.PrintSettings.model_json_schema()['properties']['include']['items']['enum']) == set(INCLUDE) <= set(NAMES)
     assert set(FLAGS) <= set(NAMES)
+    from .test_client_page_data import SAID as PAGE
+    assert set(s.PRINT_PAGE_PARTS) | {'title', 'period', 'status', 'printed_by', 'filters'} == set(PAGE)  # each off once there
 
 
 def test_what_is_switched_off_is_in_no_part_of_any_file(browser, live_server, h):
@@ -113,21 +115,23 @@ def test_the_dialog_has_no_switch_the_table_does_not_know(browser, live_server, 
         navigate(page, 'planner'); settled(page)
         dialog = open_dialog(page)
         read = """n => ({checks: [...n.querySelectorAll('input[type=checkbox]')].map(i => i.name), eyes: [...n.querySelectorAll('.vs-eye')].map(b => b.getAttribute('aria-label').replace(/^(Hide|Show) /, ''))})"""
-        checks, eyes = {}, set()
+        checks, eyes, parts = {}, set(), set()
         formats = dialog.get_by_role('radiogroup', name='Format', exact=True).get_by_role('radio').all_inner_texts()
         layouts = dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio').evaluate_all('ns => ns.map(n => n.getAttribute("aria-label"))')
         assert len(formats) == 5 and len(layouts) == 8
         for name in layouts:
             for kind in [f.strip() for f in formats if 'Excel' not in f]:
-                choose(dialog, 'Format', kind); choose(dialog, 'Layout', name)
+                web = name == 'As on screen' and 'HTML' in kind  # the same place holds the interactive page
+                choose(dialog, 'Format', kind); choose(dialog, 'Layout', 'Interactive' if web else name)
                 expect(dialog.get_by_text('Customise', exact=True)).to_have_count(0 if name == 'As on screen' else 1)
                 now = dialog.evaluate(read)
-                checks.setdefault(kind, set()).update(now['checks']); eyes |= set(now['eyes'])
+                parts |= set(now['checks']) - set(NAMES.values()) if web else set()
+                checks.setdefault(kind, set()).update(set(now['checks']) - set(s.PRINT_PAGE_PARTS.values()) if web else now['checks']); eyes |= set(now['eyes'])
         choose(dialog, 'Format', 'Excel (.xlsx)')
         checks['Excel'] = set(dialog.evaluate(read)['checks'])
     finally:
         context.close()
     assert set().union(*checks.values()) == set(NAMES.values()) | PLAIN, checks
-    assert eyes == fields
+    assert eyes == fields and parts == set(s.PRINT_PAGE_PARTS.values())
     # Data has no page: of Include it offers what its name and rows can say.
     assert checks['Data (CSV)'] & {NAMES[k] for k in INCLUDE} == {'Title', 'Period', 'Status'} and checks['Excel'] == {'Include validation findings'}

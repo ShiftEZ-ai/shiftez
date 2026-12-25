@@ -11984,6 +11984,12 @@ PRINT_COVERAGE_KEYS = ("type", "service", "location")
 # What people with coverage bars may be grouped by, besides that coverage.
 PRINT_TEAM_KEYS = ("rank", "programme", "tag")
 PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
+# What the interactive schedule page can hold besides its Include choices, as the export window names it. The file leaves
+# the app for good, so what says most of a person is off until it is chosen.
+PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Place",
+                    "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams",
+                    "open": "Open places", "places": "Places filled", "away": "On leave or away", "rotations": "Rotations", "targets": "Hours target"}
+PRINT_PAGE_ASKED = ("programme", "tags", "overtime", "away", "rotations", "targets")
 PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
 PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
 
@@ -12057,6 +12063,8 @@ class PrintSettings(Schema):
     groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
     # Absent: the view as on screen, as every preset saved before it reads.
     layout: PrintLayout | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The interactive page's parts (html without a layout); absent: all but PRINT_PAGE_ASKED.
+    page: list[Literal[tuple(PRINT_PAGE_PARTS)]] | None = Field(default=None, max_length=len(PRINT_PAGE_PARTS), exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -12064,6 +12072,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.page is not None and len(self.page) != len(set(self.page)):
+            raise ValueError("Each part of the page once")
         if self.groups is not None and self.format != "png":
             raise ValueError("Groups are only for the image format")
         return self

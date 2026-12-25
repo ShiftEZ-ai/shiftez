@@ -183,6 +183,11 @@ def _placement_findings(shared, trial, unchanged):
     return new
 
 
+def _blocking_first(findings):
+    """What blocks before advice, each in the order it was found."""
+    return sorted(findings, key=lambda finding: finding['severity'] != 'error')
+
+
 def _new_candidate_findings(before, after):
     """Return new/worsened observations; existing baseline errors do not block a candidate."""
     from packages.domain.feasibility import compare_findings
@@ -951,8 +956,8 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             if id(row) in finalized:
                 continue
             finalized.add(id(row))
-            # What blocks comes before advice, and is never cut: whoever may break a rule reads every one first.
-            reasons = sorted(row['findings'], key=lambda f: f['severity'] != 'error')
+            # Never cut a reason that blocks: whoever may break a rule reads every one first.
+            reasons = _blocking_first(row['findings'])
             blocking = sum(f['severity'] == 'error' for f in reasons)
             refusal = next((i for i, f in enumerate(reasons)
                             if prohibits_override(row['person_id'], f)), None)
@@ -1604,7 +1609,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
         def explained(row, report=None):
             if not include_reason_short:
-                return ({**row, 'findings': row['findings'][:MAX_CANDIDATE_REASONS]} if 'findings' in row else row)
+                return ({**row, 'findings': _blocking_first(row['findings'])[:MAX_CANDIDATE_REASONS]} if 'findings' in row else row)
             return {**row, 'lead_failures': lead_failures, 'reason_short': candidate_reason_short(row, (report or {}).get('rows', []),
                 timezone=source['organisation']['timezone'], types=source.get('types'))}
         def reason(finding):

@@ -19,7 +19,9 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from tests.rota_strategies import ROOM, snapshot, uid
 
-pytestmark = [pytest.mark.invariant]
+pytestmark = pytest.mark.invariant(guards=(
+    'tests/rota_strategies.py', 'tests/conftest.py', 'requirements/', 'pyproject.toml', 'packages/domain/', 'packages/contracts/',
+    'apps/api/services/series_conflicts.py', 'apps/api/services/staffing.py', 'apps/api/services/swaps.py'))
 
 A, B = ('2026-10-04', '2026-10-11'), ('2026-10-11', '2026-10-18')
 LATE = ('2026-10-10T14:00:00+02:00', '2026-10-10T22:00:00+02:00')

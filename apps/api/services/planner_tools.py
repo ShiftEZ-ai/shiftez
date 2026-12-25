@@ -364,10 +364,12 @@ def trial_stands(db, actor, workspace, trial):
             and all(prepared_event_currency_matches(db, events) for events in trial.events))
 
 
-def preview_reply(source_fingerprint, before, after, validation, counts):
+def preview_reply(source_fingerprint, before, after, validation, counts, left_out=None):
     return json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
         "source_fingerprint": source_fingerprint, "validation": validation,
         "impact": difference(before["shifts"], after), "counts": counts,
+        # Recurring sessions that would not be added (planning.series_left_out): said before the save, not only after it.
+        **({} if left_out is None else {"left_out": left_out}),
         "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
         copy_containers=False)
 
@@ -389,7 +391,8 @@ def conclude_trial(db, actor, workspace, trial, checks):
     result, before = trial.reply, trial.before
     # The trial's own rows are gone, so a conflict names the session it saw, not the stored one.
     validation = finding_actions(db, actor, validation, trial=(workspace.id, trial.sessions))
-    return preview_reply(result['source_fingerprint'], before, trial_sessions(before, result), validation, result['counts'])
+    return preview_reply(result['source_fingerprint'], before, trial_sessions(before, result), validation, result['counts'],
+                         result['left_out'])
 
 
 def preview(db, actor, command, plan=None, *, replay=False):
@@ -436,7 +439,7 @@ def preview(db, actor, command, plan=None, *, replay=False):
         result = methods[command.kind](db, actor, command)
         counts = {k: v for k, v in result.items() if k.endswith("_count")}
         if trial is not None and trial.before is not None and trial.conclusions:
-            trial.reply = {'source_fingerprint': source_fingerprint, 'counts': counts,
+            trial.reply = {'source_fingerprint': source_fingerprint, 'counts': counts, 'left_out': result.get('left_out'),
                            **{key: result[key] for key in ('shifts', 'removed_shift_ids')}}
             plan['trial'] = trial
             *pending, last = db.info['_planning_preparation']['pending_checks']
@@ -456,4 +459,4 @@ def preview(db, actor, command, plan=None, *, replay=False):
             for key in flags:
                 db.info.pop(key, None)
             db.info.update(previous)
-    return preview_reply(source_fingerprint, before, after, validation, counts)
+    return preview_reply(source_fingerprint, before, after, validation, counts, result.get('left_out'))

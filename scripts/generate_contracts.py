@@ -193,7 +193,10 @@ def render():
                  'SCORE_WEIGHT_LABELS', 'SCORE_WEIGHT_HELP', 'RULE_KINDS', 'RULE_HELP',
                  'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DIAGNOSTICS_EXPORT_FORMATS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
-                 'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS'):
+                 'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS', 'WEEKEND_START_DEFAULT', 'WEEKEND_DAYS_DEFAULT',
+                 'PASSWORD_LIMITS', 'CSV_IMPORT_LIMITS', 'DATE_SET_IMPORT_CHARACTERS', 'SHIFT_COPY_LIMIT',
+                 'SCHEDULE_EXPORT_MAX_ROWS', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
+                 'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
     # A stored goal can omit its period. Resolve each measure with the same defaults as rule lines.

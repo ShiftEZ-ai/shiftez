@@ -11,7 +11,7 @@ from .test_browser_rule_catalogue import flag, shot, weekly
 from packages.contracts.schemas import PERMISSIONS
 from .test_browser_rule_filter_builder import compound, entry
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 RULES_READ_ONLY = tuple(role for role in PERMISSIONS['rules.read'] if role not in PERMISSIONS['rule.propose'])
 
 

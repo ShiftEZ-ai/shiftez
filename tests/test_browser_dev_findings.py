@@ -200,6 +200,7 @@ def test_changing_an_existing_line_keeps_its_own_required_settings(browser, live
 
 # ---- 3. Propose always ends in an outcome ----
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('where', ['rule page', 'rules list'])
 def test_a_check_that_cannot_run_says_so_with_retry(browser, live_server, h, where):
     flag(h)
@@ -278,6 +279,7 @@ def test_help_whose_words_went_away_shows_no_empty_box(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_self_approval_is_announced_on_the_rule_page(browser, live_server, h):
     """RU-23 / RU-11: the proposer who may self-approve is told the activation is recorded as self-approved (never
     "Another person approves it"); History marks a self-approved version."""

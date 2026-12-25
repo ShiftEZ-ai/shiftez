@@ -15,6 +15,7 @@ from .test_rule_templates import activate, propose
 pytestmark = pytest.mark.browser
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('role,width,scheme', [
     ('admin', 1440, 'light'),
     ('coordinator', 390, 'dark'),

@@ -822,10 +822,12 @@ def open_stamp(db, department_id):
 
 def continued_offers(db, row):
     """The earlier forms of an open offer that publications carried on, newest first. An Undo keeps the publication and
-    starts anew: its colleagues heard in between that the offer was taken."""
+    starts anew, as its colleagues heard in between that the offer was taken; one that came before anybody heard does not."""
     while row.reopened_from_id:
         earlier = db.get(m.SwapRequest, row.reopened_from_id)
-        if earlier.publication_id == row.publication_id:
+        if earlier.publication_id == row.publication_id and not db.scalar(select(m.Outbox.id).where(
+                m.Outbox.state == "superseded",
+                m.Outbox.event_key.in_([f"swap:{earlier.id}:2:{step}" for step in ("accept", "counteroffer", "withdraw", "reject")]))):
             return
         yield earlier
         row = earlier
@@ -837,10 +839,16 @@ def offer_notice(db, row):
 
 
 def told_before(db, row):
-    """Who already has the notice of this same offer from before a publication carried it on."""
-    notices = [offer_notice(db, earlier) for earlier in continued_offers(db, row)]
-    return {pid for notice in notices if notice is not None and notice.state not in {"superseded", "failed"}
-            for pid in notice.payload["person_ids"]}
+    """Who knows of this same offer from before a publication carried it on: by its notice, or as the one who reopened it."""
+    told = set()
+    for earlier in continued_offers(db, row):
+        notice = offer_notice(db, earlier)
+        if notice is None or notice.state in {"superseded", "failed"}:
+            continue
+        told.update(notice.payload["person_ids"])
+        if earlier.reopened_from_id:
+            told.add(db.scalar(select(m.Identity.person_id).where(m.Identity.id == notice.payload.get("actor_id"))))
+    return told
 
 
 def tell_owner(db, row, outcome, *, reason=None):
@@ -896,9 +904,10 @@ def resume_audience(db, swap_id, job_id):
     It trusts neither id: job and notice must be this offer's own, in the organisation this transaction names."""
     job, row = db.get(m.Job, job_id, with_for_update=True), db.get(m.SwapRequest, swap_id)
     notice = offer_notice(db, row) if row is not None else None
-    if (job is None or notice is None or job.kind != "swap_audience" or (job.input_snapshot or {}).get("swap_id") != row.id
+    department = db.get(m.Department, row.department_id) if row is not None else None
+    if (job is None or notice is None or department is None or job.kind != "swap_audience" or (job.input_snapshot or {}).get("swap_id") != row.id
             or not row.department_id == job.department_id == notice.department_id
-            or db.info.get("rota_organisation_id") != db.get(m.Department, row.department_id).organisation_id):
+            or db.info.get("rota_organisation_id") != department.organisation_id):
         return False
     if (job.status != "failed" or not notice.payload.get("audience_failed") or notice.payload.get("audience_settled")
             or row.status != "offered" or row.recipient_person_id is not None or aware(row.expires_at) <= m.now()):

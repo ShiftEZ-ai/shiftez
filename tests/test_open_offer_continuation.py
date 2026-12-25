@@ -276,3 +276,62 @@ def test_the_owner_hears_once_that_an_offer_cannot_go_on(both, monkeypatch):  # 
     assert len(notices) == 1 and 'Private computation' not in str(notices)
     assert notices[0]['link'] == {'swap_id': failed_first}
     assert swaps.AUDIENCE_FAILED_TITLE not in titles(h, 'staff_three')
+
+
+def republished(h, publication, day, person):
+    """The next publication: another person takes the duty of that day. The offered duty is not touched."""
+    shift = next(sh for sh in published_shifts(h, publication) if sh['start'].startswith(f'2026-10-{day:02}'))
+    return change_published_by_a_person(h, publication, shift['participants'][0]['id'], person_id=h.seed['people'][person])
+
+
+@pytest.mark.parametrize('outcomes,failed,nobody', [
+    (('fails', 'fails', 'fails'), 1, 0), (('fails', 'found', 'fails'), 2, 0),
+    (('nobody', 'nobody', 'nobody'), 0, 1), (('nobody', 'fails', 'nobody'), 1, 2),
+], ids=['fails each time', 'found in between', 'nobody each time', 'fails in between'])
+def test_three_publications_tell_each_thing_once(both, monkeypatch, outcomes, failed, nobody):  # noqa: F811
+    """The same outcome again is no news. After another one in between it is."""
+    h = both  # noqa: F811
+    publication, first, _, _ = _base_source_pair(h)
+    give(h, publication, first)
+    audience_ready(h)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('Synthetic failure')
+
+    for outcome, (day, person) in zip(outcomes, ((5, 2), (6, 1), (5, 1)), strict=True):
+        with monkeypatch.context() as patched:
+            if outcome != 'found':
+                patched.setattr(swaps, 'eligible_staff', fail if outcome == 'fails' else lambda *args, **kwargs: set())
+            publication = republished(h, publication, day, person)
+            audience_ready(h)
+    owner = titles(h, 'staff')
+    assert (owner.count(swaps.AUDIENCE_FAILED_TITLE), owner.count(swaps.AUDIENCE_NOTICE_TITLE)) == (failed, nobody)
+    for colleague in ('staff_two', 'staff_three'):
+        assert titles(h, colleague).count(OPEN_TITLE) == 1, colleague
+
+
+@pytest.mark.parametrize('heard', [True, False], ids=['after it was heard', 'before anybody heard'])
+def test_an_undo_between_publications_tells_colleagues_once(both, heard):  # noqa: F811
+    """Whoever heard that the offer was taken hears once that it is open again; the others, and who undid it, know it is."""
+    h = both  # noqa: F811
+    publication, first, _, _ = _base_source_pair(h)
+    offer = give(h, publication, first)
+    audience_ready(h)
+    publication = republished(h, publication, 5, 2)
+    audience_ready(h)
+    with transaction(h.app.state.engine) as db:
+        carried = continued(db, offer['id']).id
+    taken = transition(h, h.get('staff_three', '/api/swaps/' + carried)['swap'], 'accept', 'staff_three')['swap']
+    if heard:
+        audience_ready(h)  # the notice that it was taken goes out before the Undo
+    again = transition(h, taken, 'undo', 'staff_three')['swap']
+    audience_ready(h)
+
+    def told():
+        return [titles(h, colleague).count(OPEN_TITLE) for colleague in ('staff_two', 'staff_three')]
+    assert told() == [2 if heard else 1, 1]
+    republished(h, publication, 6, 1)
+    audience_ready(h)
+    with transaction(h.app.state.engine) as db:
+        assert audience_job(db, continued(db, again['id']).id).status == 'succeeded'
+    assert told() == [2 if heard else 1, 1], 'the next publication is no news'

@@ -149,14 +149,18 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         expect(card).to_have_count(0)
     try:
         show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
-        says(page.locator(f'#schedule-view button.pchip[data-person="{alex}"]').first, '.hc-who')
+        # The draft's own duty: a grey name of the published rota beside it has no card.
+        says(page.locator(f'#schedule-view button.pchip[data-assignment][data-person="{alex}"]').first, '.hc-who')
         tab(page, 'People by rank')
         says(page.locator(f'#schedule-view [data-row-person="{alex}"] .pg-name strong').first, None)
         show_new(page, f"schedule/month/2026-10-14?edit={d['id']}&look=new")
-        says(page.locator(f'.wl-day .wl-line[data-person="{alex}"]').first, '.hc-who')
+        says(page.locator(f'.wl-day:not(.wl-out) .wl-line[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who')
         show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
         page.evaluate(CHANGE, {'rows': 'person', 'columns': 'weekday', 'group': 'none', 'then': 'none'})
-        says(page.locator('#schedule-view .wk-rowhead .clamp-2').filter(has_text=name).first, None)
+        grid = page.locator('#schedule-view .mx-grid')
+        says(grid.locator('.wk-rowhead .clamp-2').filter(has_text=name.split()[0]).first, None)
+        page.evaluate(CHANGE, {'rows': 'service', 'columns': 'weekday'})
+        says(grid.locator(f'.mx-item .pchip[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who')
         # Two drafts beside each other in a layout without the duty's card: the person's own.
         show_new(page, f"schedule/day/2026-10-14?edit={d['id']}&mode=side&compare={other['id']}&look=new")
         says(page.locator(f'.wl-compare button.pchip[data-details="person:{alex}"]').first, None)
@@ -170,6 +174,7 @@ def test_a_duty_says_no_more_of_a_person_than_the_readers_lists(browser, live_se
     from apps.api import models as m
     from apps.api.db import transaction
     from .test_browser_schedule import october, show
+    from .test_browser_workbench_schedule import CHANGE
     october(h)
     people = h.seed['people'][:2]
     with transaction(h.app.state.engine, write=True) as db:
@@ -180,19 +185,26 @@ def test_a_duty_says_no_more_of_a_person_than_the_readers_lists(browser, live_se
             names.append(who.display_name)
     context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
     card = page.locator('.hovercard')
+
+    def says_the_duty_alone(within):
+        for person, name in zip(people, names):
+            pill = page.locator(f'#schedule-view {within} .pchip[data-assignment][data-person="{person}"]').first
+            pill.scroll_into_view_if_needed()
+            pill.hover()
+            expect(card).to_have_count(1)
+            expect(card).to_contain_text(name)
+            expect(card).to_contain_text('12 Oct')  # the duty's card, not another tip
+            expect(card.locator('.hc-who, .role-chip, .tag-chip')).to_have_count(0)
+            expect(card).not_to_contain_text(re.compile('|'.join(TAGS)))
+            page.mouse.move(1, 1)
+            expect(card).to_have_count(0)
     try:
-        for look in ('new', 'today'):
-            show(page, f'schedule/week/2026-10-12?look={look}')
-            for person, name in zip(people, names):
-                pill = page.locator(f'#schedule-view .pchip[data-person="{person}"]').first
-                pill.scroll_into_view_if_needed()
-                pill.hover()
-                expect(card).to_have_count(1)
-                expect(card).to_contain_text(name)
-                expect(card).to_contain_text('12 Oct')  # the duty's card, not another tip
-                expect(card.locator('.hc-who, .role-chip, .tag-chip')).to_have_count(0)
-                expect(card).not_to_contain_text(re.compile('|'.join(TAGS)))
-                page.mouse.move(1, 1)
-                expect(card).to_have_count(0)
+        # Everyone's published duties, as every member of staff may open them.
+        show(page, 'schedule/week/2026-10-12?duties=all&look=new')
+        says_the_duty_alone('.wk-grid')
+        page.evaluate(CHANGE, {'rows': 'service', 'columns': 'weekday', 'group': 'none', 'then': 'none'})
+        says_the_duty_alone('.mx-grid')
+        show(page, 'schedule/week/2026-10-12?duties=all&look=today')
+        says_the_duty_alone('.wk-grid')
     finally:
         context.close()

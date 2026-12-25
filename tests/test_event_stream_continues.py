@@ -14,8 +14,11 @@ from starlette.requests import Request
 from apps.api import live, models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
+from scripts.system_command import LEGACY_PREFIX
 from tests.governance_support import identity
 from tests.test_event_stream_keep_cursor import BOTH, LEAVE, _access_goes, _also_staff, _ends, _job, _parse_sse, _tell_department, _tell_job
+
+DATA_KEY_ATTR = f'{LEGACY_PREFIX}_data_key'  # the settings field still has its old name
 
 
 class Streams:
@@ -184,7 +187,7 @@ def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
         elif how == 'cut short':
             since = since[:8]
         elif how == 'another secret':
-            streams.serve(create_app(replace(h.settings, fmuc_data_key='5a' * 32), h.app.state.engine))
+            streams.serve(create_app(replace(h.settings, **{DATA_KEY_ATTR: '5a' * 32}), h.app.state.engine))
         elif how == 'no job':
             jobs = []
         elif how == 'nonsense':
@@ -231,7 +234,7 @@ def test_a_cursor_tells_neither_number_it_holds(h, monkeypatch):
 @pytest.mark.parametrize('secret', ['', '5a' * 32], ids=['no secret', 'a secret'])
 def test_api_processes_with_one_secret_read_each_others_cursors(h, monkeypatch, secret):
     """The second process shares nothing with the first but the secret, the database and what PostgreSQL told both."""
-    settings = replace(h.settings, fmuc_data_key=secret)
+    settings = replace(h.settings, **{DATA_KEY_ATTR: secret})
     here = h.seed['department_id']
 
     async def scenario(streams):

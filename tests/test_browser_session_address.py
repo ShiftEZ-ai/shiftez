@@ -16,11 +16,12 @@ from .test_published_operational import attention
 pytestmark = pytest.mark.browser
 
 # Animation frames wait while `hold` is set, as on a page too busy to draw; live updates wait while `deaf` is.
-FRAMES = """(() => {const frame = window.requestAnimationFrame.bind(window), frames = window.frames_ = {hold: false, waiting: [], deaf: false, updates: []};
+FRAMES = """(() => {const frame = window.requestAnimationFrame.bind(window), frames = window.frames_ = {hold: false, waiting: [], deaf: false, updates: [], streams: 0};
   window.requestAnimationFrame = f => frame(t => {if (frames.hold) frames.waiting.push(f); else f(t);});
   frames.release = () => {frames.hold = false; frames.waiting.splice(0).forEach(f => frame(f));};
   const add = EventSource.prototype.addEventListener;
   EventSource.prototype.addEventListener = function (type, listener, options) {
+    if (type === 'pulse') frames.streams++;  // the page opened a stream
     return add.call(this, type, type === 'pulse' ? e => frames.deaf ? frames.updates.push(() => listener(e)) : listener(e) : listener, options);};
   frames.hear = () => {frames.deaf = false; frames.updates.splice(0).forEach(update => update());};})()"""
 CHECK = re.compile(r'/api/pulse(\?|$)')

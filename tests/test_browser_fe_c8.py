@@ -498,9 +498,9 @@ def test_withdrawing_an_upcoming_eligibility_previews_duties_before_saving(brows
         context.close()
 
 
-def test_configuration_histories_share_one_view_with_by_and_restore(browser, live_server, h):
-    """SW3-D-07: Notifications › History reads like every configuration history (Version · Saved · By · … · Reason),
-    names who saved each version and restores an earlier one as a new version."""
+def test_the_settings_history_says_who_changed_what_and_restores_it(browser, live_server, h):
+    """SW3-D-07: History on a settings page is the one settings history at that page: from → to, the reason and who saved
+    it. An earlier save comes back as a new one, and an opened row shows its reason."""
     from .test_browser_pwa import policy
     policy(h)
     policy(h, revision=2, push_enabled=False, reason='Quiet for the pilot')
@@ -508,18 +508,20 @@ def test_configuration_histories_share_one_view_with_by_and_restore(browser, liv
     context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/notifications')
     try:
         page.locator('#main').get_by_role('button', name='History', exact=True).click()
-        history = page.get_by_role('dialog', name='Notifications history')
-        expect(history.locator('thead')).to_contain_text('VersionSavedBySettingsReason')
-        latest = history.locator('tbody tr').first
+        history = page.get_by_role('region', name='Settings history')
+        latest = history.locator('.sh-item').first
         expect(latest).to_contain_text(admin)
-        expect(latest).to_contain_text('Alerts off')
-        on = history.locator('tbody tr').filter(has_text='Department alerts for the test')
-        expect(on).to_contain_text('Alerts on')
-        on.get_by_role('button', name=re.compile('^Restore version ')).click()
-        confirm = page.get_by_role('dialog', name=re.compile('^Restore version '))
+        expect(latest.get_by_role('button', name=re.compile('^Alerts on phones and computers from On to Off .*Quiet for the pilot'))).to_be_visible()
+        expect(latest.get_by_role('button', name='Undo this change', exact=True)).to_be_visible()
+        on = history.locator('.sh-item').filter(has_text='Department alerts for the test')
+        on.locator('.sh-row').click()
+        expect(on.locator('.sh-why')).to_have_text('Department alerts for the test')
+        on.get_by_role('button', name='Restore to this save', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Restore to this save')
+        expect(confirm).to_contain_text('All notification settings go back together.')
         confirm.get_by_label('Reason').fill('Back to alerts on')
         confirm.get_by_role('button', name='Restore', exact=True).click()
-        expect(page.locator('.toast').filter(has_text='Earlier notifications restored.')).to_be_visible()
+        expect(page.locator('.toast').filter(has_text='Earlier settings restored.')).to_be_visible()
         assert h.get('admin', '/api/admin/notifications/policy')['policy']['push_enabled'] is not False
     finally:
         context.close()

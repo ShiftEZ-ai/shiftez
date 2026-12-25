@@ -210,8 +210,30 @@ def configured_wall_duration(definition: dict) -> timedelta | None:
     return timedelta(minutes=(b - a) % 1440 or 1440)
 
 
-def within_duty_duration_limit(start, end, maximum_minutes):
-    return (aware(end) - aware(start)) <= timedelta(minutes=maximum_minutes)
+def repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
+    """How much longer a duty really lasts than its times on the wall say: the hour that comes twice when the clocks go
+    back during it, else nothing."""
+    local = zone_info(zone)
+    return max(timedelta(0), aware(start).astimezone(local).utcoffset() - aware(end).astimezone(local).utcoffset())
+
+
+def within_duty_duration_limit(start: datetime, end: datetime, maximum_minutes: int, zone: str) -> bool:
+    """Whether a duty is within its type's maximum: by its times on the wall or by its real length. A 12-hour night
+    therefore stays a 12-hour night when the clocks change. Hours worked, rest and pay always count the real length."""
+    return aware(end) - aware(start) <= timedelta(minutes=maximum_minutes) + repeated_time(start, end, zone)
+
+
+def duration_refusal(name: str, start: datetime, end: datetime, maximum_minutes: int, zone: str) -> str:
+    """The limit that a duty breaks, where it is set, and why this date differs from others."""
+    hours = lambda span: f'{span.total_seconds() / 3600:.2f}'.rstrip('0').rstrip('.')
+    longer = ', because the clocks go back during it' if repeated_time(start, end, zone) else ''
+    return (f'This session lasts {hours(aware(end) - aware(start))} hours{longer}. The duty type {name} allows '
+            f'{hours(timedelta(minutes=maximum_minutes))} (Configuration › Duty types).')
+
+
+def configured_duration_refusal(name: str, definition: dict) -> str:
+    timing = definition['default_timing']
+    return f'These are not the full hours of the duty type {name}, {timing["start_time"]}–{timing["end_time"]} (Configuration › Duty types).'
 
 
 def configured_duration_matches(definition: dict, start: datetime, end: datetime, zone: str) -> bool:

@@ -661,7 +661,8 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
         day = occurrence['occurrence_on']
         corrected = isinstance(definition, DutySeriesDefinition) and day.isoformat() in definition.time_overrides
         clock_change = a.astimezone(series_zone).utcoffset() != b.astimezone(series_zone).utcoffset()
-        fits = configured_duration_matches(type_definition, a, b, zone) and within_duty_duration_limit(a, b, maximum)
+        fits = (configured_duration_matches(type_definition, a, b, zone)
+                and within_duty_duration_limit(a, b, maximum, snapshot['organisation']['timezone']))
         # Only a clock change or a dated correction makes a date invalid here. An ordinary occurrence keeps
         # the duty-type checks it always had when the duty is written (DURATION_LIMIT and validation findings).
         if fits or not (corrected or clock_change):

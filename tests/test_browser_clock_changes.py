@@ -464,7 +464,7 @@ def test_duration_only_issue_names_weekly_hours_and_exclusion(browser, live_serv
         form = page.get_by_role('dialog', name='Edit recurring session')
         rows = form.get_by_role('region', name='Occurrence times')
         form.get_by_label('Sunday end', exact=True).fill('03:30')
-        expect(rows).to_contain_text('The session duration is invalid. Change the weekly hours')
+        expect(rows).to_contain_text('Some dates do not fit the duty type. Change the weekly hours')
         expect(rows).not_to_contain_text('falls on a clock change')
         expect(rows.get_by_role('button', name='Exclude date Sun 14 Mar', exact=True)).to_be_visible()
         expect(rows.get_by_role('button', name=re.compile('Choose time'))).to_have_count(0)

@@ -169,7 +169,6 @@ import {readsRules,maySeeImpact,WHO_EDITS_RULES,ruleInForce,inForcePath,ruleCata
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
-import {platformOrganisationsPage} from './platform_organisations.js';
 import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText} from './accounts.js';
 import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,renderConsentError,takeAuthorizeRequest,recentAgentCallsSection} from './agent_access.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
@@ -3130,7 +3129,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       return pageTabs(t,{people:t=>accessPage(t,data!,'people'),routes:t=>routingPage(ctx(),t,{phone:phoneLite()}),history:t=>accessPage(t,data!,'history')},
         data?()=>data.then(a=>({people:a.identities.length,history:a.bindings.length})).catch(()=>({})):undefined);},
     system:t=>pageTabs(t,{imports:dataPage,bulk:async t=>bulkEditorPage(t,ctx()),operations:operationsPage,delivery:t=>systemDeliveryPage(t,dirty=>setLeaveCheck(serial,dirty)),audit:auditPage,feedback:t=>feedbackPage(t,{mine:false,query:routeQuery,triage:may('feedback.triage'),github:may('feedback.export_github')})}),
-    console:t=>pageTabs(t,{organisations:t=>platformOrganisationsPage(t,{zone:zone(),refresh:()=>refresh()})}),
+    console:t=>pageTabs(t,{organisations:async t=>(await import('./platform_organisations.js')).platformOrganisationsPage(t,{zone:zone(),refresh:()=>refresh()})}),
     inbox:inboxPage,
     feedback:t=>feedbackPage(t,{mine:true,query:routeQuery,triage:false,github:false}),
   };

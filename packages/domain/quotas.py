@@ -1283,6 +1283,20 @@ def _contributions(data, policy, pid, pairs, members, a, b):
     return intervals, credits, duties, invalid, session_units, weekends, contributing
 
 
+def session_contributes(data, policy, pid, session, start, end):
+    """Whether one duty in this session, as the policy asks for it and in a rota of just those days, adds to its count."""
+    zone, rule = zone_info(data['organisation']['timezone']), policy['definition']['rule']
+    first, last = start.astimezone(zone).date(), (end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)
+    participant = {'id': session.get('id', ''), 'person_id': pid, 'start': start, 'end': end, 'participation': (rule['participation'] or ['staff'])[0],
+                   'overtime': rule['overtime'] == 'only', 'team_lead': True}
+    shift = {**session, 'id': session.get('id', ''), 'workspace_id': '', 'start': start, 'end': end,
+             'type_snapshot': {'definition': data['types'][session['assignment_type_id']].get('definition') or {}}}
+    data = {**data, 'workspace': {'id': '', 'starts_on': first.isoformat(), 'ends_on': last.isoformat()}}
+    a, b = (local_midnight(date.fromisoformat(max(rule['starts_on'], first.isoformat())), zone.key),
+            local_midnight(date.fromisoformat(min(rule.get('ends_on') or last.isoformat(), last.isoformat())), zone.key))
+    return a < b and bool(_contributions(data, policy, pid, [(shift, participant)], None, a, b)[-1])
+
+
 def _measured(metric, duties, weekends, session_units, credits, intervals):
     return (len(duties) if metric in {"duties", "lead_turns"} else len(weekends) if metric == "weekends"
             else sum(session_units.values()) if metric == "session_units"

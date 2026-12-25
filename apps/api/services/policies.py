@@ -524,7 +524,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     names the rules with such a line. A reader who does not know that field never takes a part for the whole."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
-    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
+    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, membership_overlaps
     from packages.domain.time import aware, local_midnight, zone_info
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
@@ -536,6 +536,10 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     data, a, _ = people_data(db, actor, day, last=last)
     b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
+    if not any(row['person_id'] == person.id and membership_overlaps(row, day.isoformat(), (day + timedelta(days=1)).isoformat()) for row in data['memberships']):
+        # Not in the department on that day: a commitment still counts them if they are at another time of its period.
+        data['memberships'] = [*(row for row in data['memberships'] if row['person_id'] != person.id), *(record(row) for row in db.scalars(select(
+            m.Membership).where(m.Membership.department_id == actor.department_id, m.Membership.person_id == person.id)))]
     if not person_active_for_interval(data, person.id, a, b):
         return {"person_id": person.id, "day": day.isoformat(), "rules": [], **({"incomplete": []} if partial else {})}
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]

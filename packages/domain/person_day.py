@@ -3,7 +3,7 @@
 Quotas ask a different question (conditions.scope_has_duty_witness): whether a person belongs to a line at all. That
 answer leaves a line's days and hours out on purpose, so it cannot say what holds on a Monday.
 """
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from itertools import combinations
 
 from .conditions import (ScopeContextLimit, SubjectContextBudgetExhausted, _requirements, absolute_values, scope_applies,
@@ -94,6 +94,16 @@ def _without_leave(copy):
     return {**copy, 'definition': {**definition, 'rule': {**definition['rule'], 'leave_buffer_days': None}}}
 
 
+def _counted_person(data, copy, person_id):
+    """A duty commitment counts only those who are in its department at some time in its period, as the check does."""
+    rule = copy['definition']['rule']
+    if rule['kind'] != 'block_quota':
+        return True
+    from .quotas import membership_overlaps
+    return any(row['department_id'] == copy['department_id'] and membership_overlaps(row, str(rule['starts_on']), str(rule.get('ends_on') or date.max))
+               for row in person_rows(data, 'memberships', person_id))
+
+
 def holds_on_day(data, copy, person_id, a, b):
     """Whether a rule copy (conditions.active_rules) applies to this person in some session within the local day [a, b).
     A session that runs past midnight is asked about on its own (`night_duty`).
@@ -101,7 +111,7 @@ def holds_on_day(data, copy, person_id, a, b):
     A line that depends on the person's leave is included without reading their leave, which not every reader may see.
     Raises ScopeContextLimit when too many kinds of session would have to be tried: then neither answer is known."""
     zone, rule, scope = data['organisation']['timezone'], copy['definition']['rule'], copy['definition']['scope']
-    if not within_dates(copy, a, b, zone) or not _in_period(rule, a, b, zone):
+    if not within_dates(copy, a, b, zone) or not _in_period(rule, a, b, zone) or not _counted_person(data, copy, person_id):
         return False
     # What depends on the session counts as met here, so "no" is final whatever the session is.
     if not scope_applies({**data, '_project_clinic_skills': {person_id}}, scope, person_id, None, a, b):
@@ -141,9 +151,16 @@ def night_duties(data, sessions, day, a, b):
 
 
 def night_duty(data, copy, person_id, duties):
-    """The first of these `night_duties` that the rota check applies this copy to, else None. Raises ScopeContextLimit as
-    `holds_on_day` does."""
+    """The first of these `night_duties` that the rota check applies this copy to, or counts for it, else None. Raises
+    ScopeContextLimit as `holds_on_day` does."""
+    from .quotas import period_bounds, session_contributes
     zone = data['organisation']['timezone']
+    commitment = copy['definition']['rule']['kind'] == 'block_quota'
+    if not duties or not _counted_person(data, copy, person_id):
+        return None
+    if commitment and copy['definition']['rule'].get('ends_on') and not scope_intervals(
+            data, copy['definition']['scope'], person_id, *period_bounds(copy, zone)):
+        return None  # none of the line's days or hours is in its period: the check has no row for anybody
     restriction = _without_leave(copy) if copy['definition']['rule']['kind'] == 'restriction' else None
     for duty in duties:
         start, end = duty['start'], duty['end']
@@ -154,6 +171,7 @@ def night_duty(data, copy, person_id, duties):
         try:
             for session in sessions:
                 if policy_applies(data, copy, person_id, session, start, end) and (
+                        not commitment or session_contributes(data, copy, person_id, session, start, end)) and (
                         restriction is None or next(applicable_restriction_intervals(data, restriction, person_id, session, start, end), None)):
                     return duty
         except LocalTimeUnresolved:

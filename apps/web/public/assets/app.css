@@ -2799,9 +2799,9 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pd-topic>.badge{align-self:start;margin-top:var(--space-2)}
 .pd-nums{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-6);min-height:34px}
 .pd-num,.pd-old,.pd-words,.pd-need{display:inline-flex;align-items:center;gap:var(--space-2);padding:0;border:0;border-radius:var(--radius-sm);background:none;color:inherit;font:inherit;text-align:left}
-.pd-num b{font-size:26px;font-weight:650;line-height:34px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pd-num b{font-size:var(--text-5xl);font-weight:650;line-height:34px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .pd-from{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-0-5);font-size:var(--text-sm);line-height:1.2}
-.pd-who{padding:1px 7px;border-radius:9px;background:var(--slate-bg);color:var(--slate-ink);font-size:var(--text-2xs);font-weight:550}
+.pd-who{padding:var(--space-px) var(--space-1-5);border-radius:var(--radius-full);background:var(--slate-bg);color:var(--slate-ink);font-size:var(--text-2xs);font-weight:550}
 .pd-who.own{background:var(--sky-bg);color:var(--sky-ink)}
 .pd-who.group{background:var(--violet-bg);color:var(--violet-ink)}
 .pd-who[class*=duty-rank]{background:var(--duty-bg);color:var(--duty-ink)}
@@ -2822,7 +2822,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pd-sessions :is(th,td){padding:var(--space-1) var(--space-2);border-top:1px solid var(--line-soft);font-weight:500;text-align:left;font-variant-numeric:tabular-nums;vertical-align:baseline}
 .pd-sessions thead th{border-top:0;color:var(--muted);font-size:var(--text-xs)}
 /* The Rules page's mark for a need that no session can meet: red stripes, and words. */
-.pd-impossible{padding:1px var(--space-3);background:repeating-linear-gradient(135deg,var(--err-soft) 0 6px,var(--surface) 6px 12px);box-shadow:inset 0 0 0 1px var(--err);color:var(--err-text);font-weight:600}
+.pd-impossible{padding:var(--space-px) var(--space-3);background:repeating-linear-gradient(135deg,var(--err-soft) 0 6px,var(--surface) 6px 12px);box-shadow:inset 0 0 0 1px var(--err);color:var(--err-text);font-weight:600}
 .pd-impossible span{padding:0 var(--space-1);border-radius:var(--radius-sm);background:var(--surface)}
 .pd-others{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-6);margin:var(--space-2);font-size:var(--text-sm)}
 @container (max-width:640px){

@@ -850,7 +850,7 @@ and a desktop window narrowed below it gets the same rule at once.
   (`eachMark`); nothing marks the default.
 - Which rule applies? (approved drawing; `person_day.ts`, one person and one day): one row for each thing that is limited
   (This week with "duties" or "hours" under it, Rest, Days in a row; a rule without a number is one line of words), its Mandatory or Advisory badge at the end.
-  The numbers that hold are large (26px), each with where or when it holds over who set it ("Own line", the rank in its tint,
+  The numbers that hold are large (`--text-5xl`), each with where or when it holds over who set it ("Own line", the rank in its tint,
   "Everyone"). Under them, small and struck out: "Replaced" and "No effect". Lines that say the same of the same people are
   one ("each of 7 clinics", the names in its tip). A press opens the line, or asks which. People in each session is folded: clinics by duty type,
   equal clinics in one row, a rank's need inside the cell, red stripes and words for what cannot be met. The server decides

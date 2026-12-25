@@ -61,7 +61,7 @@ def test_rule_numbers_read_in_one_style_everywhere(browser, live_server, h, sche
         dialog = page.get_by_role('dialog', name='Which rule applies?')
         dialog.get_by_label('Person', exact=True).select_option(a)
         topic = dialog.locator('.pd-topic').filter(has_text='This month')
-        expect(topic.locator('.pd-num')).to_have_text(re.compile(r'^≤ 10\s*Own line$'))
+        expect(topic.locator('.pd-num')).to_have_text([re.compile(r'^≥ 1\s*Everyone$'), re.compile(r'^≤ 10\s*Own line$')])
         expect(topic.locator('.rc-level')).to_have_text('Mandatory')
     finally:
         context.close()

@@ -51,6 +51,12 @@ def test_the_clinics_and_the_duty_types_that_a_number_counts_are_named(client_mo
         [['each of 2 clinics', ['Clinic 2', 'Clinic 10']]], [['Night', None]]]
 
 
+def test_a_minimum_beside_a_maximum_needs_no_words_for_everywhere(client_modules):
+    least = {**row(1, line=1), 'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1, 'window_alignment': 'calendar_week'}}
+    [week] = topics(client_modules, [least, row(10, person_ids=['me'])])
+    assert week['holds'] == [['≥ 1', '', 'Everyone'], ['≤ 10', '', 'Own line']]
+
+
 def test_no_rule_draws_nothing(client_modules):
     assert topics(client_modules, []) == []
 

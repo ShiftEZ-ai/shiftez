@@ -82,7 +82,7 @@ export function dayTopics(lines:DayLine[],person:string,name:Name):Topic[]{
     const of=(state:DayLine['state'])=>all.filter(l=>l.state===state),holds=of('holds'),numbered=!!numberOf(all[0]);
     const order=(a:Shown,b:Shown)=>size(a)-size(b)||Number(!a.where)-Number(!b.where);
     const drawn=numbered?shown(holds,person,name,true).sort(order):[];
-    if(drawn.length>1)for(const s of drawn)s.where||='In all';
+    if(drawn.some(s=>s.where))for(const s of drawn)s.where||='In all';
     const [title,unit]=titleOf(all[0]);
     return {title,unit,mandatory:(holds[0]||all[0]).severity==='mandatory',holds:drawn,
       replaced:numbered?shown(of('replaced'),person,name,false).sort(order):[],idle:numbered?shown(of('no_effect'),person,name,true).sort(order):[],

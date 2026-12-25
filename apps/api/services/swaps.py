@@ -891,9 +891,15 @@ def resume_audience(db, swap_id, job_id):
     """Queue the refused search again, on the same job and notice, while the offer can still be taken.
 
     One that cannot (its owner left, the duty changed or closed, a later rota) is settled and keeps no place among those
-    still to be taken up. Its owner hears it once, while the duty is still ahead and unless an earlier notice said so."""
+    still to be taken up. Its owner hears it once, while the duty is still ahead and unless an earlier notice said so.
+
+    It trusts neither id: job and notice must be this offer's own, in the organisation this transaction names."""
     job, row = db.get(m.Job, job_id, with_for_update=True), db.get(m.SwapRequest, swap_id)
-    notice = offer_notice(db, row)
+    notice = offer_notice(db, row) if row is not None else None
+    if (job is None or notice is None or job.kind != "swap_audience" or (job.input_snapshot or {}).get("swap_id") != row.id
+            or not row.department_id == job.department_id == notice.department_id
+            or db.info.get("rota_organisation_id") != db.get(m.Department, row.department_id).organisation_id):
+        return False
     if (job.status != "failed" or not notice.payload.get("audience_failed") or notice.payload.get("audience_settled")
             or row.status != "offered" or row.recipient_person_id is not None or aware(row.expires_at) <= m.now()):
         return False

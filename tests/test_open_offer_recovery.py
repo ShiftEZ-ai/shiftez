@@ -4,9 +4,10 @@ On PostgreSQL the worker's own login reads and writes, as in an installation."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import threading
+import time
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import delete, event, func, select
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
@@ -14,9 +15,11 @@ from apps.api.services import swaps
 from apps.worker import main as worker
 from packages.domain.time import aware
 from .clock_support import freeze_clock
+from .governance_support import identity
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
 from .test_organisation_row_security import _rota
 from .test_staff_swaps import fixed_clock  # noqa: F401
+from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 DEAD = 100
 
@@ -25,6 +28,7 @@ class Organisation:
     """One organisation with a published duty of its staff member, and the offers an earlier worker left behind."""
 
     def __init__(self, h, owner, prefix, organisation_id, department_id, people, place):
+        self.harness = h
         self.owner, self.id, self.department_id, self.person = owner, organisation_id, department_id, people[0]
         self.publication = _rota(h, prefix, *place, people, f'{prefix}recovery')['publication']
         self.staff, self.gone = (h.seed['identities'][prefix + role] for role in ('staff', 'coordinator'))
@@ -85,6 +89,11 @@ def start():
 def statuses(owner, jobs):
     with transaction(owner) as db:
         return set(db.scalars(select(m.Job.status).where(m.Job.id.in_(jobs))))
+
+
+def offer_of(owner, job_id):
+    with transaction(owner) as db:
+        return db.get(m.Job, job_id).input_snapshot['swap_id']
 
 
 def owners_told(owner):
@@ -240,3 +249,82 @@ def test_an_old_worker_beside_the_new_one_costs_an_offer_only_time(two):
     assert owners_told(first.owner) == 0
     start()
     assert worker.resume_refused_offers(engine) == 0
+
+
+def test_an_offer_takes_up_only_its_own_job_in_its_own_organisation(two):
+    engine, first, second = two
+    a, b = ([(job, offer_of(first.owner, job)) for job in side.offers(2)] for side in (first, second))
+
+    def resume(bound, offer, job):
+        with transaction(engine, write=True) as db:
+            if bound is not None:
+                bind_organisation(db, bound.id)
+            return swaps.resume_audience(db, offer, job)
+
+    (job_a, offer_a), (job_a2, _) = a
+    (job_b, offer_b), _ = b
+    wrong = [(first, offer_a, job_b), (second, offer_a, job_b), (first, offer_b, job_a), (second, offer_b, job_a),
+             (second, offer_a, job_a), (first, offer_b, job_b), (None, offer_a, job_a),  # the right pair, named wrongly or not at all
+             (first, offer_a, job_a2)]  # another offer of the same department
+    assert [resume(*case) for case in wrong] == [False] * len(wrong)
+    assert statuses(first.owner, [job for job, _ in a + b]) == {'failed'} and owners_told(first.owner) == 0
+    assert resume(first, offer_a, job_a) and resume(second, offer_b, job_b)
+
+
+def test_a_missing_notice_holds_up_no_other_offer(two):
+    engine, first, _ = two
+    lost, *others = first.offers(3)
+    with transaction(first.owner, write=True) as db:
+        db.execute(delete(m.Outbox).where(m.Outbox.event_key == db.get(m.Job, lost).input_snapshot['event_key']))
+    assert worker.resume_refused_offers(engine) == 2
+    assert statuses(first.owner, others) == {'queued'} and statuses(first.owner, [lost]) == {'failed'}
+    with transaction(engine, write=True) as db:
+        bind_organisation(db, first.id)
+        assert not swaps.resume_audience(db, db.get(m.Job, lost).input_snapshot['swap_id'], lost)
+
+
+def test_a_hundred_good_offers_in_two_organisations_are_one_short_round(two, request):
+    engine, first, second = two
+    statements = []
+    event.listen(engine, 'before_cursor_execute', lambda conn, cursor, statement, *rest: statements.append(statement))
+
+    def measured(count):
+        jobs = first.offers(count) + second.offers(count)
+        start()
+        statements.clear()
+        began = time.perf_counter()
+        assert worker.resume_refused_offers(engine) == 2 * count and statuses(first.owner, jobs) == {'queued'}
+        return len(statements), time.perf_counter() - began
+
+    few, _ = measured(1)
+    many, seconds = measured(50)
+    each = (many - few) / 98
+    request.node.user_properties.append(('hundred_offers', {'statements': many, 'per_offer': each, 'seconds': seconds}))
+    print(f'\nHUNDRED {engine.dialect.name}: statements={many} per_offer={each:.1f} two_offers={few} seconds={seconds:.2f}')
+    assert each <= 25, 'each offer costs a fixed handful of statements'
+
+
+def test_the_search_for_colleagues_uses_the_rule_as_published_for_both_logins(two):
+    """A rule edited after the draft was made and before it was published."""
+    engine, *_ = two
+    h = two[1].harness
+    second, third = h.seed['people'][1:3]
+    for role, person in (('staff_two', second), ('staff_three', third)):
+        identity(h, role, ['staff'], person)
+    rule = h.policy({'kind': 'restriction', 'weekdays': [0]}, {'person_id': third})
+    rota = fast_shift(h, fast_workspace(h, name='Rota with an edited rule', start='2026-10-18', end='2026-10-25'),
+                      '2026-10-18T08:00:00+02:00', '2026-10-18T12:00:00+02:00')['workspace']
+    with transaction(two[1].owner, write=True) as db:
+        row = db.get(m.Policy, rule['id'])
+        row.definition = {**row.definition, 'rule': {**row.definition['rule'], 'weekdays': [6]}}  # the duty's own weekday
+        row.revision += 1
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    publication = fast_publish(h, rota)['publication_id']
+    duty = h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts'][0]['participants'][0]['id']
+    offer = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': publication, 'assignment_id': duty,
+        'expires_at': (m.now() + timedelta(days=1)).isoformat(), 'reason': 'Synthetic offer'})['swap']
+    found = []
+    for login in (h.app.state.engine, engine):
+        with transaction(login) as db:
+            found.append(swaps.compute_audience(db, {'swap_id': offer['id']})['person_ids'])
+    assert found == [[second], [second]], 'the third colleague may not work that weekday since the edit'

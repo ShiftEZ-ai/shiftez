@@ -1307,9 +1307,10 @@ def _source_options(db, actor, live):
 
 
 def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *, catalogue_id=None, people=None,
-                        in_force_only=False, shared_body=False, capture: RulesCapture | None = None):
+                        in_force_only=False, shared_body=False, capture: RulesCapture | None = None, entry_only=False):
     """Every catalogue entry with its active editable rule and the version waiting for approval (with what it changes),
-    each line's reach today and how many lines a more specific one outranks."""
+    each line's reach today and how many lines a more specific one outranks. `entry_only`: just the entry named by
+    `catalogue_id` and the rules in force, for a page that shows nothing else."""
     from packages.contracts.rule_catalogue import (FAMILIES, RULE_CATALOGUE, RULE_CATALOGUE_V2, CATALOGUE_MAPPING,
                                                  catalogue_counts, workload_fields)
     from packages.domain.rule_lines import attention, inherited, tier, line_validity
@@ -1362,7 +1363,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     strength_copies = ({p['id']: [] for p in active if p['definition']['rule']['id'] in entry_ids
                         and (catalogue_id is None or p['definition']['rule']['id'] == catalogue_id)}
                        if capture is None else None)
-    would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies)
+    shown = {p['id'] for p in active if p['definition']['rule']['id'] == catalogue_id} if entry_only else None
+    would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies, only=shown)
     waiting_by_entry = {}
     for row in rows:
         if row['status'] == 'proposed':
@@ -1385,7 +1387,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     strengths = (_strength_projection(db, actor, data, strength_copies, a, b)
                  if strength_copies is not None else None)
     live_definitions = _catalogue_definitions(rows) if capture is None else {}
-    source_options = None if shared_body or capture is not None else _source_options(db, actor, live_definitions)
+    source_options = None if shared_body or entry_only or capture is not None else _source_options(db, actor, live_definitions)
     entries = []
     for entry in registry:
         if catalogue_id is not None and entry['id'] != catalogue_id:
@@ -1429,7 +1431,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             conversion = conversion_plan(db, actor, day)['legacy_lead_conversion'] if rule is None and waiting is None else None
             entries[-1]['legacy_leads'] = len(conversion['sources']) if conversion else 0
     primary_ids = {entry['rule']['id'] for entry in entries if entry['rule']}
-    supplements = [row for group in by_entry.values() for row in group if row['id'] not in primary_ids] + not_on_catalogue
+    supplements = [row for key, group in by_entry.items() if not entry_only or key == catalogue_id
+                   for row in group if row['id'] not in primary_ids] + ([] if entry_only else not_on_catalogue)
     if supplements:
         from packages.domain.rule_map import reach as policy_reach
         reached = policy_reach(data, in_force, a, b)
@@ -1452,6 +1455,13 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         if not include_hidden:
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
+    for entry in entries:
+        entry['numbers'] = _display_safety_slots(entry['numbers'])
+        for key in ('rule', 'proposed'):
+            if entry[key]:
+                entry[key] = _display_safety_levels(entry[key], captured=capture is not None)
+    if entry_only:
+        return {'entries': entries, 'in_force': in_force}
     findings, planned = draft_findings(db, actor) if capture is None else ([], None)
     issues = attention(list(tagged.values()), would, day, findings, planned=planned)
     if capture is None:
@@ -1469,11 +1479,6 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                              'baseline_id': capture.baseline_id, 'captured_at': capture.captured_at},
                   'captured_other_rules': [_captured_rule_details(row) for ident, row in other_rules.items()
                                            if ident not in primary_ids]}
-    for entry in entries:
-        entry['numbers'] = _display_safety_slots(entry['numbers'])
-        for key in ('rule', 'proposed'):
-            if entry[key]:
-                entry[key] = _display_safety_levels(entry[key], captured=capture is not None)
     return {"catalogue_version": version, "catalogue_counts": {**catalogue_counts(), 'in_force': len(in_force),
                 'lines': sum(row['lines'] for group in by_entry.values() for row in group)
                          + sum(row['lines'] for row in not_on_catalogue)},
@@ -1709,9 +1714,10 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
     require(catalogue_entry(catalogue_id, version) is not None, 'NOT_FOUND', 'Not a rule in the catalogue', 404)
     day = day or independence.today(db, actor.department_id)
     people = people_data(db, actor, day)
-    [entry] = catalogue(db, actor, version, include_hidden=True, day=day, catalogue_id=catalogue_id, people=people)['entries']
+    found = _catalogue_uncached(db, actor, version, include_hidden=True, day=day, catalogue_id=catalogue_id,
+                                people=people, entry_only=True)
+    [entry], policies = found['entries'], found['in_force']
     data, a, b = people
-    _, policies = _in_force(data, _rows(db, actor, data), a, b)
     in_force_ids = {policy['id'] for policy in policies}
     choices = [policy for policy in (entry['rule'], entry['proposed']) if policy is not None]
     if policy_id in {row['id'] for row in entry['also_in_force']}:

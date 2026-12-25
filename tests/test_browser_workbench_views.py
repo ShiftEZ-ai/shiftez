@@ -310,6 +310,7 @@ def test_a_view_changed_shared_or_deleted_elsewhere_says_so_and_can_be_shown(bro
         page.get_by_role('button', name='All views').click()
         page.wait_for_function("() => views.store.tabs.some(t => t.name === 'Brought')")
         expect(page.get_by_role('menuitemradio', name='Ours')).to_be_visible()
+        expect(page.get_by_role('menuitemradio', name='Brought')).to_be_visible()
         page.keyboard.press('Escape')
 
         # Deleted elsewhere: the reason, and what is on screen is kept.
@@ -317,6 +318,7 @@ def test_a_view_changed_shared_or_deleted_elsewhere_says_so_and_can_be_shown(bro
         other.evaluate("id => {views.store.open(id); return views.store.remove();}", made)
         page.get_by_role('button', name='Save', exact=True).click()
         expect(tab(page, 'Ours')).to_have_accessible_name(re.compile('deleted by someone else'))
+        expect(messages).to_contain_text('“Ours” was deleted by someone else. Save it as a new view')
         assert page.evaluate('views.store.view.head.wish') is False
         assert page.errors == []
     finally:

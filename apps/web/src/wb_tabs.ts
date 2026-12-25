@@ -1,6 +1,6 @@
 /** The row above the new Schedule and Rules: the views as tabs, then search, filter, group, sort and settings, and under
  *  it what the filter hides. */
-import {el,menu,panelSearch,popover,popup,tabStrip,type MenuEntry} from './dom.js';
+import {el,menu,menuSource,openerOf,panelSearch,popover,popup,refreshMenu,returnFocus,tabStrip,type MenuEntry} from './dom.js';
 import {searchOptionControls} from './table_view.js';
 import {observeSize} from './loading.js';
 import type {Conditions} from './generated.js';
@@ -36,7 +36,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   const draw=()=>{const had=(document.activeElement as HTMLElement|null)?.closest('.wb-tab')&&bar.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.tab:'';
     list.replaceChildren(...store.tabs.map(tabOf));
     const error=store.error;failed.replaceChildren(...(error?[wbIcon('triangle-alert',14),'Saved views unavailable',wbButton('Retry',null,()=>attempt(()=>store.refresh()),{kind:'link'})]:[]));failed.hidden=!error;
-    if(had)list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(had)}"]`)?.focus();fit();};
+    if(had)list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(had)}"]`)?.focus();fit();refreshMenu(bar);};
   /** Tabs with no room are in All views: from the end, never the open one, which is cut only when it
    *  has no room on its own. All views is always there: a colleague may have shared one since. The page draws this bar again with each
    *  change, so what its parts measure is kept for as long as the same tabs are shown. */
@@ -54,12 +54,15 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     for(let i=tabs.length-1;i>=0;i--){const shut=used>left&&tabs[i].getAttribute('aria-selected')!=='true';tabs[i].hidden=shut;if(shut)used-=parts!.tabs[i]+gap;}
     list.classList.toggle('tight',used>left);if(!parts!.sure)parts=null;}
 
-  function allViews(){attempt(()=>store.look());
+  /** The views as they are now: the open menu is read again with the tabs, and stays open when the page redraws the bar. */
+  const entries=(_more:HTMLElement,close:()=>void):MenuEntry[]=>{
     const item=(m:ViewMeta,run:()=>void):MenuEntry=>{const b=el('button',{type:'button',role:'menuitemradio',class:'menu-item','aria-checked':String(m.id===store.meta.id)},wbIcon(m.icon),el('span',{},m.name),el('span',{class:'hint'},m.changed?'Changed by someone else':m.locked?'Locked':''));b.addEventListener('click',()=>{close();run();});return b;};
     const part=(group:string,list:ViewMeta[],run:(m:ViewMeta)=>void)=>list.length?[{group,items:list.map(m=>item(m,()=>run(m)) as HTMLElement)}]:[];
     const open=(m:ViewMeta)=>store.open(m.id),shown=store.tabs;
-    const close=menu(more,'All views',[...part('Ready-made',shown.filter(m=>m.builtin),open),...part('Department',shown.filter(m=>!m.builtin&&m.scope==='department'),open),...part('Only you',shown.filter(m=>!m.builtin&&m.scope==='personal'),open),
-      ...part('Without a tab',store.hiddenTabs,m=>{store.hide(m.id,false);store.open(m.id);})]);}
+    return [...part('Ready-made',shown.filter(m=>m.builtin),open),...part('Department',shown.filter(m=>!m.builtin&&m.scope==='department'),open),...part('Only you',shown.filter(m=>!m.builtin&&m.scope==='personal'),open),
+      ...part('Without a tab',store.hiddenTabs,m=>{store.hide(m.id,false);store.open(m.id);})];};
+  menuSource(bar,entries);
+  function allViews(){attempt(()=>store.look());menu(more,'All views',close=>entries(more,close),{keep:'.wb-tabs [data-focus-key="wb:All views"]'});}
   function newView(){popover(add,(panel,close)=>{panel.classList.add('wb-pop');
     const name=el('input',{type:'text',maxlength:160,'aria-label':'View name',placeholder:'Name','data-autofocus':''}) as HTMLInputElement;
     panel.append(el('h2',{class:'wb-pop-title'},'New view'),el('div',{class:'wb-name'},name),tiles('Layout',layoutsFor(store.page,!!o.planner).map(l=>({key:l.key as string,label:l.label,icon:l.icon,tip:l.tip})),null,k=>{
@@ -98,7 +101,8 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   draw();return bar;
 }
 /** Everything that hides something, off. */
-export const showAll=(store:ViewStore<any>)=>store.change((v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v){v.status=[];v.weekdays=v.window=null;v.layers.mine=false;}else v.quick=[];},{showing:true});
+const everything=(v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v){v.status=[];v.weekdays=v.window=null;v.layers.mine=false;}else v.quick=[];};
+export const showAll=(store:ViewStore<any>)=>store.change(everything,{showing:true});
 
 /** Search, Filter, Group, Sort and View settings, with Save and Undo changes while there are some. */
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
@@ -121,7 +125,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     const at=save.contains(document.activeElement);
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
       m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
-    if(at&&!save.contains(document.activeElement))(save.querySelector('button')||main.b).focus();};
+    if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));};
   const off=store.on(()=>{if(!bar.isConnected&&seen){off();offPanel();return;}seen||=bar.isConnected;sync();}),offPanel=onSettings(store,sync);let seen=false;
   sync();return bar;
 }
@@ -129,7 +133,9 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
 export function filteredStrip(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const strip=el('div',{class:'wb-strip',role:'status'});
   const draw=()=>{const v=store.view,{shown,of,noun}=host.counts(),fields=host.fields();
-    const show=(edit:(x:any)=>void)=>()=>store.change(edit,{showing:true}),chips:HTMLElement[]=[],chip=(text:string,remove:()=>void)=>{const b=el('button',{type:'button',class:'wb-chip on','aria-label':`Remove ${text}`,'data-focus-key':'wb:strip:'+text},el('span',{class:'truncate'},text),wbIcon('x',12));b.addEventListener('click',remove);chips.push(b);};
+    // What was pressed is gone: the next one has the keyboard, or Filter when nothing is hidden any more.
+    const show=(edit:(x:any)=>void)=>()=>{const at=[...strip.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);store.change(edit,{showing:true});draw();
+      if(at>=0)returnFocus(openerOf(strip.querySelectorAll('button')[Math.min(at,Math.max(strip.querySelectorAll('.wb-chip').length-1,0))]||document.querySelector<HTMLElement>('.wb-tools [data-page=filter]')));},chips:HTMLElement[]=[],chip=(text:string,remove:()=>void)=>{const b=el('button',{type:'button',class:'wb-chip on','aria-label':`Remove ${text}`,'data-focus-key':'wb:strip:'+text},el('span',{class:'truncate'},text),wbIcon('x',12));b.addEventListener('click',remove);chips.push(b);};
     if(v.search)chip(`Search: ${v.search}`,show(x=>{x.search='';x.searchOptions=null;}));
     for(const s of v.status||[])chip(STATUS_FILTERS.find(x=>x.key===s)!.name,show(x=>{x.status=x.status.filter((y:string)=>y!==s);}));
     for(const s of v.quick||[])chip(QUICK_RULES.find(x=>x.key===s)!.name,show(x=>{x.quick=x.quick.filter((y:string)=>y!==s);}));
@@ -139,9 +145,6 @@ export function filteredStrip(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     if(v.hiddenGroups.length)chip(v.hiddenGroups.length===1?'1 group hidden':`${v.hiddenGroups.length} groups hidden`,show(x=>{x.hiddenGroups=[];}));
     if(v.layers?.mine)chip('Only my duties',show(x=>{x.layers.mine=false;}));
     if(v.weekdays)chip(`Without ${daysHidden(v)}`,show(x=>{x.weekdays=null;}));if(v.window)chip(`${v.window.start}–${v.window.end}`,show(x=>{x.window=null;}));
-    const at=[...strip.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);
-    strip.hidden=!chips.length;strip.replaceChildren(...(chips.length?[el('span',{class:'wb-strip-count'},`${shown} of ${of} ${of===1?noun[0]:noun[1]}`),...chips,wbButton('Show all',null,()=>showAll(store),{kind:'link'})]:[]));
-    // What was pressed is gone: the next one has the keyboard, or Filter when nothing is hidden any more.
-    if(at>=0)(strip.querySelectorAll('button')[Math.min(at,Math.max(chips.length-1,0))]||document.querySelector<HTMLElement>('.wb-tools [data-page=filter]'))?.focus();};
+    strip.hidden=!chips.length;strip.replaceChildren(...(chips.length?[el('span',{class:'wb-strip-count'},`${shown} of ${of} ${of===1?noun[0]:noun[1]}`),...chips,wbButton('Show all',null,show(everything),{kind:'link'})]:[]));};
   draw();return Object.assign(strip,{refresh:draw});
 }

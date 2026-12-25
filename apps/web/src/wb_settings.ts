@@ -1,6 +1,6 @@
 /** The settings of a view, beside the page they change: every option of the Schedule and of Rules, a page for each topic.
  *  The page behind follows each choice at once; nothing is saved until Save. */
-import {check,CAPABILITY,colourOf,el,field,formDialog,keepFocus,notify,weekOrder,WEEKDAYS,type Child,type Choice} from './dom.js';
+import {check,CAPABILITY,colourOf,el,field,formDialog,keepFocus,notify,openerOf,returnFocus,weekOrder,WEEKDAYS,type Child,type Choice,type Opener} from './dom.js';
 import {conditionBuilder,conditionsText,type BuilderOptions,type ConditionField} from './conditions.js';
 import {splitFilter,type SearchOptionsSpec} from './table_view.js';
 import {timeInput} from './date_picker.js';
@@ -71,13 +71,13 @@ export interface SettingsHost extends ToolsHost{
   /** The columns of a List or Table. */columns?:()=>{key:string;label:string}[];
   /** What Rules may be sorted by. */sorts?:readonly string[]}
 const isNode=(x:Child):x is HTMLElement=>x instanceof HTMLElement;
-type Panel={page:string;/** Reached from another page of the settings, so Escape goes back to it. */inside:boolean;listeners:Set<()=>void>;draw:()=>void};
+type Panel={page:string;/** Reached from another page of the settings, so Escape goes back to it. */inside:boolean;/** What opened the settings: it has the keyboard again when they close. */opener:Opener|null;listeners:Set<()=>void>;draw:()=>void};
 const panels=new WeakMap<ViewStore<any>,Panel>();
-const panelOf=(store:ViewStore<any>):Panel=>{let p=panels.get(store);if(!p)panels.set(store,p={page:'',inside:false,listeners:new Set(),draw:()=>{}});return p;};
+const panelOf=(store:ViewStore<any>):Panel=>{let p=panels.get(store);if(!p)panels.set(store,p={page:'',inside:false,opener:null,listeners:new Set(),draw:()=>{}});return p;};
 /** The settings page that is open ('' none). */
 export const settingsPage=(store:ViewStore<any>)=>panelOf(store).page;
 /** Opens a page of the settings; '' closes them. */
-export function openSettings(store:ViewStore<any>,page='main',inside=false){const p=panelOf(store);if(p.page===page)return;p.inside=inside;p.page=page;p.draw();for(const f of [...p.listeners])f();}
+export function openSettings(store:ViewStore<any>,page='main',inside=false){const p=panelOf(store);if(p.page===page)return;if(!p.page)p.opener=openerOf(document.activeElement as HTMLElement|null);p.inside=inside;p.page=page;p.draw();for(const f of [...p.listeners])f();}
 export const onSettings=(store:ViewStore<any>,f:()=>void)=>{const p=panelOf(store);p.listeners.add(f);return ()=>void p.listeners.delete(f);};
 
 const TITLES:Record<string,string>={main:'View settings',axes:'Rows and columns',days:'Days',filter:'Filter',group:'Group',sort:'Sort',details:'Details',names:'Names',heads:'Headings',colour:'Colour',icons:'Icons and colours',size:'Size',bench:'People panel',layers:'Leave, wishes, drafts',teams:'Supervision teams',totals:'Totals for each person',columns:'Columns',nav:'Side list'};
@@ -95,7 +95,7 @@ const moveTo=<T>(list:readonly T[],keys:readonly string[],key:(x:T)=>string)=>ke
 /** The panel. The page places it over its view; it is hidden until a page of it is opened. */
 export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElement{
   const panel=panelOf(store),root=el('aside',{class:'wb-panel',role:'dialog','aria-label':'View settings',tabindex:'-1'}),body=el('div',{class:'wb-panel-body'}),head=el('div',{class:'wb-panel-head'}),foot=el('div',{class:'wb-panel-foot'});
-  let picking='',quiet=false,opener:HTMLElement|null=null,shown='';
+  let picking='',quiet=false,shown='';
   const S=()=>store.view as ScheduleView,R=()=>store.view as RulesView,schedule=store.page==='schedule';
   const go=(page:string)=>{picking='';openSettings(store,page,page!=='main');};
   const setS=(edit:(v:ScheduleView)=>void)=>store.change(edit as (v:any)=>void),setR=(edit:(v:RulesView)=>void)=>store.change(edit as (v:any)=>void);
@@ -292,10 +292,10 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     name.addEventListener('change',()=>{if(name.value.trim())attempt(()=>store.rename(name.value));else name.value=m.name;});
     const row=el('div',{class:'wb-name'},wbIconButton('Change icon',isWbIcon(m.icon)?m.icon:'layout-grid',()=>{picking=picking==='view'?'':'view';draw();},{cls:'boxed',size:18,attrs:{'aria-expanded':String(picking==='view')}}),name);
     return picking==='view'?el('div',{},row,iconPicker('Icon',m.icon,i=>{picking='';attempt(()=>store.setIcon(i));})):row;}
-  function close(){const to=opener;go('');to?.isConnected&&to.focus();}
+  function close(){go('');returnFocus(panel.opener);}
   root.append(head,body,foot);
   root.addEventListener('keydown',e=>{if(e.key!=='Escape'||e.defaultPrevented)return;e.stopPropagation();if(panel.inside)go(UP[panel.page]||'main');else close();});
-  panel.draw=()=>{if(panel.page&&!shown)opener=document.activeElement as HTMLElement|null;draw();};
+  panel.draw=draw;
   let seen=false;const off=store.on(()=>{if(seen&&!root.isConnected){off();return;}seen||=root.isConnected;if(!quiet&&panel.page)draw();});
   draw();return root;
 }

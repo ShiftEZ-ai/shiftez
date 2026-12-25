@@ -68,7 +68,7 @@ function routeForm(ctx:Context,existing?:Row,copy=false,urgentOn=false){
   formDialog(copy?'Propose replacement review route':existing?'Edit proposed review route':'Propose review route',
     'A proposal has no operational authority until another approver activates it. Steps are sequential; each seat represents a different person.',form=>{
       const name=field('Route name','text',existing?.name||'',{required:true,maxlength:160});
-      // A swap route reviews swap amendments only and may overlap the rota routes (Department settings picks it).
+      // A swap route reviews swap amendments only and may overlap the rota routes (Configuration › Swaps picks it).
       const purpose=select('Reviews',ROUTE_PURPOSES,existing?.purpose||'rota');
       const start=field('Effective from','date',existing?.starts_on||departmentToday(),{required:true});
       const end=field('Effective until (included)','date',existing?.ends_on||'');lastDayIncluded(end.input);
@@ -161,7 +161,7 @@ export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):st
   const proposed=after?.proposed_replacements||[];
   const proposedNote=proposed.length?` Proposed replacement waiting for activation: ${proposed.map(routeRefText).join('; ')}.`:'';
   if(impact?.in_use_as_swap_route||after?.kind==='blocked_swap_setting'){
-    return 'Selected for swap amendments in Department settings. Choose another swap review route or clear it there before retiring this route.';
+    return 'Selected for swap amendments in Configuration › Swaps. Choose another swap review route or clear it there before retiring this route.';
   }
   if(after?.kind==='built_in'){
     return 'Built-in independent approval — one independent approver.';
@@ -179,7 +179,7 @@ export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):st
     return `Swap amendments will use ${list} in its dates; dates covered by a retired rota route need a replacement route.${proposedNote}`;
   }
   if(route.purpose==='swap'){
-    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Department settings.${proposedNote}`;
+    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Configuration › Swaps.${proposedNote}`;
   }
   return `Nobody can submit or approve rotas in these dates until a replacement route is activated.${proposedNote||' Propose and activate a replacement route afterward.'}`;
 }
@@ -392,7 +392,7 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
         const blocked=stepSaveBlock(String(w.id));
         if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
         const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
-        // An approved swap amendment may publish itself (Department settings); otherwise publishing is a separate step.
+        // An approved swap amendment may publish itself (Configuration › Swaps); otherwise publishing is a separate step.
         // Said before the page reads again (SW3-B-03): the approval is saved whatever that read does.
         notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
         await ctx.refresh();};
@@ -444,7 +444,7 @@ const swapChoices=(q:Record<string,string>)=>get<SwapOptions>('/api/swaps/option
 /** The fields of a swap offer built into `form`; returns the save (Requests › New request › Swap). */
 /** `ask`: opens another request instead (Requests › Other request), offered when nobody can receive an offer. */
 export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,chosen?:string,ask?:()=>void){
-  // The kinds of offer the department allows (Department settings › Swaps): an exchange with a named colleague, or
+  // The kinds of offer the department allows (Configuration › Swaps): an exchange with a named colleague, or
   // without naming anyone (open offers) an exchange or a give-away.
   const dept=(ctx.me.department||{}) as Row,allowed=(options.allowed_kinds??dept.swap_kinds_allowed??SWAP_KINDS) as string[],open=dept.swap_open_offers!==false;
   const kinds=[...(allowed.includes('exchange')?[{value:'exchange',label:'Swap with a colleague'}]:[]),

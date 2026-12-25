@@ -1,6 +1,6 @@
 /* The session panel's Why tab: everyone in the department sorted into who is on the session, who could work it (and
  * what the score says about choosing them), who a rule stops (which rule and why, with Allow once…), who is unavailable
- * (leave as far as Configuration › Department settings shows it) and who is not eligible. "A person" shows one person across the sessions in view instead.
+ * (leave as far as Configuration › Department details shows it) and who is not eligible. "A person" shows one person across the sessions in view instead.
  * The server decides every group, reason and score effect (POST /api/planner/why: the fill-options checks and
  * packages/domain/score.py); this file only words and lists them. */
 import {working} from './loading.js';

@@ -10,7 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .governance_support import developer
-from .test_browser import browser, live_server, sign_in, navigate, open_rule  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, open_rule  # noqa: F401
 from .test_rule_templates import propose, activate
 
 pytestmark = pytest.mark.browser
@@ -38,7 +38,7 @@ def test_pages_open_at_the_top_and_configuration_sections_keep_layout_and_focus(
         navigate(page, 'configuration')
         assert page.evaluate('scrollY') == 0
         nav = page.get_by_role('navigation', name='Configuration sections')
-        nav.get_by_role('button', name='Locations', exact=True).focus()
+        config_section(page, 'Locations').focus()
         page.keyboard.press('Enter')
         expect(page.locator('.config-pane .section-head h2').first).to_have_text('Locations')
         expect(nav).to_be_visible()
@@ -54,14 +54,14 @@ def test_pages_open_at_the_top_and_configuration_sections_keep_layout_and_focus(
         held = []
         page.route('**/api/access', lambda route: held.append(route))
         with page.expect_request('**/api/access'):
-            nav.get_by_role('button', name='Department settings', exact=True).click()
+            config_section(page, 'Sign-in sessions').click()
         # The section left stays in place (inert, then its own skeleton once 300 ms pass): never a whole-page loading state.
         expect(page.locator('.config-pane[data-kind=locations]')).to_have_count(1)
         expect(page.locator('#main .loading:not(.config-pane .loading)')).to_have_count(0)
         expect(nav).to_be_visible()
         held.pop().continue_()
         page.unroute('**/api/access')
-        expect(page.locator('.config-pane .section-head h2').first).to_have_text('Department settings')
+        expect(page.locator('.config-pane .section-head h2').first).to_have_text('Sign-in sessions')
     finally:
         context.close()
 
@@ -71,9 +71,9 @@ def test_unsaved_settings_ask_once_before_leaving(browser, live_server, h):
     try:
         navigate(page, 'configuration')
         nav = page.get_by_role('navigation', name='Configuration sections')
-        nav.get_by_role('button', name='Department settings', exact=True).click()
+        config_section(page, 'Department details').click()
         heading = page.locator('.config-pane .section-head h2').first
-        expect(heading).to_have_text('Department settings')
+        expect(heading).to_have_text('Department details')
         page.get_by_label('Department name', exact=True).fill('Renamed but not saved')
         page.evaluate("location.hash='rules'")  # another page (a link, Back): asked first, in the one leave dialog
         leave = page.get_by_role('dialog', name='Leave this page?')
@@ -84,7 +84,7 @@ def test_unsaved_settings_ask_once_before_leaving(browser, live_server, h):
         leave.get_by_role('button', name='Discard changes', exact=True).click()  # goes on to the page asked for
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'rules')
         navigate(page, 'configuration')
-        nav.get_by_role('button', name='Department settings', exact=True).click()
+        config_section(page, 'Department details').click()
         expect(page.get_by_label('Department name', exact=True)).not_to_have_value('Renamed but not saved')
         navigate(page, 'rules')  # nothing unsaved: no question
     finally:
@@ -125,7 +125,7 @@ def test_name_examples_come_from_the_department_and_save_sits_in_the_header(brow
     context, page = sign_in(browser, live_server, 'admin')
     try:
         navigate(page, 'configuration')
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Names & codes', exact=True).click()
+        config_section(page, 'Names & codes').click()
         pane = page.locator('.config-pane')
         expect(pane.get_by_role('radiogroup', name='Show names as')).to_contain_text('S. 01(test)')  # Staff 01(test), from the seed
         expect(pane).not_to_contain_text('Felix Lewis')
@@ -228,7 +228,7 @@ def test_activation_review_shows_the_rule_and_offers_no_checks_without_rotas(bro
 CONFIG_SECTIONS = {'assignment_types': 'Duty types', 'recurring_series': 'Recurring sessions', 'operating_calendars': 'Opening hours',
                    'resource_pools': 'Resource pools', 'locations': 'Locations', 'location_types': 'Location types',
                    'services': 'Services', 'categories': 'Ranks', 'capabilities': 'Skills & capabilities',
-                   'names': 'Names & codes', 'tags': 'Tags', 'department': 'Department settings',
+                   'names': 'Names & codes', 'tags': 'Tags', 'department': 'Department details',
                    'auto_schedule': 'Auto-schedule & scoring', 'integrations': 'Integrations', 'department_content': 'Announcements'}
 
 
@@ -266,16 +266,21 @@ def test_every_configuration_section_opens_from_its_own_address(browser, live_se
         # Department settings, opened from its address straight after another section (the reported case).
         navigate(page, 'configuration/assignment_types')
         page.evaluate("location.hash='configuration/department'")
-        expect(heading).to_have_text('Department settings')
-        department = nav.get_by_role('button', name='Department settings', exact=True)
+        expect(heading).to_have_text('Department details')
+        department = config_section(page, 'Department details')
         expect(department).to_have_attribute('aria-current', 'page')
-        with page.expect_request('**/api/access'):  # the section shown: read again, never a dead click
-            department.click()
-        expect(heading).to_have_text('Department settings')
-        nav.get_by_role('button', name='Services', exact=True).click()
+        shown = page.locator('.config-pane').element_handle()
+        department.click()  # the section shown: drawn again, never a dead click
+        page.wait_for_function('pane => !pane.isConnected', arg=shown)
+        expect(heading).to_have_text('Department details')
+        config_section(page, 'Sign-in sessions').click()
+        expect(heading).to_have_text('Sign-in sessions')
+        with page.expect_request('**/api/access'):  # and read again, where it has something to read
+            config_section(page, 'Sign-in sessions').click()
+        config_section(page, 'Services').click()
         expect(page).to_have_url(re.compile(r'#configuration/services$'))
         # Integrations is the Developer's: not offered in the nav, and its direct address shows Restricted page (S-32).
-        expect(nav.get_by_role('button', name='Integrations', exact=True)).to_have_count(0)
+        expect(nav.locator('[data-section=integrations]')).to_have_count(0)
         page.evaluate("document.querySelector('#main').removeAttribute('data-loaded-view'); location.hash = 'configuration/integrations'")
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
         expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible()

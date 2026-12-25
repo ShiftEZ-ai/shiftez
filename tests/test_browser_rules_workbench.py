@@ -482,6 +482,35 @@ def test_a_rule_on_the_week_opens_its_details_beside_it(browser, live_server, h)
         context.close()
 
 
+def test_undo_of_ones_own_saved_view_leaves_it_ones_own(browser, live_server, h):
+    """Save, Undo, then change and save again on the page itself: nobody else changed the view."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        tools, tab = page.locator('.wb-tools'), page.locator('.wb-tab[aria-selected=true]')
+
+        def size(name):
+            tools.get_by_role('button', name=re.compile('^View settings')).click()
+            panel = page.get_by_role('dialog', name='View settings')
+            panel.get_by_role('radiogroup', name='Size').get_by_role('radio', name=name).click()
+            page.keyboard.press('Escape')
+            tools.get_by_role('button', name='Save', exact=True).click()
+            expect(tools.get_by_role('button', name='Save', exact=True)).to_have_count(0)
+
+        messages = page.get_by_role('region', name='Messages')
+        size('Small')
+        expect(messages.get_by_role('button', name='Undo', exact=True)).to_be_visible()  # saves made before it are undone together
+        size('Large')
+        messages.locator('.toast').filter(has_text='View updated.').get_by_role('button', name='Undo', exact=True).click()
+        tools.get_by_role('button', name=re.compile('^View settings')).click()
+        chosen = page.get_by_role('dialog', name='View settings').get_by_role('radiogroup', name='Size')
+        expect(chosen.get_by_role('radio', name='Small')).to_have_attribute('aria-checked', 'true')
+        page.keyboard.press('Escape')
+        expect(tab).not_to_have_accessible_name(re.compile('changed by someone else'))
+        size('Large')
+
+
 def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_those_days_of_the_week(browser, live_server, h):
     flag(h, legacy=False)
     who, clinic = h.seed['people'][0], h.seed['services'][0]

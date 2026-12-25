@@ -1,0 +1,115 @@
+"""Switching drafts (#4609): one sees which draft the pointer is on, and a click answers before the server does."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .test_browser import browser, holding, live_server, navigate, sign_in  # noqa: F401
+
+pytestmark = pytest.mark.browser
+
+LOOK = """row => {
+  const paint = c => { const x = Object.assign(document.createElement('canvas'), {width: 1, height: 1}).getContext('2d');
+    x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+  const light = rgb => { const [r, g, b] = rgb.map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+    return .2126 * r + .7152 * g + .0722 * b; };
+  const s = getComputedStyle(row), a = light(paint(s.outlineColor)), b = light(paint(getComputedStyle(row.closest('.picker')).backgroundColor));
+  return {box: s.outlineStyle, contrast: (Math.max(a, b) + .05) / (Math.min(a, b) + .05)}; }"""
+
+
+def drafts(h):
+    """Three drafts of one week, each with a session."""
+    return [h.shift(h.workspace(name))['workspace'] for name in ('Alpha draft', 'Beta draft', 'Gamma draft')]
+
+
+def open_list(page):
+    page.locator('.rota-switcher').click()
+    picker = page.get_by_role('dialog', name='Drafts', exact=True)
+    expect(picker).to_be_visible()
+    return picker
+
+
+def row(picker, name):
+    return picker.get_by_role('option').filter(has=picker.page.get_by_text(name, exact=True))
+
+
+def reads_of(workspace):
+    return re.compile(rf"/api/workspaces/{workspace['id']}([/?]|$)")
+
+
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_the_draft_under_the_pointer_is_boxed_and_the_open_one_is_not(browser, live_server, h, theme):
+    alpha, _beta, _gamma = drafts(h)
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=theme)
+    try:
+        navigate(page, 'planner/' + alpha['id'])
+        picker = open_list(page)
+        row(picker, 'Gamma draft').hover()
+        expect(picker.locator('.picker-row.active')).to_have_count(1)
+        look = row(picker, 'Gamma draft').evaluate(LOOK)
+        assert look['box'] == 'solid' and look['contrast'] >= 3, look
+        assert row(picker, 'Alpha draft').evaluate(LOOK)['box'] == 'none'
+        expect(row(picker, 'Alpha draft').locator('.picker-tick .icon')).to_have_count(1)
+        # Its dates and its state are in the row.
+        expect(row(picker, 'Gamma draft').locator('.picker-hint')).to_contain_text('–')
+        expect(row(picker, 'Gamma draft').locator('.draft-marks')).to_contain_text('Draft')
+        picker.get_by_role('combobox', name='Search Drafts').press('ArrowUp')
+        expect(row(picker, 'Beta draft')).to_have_class(re.compile(r'\bactive\b'))
+        expect(picker.locator('.picker-row.active')).to_have_count(1)
+    finally:
+        context.close()
+
+
+def test_a_click_answers_before_the_server_and_the_second_choice_wins(browser, live_server, h):
+    alpha, beta, gamma = drafts(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner/' + alpha['id'])
+        bar, view = page.locator('.planner-bar'), page.locator('#schedule-view')
+        expect(bar.get_by_role('button', name='Submit for review…')).to_be_visible()
+        with holding(page) as held:
+            held.hold(reads_of(beta))
+            held.hold(reads_of(gamma))
+            row(open_list(page), 'Beta draft').click()
+            # Nothing of Beta has been answered: its name stands there, its grid is on the way, nothing of Alpha is left to edit.
+            expect(page.locator('.rota-switcher h1')).to_have_text('Beta draft')
+            expect(page.get_by_role('dialog', name='Drafts', exact=True)).to_have_count(0)
+            expect(page.locator('#main .planner-main .loading')).to_be_visible()
+            expect(view).to_have_count(0)
+            expect(bar.get_by_role('button')).to_have_count(1)
+            picker = open_list(page)
+            expect(row(picker, 'Beta draft')).to_have_attribute('aria-selected', 'true')
+            expect(picker.get_by_role('button', name=re.compile('^New private draft'))).to_have_count(0)
+            row(picker, 'Gamma draft').click()
+            expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
+            held.release(reads_of(beta))  # the first choice answers first, and is not drawn
+            page.wait_for_timeout(500)
+            expect(view).to_have_count(0)
+            expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
+            held.release(reads_of(gamma))
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=45000)
+        expect(view).to_be_visible()
+        expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
+        expect(bar.get_by_role('button', name='Submit for review…')).to_be_visible()
+        assert gamma['id'] in page.evaluate('location.hash')
+    finally:
+        context.close()
+
+
+def test_a_draft_that_does_not_open_says_so_and_can_be_tried_again(browser, live_server, h):
+    alpha, beta, _gamma = drafts(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner/' + alpha['id'])
+        page.route(reads_of(beta), lambda route: route.fulfill(status=503, json={'code': 'UNAVAILABLE', 'message': 'Not now'}))
+        row(open_list(page), 'Beta draft').click()
+        failed = page.locator('#main [role=alert]')
+        expect(failed).to_be_visible(timeout=45000)
+        expect(page.locator('.rota-switcher h1')).to_have_text('Beta draft')
+        expect(page.locator('#schedule-view')).to_have_count(0)
+        page.unroute(reads_of(beta))
+        page.locator('#main').get_by_role('button', name=re.compile('^(Retry|Try again)')).click()
+        expect(page.locator('#schedule-view')).to_be_visible(timeout=45000)
+        expect(page.locator('.rota-switcher h1')).to_have_text('Beta draft')
+    finally:
+        context.close()

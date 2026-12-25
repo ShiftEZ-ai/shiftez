@@ -477,10 +477,12 @@ and a desktop window narrowed below it gets the same rule at once.
   says "Couldn’t sign you out. You may still be signed in on this device." with Try again, the data still hidden.
 - Configuration (admin) is grouped by what someone is trying to do, never by where a setting is stored: the Setup guide,
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
-  Messages & alerts, Department, Access & connections. The area of the section on screen is open; the others fold to
+  Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
   all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
+  organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
   Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
   search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
@@ -526,6 +528,16 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule defaults and one run (Schedule › Auto-schedule) share their presets, time fields and
   words (`generation_options.ts`).
+- Console (`#console`, last in the sidebar under Platform; `platform_organisations.ts`) is the platform operator's alone
+  (the operator capability, never an admin role). Organisations lists every organisation on the deployment with its
+  status, departments, people who can sign in and last sign-in; New organisation makes one with its first department and
+  administrator and shows the invitation link once. A row opens the docked panel: its facts, its history with each
+  reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
+  session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
+  but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
+  the deployment allows it. Desktop only.
+- The name and logo and the sign-in settings are one set for the whole deployment. With one organisation its
+  installation administrators change them; with more, only the platform operator, and others read who to ask.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
@@ -596,12 +608,22 @@ and a desktop window narrowed below it gets the same rule at once.
   one input per time, its label, help and bounds from the contract (`GENERATION_TIME_FIELDS`), never a unit in the label.
   Who a run schedules is one short line everywhere (`conditionsSummary`: "Everyone", "9 ranks · 80 people"), the whole
   scope in its tip and the run's Review; a run still going is a Recent runs row with its stage and time, not Review. The result leads with one sentence, then four numbers (Must fix, Could improve, Open
-  places, Score), then the one next step (the top must-fix cause, the rest counted with a link to the Fix list), then
-  Discard and Apply. A rota check never takes the card: it is the footer's working item with its Cancel.
+  places, Score; one that is 0 before and after is left out, but Open places stays
+  beside a Must fix), then the one next step (the top must-fix cause, the rest
+  behind their count), then Discard and Apply. **The review reads one run** (`run_findings.ts`): every number, cause,
+  session and person is that run's own, so it adds up before Apply, after it and after a later edit of the draft, and
+  nothing in it is an action. "from 3" beside a number opens the causes the draft had **Before the run**, in place. **Changes** says what
+  the run does ("4 places filled", "1 person taken off, on leave or away"), never the problem it works on. What the run
+  relaxed stands apart from what its last check found, with one line why. The saved draft has one place of its own after
+  them, **In the saved draft** ("Changed since" when it was edited after this run was applied; before Apply the drift
+  note says it), with the only way to its
+  Fix list and, for a run without a score of its own, the draft's score. The clash card
+  keeps its choices, each naming what it acts on; when the draft changed since, a new run comes first. A run without a
+  stored Fix list says in one line that only its result is known. A rota check never takes the card: it is the footer's working item with its Cancel.
   The run's receipt (`solverReceipt`) badges the status as CP-SAT names it (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN),
-  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
-  `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
-  worker count.
+  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`) and Best proven only
+  when the engine proved it, else why it stopped in `GENERATION_STOP_REASONS` words and A better one may exist; no
+  worker count. Beside OPTIMAL the proof sentence is behind the status's "?".
   When Apply checks a proposal again and its safe-subset check reaches its time allowance, it says the check ran out of
   time (`nothingAppliedWords`), never that none of the changes fit, and the partial line says so for those left out.
   Stop when (`stopFields` in `generation_options.ts`; the department's own are in Configuration › Auto-schedule & scoring) sits in
@@ -769,7 +791,7 @@ and a desktop window narrowed below it gets the same rule at once.
   call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, one logo (72 px high: the organisation's wordmark
   when it has one, else its emblem) with the app's name under it and one thin accent line (`skeleton('boot')`, the top
   bar's indeterminate movement) stand exactly where the sign-in card draws them, so nothing jumps up to the form.
-  `startup.ts` asks for the branding before the styles and the app's code, and the module preloads give way to the logo.
+  `startup.ts` asks for the branding before the styles and the app's code, and the code preloads give way to the logo.
   Its place stays empty until it is here; after 3 s, or when it fails, the bundled emblem stands in, never before the
   organisation's own. For the first 300 ms only the logo shows (a quick start never flashes the words; a timer, no fade), then the
   words follow and the logo breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
@@ -1145,6 +1167,13 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
+    the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
+    opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced
+    or cleared, a value on a row not drawn yet, or a line or column left out, which the bar and Preview count. Values
+    pasted into empty, drawn cells keep "Save N changes". Ctrl V fills every row of the list as it is filtered and
+    sorted, drawn or not; Ctrl A then Ctrl C copies them all and says how many ("240 rows copied"). Pasted lines that give
+    one record different values are listed as "Same record" with both values, and none of them is staged.
   - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the

@@ -15,7 +15,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from packages.web_assets import WEB, bundle_directory  # noqa: E402
+from packages.web_assets import COMPILED  # noqa: E402
 
 # A top-level static import or re-export of a sibling module, possibly over several lines.
 # Either quote, as tsc keeps the source's; the clause before `from` stops at `=`, `(`, `)` or a backtick, so a later
@@ -91,12 +91,6 @@ def cycles(edges: dict[str, set[str]]) -> list[frozenset[str]]:
     return sorted(found, key=sorted)
 
 
-def built_assets(dist: Path = WEB) -> Path:
-    """The compiled modules: unversioned straight after tsc, else the running bundle."""
-    assets = dist / "assets"
-    return assets if (assets / "app.js").is_file() else bundle_directory(dist)
-
-
 def findings(assets: Path, known: tuple[frozenset[str], ...] = KNOWN) -> list[str]:
     if not any(assets.glob("*.js")):
         return [f"{assets}: no compiled modules; run the web build first"]
@@ -109,7 +103,7 @@ def findings(assets: Path, known: tuple[frozenset[str], ...] = KNOWN) -> list[st
 
 
 def main() -> int:
-    errors = findings(Path(sys.argv[1]) if len(sys.argv) > 1 else built_assets())
+    errors = findings(Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / COMPILED)
     if errors:
         print("Web import-cycle check failed:", file=sys.stderr)
         print("\n".join(errors), file=sys.stderr)

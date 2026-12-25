@@ -33,7 +33,7 @@ def test_every_page_says_what_lets_a_reader_see_other_people(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     pages = cut(source, r'\n(const paths = .*?\n\}\);)\n')
     keys = re.findall(r"^    (\w+): \{", pages, re.M)
-    assert len(keys) == 12 and re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => ", pages, re.M) == keys
+    assert len(keys) == 13 and re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => ", pages, re.M) == keys
     assert re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => \[\],", pages, re.M) == ['inbox', 'feedback']
 
 
@@ -176,7 +176,7 @@ def test_the_page_that_stays_answers_every_save_under_way(client_modules, answer
 def test_the_app_started_again_says_how_every_save_ended(client_modules, before, after, said):
     """As startAgain runs it: the messages go with the page, and one sentence is said once the new one stands."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    collect = cut(source, r'\n(    const last = outlived, ended = .*?\]; // a start just before this one)\n')
+    collect = cut(source, r'\n(    const last = outlived, ended = .*?\];)\n')
     assert saves(client_modules, r"""
 let waiting=0;const stepSaveBlock=()=>null,unsentSaves=()=>waiting,again=()=>{
 """ + collect + r"""

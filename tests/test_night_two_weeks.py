@@ -12,6 +12,7 @@ from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, week_parts
+from tests.rota_strategies import CLINIC, uid
 from tests.test_blank_dated import ADVICE, BLANK, DAYS, MUST, WEEKS, errors, on, rule, world
 
 pytestmark = pytest.mark.unit
@@ -25,6 +26,37 @@ def hours(lines):
     for line in policy['definition']['rule']['lines']:
         line['settings'] = {'max_hours': {'window': 'week'}}
     return policy
+
+
+SECOND = uid('second-clinic')
+
+
+def clinics(*ids, **count):
+    return {'field': 'service_ids', 'op': 'any', 'values': list(ids), **count}
+
+
+# "Count: Each" packs all conditions of a line, its strength too, into one: the ways to write it.
+EACH = {
+    'a condition': [clinics(CLINIC, SECOND, count='each')],
+    'a group': [{'match': 'any', 'count': 'each', 'conditions': [clinics(CLINIC), clinics(SECOND)]}],
+    'inside a group': [{'match': 'any', 'conditions': [clinics(CLINIC, count='each'), clinics(SECOND, count='each')]}],
+}
+
+
+def each(policy, form):
+    for line in policy['definition']['rule']['lines']:
+        line['where'] = {'match': 'all', 'conditions': copy.deepcopy(EACH[form])}
+    return policy
+
+
+def two_clinics(days, second=(), placed=True):
+    """Nights on these days, those of `second` at the second clinic."""
+    data = world(days, placed=placed, duty='night')
+    data['services'][SECOND] = {**data['services'][CLINIC], 'id': SECOND, 'name': 'Second synthetic clinic'}
+    data['eligibilities'].append({**data['eligibilities'][0], 'id': uid('eligible-second'), 'service_id': SECOND})
+    for day, shift in zip(days, data['shifts'], strict=True):
+        shift['service_ids'] = [SECOND if day in second else CLINIC]
+    return data
 
 
 def found(data, policy):
@@ -61,10 +93,20 @@ def test_a_week_of_advice_is_no_error_for_a_night_that_began_under_a_must():
     assert found(world([13, 20], duty='night'), hours([STRICT[0], (3, 8, MUST, None, None)])) == {(1, on(14), 12, 8)}
 
 
+@pytest.mark.parametrize('form', EACH)
+def test_count_each_clinic_divides_a_night_too(form):
+    assert found(two_clinics([6, 13]), each(hours(LOST), form)) == {(1, on(7), 12, 8)}
+    assert found(two_clinics([6, 13], second=[13]), each(hours(LOST), form)) == set()  # eight hours in one, four in the other
+    assert found(two_clinics([13, 20]), each(hours(STRICT), form)) == set()
+
+
+@pytest.mark.parametrize('form', [None, *EACH])
 @pytest.mark.parametrize('schedule', [cp_sat, greedy])
-def test_both_schedulers_place_what_the_check_allows(schedule):
+def test_both_schedulers_place_what_the_check_allows(schedule, form):
     for days, lines, placed in (([6, 13], LOST, 1), ([13, 20], STRICT, 2)):
-        policy, empty = hours(lines), world(days, placed=False, duty='night')
+        policy, empty = hours(lines), two_clinics(days, placed=False)
+        if form:
+            each(policy, form)
         result = schedule({**empty, 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True)
         chosen = {row['shift_id'] for row in result['additions']}
         assert len(chosen) == placed, (days, result['status'])
@@ -117,11 +159,15 @@ def test_drawn_blanks_equal_the_strength_written_out_for_each_week():
             continue
         changing += 1
         days = sorted({day for day in (6, 13, 20) if draw.random() < .8} | {day for day in range(DAYS) if draw.random() < .25})
-        data = world(days, duty='night')
-        blank = found(data, hours(lines))
+        data = two_clinics(days, second={day for day in days if draw.random() < .4})
+        form = draw.choice([None, *EACH])
+
+        def asked(lines, form=form):
+            return each(hours(lines), form) if form else hours(lines)
+        blank = found(data, asked(lines))
         for (first, _), level in zip(WEEKS, weeks, strict=True):
-            written = found(data, hours([(*line[:2], strength, *line[3:]) for line, strength in zip(lines, level, strict=True)]))
+            written = found(data, asked([(*line[:2], strength, *line[3:]) for line, strength in zip(lines, level, strict=True)]))
             here = {row for row in blank if row[1] == on(first)}
-            assert here == {row for row in written if row[1] == on(first)}, (lines, days, on(first))
+            assert here == {row for row in written if row[1] == on(first)}, (lines, days, form, on(first))
             wrong += bool(here)
     assert wrong > 30

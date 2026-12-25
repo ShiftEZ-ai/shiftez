@@ -3,7 +3,9 @@ name: CI
 on:
   # Never add labeled or unlabeled: any label would then cancel the running checks, and a run that skips ci-gate for an
   # unrelated label would satisfy the required check. The full-ci label is read when the next normal run starts.
+  # A draft gets a small plan, so marking it ready starts a new run.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
   schedule:
@@ -31,9 +33,9 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
   # A pull request labelled full-ci runs every test, so it is sized like a full run. The plan job does the same for one
-  # that changes a critical path, which only it can see.
-  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
-  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
+  # that changes a critical path, which only it can see. A draft is always sized like an ordinary pull request.
+  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
+  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
 
 jobs:
   static:
@@ -41,6 +43,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      # Anyone can write a pull request's description, so it reaches the script only through the environment.
+      - name: Check that the pull request names its issue
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          body = re.sub(r"<!--.*?(?:-->|\Z)", "", os.environ["PR_BODY"], flags=re.S)  # The template's own hints
+          if not re.search(r"\b(?:(?:closes|fixes|resolves|refs):?[ \t]+#[0-9]+\b|no issue:[ \t]*(?!<reason>)\S)", body, re.I):
+              print("::error::Add 'Closes #N', 'Fixes #N', 'Resolves #N', 'Refs #N' or 'No issue: <reason>' to the description, then push or close and reopen (a re-run reads the old text).")
+              raise SystemExit(1)
+          PY
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -131,6 +147,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           FULL_CI: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           # These size a pull request that runs every test because of what it changes (FULL_CI_PATHS in the script).
           CI_MAIN_MAX_WORKERS: ${{ vars.CI_MAIN_MAX_WORKERS || '120' }}
           CI_MAIN_TARGET_SHARD_SECONDS: ${{ vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90' }}
@@ -423,7 +440,9 @@ jobs:
           key: test-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   ci-gate:
-    name: ci-gate
+    # A draft's small run reports under another name. The required check of a pull request that was just marked ready is
+    # then missing until its own run ends, so auto-merge can never use the draft's result.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-gate (draft)' || 'ci-gate' }}
     needs: [static, plan, tests, browser]
     if: always()
     runs-on: ubuntu-24.04
@@ -812,7 +831,9 @@ jobs:
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
       needs.ci-gate.result == 'success'
     permissions:
-      contents: read
+      # GitHub rejects this whole file unless the caller allows what every called job asks for, even one that is skipped.
+      # Only github-release asks for this, and it never runs in a call from here. The jobs that do run get contents: read.
+      contents: write
       packages: write
       id-token: write
       attestations: write
@@ -1133,12 +1154,16 @@ jobs:
           overwrite: true
 
   quality-walk:
-    name: Screen walk
+    name: Screen walk (${{ matrix.half }}/2)
     needs: [quality-plan, quality]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [1, 2]
     steps:
       - *quality_checkout
       - *quality_download_plan
@@ -1153,17 +1178,19 @@ jobs:
       - *quality_chromium_save
 
       - name: Open every page, form and row action of each role
-        timeout-minutes: 45
+        timeout-minutes: 30
         env:
-          QUALITY_JOB: screen-walk
+          # About half of the time each. The other half is everything else, so a new role or page is always in one of them.
+          CASES: "${{ matrix.half == 2 && 'not ' || '' }}([admin- or admin_configuration or [approver- or [staff-)"
+          QUALITY_JOB: screen-walk-${{ matrix.half }}
           QUALITY_RECORDS: ${{ runner.temp }}/quality-records
           UI_COVERAGE_DIR: ${{ runner.temp }}/ui-coverage
-        run: python -m pytest tests/ui_coverage_walk.py -p scripts.ci_quality -n auto --timeout 300
+        run: python -m pytest tests/ui_coverage_walk.py -k "$CASES" -p scripts.ci_quality -n auto --timeout 300
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: quality-records-screen-walk
+          name: quality-records-screen-walk-${{ matrix.half }}
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
           retention-days: 30
@@ -1173,7 +1200,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: ui-coverage
+          name: ui-coverage-${{ matrix.half }}
           path: ${{ runner.temp }}/ui-coverage/*.json
           if-no-files-found: ignore
           retention-days: 7

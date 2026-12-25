@@ -275,7 +275,8 @@ def test_a_refresh_that_finds_nothing_new_lifts_what_the_failed_one_held(desk, s
     elif then == 'retry':
         d.page.locator('#main > .stale-banner').get_by_role('button', name='Retry', exact=True).click()
     else:
-        reconnect(d.page)
+        reconnect(d.page)  # within five seconds of the last try: the read is put off till then (read_again.ts), never dropped
+        d.page.clock.run_for(5_000)
     d.settle()
     assert read and set(read) <= {200, 304}
     expect(d.page.locator('#main > .stale-banner')).to_have_count(0)

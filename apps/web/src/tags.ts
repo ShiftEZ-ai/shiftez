@@ -1,8 +1,8 @@
 /** Tags (Configuration › Tags): one flat list of department tags. Members are references, so a
  *  rule, filter or saved view naming a tag includes whoever is a member at that moment. */
-import {bidi,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine} from './dom.js';
+import {shownName,bidi,helpHeading,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine} from './dom.js';
 import {working} from './loading.js';
-import {kindLabel,createLabel,purposeOf} from './config_kinds.js';
+import {kindLabel,createLabel,emptyLineOf,helpOf} from './config_kinds.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
 import {command,request} from './api.js';
 import {dataTable} from './table_view.js';
@@ -43,8 +43,8 @@ export function tagUse(_ctx:Context,tag:Row){
 export function tagRef(ctx:Context,tag:Row,open?:(tag:Row)=>void):HTMLElement{
   const members=membersOf(ctx,tag.id);
   // A tag chip names itself ("#Name"): its hue only repeats its words, so it needs no key entry (dom.ts tagChip).
-  const chip=el('button',{type:'button',class:`tag-chip tag-ref duty-${colourOf(tag)}`,'data-lg-self':'','aria-label':`Tag ${tag.name}, ${plural(members.length,'member')}`},
-    el('span',{class:'chip-text'},'#',bidi(String(tag.name))),el('span',{class:'tag-count'},String(members.length)));
+  const chip=el('button',{type:'button',class:`tag-chip tag-ref duty-${colourOf(tag)}`,'data-lg-self':'','aria-label':shownName(['#'+tag.name,plural(members.length,'member')],'tag')},
+    el('span',{class:'chip-text'},'#',bidi(String(tag.name))),' ',el('span',{class:'tag-count'},String(members.length)));
   const summary=()=>[el('strong',{},'#'+tag.name),el('p',{class:'muted'},[kindsText(tag.labels||[])+' tag',plural(members.length,'member'),tagUse(ctx,tag).text].join(' · '))];
   const list=()=>members.length?el('ul',{class:'tag-member-list'},...members.slice(0,12).map(m=>el('li',{},memberName(ctx,m))),members.length>12?el('li',{class:'muted'},`and ${members.length-12} more`):null):emptyLine('No members yet.');
   hoverCard(chip,()=>[el('div',{class:'hovercard-body'},...summary(),list())]);
@@ -58,11 +58,11 @@ export const tagRefs=(ctx:Context,kind:string,id:string,open?:(tag:Row)=>void)=>
 /** Configuration › Tags: the list (tag, what it can label, members, use by rules, description) and its editor. */
 export function tagsPage(target:HTMLElement,ctx:Context,canEdit:boolean){
   const tags=all(ctx,'tags'),open=(t?:Row)=>tagEditor(ctx,t,canEdit);
-  target.append(sectionHead(kindLabel('tags'),'',canEdit&&tags.length?button(createLabel('tags'),()=>open(),'primary'):null));
+  target.append(sectionHead(helpHeading(el('h2',{},kindLabel('tags')),helpOf('tags',!tags.length)),'',canEdit&&tags.length?button(createLabel('tags'),()=>open(),'primary'):null));
   const tagged=new Set(all(ctx,'tag_members').map(m=>m.kind+'|'+m.member_id)).size;
   target.append(footerStatus(el('span',{class:'muted'},plural(tagged,'tagged item'))));
-  // The same empty state as every other list (C-03): what tags are for and the one action that adds one.
-  if(!tags.length){target.append(empty('No tags yet',purposeOf('tags'),canEdit?withIcon(button(createLabel('tags'),()=>open(),'primary'),'plus'):null,'grid'));return;}
+  // The same empty state as every other list (C-03): its one line and the one action that adds one.
+  if(!tags.length){target.append(empty('No tags yet',emptyLineOf('tags'),canEdit?withIcon(button(createLabel('tags'),()=>open(),'primary'),'plus'):null,'grid'));return;}
   const status=(t:Row)=>t.active===false?'Archived':'Active';
   target.append(dataTable<Row>({id:'catalogue-tags',noun:['tag','tags'],rows:tags,rowId:t=>t.id,searchLabel:'Search tags',searchPlaceholder:'Search tags',defaults:{filters:{status:['Active']}},
     columns:[

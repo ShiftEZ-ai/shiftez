@@ -122,7 +122,7 @@ def test_where_is_everyone_rows_show_the_label(browser, live_server, h, view, sc
         shown = name.evaluate('n=>n.firstChild.textContent')
         assert shown != full[pid] and shown.endswith(full[pid].split()[-1]), shown
         if view['width'] > 720:
-            expect(who).to_have_accessible_name(re.compile('^' + re.escape(f'{shown}, {full[pid]}: open')))  # says both
+            expect(who).to_have_accessible_name(re.compile(f'^{re.escape(shown)}(, [^:]+)?: {re.escape(full[pid])}, (.+, )?open$'))  # what it shows, then the full name
         else:  # a phone: the name is not a button (M29); the full name is read after the label
             expect(name).to_contain_text(f'{shown}, {full[pid]}')
         shot(page, 'where-is-everyone', view, scheme)
@@ -157,7 +157,7 @@ def test_duty_team_shows_the_label_and_says_the_full_names(browser, live_server,
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_department_person_label_names_people_and_keeps_its_history(browser, live_server, h, view, scheme):
     """D75/D80: with person labels on, the department's own Person label (row-versioned display settings) is the default
-    everywhere; Configuration › Names & codes edits it with the shared editor and lists every saved version with Restore."""
+    everywhere; Configuration › Names & codes edits it with the shared editor, and its History lists every save with Undo or Restore."""
     short_names(h)
     department = h.get('admin', '/api/me')['department']
     h.command('admin', 'department.display', {'person_labels_enabled': True, 'reason': 'Department person label',
@@ -175,10 +175,12 @@ def test_department_person_label_names_people_and_keeps_its_history(browser, liv
         names = main.get_by_role('radiogroup', name='Name', exact=True)
         expect(names.get_by_role('radio', name='F. Lastname', exact=True)).to_have_attribute('aria-checked', 'true')
         expect(main.locator('.names-label .vs-prop[data-part="title"]')).to_have_count(0)
-        history = main.locator('section.panel', has=page.get_by_role('heading', name='History', exact=True))
-        expect(history).to_contain_text('Current')
-        expect(history.get_by_role('button', name='Restore', exact=True).first).to_be_visible()
         shot(page, 'names-person-label', view, scheme)
+        # Its save is the newest in the one settings history, and can be undone there.
+        page.locator('.config-pane').get_by_role('button', name='History', exact=True).click()
+        newest = page.get_by_role('region', name='Settings history').locator('.sh-item').first
+        expect(newest).to_contain_text('Department person label')
+        expect(newest.get_by_role('button', name='Undo this change', exact=True)).to_be_visible()
     finally:
         context.close()
 

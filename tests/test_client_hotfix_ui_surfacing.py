@@ -245,7 +245,7 @@ const row=fl.fixRow(cause,{});
 const meta=[...row.querySelectorAll('.fix-evidence-meta .tag')].map(t=>t.textContent);
 assert.deepEqual(meta,['v3','Configuration']);
 
-// 3. Planner candidateList surfaces rule_version and remediation_type tags on warn and blocked findings.
+// 3. The fill panel says why in words, once per reason: no bare "Data" or "v5" beside a name (the Fix list keeps both).
 const pw=await mod('planner_week.js');
 const list=document.createElement('div');
 const search=document.createElement('input');
@@ -264,7 +264,7 @@ pw.candidateList({
   },
   list,search,code:id=>id,replace:false,assign:()=>{},
 });
-const candMeta=[...list.querySelectorAll('.wk-finding-meta')].map(t=>t.textContent);
-assert.deepEqual(candMeta,['v2','Override','v5','Data']);
+assert.doesNotMatch(list.textContent,/\bData\b|\bOverride\b|\bv[25]\b/);
+assert.equal(list.querySelectorAll('.wk-blocked-cause').length,1);
 assert.equal(list.querySelector('.wk-blocked-cause').textContent,'Recorded leave or unavailability at this time.');
 """)

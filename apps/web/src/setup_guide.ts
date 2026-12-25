@@ -1,5 +1,5 @@
-import {CAPABILITY,el,badge,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
-import {closeDock} from './side_panel.js';
+import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,helpButton} from './dom.js';import {openFiltered} from './table_view.js';
+import {closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
@@ -130,6 +130,24 @@ export function missingSetup(ctx:Context,kind:string,prefix=''):HTMLElement|null
   return node;
 }
 
+/** A recurring session the server left out of a rota: its own set-up doesn't fit its duty type (planning.py series_left_out). */
+export type LeftOut={series_id:string;name:string;code:string;message:string};
+/** Each one by name with the reason, and the way to repair it: its record for who may change it, else who can. */
+export function leftOutList(ctx:Context,rows:readonly LeftOut[]):HTMLElement{
+  const mayOpen=!!ctx.setup?.can?.('recurring_series');
+  const node:HTMLElement=el('div',{class:'left-out'},el('strong',{},`${plural(rows.length,'recurring session')} can’t be added`),
+    el('ul',{},...rows.map(r=>el('li',{},`${r.name} · ${r.message}. `,
+      mayOpen?button('Open',()=>closeAndGo(node,()=>ctx.navigate('configuration/recurring_series?open='+encodeURIComponent(r.series_id))),'link-button',{'aria-label':`Open ${r.name}`}):null))),
+    mayOpen?null:el('p',{class:'hint'},'An admin can correct this in Configuration › Recurring sessions.'));
+  return node;
+}
+/** Says what a save added. Anything left out keeps the message on screen, with the reasons one press away; its Undo stays. */
+export function notifyAdded(ctx:Context,message:string,left:readonly LeftOut[]=[]):void{
+  if(!left.length){notify(message);return;}
+  notify(`${message} Not added: ${namesWords(left.map(r=>r.name))}.`,'warning',undefined,undefined,
+    {label:'See why',run:()=>dockPanel({key:'left-out',title:'Not added to the rota',build:({body})=>{body.append(leftOutList(ctx,left));}})},{undoOnWarning:true,stay:true});
+}
+
 /** Next step shown inside an open picker when empty (replacing "Nothing to choose yet"), permission-gated and closing
  *  any enclosing picker, dialog or docked panel cleanly on navigation. */
 export function pickerEmpty(ctx:Context,kind:string,o:{lead?:string;always?:boolean;actionLabel?:string}={}):HTMLElement|null{
@@ -192,29 +210,36 @@ export function setupFooterText(steps:SetupStep[]):string{
   return `${counted.filter(stepDone).length} of ${plural(counted.length,'step')} done`;
 }
 
-/** The steps as a checklist beside Data health; `importStaff` adds Import spreadsheet to the People step until it is done. */
+/** The steps by what to do next, beside Data health; `importStaff` adds Import spreadsheet to the People step until it is done. */
 export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:HealthItem[]=[],importStaff?:()=>void,unavailable?:HealthUnavailable|null){
   const required=steps.filter(s=>!s.optional),done=required.filter(stepDone).length;
   const current=steps.find(s=>!s.optional&&!stepDone(s))||null;
   // SW3-D-10: the ring counts the required steps and says so (the list also holds optional ones).
   const ring=el('div',{class:'setup-ring',role:'img','aria-label':`${done} of ${required.length} required steps complete`},el('span',{},`${done}/${required.length}`,el('small',{},'required')));
   ring.style.setProperty('--progress',String(Math.round(done/required.length*100)));
-  const list=el('ol',{class:'setup-steps'});
+  // What to do comes first: the next step, then the rest still to do, then the optional ones; what is done is a short list below.
+  const lists:Record<'next'|'todo'|'optional'|'done',HTMLElement[]>={next:[],todo:[],optional:[],done:[]};
   steps.forEach((s,i)=>{
     const isDone=stepDone(s),isCurrent=s===current;
-    list.append(el('li',{class:'setup-step'+(isDone?' done':'')+(isCurrent?' current':'')},
+    lists[isDone?'done':isCurrent?'next':s.optional?'optional':'todo'].push(el('li',{class:'setup-step'+(isDone?' done':'')+(isCurrent?' current':'')},
       // An optional step is not numbered: the numbers are the required order the ring counts.
       el('span',{class:'setup-mark','aria-hidden':'true'},isDone?icon('check'):s.optional?'':String(i+1)),
       el('div',{class:'setup-body'},
-        el('div',{class:'setup-title'},el('strong',{},s.title),s.optional?badge('Optional'):null,s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null),
-        el('p',{},s.why),
+        el('div',{class:'setup-title'},el('strong',{},s.title),s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null,
+          // The next step says what it is for; every other one says it behind "?".
+          isCurrent?null:helpButton(`About ${s.title}`,s.why)),
+        isCurrent?el('p',{},s.why):null,
         !s.go?(isDone
           ?el('div',{class:'actions'},el('small',{class:'muted setup-admin-only'},s.doneOwnerNote||s.ownerNote||'An admin manages this'))
           :el('p',{class:'muted setup-admin-only'},s.ownerNote||'An admin sets this up.')):isCurrent||!isDone?el('div',{class:'actions'},button(s.goLabel,s.go,isCurrent?'primary':'secondary'),
           // Bulk onboarding sits on the step it speeds up; once people exist, People has the same import button.
           s.id==='people'&&importStaff?button('Import spreadsheet',importStaff,'ghost'):null):el('div',{class:'actions'},button('Review',s.go,'ghost',{'aria-label':'Review '+s.title})))));
   });
+  const part=(name:string,items:HTMLElement[],cls='')=>items.length?[el('h3',{class:'setup-part'},name),el('ol',{class:'setup-list'+cls,'aria-label':name},...items)]:[];
+  const list=el('div',{class:'setup-steps'},...part('Next',lists.next),...part('After that',lists.todo),...part('Optional',lists.optional),...part('Done',lists.done,' setup-done'));
   const ready=done===required.length,fixes=health.length;
+  // Without ranks, services or people nobody was looked at (dataHealth leaves it to their steps), so nothing is claimed about them.
+  const checked=['roles','services','people'].every(id=>steps.some(s=>s.id===id&&s.count>0));
   const healthNote=unavailable?unavailableNote(unavailable.what,unavailable.error,{retry:unavailable.retry,what:unavailable.what,compact:true,stale:!!unavailable.hasLast}):null;
   const heroTitle=ready?(fixes?`Ready to plan · ${fixes} ${fixes===1?'thing':'things'} to fix${unavailable?' · check incomplete':''}`:unavailable?'Ready to plan · Data health incomplete':'Ready to plan'):'Set up your department';
   target.append(el('div',{class:'setup-layout'},
@@ -222,6 +247,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
     el('aside',{class:'setup-aside'},el('section',{class:'panel setup-health'},el('h3',{},'Data health'),
       ...(healthNote?[healthNote]:[]),
       fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),i.detail?el('small',{class:'muted'},i.detail):null),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},i.ownerNote||'An admin fixes this'))))
-        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'))))
+        :healthNote?'':emptyLine(checked?'Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'
+          :'No rule is waiting. People without a rank or clinic show here once there are ranks, services and people.'))))
     ,footerStatus(el('span',{class:'muted'},setupFooterText(steps))));
 }

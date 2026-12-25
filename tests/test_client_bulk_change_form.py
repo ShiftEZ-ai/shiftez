@@ -88,7 +88,7 @@ let asked;globalThis.fetch=async(path,options)=>{if(!path.includes('/bulk/rows')
 location.hash=`#people/related/${child}?parent=people&of=p`;await relatedPage(main,child);await settle();
 assert.deepEqual(asked,{filters:{status:status.defaults}});
 assert.ok(first.includes('Proposed'));for(const word of first)assert.ok(main.textContent.includes(word),word);
-const own=main.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Filter (2 from the view)');
+const own=main.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Filter, 2 from the view');
 assert.ok(own);assert.ok(!own.classList.contains('on'));
 """)
 

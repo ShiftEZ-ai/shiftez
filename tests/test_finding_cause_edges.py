@@ -408,13 +408,17 @@ def test_extension_requires_services_that_can_be_materialised(h, services, share
     extended = extend_ended(h, draft, series)
     assert extended['definition']['service_ids'] == [h.seed['services'][i] for i in services]
     if code:
-        # Try a writable session first so a partial batch would be visible.
-        valid = template(h, days=(2,), assignment_type_id=typ)
         before = stored_state(h, draft)
         failed = h.command('coordinator', 'series.expand', {'workspace_id': draft['id'],
-                           'series_ids': [valid['id'], extended['id']]}, revision=draft['revision'], status=422)
+                           'series_ids': [extended['id']]}, revision=draft['revision'], status=422)
         assert failed['error']['code'] == code
         assert not h.detail(draft)['shifts'] and stored_state(h, draft) == before
+        # With a writable one: only that one is added, and this one is named with its reason (#4622).
+        valid = template(h, days=(2,), assignment_type_id=typ)
+        saved = h.command('coordinator', 'series.expand', {'workspace_id': draft['id'],
+                          'series_ids': [valid['id'], extended['id']]}, revision=draft['revision'])
+        assert [(row['series_id'], row['code']) for row in saved['left_out']] == [(extended['id'], code)]
+        assert {row['series_id'] for row in h.detail(draft)['shifts']} == {valid['id']}
     else:
         saved = h.snapshot(materialise(h, extended, draft))
         [shift] = saved['shifts']

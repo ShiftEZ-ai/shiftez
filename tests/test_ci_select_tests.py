@@ -36,6 +36,9 @@ UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
 TEST_TREE = {f"tests/test_{name}.py" for name in (
     "timing_guard", "cpu_budget", "clock_guard", "route_handlers", "route_json", "wait_triggers")}
 WEB_TREE = {"tests/test_web_ssot_guards.py", "tests/test_web_preloads.py"}  # The client and the browser tests.
+# These read the stylesheets as text: a comment in app.css broke main (#4677), its own run had left the guard out.
+STYLES = {f"tests/test_{name}.py" for name in (
+    "css_cascade_layers_guard", "css_size_tokens_guard", "theme_colour_tokens_guard", "web_css_tokens")}
 SMOKE = "tests/test_browser_schedule_smoke.py"
 BUDGET = 16 * 60 * 4
 
@@ -93,7 +96,7 @@ def test_invariant_guards_are_found_by_marker(repository):
     guards = {path: found for path in repository.tests if (found := invariant_guards(repository.text[path])) is not None}
     assert {path for path, found in guards.items() if not found} == ALWAYS
     assert {path for path, found in guards.items() if found} == (
-        HEAVY | TEST_TREE | WEB_TREE | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
+        HEAVY | TEST_TREE | WEB_TREE | STYLES | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
     for found in filter(None, guards.values()):
         for prefix in found:
             assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing"
@@ -165,6 +168,13 @@ def test_declaration_guards_run_for_what_they_list_and_their_sweeps_never_as_gua
     # Minutes long, so they are chosen by closeness and never required.
     for sweep in ("api_get_role_privacy_sweep", "api_command_sweep_settings", "undo_registry"):
         assert invariant_guards(repository.text[f"tests/test_{sweep}.py"]) is None
+
+
+@pytest.mark.parametrize("budget", [0, BUDGET])
+@pytest.mark.parametrize("sheet", ["app.css", "schedule_teams.css"])
+def test_a_changed_stylesheet_always_runs_the_style_guards(repository, seed, sheet, budget):
+    chosen = select([f"apps/web/public/assets/{sheet}", "tests/test_browser_form_steps.py"], repository, seed, budget=budget)
+    assert {path for path in STYLES if chosen.get(path) == "full"} == STYLES
 
 
 def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):
@@ -577,7 +587,7 @@ def planned(repository, seed):
         seen, plan = {}, tmp_path / "plan.json"
         with pytest.MonkeyPatch.context() as patch:
             for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS",
-                         "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME", "FULL_CI",
+                         "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME", "FULL_CI", "PR_DRAFT",
                          "CI_MAIN_MAX_WORKERS", "CI_MAIN_TARGET_SHARD_SECONDS"):
                 patch.delenv(name, raising=False)
             for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
@@ -1068,7 +1078,7 @@ def test_an_escalated_pull_request_is_sized_by_the_full_run_variables(
 
 @pytest.mark.parametrize("name,value", [
     *(("CI_MAIN_MAX_WORKERS", value) for value in ("bogus", "0", "-1", "257", "32.5", "9" * 400)),
-    *(("CI_MAIN_TARGET_SHARD_SECONDS", value) for value in ("bogus", "nan", "inf", "-inf", "0", "-5", "99999")),
+    *(("CI_MAIN_TARGET_SHARD_SECONDS", value) for value in ("bogus", "nan", "inf", "-inf", "0", "-5", "99999", "1e-320")),
 ])
 def test_an_unusable_full_run_variable_falls_back_to_its_default(
         planned, recorded, tmp_path, monkeypatch, capsys, api_calls, name, value):
@@ -1096,6 +1106,86 @@ def test_an_ordinary_pull_request_keeps_its_selection_and_size(planned, tmp_path
     _, _, tuned = planned(tmp_path, [source], given=False, **{**UNLABELLED, "CI_MAIN_MAX_WORKERS": "7",
                                                                "CI_MAIN_TARGET_SHARD_SECONDS": "7"})
     assert tuned == plan and api_calls == []
+
+
+@pytest.mark.parametrize("changed,label", [
+    ([".github/workflows/ci.yml", "apps/worker/main.py"], False), (web("src/api.ts"), False),
+    (["packages/domain/cp_sat.py", *web("src/app.ts")], True), (["README.md"], True)])
+def test_a_draft_stays_small_whatever_it_changes_and_a_ready_one_does_not(
+        planned, repository, tmp_path, capsys, api_calls, changed, label):
+    summary, output = tmp_path / "summary.md", tmp_path / "output"
+    # What ci.yml gives a draft: the size of an ordinary pull request, with or without the label.
+    draft = {**UNLABELLED, "FULL_CI": str(label).lower(), "PR_DRAFT": "true"}
+    _, _, plan = planned(tmp_path, changed, given=False, **draft, GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output))
+    printed = capsys.readouterr().out
+    assert 0 < len(plan["tests"]) + len(plan["browser"]) <= 16
+    assert plan["changed"] == changed and "full_ci_escalation" not in plan and "web_blast_radius" not in plan
+    assert len(files_of(plan["tests"]) | files_of(plan["browser"])) < len(repository.tests)
+    assert outputs(output)["full_ci"] == "false" and "::warning::" not in printed and api_calls == []
+    for text in (printed, summary.read_text(encoding="utf-8")):
+        assert "Draft pull request: capped at fast selective CI (<= 16 shards)" in text
+        assert "Marking it ready for review starts a new run, with full CI when the change needs it." in text
+
+    ready = {**(FULL_CI if label else UNLABELLED), "PR_DRAFT": "false"}
+    _, _, plan = planned(tmp_path, changed, given=False, **ready)
+    assert "Draft" not in capsys.readouterr().out
+    assert len(plan["tests"]) + len(plan["browser"]) > 16
+    assert ("full_ci_escalation" in plan) == (not label and bool(ci_select_tests.full_ci_escalation(changed)))
+    assert ("web_blast_radius" in plan) == (not label and changed == web("src/api.ts"))
+
+
+@pytest.mark.parametrize("source,variables,most", [
+    ("apps/worker/main.py", {"CI_MAX_WORKERS": "8"}, 8), ("apps/worker/main.py", {"CI_MAX_WORKERS": "120"}, 16),
+    *((path, {"CI_MAX_WORKERS": "8"}, 8) for path in web("src/api.ts")),
+    *((path, {"CI_PR_WEB_MAX_WORKERS": "6"}, 6) for path in web("src/api.ts")),
+    *((path, {"CI_MAX_WORKERS": "120", "CI_PR_WEB_MAX_WORKERS": "200"}, 16) for path in web("src/api.ts"))])
+def test_a_draft_keeps_a_lower_limit_and_never_takes_a_higher_one(
+        planned, recorded, tmp_path, monkeypatch, source, variables, most):
+    seen = {}
+    monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
+    workers, _, _ = planned(tmp_path, [source], recorded, given=False, **{**UNLABELLED, "PR_DRAFT": "true", **variables})
+    assert workers == seen["max_workers"] == most
+
+
+MALFORMED = ("wat", "bad", "nan", "inf", "-1", "0", "1e-320")
+
+
+@pytest.mark.parametrize("source", ["apps/worker/main.py", *web("src/api.ts")])
+@pytest.mark.parametrize("name", ["CI_MAX_WORKERS", "CI_TARGET_SHARD_SECONDS"])
+@pytest.mark.parametrize("value", MALFORMED)
+def test_a_malformed_size_gives_a_draft_the_defaults_and_a_warning(
+        planned, recorded, tmp_path, monkeypatch, capsys, source, name, value):
+    seen = {}
+    monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
+    _, _, plan = planned(tmp_path, [source], recorded, given=False, **{**UNLABELLED, "PR_DRAFT": "true", name: value})
+    assert (seen["max_workers"], seen["target"]) == (16, 60 - ci_select_tests.STARTUP_SECONDS)
+    assert 0 < len(plan["tests"]) + len(plan["browser"]) <= 16
+    printed = capsys.readouterr().out
+    assert printed.count("::warning::") == 1 and f"::warning::{name} must be a number" in printed
+
+
+def test_a_draft_of_the_whole_checkout_survives_two_malformed_sizes(planned, tmp_path):
+    _, _, plan = planned(tmp_path, web("src/api.ts"), given=False, **{
+        **UNLABELLED, "PR_DRAFT": "true", "CI_MAX_WORKERS": "wat", "CI_TARGET_SHARD_SECONDS": "1e-320"})
+    assert 0 < len(plan["tests"]) + len(plan["browser"]) <= 16
+
+
+@pytest.mark.parametrize("value", MALFORMED)
+def test_a_malformed_size_gives_a_full_run_its_own_defaults(planned, recorded, tmp_path, monkeypatch, capsys, value):
+    seen = {}
+    monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
+    for variables in (FULL_CI, {**FULL_CI, "EVENT_NAME": "push", "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}):
+        planned(tmp_path, ["README.md"], recorded, given=False,
+                **{**variables, "CI_MAX_WORKERS": value, "CI_TARGET_SHARD_SECONDS": value})
+        assert (seen["max_workers"], seen["target"]) == (120, 90 - ci_select_tests.STARTUP_SECONDS)
+        assert capsys.readouterr().out.count("::warning::") == 2
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_the_draft_flag_means_nothing_outside_a_pull_request(monkeypatch, event):
+    monkeypatch.setenv("PR_DRAFT", "true")
+    monkeypatch.setenv("EVENT_NAME", event)
+    assert not ci_select_tests.draft_pull_request()
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
@@ -1135,9 +1225,11 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     for job in ("tests", "browser"):
         steps = {step.get("name") or step["uses"].partition("@")[0]: step for step in jobs[job]["steps"]}
         assert steps["Build web assets for tests"]["if"] == steps["actions/setup-node"]["if"] == "matrix.needs_web"
-    assert not any(step.get("if") for step in jobs["static"]["steps"])
+    # The issue line is only for a pull request. Everything else in this job always runs.
+    assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == ["github.event_name == 'pull_request'"]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
-        "${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
+        "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft"
+        " || !contains(github.event.pull_request.labels.*.name, 'full-ci'))"
         " && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
         " || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}")
     # The gate reads this run's job times and checks out no code.
@@ -1346,13 +1438,13 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert len(installs) == 2 and all(uv in run for run in installs)
 
 
-def evaluate(expression, event, ref_name="main", quality=None, labels=(), full_ci="", **variables):
+def evaluate(expression, event, ref_name="main", quality=None, labels=(), full_ci="", draft=False, **variables):
     """Evaluate one of ci.yml's expressions for a run. && and || return an operand, as Python's and/or do."""
     ref = f"refs/pull/{ref_name}" if event == "pull_request" else f"refs/heads/{ref_name}"
     results = SimpleNamespace(result="success", outputs=SimpleNamespace(lane="", tests="[1]", browser="[1]", full_ci=full_ci))
     context = {
         "github": SimpleNamespace(event_name=event, ref_name=ref_name, ref=ref, run_id=987, token="synthetic",
-                                  event=SimpleNamespace(pull_request=SimpleNamespace(number=42, label_names=labels))),
+                                  event=SimpleNamespace(pull_request=SimpleNamespace(number=42, label_names=labels, draft=draft))),
         "inputs": SimpleNamespace(quality=quality),
         "vars": defaultdict(str, variables),
         "needs": defaultdict(lambda: results),
@@ -1396,8 +1488,62 @@ def test_no_label_starts_or_cancels_a_run():
     """A labeled event would cancel the running checks, and skipping ci-gate for an unrelated label would pass it."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     assert set(workflow[True]) == {"pull_request", "push", "schedule", "workflow_dispatch"}
-    assert workflow[True]["pull_request"] is None  # The default types: opened, synchronize and reopened.
+    # The default types, and ready_for_review, which replaces a draft's small run.
+    assert workflow[True]["pull_request"] == {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}
     assert workflow["jobs"]["ci-gate"]["if"] == "always()"
+
+
+@pytest.mark.parametrize("labels", [(), ("full-ci",)])
+def test_a_draft_is_sized_like_an_ordinary_pull_request(labels):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    limits = [workflow["env"][name] for name in ("CI_MAX_WORKERS", "CI_TARGET_SHARD_SECONDS")]
+    assert [evaluate(limit, "pull_request", labels=labels, draft=True) for limit in limits] == ["16", "60"]
+    step, = [step for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "plan"]
+    for event, draft, expected in (("pull_request", True, True), ("pull_request", False, False), ("push", True, False),
+                                   ("schedule", True, False), ("workflow_dispatch", True, False)):
+        assert evaluate(step["env"]["PR_DRAFT"], event, draft=draft) is expected
+
+
+def test_a_draft_never_reports_the_required_check():
+    """The result of an earlier run counts until the new run reports, so auto-merge could use a draft's small run."""
+    name = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["name"]
+    assert evaluate(name, "pull_request", draft=True) == "ci-gate (draft)"
+    for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+        assert evaluate(name, event) == "ci-gate"
+
+
+def issue_line_check(body):
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["static"]["steps"]
+    step, = [step for step in steps if step.get("name") == "Check that the pull request names its issue"]
+    assert step["if"] == "github.event_name == 'pull_request'"
+    assert step["env"] == {"PR_BODY": "${{ github.event.pull_request.body }}"} and "${{" not in step["run"]
+    return subprocess.run(["bash", "-e", "-c", step["run"]], env={"PATH": os.environ["PATH"], "PR_BODY": body},
+                          capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("body", [
+    "Closes #1", "Fixes #2", "Resolves #3", "Refs #4", "No issue: docs cleanup", "closes #1", "REFS #4",
+    "NO ISSUE: docs", "## What\r\n\r\nText.\r\n\r\nCloses #12\r\n", "<!-- hint -->\nRefs #4, refs #5"])
+def test_a_pull_request_that_names_its_issue_passes(body):
+    result = issue_line_check(body)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("body", [
+    "", "  \r\n\t ", "No issue:", "No issue:   ", "No issue:\r\n\r\nSomething else", "No issue: <reason>", "#12", "Closes #N",
+    "Closes 12", "It discloses #12", "<!-- Closes #1 -->", "<!-- No issue: hidden", "Adds a button.",
+    "$(touch pwned) `touch pwned` \"; touch pwned; '"])
+def test_a_pull_request_without_an_issue_line_fails_with_one_message(body, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = issue_line_check(body)
+    assert result.returncode == 1 and result.stderr == "" and not list(tmp_path.iterdir())
+    assert result.stdout.startswith("::error::Add 'Closes #N'") and result.stdout.count("\n") == 1
+
+
+def test_the_unedited_template_does_not_pass_as_an_issue_line():
+    template = (ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
+    assert issue_line_check(template).returncode == 1
+    assert issue_line_check(template.replace("Closes #N", "Closes #12")).returncode == 0
 
 
 @pytest.mark.parametrize("event,labels,full,workers,seconds", [

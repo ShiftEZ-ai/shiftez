@@ -42,6 +42,13 @@ export const ROUTE_ALIASES:Record<string,Alias>=withoutPrototype({
   setup:'configuration/setup',
   governance:'access/routes',
   data:'system/imports',operations:'system/operations',audit:'system/audit',
+  // Department settings was one page of tabs; each tab's settings now have a section of their own.
+  'configuration/department/general':'configuration/department',
+  'configuration/department/swaps':'configuration/swaps',
+  'configuration/department/announcements':'configuration/reminders',
+  'configuration/department/governance':'configuration/approvals-and-bulk-changes',
+  'configuration/department/agents':'configuration/ai-and-agents',
+  'configuration/department/advanced':'configuration/reminders',
   // Planner, Rota calendar, Team calendar and Published rota became the Schedule.
   // #planner/<rota>/<layout.range | v.saved> opens that draft in that view, on the draft's own days.
   planner:([rota,shown])=>rota?routeHash('schedule',[scheduleView(shown)],{edit:rota}).slice(1):'schedule/'+scheduleView(),
@@ -103,17 +110,21 @@ export function routeRefusal(o:{
   return null;
 }
 
+/** Department settings' old tab written as a query (`?tab=swaps`) reads as part of its path. */
+const tabInPath=(path:string,search:string)=>{const tab=path==='configuration/department'?new URLSearchParams(search).get('tab'):null;return tab?path+'/'+encodeURIComponent(tab):path;};
 /** Follows aliases (at most a few hops) and splits the address. Unknown pages are left for the caller to refuse. */
 export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,publication:''}):Route{
   let address=hash.replace(/^#/,'');
   for(let hop=0;hop<4;hop++){
-    const [path,search='']=splitQuery(address),[head,...rest]=path.split('/'),alias=ROUTE_ALIASES[decodeURIComponent(head)];
+    const [asked,search='']=splitQuery(address),steps=tabInPath(asked,search).split('/').map(decodeURIComponent);
+    // The most specific old address wins: a whole section and tab first, then the page alone.
+    const depth=steps.length>2&&ROUTE_ALIASES[steps.slice(0,3).join('/')]?3:1,alias=ROUTE_ALIASES[steps.slice(0,depth).join('/')],rest=steps.slice(depth);
     if(!alias)break;
     // A string alias keeps the old address's remaining parts; a function alias decides what they mean on the new page.
-    const target=typeof alias==='string'?alias:alias(rest.map(decodeURIComponent),c),keep=typeof alias==='string'?rest:[];
+    const target=typeof alias==='string'?alias:alias(rest,c),keep=typeof alias==='string'?rest.map(encodeURIComponent):[];
     // The old address's own query follows it to the new page.
     const [toPath,toSearch='']=splitQuery(target),merged=new URLSearchParams(toSearch);
-    new URLSearchParams(search).forEach((v,k)=>merged.set(k,v));
+    new URLSearchParams(search).forEach((v,k)=>{if(depth===1||k!=='tab')merged.set(k,v);});
     address=[toPath,...keep].join('/')+(merged.toString()?'?'+merged:'');
   }
   const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(decodeURIComponent);

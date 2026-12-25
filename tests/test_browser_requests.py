@@ -752,7 +752,7 @@ def test_status_views_replace_status_tabs_with_counts_and_a_warning(browser, liv
         expect(views).to_have_accessible_name('Saved views: Waiting for approval, 2 waiting for you')
         expect(rows(page)).to_have_count(2)
         # The view's own status filter is the view, not one the person set: Filter stays plain (X-01).
-        expect(toolbar.get_by_role('button', name=re.compile(r'^Filter( \(\d+ from the view\))?$'))).to_be_visible()  # F-C2
+        expect(toolbar.get_by_role('button', name=re.compile(r'^Filter(, \d+ from the view)?$'))).to_be_visible()  # F-C2
         views.click()
         menu.get_by_role('menuitemradio', name=re.compile('^All requests')).click()
         expect(rows(page)).to_have_count(3)
@@ -1072,9 +1072,9 @@ def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_str
     The same command is sent again with the same key; its receipt says Approved and redraws the row, once."""
     record = leave(h, on=day(1))
     context, page = sign_in(browser, live_server, 'approver')
-    decisions = []
+    decisions, streams = [], []
     try:
-        page.route(lambda url: urlparse(url).path == '/api/events', lambda route: route.fulfill(status=503, body=''))
+        page.route(lambda url: urlparse(url).path == '/api/events', lambda route: (streams.append(route), route.fulfill(status=503, body='')))
         def lose_first_reply(route):
             if route.request.method != 'POST' or route.request.post_data_json.get('kind') != 'request.decide':
                 return route.fallback()
@@ -1088,6 +1088,7 @@ def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_str
         page.reload()
         expect_loaded(page, 'requests')
         whole_list(page)
+        wait_held(page, streams)  # this page's live stream failed
         row(page, 'Leave').get_by_role('button', name=re.compile(r'^Approve ')).click()
         page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible(timeout=30000)
@@ -1380,7 +1381,7 @@ def test_a_link_filters_on_top_of_saved_filters_without_changing_them(browser, l
         page.evaluate("location.hash='requests?status=waiting'")
         link = page.get_by_role('button', name=re.compile(r'^Remove filter Status: Waiting for approval \(from the link\)'))
         expect(link).to_be_visible(timeout=20000)
-        own = page.get_by_role('button', name=re.compile(r'^Filter: Leave \(1 active\)$'))
+        own = page.get_by_role('button', name=re.compile(r'^Filter: Leave, 1 active$'))
         expect(own).to_be_visible()  # still there
         expect(rows(page)).to_have_count(1)  # both hold: the waiting leave only
         link.click()
@@ -2043,11 +2044,15 @@ def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason
         reason = dialog.get_by_label('Reason', exact=True)
         expect(reason).to_have_value('')
         dialog.get_by_role('button', name='Save', exact=True).click()
+        # Said once, by the one spoken line, which names the missing field; and seen at the field and beside Save.
+        expect(dialog.locator('#sr-live-polite')).to_have_text('Add a reason')
+        expect(dialog.locator('.notice.error')).to_be_visible()
+        expect(dialog.locator('.notice.error')).to_contain_text('Add a reason')
+        expect(dialog.locator('[role=alert]')).to_have_count(0)
         expect(dialog).to_be_visible()
         expect(reason).to_have_attribute('aria-invalid', 'true')
         expect(reason).to_be_focused()
         expect(dialog.locator('.field-error:visible')).to_have_text('Add a reason')
-        expect(dialog.locator('[role=alert]')).to_contain_text('Add a reason')
         # Whitespace-only reason is refused locally too.
         reason.fill('   ')
         dialog.get_by_role('button', name='Save', exact=True).click()

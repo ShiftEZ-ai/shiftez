@@ -300,7 +300,7 @@ def test_a_stricter_person_line_is_not_told_the_broader_number_binds(browser, li
         page.route('**/api/rules/catalogue/workload_limit/detail?*', check)
         navigate(page, f"rules/workload_limit/{mine['id']}")
         relation = page.locator('.rc-line-panel .rc-says .rc-relation')
-        expect(relation).to_contain_text('Does not override line 1: it names other clinics. Both apply.')
+        expect(relation).to_contain_text('Does not override line 1: they differ. Both apply.')
         expect(relation).not_to_contain_text(f'{name} still has at most 5')
     finally:
         page.unroute_all(behavior='ignoreErrors')
@@ -415,18 +415,18 @@ def test_submit_shows_could_improve_and_the_score_from_the_fix_list(browser, liv
         context.close()
 
 
-def test_wish_settings_inputs_line_up_however_their_labels_wrap(browser, live_server, h):
+def test_wish_settings_controls_line_up_beside_their_names(browser, live_server, h):
     from .test_browser import open_config
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
-        wishes = page.locator('fieldset').filter(has=page.locator('legend', has_text='Staff wishes'))
-        expect(wishes.locator('.field').first).to_be_visible()
-        rows = wishes.evaluate("""f=>{const by={};for(const x of f.querySelectorAll(':scope>.field')){const i=x.querySelector('input,select');if(!i)continue;
-          const k=Math.round(x.getBoundingClientRect().top);(by[k]||=[]).push(Math.round(i.getBoundingClientRect().top));}return Object.values(by);}""")
-        assert rows and all(max(r) - min(r) <= 1 for r in rows), rows
-        assert wishes.locator('legend').bounding_box()['y'] < wishes.get_by_label('Wish points renew each', exact=True).bounding_box()['y']
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
+        wishes = page.get_by_role('region', name='Wish points', exact=True)
+        expect(wishes.locator('.set-row').first).to_be_visible()
+        rows = wishes.locator('.set-row').evaluate_all("""rs=>rs.map(r=>[r.querySelector('.set-name'),r.querySelector('input,select')].map(n=>n.getBoundingClientRect()))
+          .map(([name,control])=>control.left>=name.right&&name.top>=control.top-1&&name.bottom<=control.bottom+1)""")
+        assert rows and all(rows), rows
+        assert wishes.get_by_role('heading').bounding_box()['y'] < wishes.get_by_label('Wish points renew each', exact=True).bounding_box()['y']
         shot(page, 'SW-27-wish-settings-1440')
     finally:
         context.close()

@@ -34,7 +34,7 @@ def test_each_layout_draws_the_rota_and_opens_what_is_pressed(browser, live_serv
         assert max(widths) - min(widths) <= 1, widths
         days.nth(1).locator('.dt-resize').press('ArrowRight')
         show_new(page, 'schedule/month/2026-10-14' + edit)
-        show_new(page, 'schedule/coverage/2026-10-21' + edit)  # another week: the same weekday
+        show_new(page, 'schedule/coverage/2026-10-07' + edit)  # another week: the same weekday
         expect(days.nth(1)).to_have_attribute('style', re.compile(r'--dt-w: \d+px'))
         show_new(page, 'schedule/year/2026-10-14' + edit)
         expect(page.locator('#schedule-view .wl-host')).to_contain_text('October')

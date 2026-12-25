@@ -18,7 +18,7 @@ import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picke
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {staffingTally} from './planner_logic.js';
-import {withLimits} from './planner_totals.js';
+import {rowOutside,withLimits} from './planner_totals.js';
 import type {QuotaRow} from './quotas.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
@@ -777,11 +777,12 @@ export function quotaFactChips(rows:readonly Row[]):[string,string][]{
   const chips:[string,string][]=[];
   for(const list of groups.values()){
     const minRow=list.find(r=>r.comparison==='minimum'),maxRow=list.find(r=>r.comparison==='maximum');
-    if(minRow&&maxRow){
+    // A limit that holds work outside this rota has a count of its own: two chips, each with the count it is about.
+    if(minRow&&maxRow&&Number(minRow.actual)===Number(maxRow.actual)&&!maxRow.elsewhere){
       const lo=Number(minRow.amount),hi=Number(maxRow.amount),actual=numOne(Number(minRow.actual));
       chips.push([Math.abs(lo-hi)<1e-9?`${actual}/${numOne(lo)}`:`${actual}/${numOne(lo)}–${numOne(hi)}`,String(minRow.policy_name||'')]);
       for(const r of list)if(r!==minRow&&r!==maxRow)chips.push([`${numOne(Number(r.actual))}/${numOne(Number(r.amount))}`,String(r.policy_name||'')]);
-    }else for(const r of list)chips.push([`${numOne(Number(r.actual))}/${numOne(Number(r.amount))}`,String(r.policy_name||'')]);
+    }else for(const r of list)chips.push([`${numOne(Number(r.actual))}/${numOne(Number(r.amount))}`,[String(r.policy_name||''),rowOutside(r as unknown as QuotaRow)].filter(Boolean).join(' · ')]);
   }
   return chips;
 }

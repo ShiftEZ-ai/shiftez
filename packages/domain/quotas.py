@@ -7,7 +7,7 @@ Counts are NOT evidence of qualification, cover or completed education.
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
 from fractions import Fraction
 import copy
 import json
@@ -311,20 +311,61 @@ def _limits_beside(active, quotas):
     return out
 
 
-def _shown_limit(data, policy, pid, actual, a, b, exception_for, budget):
-    """The strictest maximum this person has beside a minimum or a target, for the page alone: the check, the score and the
-    schedulers read the limit itself, never this field."""
-    held = [p for p in policy['_limits_beside'] if duty_witness(data, p['definition']['scope'], pid, a, b, p['department_id'], budget=budget)]
-    if not held:
-        return {}
+def _limit_counts(data, person_shifts=None):
+    """(limit, person, a, b) → (amount, its window, its part elsewhere): what the check counts for a limit in one period of the
+    report. These are the check's own functions over the check's own list of a person's duties, so the page never names a
+    second amount. A rolling window belongs to the period that begins on the day on which the window begins."""
+    from .validation import _focal_workload_windows, limit_context, policy_applies, workload_actual, workload_selected, workload_windows
+    zone, week_start = data['organisation']['timezone'], data['organisation']['week_start']
+    focus, everyone, known = set(data.get('focus_ids') or ()), {}, {}
 
-    def most(limit):
+    def duties(pid):
+        if person_shifts is None and not everyone:
+            for shift in data['shifts']:
+                if not inactive(shift):
+                    for p in shift['participants']:
+                        everyone.setdefault(p['person_id'], []).append((shift, p, aware(p['start']), aware(p['end'])))
+        rows = everyone.get(pid, []) if person_shifts is None else [
+            (shift, p, aware(p['start']), aware(p['end'])) for shift in person_shifts(pid) if not inactive(shift)
+            for p in shift['participants'] if p['person_id'] == pid]
+        return sorted(rows, key=lambda row: row[2])
+
+    def counted(limit, pid, a, b):
         rule = limit['definition']['rule']
-        return rule[LIMIT_FIELDS[rule['kind']]]
-    limit = min(held, key=lambda p: (p['definition']['severity'] != 'mandatory', most(p)))
-    over = actual > most(limit) + 1e-9
-    return {'limit': {'amount': most(limit), 'severity': limit['definition']['severity'], 'strength': limit['definition'].get('strength', 'medium'),
-                      'status': 'met' if not over else 'excepted' if exception_for(data, limit, pid, a, b) else 'above_maximum'}}
+        if (id(limit), pid) not in known:
+            entries = duties(pid)
+            selected, _ = workload_selected(data, limit, pid, entries)
+            focal = [row for row in entries if row[0]['id'] in focus and policy_applies(data, limit, pid, row[0], row[2], row[3])
+                     and (rule.get('include_overtime', True) or not row[1]['overtime'])]
+            known[id(limit), pid] = selected, list(_focal_workload_windows(data, rule, selected, focal, zone))
+        selected, windows = known[id(limit), pid]
+        if rule['window'] == 'rolling':
+            a = a.astimezone(timezone.utc)
+            next_day = local_midnight(a.astimezone(zone_info(zone)).date() + timedelta(days=1), zone)
+            near = [(a, a + timedelta(days=rule['window_days'])), *(w for w in windows if a <= w[0] < next_day)]
+        else:
+            near = workload_windows(a, b, rule, zone, week_start)
+        amount, a, b = max((workload_actual(rule, selected, a, b, zone)[0][1], a, b) for a, b in near)
+        return amount, (a, b), limit_context(data, rule, selected, a, b, zone).get('elsewhere')
+    return counted
+
+
+def _shown_limit(data, policy, pid, a, b, exception_for, budget, counted):
+    """The maximum this person has beside a minimum or a target, for the page alone: one the check reports broken before one
+    that holds, then the strictest. The check, the score and the schedulers read the limit itself, never this field."""
+    shown = []
+    for limit in policy['_limits_beside']:
+        if not duty_witness(data, limit['definition']['scope'], pid, a, b, limit['department_id'], budget=budget):
+            continue
+        rule = limit['definition']['rule']
+        most, severity = rule[LIMIT_FIELDS[rule['kind']]], limit['definition']['severity']
+        actual, window, elsewhere = counted(limit, pid, a, b)
+        over = actual > most + 1e-9
+        shown.append(((not over, severity != 'mandatory', most), {
+            'amount': most, 'actual': round(actual, 4), **({'elsewhere': elsewhere} if elsewhere else {}),
+            'severity': severity, 'strength': limit['definition'].get('strength', 'medium'),
+            'status': 'met' if not over else 'excepted' if exception_for(data, limit, pid, *window) else 'above_maximum'}))
+    return {'limit': min(shown, key=lambda row: row[0])[1]} if shown else {}
 
 
 def shown_rows(rows):
@@ -338,7 +379,7 @@ def shown_rows(rows):
             continue
         own = {k: v for k, v in row.items() if k != 'limit'}
         most = {**{k: v for k, v in own.items() if k not in ('proration', 'target_calculation', 'quota_bound')}, **limit,
-                'comparison': 'maximum', 'difference': round(row['actual'] - limit['amount'], 4), 'display': f"{row['actual']:g} of {limit['amount']:g}"}
+                'comparison': 'maximum', 'difference': round(limit['actual'] - limit['amount'], 4), 'display': f"{limit['actual']:g} of {limit['amount']:g}"}
         out += [own, most] if row['comparison'] == 'minimum' else [most, own]
     return out
 
@@ -350,7 +391,15 @@ def applicable_policies(data):
     if beside := _limits_beside(active, policies):
         policies = [{**p, '_limits_beside': beside[id(p)]} if id(p) in beside else p for p in policies]
     result = []
+    views = {}
     for policy in counting_views(data, policies):
+        if '_limits_beside' in policy:
+            # A limit that counts each clinic on its own stands beside the row of the same clinic.
+            for limit in policy['_limits_beside']:
+                if id(limit) not in views:
+                    views[id(limit)] = counting_views(data, [limit])
+            policy = {**policy, '_limits_beside': [view for limit in policy['_limits_beside'] for view in views[id(limit)]
+                                                   if 'count_bucket' not in view or view['count_bucket'] == policy.get('count_bucket')]}
         rule = policy['definition']['rule']
         repeat = rule.get('repeat', False)
         if repeat:
@@ -1541,6 +1590,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                               if data['types'][shift['assignment_type_id']]['department_id'] == dept
                               for p in shift['participants'] if p['person_id'] == pid]
     from .validation import category_scope_ids, named_people, scope_intervals
+    limit_counts = _limit_counts(data, person_shifts)
     quality_measurements = {}
     measure_quality = not include_evaluation_policy and data.get('quota_subjects') is None
     deferred_rows = 0
@@ -1739,7 +1789,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         'worst_row': {key: row.get(key) for key in
                                       ('person_id', 'starts_on', 'ends_on', 'comparison', 'count_bucket')}}
             if '_limits_beside' in policy and not include_evaluation_policy:
-                row.update(_shown_limit(data, policy, pid, actual, a, b, exception_for, subject_context_budget))
+                row.update(_shown_limit(data, policy, pid, a, b, exception_for, subject_context_budget, limit_counts))
             if include_evaluation_policy:
                 row['_evaluation_policy'] = policy
             report["rows"].append(row)
@@ -1877,6 +1927,8 @@ def quota_csv(report, publication_id, sequence):
                "assignment_type_ids", "participation", "scope", "exception_id"]
     if any('count_bucket' in row for row in report['rows']):
         columns.append('count_bucket')
+    if any('elsewhere' in row for row in report['rows']):  # the part of `actual` outside this department's rota
+        columns.append('elsewhere')
     note = [report['rules_note']] if report.get('rules_note') else []
     calculation_columns = ['default_amount', 'reference_days', 'department_days', 'calculated_amount', 'rounding', 'override_amount', 'override_reason']
     # Explicit-policy provenance, the same values the row and its finding carry; absent rows keep the legacy columns.

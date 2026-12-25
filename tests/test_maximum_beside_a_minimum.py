@@ -10,6 +10,7 @@ import csv
 import io
 from datetime import date, timedelta
 from random import Random
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -19,11 +20,12 @@ from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
 from packages.domain.quotas import quota_csv, shown_rows
 from packages.domain.rule_groups import canonical_model, plan
+from packages.domain.rule_explainer import explain_rules
 from packages.domain.rule_lines import attention
 from packages.domain.score import schedule_score
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
-from tests.rota_strategies import DEPARTMENT, RANK, instant, snapshot, uid, with_places
+from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, instant, snapshot, uid, with_places
 
 pytestmark = pytest.mark.unit
 
@@ -449,6 +451,118 @@ def test_the_page_shows_the_maximum_that_holds_beside_a_minimum_or_a_target(line
     assert all(row['comparison'] != 'maximum' for row in report['rows'])
     exported = [(row['comparison'], float(row['amount'])) for row in csv.DictReader(io.StringIO(quota_csv(report, 'p', 1).lstrip('\ufeff'))) if row['starts_on'] == WINTER]
     assert sorted(exported) == sorted((row['comparison'], row['amount']) for row in rows)
+
+
+def shown_maximum(data, policy):
+    """{first day of a period: the row of the maximum} as the page shows it, and what the check reports for the same line."""
+    checked = evaluate({**copy.deepcopy(data), 'policies': [policy]})
+    said = [x for x in checked['findings'] if x['rule_id'] == policy['id'] and x['code'] in ('MAX_HOURS', 'MAX_DUTIES')]
+    return {row['starts_on']: row for row in shown_rows(checked['quota_report']['rows']) if row['comparison'] == 'maximum'}, said
+
+
+def work_elsewhere(data, day, start, end, how):
+    """One more duty that this rota does not show: recorded outside the rota, or in another department."""
+    a, b = (instant(date.fromisoformat(WINTER) + timedelta(days=day), clock, ZONE).isoformat() for clock in (start, end))
+    if how == 'recorded':
+        data.setdefault('availability', []).append({'id': uid(f'away-{day}'), 'person_id': uid('p0'), 'kind': 'external_commitment', 'start': a, 'end': b})
+        return
+    kind = uid('type elsewhere')
+    data['types'][kind] = {**copy.deepcopy(next(iter(data['types'].values()))), 'id': kind, 'department_id': uid('other department')}
+    shift = copy.deepcopy(next(s for s in data['shifts'] if s['participants']))
+    shift.update(id=uid(f'away-{day}'), assignment_type_id=kind, start=a, end=b, workspace_id=uid('their rota'))
+    shift['participants'][0].update(id=uid(f'away-place-{day}'), start=a, end=b)
+    data['shifts'].append(shift)
+
+
+def weekly(policy, week):
+    if week:
+        policy['definition']['rule']['lines'][0]['settings']['block_quota'].update(window_alignment='calendar_week', window_days=None)
+    return policy
+
+
+@pytest.mark.parametrize('week', [True, False], ids=['a calendar week', 'any 7 days'])
+@pytest.mark.parametrize('away', [None, 'recorded', 'another department'])
+@pytest.mark.parametrize('measure,here,more', [('scheduled_hours', 40, 8), ('duties', 5, 1)])
+def test_the_totals_show_what_the_check_counts(measure, here, more, away, week):
+    """40 hours here and 8 elsewhere, at most 44: the check says 48 of 44, and so do the totals. Never "met" beside a breach."""
+    data = known(rota(WINTER, *((day, '08:00', '16:00') for day in range(5))))
+    if away:
+        work_elsewhere(data, 5, '08:00', '16:00', away)
+    count = here + (more if away else 0)
+    for most, over in ((count, False), (count - 1, True)):
+        rows, said = shown_maximum(data, weekly(maximum(most, 7, {'min': 0}, measure), week))
+        row = rows[WINTER]
+        assert (row['actual'], row['amount'], row['status']) == (count, most, 'above_maximum' if over else 'met')
+        assert row['difference'] == count - most and row['display'] == f'{count} of {most}' and row.get('elsewhere') == (more if away else None)
+        assert bool(said) == over and {x['detail']['actual'] for x in said} <= {count}
+        assert {x['detail'].get('elsewhere') for x in said if x['start'][:10] == WINTER} <= {more if away else None}
+
+
+@MEASURES
+@pytest.mark.parametrize('days,week', [(7, True), (7, False), (2, False), (1, False)], ids=['a calendar week', 'any 7 days', 'any 2 days', 'one day'])
+def test_the_totals_and_the_check_agree_on_random_rotas(days, week, measure):
+    """Each breach the check reports is in the row of the period in which it begins, with the same amount; a row says "above" only
+    where that much work is really there."""
+    broken = 0
+    for seed in range(25):
+        rnd = Random(f'totals:{days}{week}{measure}{seed}')
+        clocks = [('08:00', '16:00'), ('14:00', '22:00'), ('20:00', '08:00')]
+        data = known(rota(WINTER, *((day, *rnd.choice(clocks)) for day in range(0, 14, rnd.choice([1, 2])) if rnd.random() < .7), (13, '08:00', '16:00')))
+        for day in rnd.sample(range(1, 13), 2):
+            work_elsewhere(data, day, '16:30', '19:30', rnd.choice(['recorded', 'another department']))
+        most = rnd.randint(1, 3) * (days if days < 7 else 2) * (6 if measure == 'scheduled_hours' else 1)
+        rows, said = shown_maximum(data, weekly(maximum(most, days, {'min': 0}, measure), week))
+        for finding in said:
+            begins = str(aware(finding['start']).astimezone(ZoneInfo(ZONE)).date())
+            if begins in rows:
+                assert rows[begins]['status'] == 'above_maximum' and rows[begins]['actual'] >= finding['detail']['actual'], (seed, begins)
+        for begins, row in rows.items():
+            assert (row['status'] == 'above_maximum') == (row['actual'] > most), (seed, begins)
+            told = [x['detail']['actual'] for x in said if str(aware(x['start']).astimezone(ZoneInfo(ZONE)).date()) == begins]
+            if week or days == 1:
+                assert not told or told == [row['actual']], (seed, begins)
+        broken += bool(said)
+    assert broken > 5
+
+
+def test_a_limit_for_each_clinic_shows_that_clinics_own_count():
+    data = known(rota(WINTER, *((day, '08:00', '16:00') for day in range(5))))
+    second = uid('second clinic')
+    data['services'][second] = {**data['services'][CLINIC], 'id': second, 'name': 'Second synthetic clinic'}
+    for shift in data['shifts'][:2]:
+        shift['service_ids'] = [second]
+    policy = weekly(maximum(2, 7, {'min': 0}, 'duties'), True)
+    policy['definition']['rule']['lines'][0]['where'] = {'match': 'all', 'conditions': [
+        {'field': 'service_ids', 'op': 'any', 'values': [CLINIC, second], 'count': 'each'}]}
+    rows = [row for row in shown_rows(evaluate({**data, 'policies': [policy]})['quota_report']['rows']) if row['comparison'] == 'maximum' and row['starts_on'] == WINTER]
+    assert sorted((row['count_bucket'][0][1] == second, row['actual'], row['status']) for row in rows) == [(False, 3, 'above_maximum'), (True, 2, 'met')]
+
+
+def test_a_file_says_how_much_of_the_count_is_outside_the_rota():
+    data = known(rota(WINTER, *((day, '08:00', '16:00') for day in range(5))))
+    policy = weekly(maximum(44, 7, {'min': 20}), True)
+
+    def rows():
+        text = quota_csv(evaluate({**copy.deepcopy(data), 'policies': [policy]})['quota_report'], 'p', 1)
+        return {row['comparison']: row for row in csv.DictReader(io.StringIO(text.lstrip('\ufeff'))) if row['starts_on'] == WINTER}
+    assert 'elsewhere' not in rows()['maximum']
+    work_elsewhere(data, 5, '08:00', '16:00', 'recorded')
+    told = rows()
+    assert [(told[key]['actual'], told[key]['status'], told[key]['elsewhere']) for key in ('minimum', 'maximum')] == [('40.0', 'met', ''), ('48.0', 'above_maximum', '8.0')]
+
+
+@pytest.mark.parametrize('overtime,word', [('include', ''), ('exclude', 'non-overtime ')])
+@pytest.mark.parametrize('week,period', [(True, 'a week'), (False, 'in any 7 days')])
+@pytest.mark.parametrize('measure,unit', [('scheduled_hours', 'hours'), ('duties', 'duties')])
+@pytest.mark.parametrize('beside,said', [({'min': 20}, ['between 20 and 48']), ({'min': 20, 'target': 30}, ['between 20 and 48']), ({'target': 30}, ['aim for 30', 'at most 48'])],
+                         ids=['a minimum', 'both', 'a target'])
+def test_the_explanation_says_each_number_once(beside, said, measure, unit, week, period, overtime, word):
+    data = known(rota(WINTER, (0, '08:00', '16:00')))
+    policy = weekly(maximum(48, 7, beside, measure, overtime=overtime), week)
+    [rule] = explain_rules({**data, 'policies': [policy]})['rules']
+    assert sorted(row['number'] for row in rule['sentences']) == [f'{number} {word}{unit}' for number in said]
+    assert all(row['text'].startswith(f"Everyone: {row['number']} {period} (") and row['cell'].startswith(f"{row['number']} {period}") for row in rule['sentences'])
+    assert 'scheduled_hours' not in str(rule['sentences']) and rule['summary_short'].count(unit) == 1
 
 
 @pytest.mark.parametrize('week', [True, False], ids=['a calendar week', 'any 7 days'])

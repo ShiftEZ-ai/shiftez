@@ -3,7 +3,7 @@ import {prorated,prorationCalculation} from './findings.js';
 import type {QuotaProration} from './generated.js';
 import {dataTable} from './table_view.js';
 import {lastIncludedDate} from './date_picker.js';
-import {withLimits} from './planner_totals.js';
+import {rowOutside,withLimits} from './planner_totals.js';
 
 export interface QuotaRow {
   policy_id:string; policy_revision:number; policy_name:string; person_id:string; display_name:string;
@@ -14,7 +14,8 @@ export interface QuotaRow {
   difference:number; status:string; severity:string; overtime:string;
   /** The duty types the quota counts (none: every type). */assignment_type_ids?:string[];
   /** The maximum beside this minimum or target: a limit of its own, here to be shown (withLimits). */
-  limit?:{amount:number;status:string;severity:string;strength:string};
+  limit?:{amount:number;actual:number;elsewhere?:number;status:string;severity:string;strength:string};
+  /** The part of `actual` outside this department's rota (a limit's row only). */elsewhere?:number;
 }
 export interface QuotaReport {metric_version:string; timezone:string; basis:string; complete:boolean; rows:QuotaRow[]; empty_policy_ids?:string[]}
 export const quotaUnits:Record<string,string>={duties:'Duties',session_units:'Session units',scheduled_hours:'Planned presence hours',reserved_hours:'Reserved hours',workload_credit:'Workload credits',training_credit:'Planned educational credits',lead_turns:'Team lead turns',weekends:'Weekends worked'};
@@ -48,7 +49,7 @@ export function quotaPanel(report:QuotaReport, fresh=true, id='quotas'):HTMLElem
       {key:'kind',label:'Kind',cell:r=>r.comparison},
       {key:'calc',label:'Target calculation',cell:calculation},
       {key:'amount',label:'Amount',num:true,sort:r=>r.amount,cell:r=>`${r.amount}${prorated(r.proration)}`},
-      {key:'actual',label:'Scheduled amount',num:true,sort:r=>r.actual,cell:r=>String(r.actual)},
+      {key:'actual',label:'Scheduled amount',num:true,sort:r=>r.actual,cell:r=>r.elsewhere?`${r.actual} (${rowOutside(r)})`:String(r.actual)},
       {key:'difference',label:'Difference',num:true,sort:r=>r.difference,cell:r=>String(r.difference)},
       {key:'status',label:'Result',facet:result,sort:result,cell:r=>badge(result(r),!fresh||!report.complete?'warn':r.status==='met'?'ok':r.severity==='mandatory'&&r.status!=='excepted'?'err':'warn')},
       {key:'overtime',label:'Overtime',cell:r=>r.overtime},

@@ -141,13 +141,32 @@ def test_a_totals_accessible_name(client_modules):
 def test_a_maximum_beside_a_minimum_is_the_number_a_total_shows(client_modules):
     """The server's row of the minimum carries the limit beside it: "12 / 48 h", never "12 / 20 h",
     and beside a target the maximum comes first, as it always did."""
-    limit = {'amount': 48, 'status': 'met', 'severity': 'mandatory', 'strength': 'medium'}
+    limit = {'amount': 48, 'actual': 12, 'status': 'met', 'severity': 'mandatory', 'strength': 'medium'}
     rows = [quota(comparison='minimum', amount=20, status='below_minimum', difference=-8, limit=limit),
-            quota(person_id='p2', comparison='target', amount=30, actual=50, status='above_target', difference=20, limit={**limit, 'status': 'above_maximum'}),
-            quota(person_id='p3', comparison='target', amount=30, actual=50, status='above_target', difference=20, limit={**limit, 'status': 'excepted'})]
+            quota(person_id='p2', comparison='target', amount=30, actual=50, status='above_target', difference=20, limit={**limit, 'actual': 50, 'status': 'above_maximum'}),
+            quota(person_id='p3', comparison='target', amount=30, actual=50, status='above_target', difference=20, limit={**limit, 'actual': 50, 'status': 'excepted'})]
     got = run(client_modules, """(()=>{const lookup=t.indexQuotas(i.rows,i.days,i.rows[0]);
       return {totals:['p1','p2','p3'].map(p=>{const q=lookup(p,'hours').row;return [t.totalText('hours',q.actual,q.amount),t.quotaOver(q)];}),
         rows:t.withLimits(i.rows.slice(0,2)).map(r=>[r.comparison,r.amount,r.difference,r.status,'limit' in r])};})()""", {'rows': rows, 'days': DAYS})
     assert got['totals'] == [['12 / 48 h', False], ['50 / 48 h', True], ['50 / 48 h', False]]
     assert got['rows'] == [['minimum', 20, -8, 'below_minimum', False], ['maximum', 48, -36, 'met', False],
                            ['maximum', 48, 2, 'above_maximum', False], ['target', 30, 20, 'above_target', False]]
+
+
+def test_a_total_counts_the_work_elsewhere_that_its_limit_counts_and_says_so(client_modules):
+    """40 hours here and 8 elsewhere, at most 44: "48 / 44 h", over, with the 8 named. Never "40 / 44 h" beside a breach."""
+    limit = {'amount': 44, 'actual': 48, 'elsewhere': 8, 'status': 'above_maximum', 'severity': 'mandatory', 'strength': 'medium'}
+    rows = [quota(policy_id='r', policy_name='Weekly hours', comparison='minimum', amount=20, actual=40, status='met', difference=20, limit=limit),
+            quota(policy_id='d', policy_name='Weekly duties', metric='duties', comparison='minimum', amount=2, actual=5, status='met', difference=3,
+                  limit={**limit, 'amount': 6, 'actual': 6, 'elsewhere': 1, 'status': 'met'})]
+    got = run(client_modules, """(()=>{const lookup=t.indexQuotas(i.rows,i.days,i.rows[0]);
+      return ['hours','duties'].map(k=>{const q=lookup('p1',k).row;return [t.totalText(k,q.actual,q.amount),t.quotaOver(q),q.difference,
+        t.totalLabel(k,k,q.actual,q.amount,t.quotaOver(q),'',t.rowOutside(q))];});})()""", {'rows': rows, 'days': DAYS})
+    assert got == [['48 / 44 h', True, 4, 'hours: 48 h of 44 · 8 h of it outside this department’s rota · over target'],
+                   ['6 / 6', False, 0, 'duties: 6 of 6 · 1 of them outside this department’s rota']]
+    script = (f"const p=await import({json.dumps((client_modules/'planner_rules.js').as_uri())});"
+              "console.log(JSON.stringify(p.quotaFactChips(JSON.parse(process.argv[1]))));")
+    chips = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(rows)], capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(chips.stdout) == [
+        ['40/20', 'Weekly hours'], ['48/44', 'Weekly hours · 8 h of it outside this department’s rota'],
+        ['5/2', 'Weekly duties'], ['6/6', 'Weekly duties · 1 of them outside this department’s rota']]

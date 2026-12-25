@@ -176,6 +176,8 @@ export function alsoShort(f:Row):string{
   const derived=((((f.detail||{}) as Row).derived_findings||[]) as Row[]).map(x=>DERIVED[x.code]?.(x.detail||{},x)).filter(Boolean);
   return derived.length?'Also '+derived.join(' · '):'';
 }
+/** Work a limit counts that this rota does not show, as every place says it: only its amount, never whose or where. */
+export const outsideWords=(amount:number|undefined,hours:boolean)=>amount?`${Math.round(amount*100)/100} ${hours?'h of it':'of them'} outside this department’s rota`:'';
 function counted(f:Row):string{
   const d=(f.detail||{}) as Row,also=alsoShort(f);
   if(also)return also;
@@ -186,7 +188,7 @@ function counted(f:Row):string{
   if(typeof d.display==='string'&&d.display)return d.display;
   const n=d.actual??d.days??d.weekends;
   // What the planner cannot see in this rota: work elsewhere (its amount only) and a day of 25 or 23 hours.
-  const unit=COUNTED[f.code]||'',context=[d.elsewhere?`${num(d.elsewhere)} ${unit==='h'?'h of it':'of them'} outside this department’s rota`:'',
+  const unit=COUNTED[f.code]||'',context=[outsideWords(Number(d.elsewhere)||0,unit==='h'),
     d.clock_change?`the clocks change, one day has ${num(24+Number(d.clock_change))} h`:''].filter(Boolean).join('; ');
   return d.maximum!=null&&n!=null?`would be ${num(n)}${unit?' '+unit:''} (max ${num(d.maximum)}${context?`; ${context}`:''})`:'';
 }

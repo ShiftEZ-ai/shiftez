@@ -518,7 +518,7 @@ and a desktop window narrowed below it gets the same rule at once.
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
   Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
-  all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
+  all, unfolded. While more of the menu follows below, its lower edge is soft. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
   Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
   organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.

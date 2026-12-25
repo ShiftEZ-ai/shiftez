@@ -110,6 +110,8 @@ def concurrent_peer_participants(data, shift):
 
     Mirrors ``concurrent_groups``: every duty overlapping this one with the same concurrent line.
     """
+    if inactive(shift):
+        return ()
     # Legacy duty-type leads always count one duty; only rule lines can count concurrent duties.
     if not any(_concurrent(policy['definition']['rule']) for policy in _policies(data)):
         return ()

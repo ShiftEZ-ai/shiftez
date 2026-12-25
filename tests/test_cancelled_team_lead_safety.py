@@ -196,6 +196,7 @@ def test_lead_lists_turns_and_rule_map_leave_out_a_cancelled_lead(h):
     leadership.prepare(resolved)
     assert leadership.concurrent_groups(resolved, session(resolved, ended)) == []
     assert leadership.concurrent_peer_participants(resolved, session(resolved, active)) == ()
+    assert leadership.concurrent_peer_participants(resolved, session(resolved, ended)) == ()
 
     name_lead(data, active)
     assert leadership.lead_turn_pairs(data) == {(active, lead)}
@@ -219,6 +220,44 @@ def test_reused_checks_and_amendment_checks_report_from_a_checked_session(h):
     # An amendment reads sessions it does not check again. One of them never keeps the gap to itself.
     amended = {**data, '_published_session_checks': {active}, 'person_rule_subjects': set(), 'quota_subjects': set()}
     one_gap(evaluate(amended), active, {unchecked, active})
+
+
+def test_rule_map_and_check_report_from_the_rota_when_the_selection_reaches_past_it(h):
+    data, outside, inside = pair(h)
+    # The session outside this rota has the lower ID and is selected, but neither report may be left to it.
+    data.update(focus_ids=[inside], generation_session_ids=[outside, inside])
+    before = copy.deepcopy(data)
+    one_gap(evaluate(data), inside, {outside, inside})
+    [rule] = [p for p in active_rules(data) if p['definition']['rule']['kind'] == 'team_lead_requirement']
+    rows = rule_map._reach_leadership(data, rule, aware(START), aware(END))
+    assert [(row['shift_id'], row['comparison'], row['actual']) for row in rows] == [
+        (inside, 'minimum', 0), (inside, 'maximum', 0)]
+    assert all(set(row['affected_shift_ids']) == {outside, inside} for row in rows)
+    assert data == before
+
+
+@pytest.mark.parametrize('counted', [True, False], ids=['closure-counted', 'closure-excluded'])
+def test_bounded_greedy_counts_the_lead_turns_of_a_closure_kept_in_the_targets(h, counted):
+    first, second = sorted(h.seed['people'][:2])
+    typ = duty_type(h)
+    w = h.shift(h.workspace(), '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', typ=typ,
+                people=[first])['workspace']
+    created = h.shift(w, START, END, typ=typ, people=[first, second])
+    data, active = h.snapshot(created['workspace']), created['shift_id']
+    closed = next(row['id'] for row in data['shifts'] if row['id'] != active)
+    name_lead(data, closed)
+    end_session(data, closed)
+    with_rule(data, typ, [first, second])
+    closure = policy(data, {'kind': 'absence_closure', 'exclude_from_workload_targets': not counted})
+    closure['id'] = '00000000-0000-4000-8000-000000000096'
+    data['policies'].append(closure)
+    data['generation_options'] = {'mode': 'fill_gaps'}
+    before = copy.deepcopy(data)
+    result = greedy(data, 5)
+    assert data == before and 'required_cover_repair' not in result
+    # Both may lead. The earlier turn passes the lead on only while the policy keeps the closed session in the count.
+    [named] = [p['person_id'] for p in session(feasible(data, result), active)['participants'] if p.get('team_lead')]
+    assert named == (second if counted else first)
 
 
 def governed_pair(h):

@@ -1627,10 +1627,11 @@ def _reach_leadership(data, policy, a, b):
     data = {**data, 'policies': active_rules(data)}
     inputs = coverage_boundary_inputs(data)
     line = policy.get('template_line') or {}
-    selected = selected_session_ids(data)
+    focus = set(data['focus_ids'])
+    selected = focus.intersection(selected_session_ids(data))
     rows = []
     for shift in data.get('shifts', []):
-        if shift['id'] not in data['focus_ids'] or inactive(shift):
+        if shift['id'] not in focus or inactive(shift):
             continue
         start, end = max(a, aware(shift['start'])), min(b, aware(shift['end']))
         if start >= end:
@@ -1647,7 +1648,7 @@ def _reach_leadership(data, policy, a, b):
                 if r.get('count_scope', 'duty') == 'concurrent_duties':
                     groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership.requirement_key(r)
                               and g['start'] <= lo and hi <= g['end']]
-                    if not groups or shift['id'] != leadership.group_anchor(groups[0], selected, data['focus_ids']):
+                    if not groups or shift['id'] != leadership.group_anchor(groups[0], selected, focus):
                         continue
                     actual_available, actual_scheduled = groups[0]['available'], groups[0]['scheduled']
                     affected = [duty['id'] for duty, _ in groups[0]['duties']]

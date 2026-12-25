@@ -27,7 +27,7 @@ from .conditions import eligible_supervisors, supervisor_condition, trainee_plac
 from .supervision_levelling import levelled_order, session_spread_policies
 from .participation import presence_intervals
 from .patterns import day_of, wish_outcomes, wish_shape
-from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
 from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups,
                             allocation_week, counts_distinct_trainees, recorded_trainee_pairs, stage_progress,
                             trainee_place_ordinal, trainee_place_pairs, trainee_place_policies, trainee_place_rows,
@@ -2070,7 +2070,20 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     lead_preferences = lead_preference_rules(data)
     historical_lead_goals = least_used_lead_goals(data)
     lead_turns = leadership.lead_turn_pairs(data)
-    lead_turn_counts = Counter(pid for _, pid in lead_turns)
+    lead_turn_counts = Counter()
+    # Closed duties an absence policy keeps in the workload targets still count as turns, as in the fairness report.
+    # The least-used-lead history below reads only the duties that take place, as the score does.
+    closure_policies = active_absence_closure_policies(data)
+    counted_closures = {s['id'] for s in data['shifts'] if inactive(s) and any(p.get('team_lead') for p in s['participants'])
+                        and counts_in_workload_targets(data, s, policies=closure_policies)}
+
+    def count_lead_turns():
+        counted = lead_turns if not counted_closures else leadership.lead_turn_pairs(
+            data, [s for s in data['shifts'] if not inactive(s) or s['id'] in counted_closures])
+        lead_turn_counts.clear()
+        lead_turn_counts.update(pid for _, pid in counted)
+
+    count_lead_turns()
 
     focus_ids = set(data['focus_ids'])
     lead_times = defaultdict(list)
@@ -2181,8 +2194,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     def recount_lead_turns():
         nonlocal lead_turns
         lead_turns = leadership.lead_turn_pairs(data)
-        lead_turn_counts.clear()
-        lead_turn_counts.update(pid for _, pid in lead_turns)
+        count_lead_turns()
         rebuild_lead_times()
 
     rebuild_lead_times()
@@ -2201,6 +2213,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             lead_turns.add((shift['id'], pid))
             lead_turn_counts[pid] += 1
             index_turn(shift, participant)
+        if counted_closures:  # One of them can already hold this person's turn in the shared group.
+            count_lead_turns()
 
     def lead_order(shift, candidates):
         start = aware(shift['start'])

@@ -69,6 +69,8 @@ def opened_copies(h, change_ids):
             values = parameters.values() if isinstance(parameters, dict) else parameters
             named = [value for value in values if value in known]
             assert len(named) == 1, statement
+            # A condition on the copy may run before the id's, and then opens every copy of a small table.
+            assert 'before_snapshot' not in statement.partition('WHERE')[2], statement
             opened.extend(named)
     event.listen(h.app.state.engine, 'before_cursor_execute', capture)
     try:

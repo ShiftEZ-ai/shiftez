@@ -502,13 +502,15 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
-    to try. A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
+    to try. A rule with an approved exception for them on that day still `applies`, with the `exception`, its days, and
+    `whole`: it holds the whole period the rule counts that day in, so the check lifts the rule. If not, the number still counts.
+    A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
     names the rules with such a line. A reader who does not know that field never takes a part for the whole."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.time import aware, local_midnight, zone_info
-    from packages.domain.validation import index_person_rows, person_active_for_interval
+    from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
     person = scoped(db, m.Person, person_id, actor)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
@@ -528,6 +530,9 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
     data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
+        m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person.id,
+        m.PolicyException.status == 'approved').order_by(m.PolicyException.starts_on, m.PolicyException.seq))]
     plain = active_rules(policies, overrides=False, context=data)
     names = {p["id"]: p["name"] for p in policies}
     duties, until, answers, incomplete = night_duties(data, nights, day, a, b), {}, {}, []
@@ -548,6 +553,30 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     def night(copy):
         end = until.get(id(copy))
         return ({}, '') if end is None else ({'until': end.isoformat()}, f'For a duty that runs until {end:%a %H:%M}. ')
+    def lifted(copy):
+        found = exception_for(data, copy, person.id, a, b)
+        if found is None:
+            return {}
+        # The check lifts a limit only where the exception holds its whole counting period.
+        rule, end, lo, hi = copy['definition']['rule'], max(b, until.get(id(copy), b)), a, b
+        if rule['kind'] in ('max_hours', 'max_duties'):
+            # A duty counts in the period it begins in, its hours in every period they reach.
+            reach = end if rule['kind'] == 'max_hours' else b
+            if rule['window'] == 'rolling':  # forward from a duty's start and back from its end, by the clock
+                days = timedelta(days=rule['window_days'])
+                lo, hi = min(a - days, local_midnight(day - days, zone)), max(reach + days, local_midnight(day + timedelta(days=1) + days, zone))
+            else:
+                periods = workload_windows(a, reach, rule, zone, data['organisation']['week_start'])
+                lo, hi = min(p[0] for p in periods), max(p[1] for p in periods)
+        elif rule['kind'] == 'restriction':
+            hi = end
+        elif rule['kind'] == 'block_quota' and rule.get('ends_on') and not rule.get('repeat'):
+            lo, hi = (local_midnight(date.fromisoformat(str(rule[key])), zone) for key in ('starts_on', 'ends_on'))
+        else:
+            # Days in a row, a pair of duties, …: how far it reaches depends on the duties.
+            lo = hi = None
+        whole = lo is not None and exception_for(data, copy, person.id, lo, hi) is not None
+        return {'exception': {**{key: found[key] for key in ('id', 'starts_on', 'ends_on')}, 'whole': whole}}
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         mine = [c for c in data["policies"] if c["id"] == policy["id"]]
@@ -560,7 +589,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
                 line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "own_line": line, "overridden_by": [], "overrides": [],
-                               **extra, "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
+                               **extra, **lifted(c), "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
             if unknown(mine):
                 incomplete.append(left)
@@ -586,7 +615,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
                        "applies": hit is not None, "rule": base["definition"]["rule"], "own_line": line,
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
-                       **extra, "why": why})
+                       **extra, **(lifted(base) if hit is not None else {}), "why": why})
     return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
 
 

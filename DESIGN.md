@@ -5,18 +5,40 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
 
 ## Principles
 
-- Every screen, control and sentence earns its place; no taglines, helper text or secondary labels (errors,
-  empty-state next steps and accessible names are not secondary labels). Never show what is already obvious.
-  One exception: a setting whose name does not say what changes carries one plain line under its name (Configuration,
-  below); a setting whose name does say it carries none.
+- Every screen, control and sentence earns its place: Quiet screens, below, is the one rule for text.
 - Collections share one toolbar: Saved view → period → Search → Filter → Group → Sort → View settings. One dropdown
   behaviour. One-line footer (screen status left, general status right, +N overflow). No coloured side or edge bars.
   Configuration lives together; auto-schedule options in one panel.
-- Decisions, primary actions, required fields and actionable conflicts stay visible; help never covers a defect.
 - Undo for changes, same-button confirm for destructive actions, unsaved-changes guard, keyboard access, visible
   focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
 - Page budgets at p75, desktop and phone: LCP < 2.5 s and INP < 200 ms.
 - A major new screen starts from an approved mockup.
+
+### Quiet screens
+
+The question for every screen: **can a planner tell in ten seconds what to do next?** Words are what is left when a mark cannot say it.
+- **At rest** a screen shows names, numbers, bars, icons, and badges of one or two words. Primary actions and required
+  fields are always visible. A sentence stands only for: an error and its way out; what to decide now; what is not saved
+  or may be old; what cannot be undone; an empty page's one next step; a legal or safety consequence. One exception: a
+  setting whose name does not say what changes has one line of about eight words (Configuration, below).
+- **On demand**: why, how it is worked out, any helper copy. Behind the "?" (`helpButton`, `attachHelp` in `dom.ts`) or a
+  tip (`data-tip`) on hover and keyboard focus. Touch has no hover: there, the "?" or a popover opens it with a tap.
+- **Never only in a tip**: a defect, a refusal, a mandatory conflict, a changed or unsaved state, a number's unit. An
+  icon-only button always has its accessible name as well.
+- **Said once**: one fact, one place on a screen. Equal rows are one row with a count. A banner never repeats its row,
+  a line never repeats its heading, and what the context already says is not said (no date in the footer).
+- **A number has its word or its mark**: "22 open", "≥ 11 h", never a bare "22".
+- **One mark, one look**, by shape and word, never by colour alone: **must** a filled block, **prefer** an outlined pill
+  with the word "prefer", **covered** a grey block with ⊘ and what covers it ("Covered by at most 4"), **cannot be met**
+  a red outline and hatch with both numbers ("3 needed, at most 2"), **safety** a dark badge with a lock. A screen not
+  redrawn yet keeps Rule numbers, below.
+- **A guide for sentences** (more than 8 words) at rest, never a check that fails: list 0, form 1, panel 1, dialog 2
+  (what happens, what cannot be undone); an error or an empty page adds its own. The approved Rules drawings hold about
+  190 words in all. `scripts/route_screens.py` counts words, sentences and repeats against a base commit; a change
+  that adds words says why. Exceptions: Rules › Explained, the rules pack, print, help that was opened, and what people wrote.
+- **A Week cell**: before "+1 open · Mandatory headcount gap | Mandatory qualification gap", after "+1 open · Role gap",
+  the full state in its tip and read out. **The Schedule's help**: before nine paragraphs, after a drawn sample beside each
+  short line ("Grey days: not in this draft; read only").
 
 ### Scope for the current phase
 
@@ -85,7 +107,6 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   no footer legends (`footerLegend` retired; the Rules and checks pages' keys sit beside their views). A chart of one
   point says nothing: one value is said in words and the chart (and its key entries) starts at two.
 - The status footer is one line (see Status footer).
-- Never show what is obvious from context or already shown on the same screen (e.g. no date in the footer).
 - One primary colour: every primary button is the teal accent (Add session and New rota too; no near-black primary).
   The action that starts a rota is named **New rota** everywhere.
 - One status palette (`statusTone` in `dom.ts`): waiting for someone (submitted, proposed,
@@ -135,10 +156,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   `--sub`; 5.89:1 and 6.78:1 on `--surface`), the cancelled-item recipe; only its non-text marks (icons, dots, outside buttons)
   fade to 38 %. It was opacity 28 % (1.52:1 light, 1.88:1 dark at the worst hue) and 38 % (1.82:1, 2.44:1). Nothing in
   it is transparent, so sticky heads stay opaque. Print shows the rota undimmed.
-- **A state is in words, never only a title**. A `title` is not shown on keyboard focus or touch (the browser draws it, so WCAG 2.2 SC 1.4.13 Content on
-  Hover or Focus does not cover it),
-  and it is not reliably read, so a state that changes what someone decides carries visible words. A
-  staff-import chip that will be added shows "+". The key below the rows names both states ("Will be added",
+- **A state is never only a `title`** (Quiet screens): the browser shows no `title` on keyboard focus or touch, and it is
+  not reliably read. A staff-import chip that will be added shows "+". The key below the rows names both states ("Will be added",
   "Already current"), and each chip carries the same words as visually hidden text. Do not use `aria-description`
   for this: it is still an ARIA 1.3 draft, few screen readers support it and translation skips it (`aria-describedby` or hidden text instead).
 - A selection checkbox that appears on hover (`.wk-check`, 35 % at rest) is at full strength under `hover:none`, as
@@ -343,6 +362,12 @@ and a desktop window narrowed below it gets the same rule at once.
   causes sit beyond the page) with **Show 50 more** and **Show all N**; safety causes always come first and it never
   cuts rows in silence. Keyboard presses on **Show 50 more** or **Show all N** move focus into the first newly revealed
   row while mouse clicks never jump scroll, and live redraws keep focus, scroll position, Filter, Group, Sort and open rows.
+- **A check's issues** (`check_issues.ts`: the preview of a rule change, a check's results, a run's details): every issue of
+  the check, `CHECK_PAGE_SIZE` a page ("201–240 of 912"), must fix first, then by strength and day, in one order however the
+  check is read. Level and Kind narrow a check longer than a page; their numbers stay the whole check's. **Export** is
+  always the whole check, each issue once, and names the filter on screen.
+  A check older than the rota says **Changed since this check.** with **Check again** for who may ask (it leads to the Fix
+  list); one that cannot be compared says that, and never claims a change.
 - **Fix list beside the Planner** (the approved Fix list mockup): on a desktop the Fix list is the Planner's docked side
   panel (`dockPanel` key `fix-list`), opened by the footer's health, Rota tools, Home, the run card and a must-fix marker's
   **Fix** (the same item). Must fix is open, Could improve collapsed (Show), grouped by what to do when the server
@@ -372,6 +397,10 @@ and a desktop window narrowed below it gets the same rule at once.
       whole of it in its tip; a name is shown whole, wrapping, never cut. The first who fits is the one primary
       Assign; who would add a warning folds behind **Would add a warning · N** (open when nobody fits). The people who
       cannot work the session stay in the session panel.
+    - No reason is dropped without a word: up to three warnings stand in words, more open from "+2 more" (`warningLines`).
+      Where a rule can be broken, every reason stands in words before **Break rule and assign**, never in a tip. In Why,
+      **Allow once…** stands beside the one rule it admits, and a line says when that is not enough. The
+      list is not a live region: only its counts are said, once typing pauses.
     - `could_score_gain` is not drawn: score numbers stay out of rows.
 - **Rules and people for one rota**: the Planner's rules panel for the rota has two tabs, **Rules** and
   **Who's available** (Rota tools ⋯ › Check opens either). Rules: Needs attention › Changed for this rota › Checked; a
@@ -405,8 +434,8 @@ and a desktop window narrowed below it gets the same rule at once.
   earlier reads in plain words, says what it blocks and offers no change. Known limit: on a department-sized rota (150
   people, 532 sessions, 60 s of search) the order is not proven in time and the run ends without a proposal, so the
   switch stays off until such a run works.
-- Screens show the work, not the configuration. Secondary settings live behind icon
-  buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
+- Secondary settings live behind icon buttons that open popovers (Notion-style); labels collapse to icons when space is
+  tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
   page has its own icon, a shape no other page, the logo or a view's own controls use, because the rail shows icons
   alone (Home: a house; Schedule: a calendar; Requests: a raised hand; Configuration: a gear; System: a monitor;
@@ -423,6 +452,8 @@ and a desktop window narrowed below it gets the same rule at once.
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
   all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
+  search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
   that match, each with where it is and its line; Enter or a click opens the section at that setting, scrolled to,
   tinted for a moment and focused, on this page without redrawing it, so unsaved edits stay. The same settings are in the
@@ -505,8 +536,19 @@ and a desktop window narrowed below it gets the same rule at once.
   Score review lists every soft rule line of a draft (the shared collection table) with its tier, weight and points
   lost (the number and its share, never a coloured bar), sorted by points lost; a tier or a Fair share weight changes
   through the governed rule proposal; Must lines last, not editable. The score's parts that lost points sit beside it;
-  the plain explanation is its "?". Coordinators see this tab only. Reset to recommended and History (with Restore) sit
-  beside the page's title.
+  the plain explanation is its "?". Coordinators see this tab only. Reset to recommended and History sit beside the
+  page's title.
+- Settings history (`settings_history.ts`, `GET /api/settings/history`): one history for every setting, behind History
+  beside each settings page's title, in the docked side panel, so the setting stays in view. It opens at that page's changes; "All settings" shows every change this person may
+  see. One row a save, newest first, under its day: the setting, from → to in a chip (two at most, then "+3"; the new
+  value is never the one cut short), the reason, who and when. Opened, a row lists every change and the reason in full,
+  each said once. A value that was never kept says "changed", and a secret only ever says that. Undo and Restore are at
+  the end of a row only where the setting has them, ask for a reason, say what goes back together, and wait while the
+  page holds unsaved edits; the list then reads again. Who reads a change is who may make it (`settings_history.SECTIONS`, `writers`). A setting the
+  organisation's departments share (name and logo, sign-in, organisation) lists the saves of all of them, each naming its
+  department when it is another one. A new
+  setting is added to that list and to `settings_defs.ts`. A record's own history (a duty type, a planning group) stays
+  with the record.
 - Auto-schedule run card (the approved run card mockup): one card, no steps. Setup is one line (dates,
   clinics, people, keep existing) with Change, which opens those fields under it; anything that changes what happens
   (nothing to fill, what the basic scheduler does not weigh, a choice kept on this device) stays above them. Then the
@@ -555,7 +597,10 @@ and a desktop window narrowed below it gets the same rule at once.
   description; a reason the control's place already says (first or last page, nothing changed, a run
   stopping) is its description for screen readers only, never shown twice); a list filtered to nothing
   offers Show all. An empty state is `empty()` (a page or section) or `emptyLine()` (a card, panel, popover or list):
-  one short sentence and at most one next action, never a hand-written muted "No …" line.
+  one short sentence and at most one next action, never a hand-written muted "No …" line. A Configuration or Programmes
+  list with nothing in it shows its title and that one action; what the kind is for is behind the "?" beside the section's
+  name, as above a full list. A line stays only where the name does not say what it is (`line` in `config_kinds.ts`:
+  Resource pools, Scheduling groups, Contact types, Tags, Attachments) or for what the kind changes (`effect`).
 - A read that failed is never an empty state: "No … yet" is only what an answered read says. A read the server
   refuses (403) says "Not available for your role." as information, with no Retry; any other failure is an error with
   Retry inside the message. One builder: `readFailed()` in `dom.ts` (`tests/test_web_ssot_guards.py` keeps it so).
@@ -782,6 +827,10 @@ and a desktop window narrowed below it gets the same rule at once.
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
+- A rule that counts can always be found and read to the end. While an older rule keeps the list on the first catalogue, one
+  short row names the others ("3 more rules in force: …") and each opens its ordinary page, with the editor. The sheet of
+  an earlier version (a draft holds one) leads to the same line in the rule in force. Who may not edit reads who can.
+  Everyone with `rules.read` has the page; **Preview impact** is in its ⋯ menu and in the sheet, for the same roles.
 - Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,
@@ -1226,6 +1275,8 @@ and a desktop window narrowed below it gets the same rule at once.
       chips model).
     - **Items go to their session**: an item on one session, and each chip, is a button. It shows its session, moving
       the schedule to that week or day when needed (as a `?shift=` link does), focused and highlighted (`markShift`).
+    - **Nothing left out in silence**: a list cut short ends in **Show all N** (`issueList`, `allRows`), which opens the
+      rest in place and puts the keyboard on its first row, or in **Open all** below. Never only "N more".
     - **Open all**: the list ends with **Open all in Fix list (N)** where the reader has a Fix list (a coordinator on a
       desktop draft). It opens the Fix list panel at exactly those causes ("Showing k of M · Show all").
     - **Other actions**: a must fix's old **Fix** button gives way to Open all; **Why** stays for could improve. Issues
@@ -1302,15 +1353,13 @@ and a desktop window narrowed below it gets the same rule at once.
 - Tags (Configuration › Tags): one chip per tag everywhere (`tagRef` in `tags.ts`): "#Name" in the tag's palette hue
   with its member count; hover lists the members, click opens them with "Open tag". Pickers that choose people,
   clinics, places, duty types or programmes offer the tags labelling that kind under "Tags".
-- Optional explanations use the existing accessible help control beside the thing they explain. Do not put
-  migration, storage or implementation notes in permanent panels below working collections. Additional approved
-  Rules remain discoverable from a counted context control with searchable rule details; migration stays inside
-  that context and follows the normal approval flow. Actual conflicts, failed checks and stale results remain
-  visible where they affect an action. Fix implementation defects rather than presenting them as caveats.
+- No migration, storage or implementation notes on a working screen; fix a defect rather than present it as a caveat.
+  Additional approved Rules remain discoverable from a counted context control with searchable rule details; migration
+  stays inside that context and follows the normal approval flow.
 - If an application module cannot load, the startup screen offers a focused Reload button. Recovery must work
   without importing application modules and must not change successful startup or service-worker registration.
-- Configuration checks show a compact status and contextual help. Unchanged rota comparisons are available on demand;
-  new mandatory conflicts and incomplete or failed checks stay visible beside the affected action.
+- A Configuration check shows a compact status; an unchanged rota comparison is on demand. A new mandatory conflict and an
+  incomplete or failed check stay beside the action they affect.
 - Displayed dates stay whole. Ranges may wrap between dates, never between a date's day, month and year; narrow tables
   scroll within their own viewport, and pinned names must not cover other columns or their controls.
 - A table heading keeps whole words. Free text columns give way first, then the table scrolls inside its box; a column

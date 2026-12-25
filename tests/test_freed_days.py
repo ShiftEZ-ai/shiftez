@@ -213,6 +213,15 @@ def test_a_day_set_in_one_choice_says_nothing_about_the_other_choices(days, clin
     assert choices(data, where(freed(7, *days), each, lines=(0, 1))) == {'0': clinic, '1': listed}
 
 
+def test_only_the_choice_with_dates_is_asked_day_by_day(monkeypatch):
+    """The day set of the second choice costs the clinic's choice no question."""
+    each = [{'match': 'any', 'count': 'each', 'conditions': [clinics(CLINIC), in_set('early')]}]
+    asked, kept_days = [], quotas._kept_days
+    monkeypatch.setattr(quotas, '_kept_days', lambda data, scope, pid, days, cache: asked.append(days) or kept_days(data, scope, pid, days, cache))
+    choices(with_dates(two_clinics([]), early=[7, 8, 9]), where(freed(7, 9, 10), each, lines=(0, 1)))
+    assert [day.isoformat() for days in asked for day in days] == [on(7), on(8), on(9)]
+
+
 @pytest.mark.parametrize('dates', [{'field': 'date', 'op': 'on_or_after', 'value': on(1)}, in_set('all'), in_set('week')],
                          ids=['from a day before it', 'a set of all days', 'a set of the days of this week'])
 @pytest.mark.parametrize('settings', [{}, {'proration_bounds': 'minimum', 'rounding': 'up'}], ids=['', 'explicit'])

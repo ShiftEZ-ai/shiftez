@@ -208,13 +208,18 @@ def test_every_change_is_audited_with_its_before_and_after_state(organisation_ad
     actor, department, organisation = (h.seed["identities"]["admin"], h.seed["department_id"], h.seed["organisation_id"])
     scope = {"organisation_id": organisation, "flag_key": FLAG, "target_label": FLAG}
     pilot, fault = "First pilot group", "Fault seen in the pilot"
+    def changed(**fields):
+        return [{"field": key, "before": before, "after": after} for key, (before, after) in fields.items()]
     assert toggles(h.app.state.engine) == [
         (actor, department, ident, pilot,
-         {**scope, "previous_enabled": False, "enabled": True, "previous_note": None, "note": pilot}),
+         {**scope, "previous_enabled": False, "enabled": True, "previous_note": None, "note": pilot,
+          "changes": changed(enabled=(False, True), note=(None, pilot))}),
         (actor, department, ident, fault,
-         {**scope, "previous_enabled": True, "enabled": False, "previous_note": pilot, "note": fault}),
+         {**scope, "previous_enabled": True, "enabled": False, "previous_note": pilot, "note": fault,
+          "changes": changed(enabled=(True, False), note=(pilot, fault))}),
         (actor, department, ident, f"Turned off {FLAG}",
-         {**scope, "previous_enabled": False, "enabled": False, "previous_note": fault, "note": None})]
+         {**scope, "previous_enabled": False, "enabled": False, "previous_note": fault, "note": None,
+          "changes": changed(note=(fault, None))})]
     shown = [event for event in h.get("auditor", "/api/audit")["events"] if event["action"] == "feature_flag.update"]
     assert len(shown) == 3 and all(event["target_label"] == FLAG for event in shown)
 

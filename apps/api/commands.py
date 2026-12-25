@@ -1207,6 +1207,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         db.info.pop("self_approved", None)  # a retried attempt starts clean
         db.info.pop("entered_on_behalf_by", None)
         db.info.pop("one_time_link", None)
+        db.info.pop("audit_changes", None)
         db.info["correlation_id"] = correlation_id
         db.info['_assignment_reply'] = assignment_reply
         if assignment_reply and command.kind == 'shift.update':
@@ -1444,6 +1445,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if command.kind == 'date_set.copy_next_year' else {}),
                                                        **({"leave_balance_overdrawn": True} if result.get("leave_balance_overdrawn") else {}),
                                                        **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                                                       **({"changes": changes} if (changes := db.info.pop("audit_changes", None)) else {}),
                                                        **({"sign_in_store_synced": synced}
                                                           if (synced := db.info.pop("sign_in_store_synced", None)) is not None
                                                           else {}),

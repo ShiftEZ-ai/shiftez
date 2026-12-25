@@ -83190,6 +83190,18 @@
             "default": null,
             "title": "Summary"
           },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Department"
+          },
           "count": {
             "anyOf": [
               {

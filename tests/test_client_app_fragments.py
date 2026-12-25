@@ -57,6 +57,7 @@ const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.j
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 """
     shown = node(DOM_GLOBALS + setup + words + feed + r"""
 const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
@@ -2956,6 +2957,7 @@ const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 const singularOf=()=>'record', kindLabel=()=>'', find=()=>undefined, plural=(n,one,many)=>`${{n}} ${{n===1?one:many}}`;
 const link=(label)=>el('button',{{type:'button'}},label);
 """

@@ -1769,6 +1769,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                     **({"context_check_evidence": reply["context_check_evidence"]} if reply.get("context_check_evidence") else {}),
                     **({"resolved_finding": item["resolved_issue"]} if item.get("resolved_issue") else {}),
                     **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                    **({"changes": changes} if (changes := db.info.pop("audit_changes", None)) else {}),
                     **({"entered_on_behalf_by": sorted(enterers)}
                        if (enterers := db.info.pop("entered_on_behalf_by", None)) else {})},
             correlation_id=db.info.get("correlation_id") or "bulk-preview")))

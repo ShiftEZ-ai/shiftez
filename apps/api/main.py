@@ -5170,14 +5170,15 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_filters(start: s.date | None = Query(None, alias="from"), end: s.date | None = Query(None, alias="to"),
                       actor_id: str | None = Query(None, max_length=36), action: list[str] = Query([], max_length=40),
                       self_approved: bool = False, q: str | None = Query(None, max_length=200), person_id: s.ID | None = None,
-                      target_id: s.ID | None = None,
+                      target_id: s.ID | None = None, group: s.AuditGroup | None = None,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("audit"))):
-        """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive."""
+        """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive.
+        `group=organisation` reads the events that change the whole organisation, from any of its departments."""
         from .services.audit_log import validate_dates
         validate_dates(start, end)
         require(all(re.fullmatch(r"[a-z_]{1,40}", a) for a in action), "INVALID_ACTION", "Unknown kind of change")
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
-                "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "collection_filter": collection_filter}
+                "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "group": group, "collection_filter": collection_filter}
 
     def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
@@ -5194,7 +5195,7 @@ def create_app(settings: Settings | None = None, engine=None):
                  .outerjoin(actor_person, and_(
                      actor_person.id == m.Identity.person_id,
                      department_person(actor.organisation_id, actor.department_id, person=actor_person)))
-                 .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
+                 .where(audit_log.event_scope(actor, f["group"])).order_by(e.created_at.desc(), e.seq.desc()))
         query = query.where(audit_log.read_scope(actor))
         if f["person_id"]:
             from .services.person_history import for_person
@@ -5278,12 +5279,13 @@ def create_app(settings: Settings | None = None, engine=None):
                     department_person(actor.organisation_id, actor.department_id, person=actor_person)))
                 .where(
                     m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
-                        m.AuditEvent.department_id == actor.department_id,
+                        audit_log.event_scope(actor, f["group"]),
                         audit_log.system_role_grant_source(m.AuditEvent).is_(None),
                         m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
                 .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
-            return {**page, "events": audit_log.subjects(db, actor.department_id, page['events']),
+            audit_log.mask_absence_category(db, actor, page['events'])
+            return {**page, "events": audit_log.subjects(db, actor.department_id, audit_log.name_departments(db, actor, page['events'])),
                     "offset": offset, "limit": limit,
                     "people": [{"id": i, "display_name": n, "person_id": pid} for i, n, pid in actors[:2000]],
                     "people_has_more": len(actors) > 2000, "person_id": f["person_id"], "target_id": f['target_id']}
@@ -5309,8 +5311,8 @@ def create_app(settings: Settings | None = None, engine=None):
             writer = CsvWriter()
             if total > cap:
                 writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
-            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
-            from .services.audit_log import subjects
+            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference", "values", "department"])
+            from .services.audit_log import name_departments, subjects, values_text
             for start in range(0, len(selected), AUDIT_EXPORT_BATCH):
                 ids = selected[start:start + AUDIT_EXPORT_BATCH]
                 position = {ident: index for index, ident in enumerate(ids)}
@@ -5320,12 +5322,13 @@ def create_app(settings: Settings | None = None, engine=None):
                     batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
                                    key=lambda row: position[row[0].id])
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
+                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, name_departments(db, actor, [
                             {'id': e.id, 'actor_id': e.actor_id, 'actor_display_name': name, 'kind': e.action.split('.', 1)[0],
-                             'action': e.action, 'detail': dict(e.detail or {}), 'target_id': e.target_id}
-                            for e, name, _, _ in batch])):
+                             'action': e.action, 'detail': dict(e.detail or {}), 'target_id': e.target_id, 'department_id': e.department_id}
+                            for e, name, _, _ in batch]))):
                         writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), event['actor_display_name'] or "Account not available",
-                                    e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id))
+                                    e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id,
+                                    values_text(event['detail']), event.get('department') or department))
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
                 yield writer.take()

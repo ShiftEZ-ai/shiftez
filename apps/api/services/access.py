@@ -404,6 +404,10 @@ def department_settings(db, actor, command, settings):
     if value.share_people_between_departments is not None:
         previous['share_people_between_departments'] = organisation.share_people_between_departments
     if changed_org:
+        from .audit_log import record_event
+        # Every department shares these, so they have an entry of their own that all of them can find.
+        record_event(db, actor, 'organisation.settings', reason=value.reason, target_id=organisation.id,
+                     changes={key: (getattr(organisation, key), val) for key, val in org_values.items()})
         for key, val in org_values.items():
             setattr(organisation, key, val)
         organisation.revision += 1

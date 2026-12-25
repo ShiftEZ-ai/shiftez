@@ -237,8 +237,8 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
         ...(canEdit&&fresh&&excepted(r)?[button('Exception…',()=>h.exceptions([{policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal(r.f.start as string,zone).slice(0,10)}],()=>redraw()),'ghost small')]:[]),
         ...(canEdit&&fresh&&r.f.severity!=='error'?[button('Accept',()=>void resolve('accept',[r.key],'Accepted').catch(reportError),'ghost small')]:[])]});
   /** Which rule applies? for the finding's person and day, with what it is about marked. */
-  function thatDay(r:Issue):HTMLElement[]{const f=r.f;
-    return f.rule_id&&f.person_id&&f.start&&h.ruleDay?[button('Rules that day',()=>h.ruleDay!(f.person_id,String(f.start),f.rule_id,f.detail?.line_id,/_BELOW_/.test(f.code)?'min':/_ABOVE_|^MAX_/.test(f.code)?'max':undefined),'ghost small')]:[];}
+  function thatDay(r:Issue):HTMLElement[]{const f=r.f,at=r.shift?.start||f.start;  // a week's limit starts with the week: the duty has the day
+    return f.rule_id&&f.person_id&&at&&h.ruleDay?[button('Rules that day',()=>h.ruleDay!(f.person_id,String(at),f.rule_id,f.detail?.line_id,/_BELOW_/.test(f.code)?'min':/_ABOVE_|^MAX_/.test(f.code)?'max':undefined),'ghost small')]:[];}
   // B4: a person short under a catalogue line gets ⋯ (Relax for <name>…, Open line N) where its binding line is known.
   function fixMenu(r:Issue):HTMLElement|null{const f=r.f,p=rule(f),d=f.detail||{},lines=(p?.definition?.rule?.lines||[]) as Row[];
     const n=d.line_id?lines.findIndex(l=>l.id===d.line_id):typeof d.line==='number'?d.line:-1,win=(f.window||{}) as Row;

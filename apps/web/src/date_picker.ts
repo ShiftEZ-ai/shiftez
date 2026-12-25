@@ -1,4 +1,4 @@
-import {phoneQuery,el,icon,iconButton,button,popover,notify,announce,weekOrder,departmentToday,formatDay,WEEKDAYS,WEEKEND_DAYS,pinName,missingProblem,type Field} from './dom.js';
+import {phoneQuery,el,icon,iconButton,button,popover,notify,announce,weekOrder,departmentToday,formatDay,WEEKDAYS,WEEKEND_DAYS,pinName,missingProblem,syncProblem,type Field} from './dom.js';
 import {sheetHead} from './picker.js';
 
 /** The one date picker, used by every date field through field(label,'date') and dateRange().
@@ -199,6 +199,7 @@ export function dateTimeInput(input:HTMLInputElement,label:string,options:DateOp
     }else if(parseTime(typedTime)){
       time.setCustomValidity(hasDate?'':'Enter a date for this time.');
     }
+    syncProblem(time);  // its events stop here, so the form's own re-check never sees a time put right
   };
   const changed=()=>{input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));};
   // Setting the value updates the time's own state (aria, validity) with a non-bubbling input, not the field's listeners.

@@ -9,10 +9,7 @@ import pytest
 
 
 EXPECTED_SIGNIN_MESSAGE = 'Can\u2019t reach the server. Check your connection and try again.'
-EXPECTED_WRITE_MESSAGE = (
-    'Connection lost. A save may have committed. '
-    'Retry the same operation; do not re-enter it as a new action.'
-)
+EXPECTED_WRITE_MESSAGE = 'Connection lost. It may have been saved. Check before you try again.'
 EXPECTED_READ_MESSAGE = 'Connection lost. The server could not be reached.'
 
 
@@ -292,7 +289,7 @@ let offline = false;
 let remembered = null;
 let booted = 0;
 let signinChoice = '';
-const takeSigninError = () => '';
+const takeSigninError = () => '', takePasswordSet = () => false;
 const setTableAccount = () => {{}};
 const forgetSession = () => {{}};
 const documentTitle = () => {{}};

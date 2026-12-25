@@ -27,6 +27,15 @@ def provenance_writer(monkeypatch):
     its follow-up switches it on); a test of the previous format switches it off again."""
     from apps.api.services import common
     monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', True)
+
+
+def writer_off(request, monkeypatch):
+    """The server started after the switch: it is a process of its own and never sees a later one."""
+    from apps.api.services import common
+    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
+    return request.getfixturevalue('live_server')
+
+
 REFUSED = 'The rules changed since this was shown (or the reason changes what happens), so nothing was changed.'
 
 
@@ -38,10 +47,8 @@ def test_retire_dialog_says_whether_an_earlier_version_comes_back(browser, live_
     check_retire_dialog_says_whether_an_earlier_version_comes_back(browser, live_server, h)
 
 
-def test_retire_dialog_says_whether_an_earlier_version_comes_back_with_writer_off(browser, live_server, h, monkeypatch):
-    from apps.api.services import common
-    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
-    check_retire_dialog_says_whether_an_earlier_version_comes_back(browser, live_server, h)
+def test_retire_dialog_says_whether_an_earlier_version_comes_back_with_writer_off(browser, request, h, monkeypatch):
+    check_retire_dialog_says_whether_an_earlier_version_comes_back(browser, writer_off(request, monkeypatch), h)
 
 
 def check_retire_dialog_says_whether_an_earlier_version_comes_back(browser, live_server, h):
@@ -82,10 +89,8 @@ def test_retire_dialog_refuses_a_reason_that_changes_what_comes_back(browser, li
     check_retire_dialog_refuses_a_reason_that_changes_what_comes_back(browser, live_server, h)
 
 
-def test_retire_dialog_refuses_a_reason_that_changes_what_comes_back_with_writer_off(browser, live_server, h, monkeypatch):
-    from apps.api.services import common
-    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
-    check_retire_dialog_refuses_a_reason_that_changes_what_comes_back(browser, live_server, h)
+def test_retire_dialog_refuses_a_reason_that_changes_what_comes_back_with_writer_off(browser, request, h, monkeypatch):
+    check_retire_dialog_refuses_a_reason_that_changes_what_comes_back(browser, writer_off(request, monkeypatch), h)
 
 
 def check_retire_dialog_refuses_a_reason_that_changes_what_comes_back(browser, live_server, h):
@@ -109,10 +114,8 @@ def test_rule_sheet_retire_names_each_returning_rule_and_refuses_another_outcome
     check_rule_sheet_retire_names_each_returning_rule_and_refuses_another_outcome(browser, live_server, h)
 
 
-def test_rule_sheet_retire_names_each_returning_rule_and_refuses_another_outcome_with_writer_off(browser, live_server, h, monkeypatch):
-    from apps.api.services import common
-    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
-    check_rule_sheet_retire_names_each_returning_rule_and_refuses_another_outcome(browser, live_server, h)
+def test_rule_sheet_retire_names_each_returning_rule_and_refuses_another_outcome_with_writer_off(browser, request, h, monkeypatch):
+    check_rule_sheet_retire_names_each_returning_rule_and_refuses_another_outcome(browser, writer_off(request, monkeypatch), h)
 
 
 def check_rule_sheet_retire_names_each_returning_rule_and_refuses_another_outcome(browser, live_server, h):

@@ -9,7 +9,7 @@ from heapq import merge
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
 
 from .rule_lines import (_broader_levels, _by_number, _canonical_tree, _entry, _measure_settings, _settings, _slot, _spans, outranking_by_number,
-                         resolved_settings)
+                         resolved_settings, strength_of)
 
 # A maximum over fewer sessions counts at most as much, so the tighter maximum over all of them is always reached first.
 _TOTALS = frozenset({'max_duties', 'max_hours', 'maximum_participants'})
@@ -79,8 +79,9 @@ def without_effect(policy, would, parents=None, same_groups=None):
         return theirs[k, key]
 
     def decided(n, key):
-        """The people line n may decide this number for on some day: only who is taken from it on all of them is aside."""
-        taken = set().union(*(reached[w] for w in winners.get((n, key), ()) if whos[w].groups and spans[w][0] <= spans[n][0] and spans[w][1] >= spans[n][1] and dated(w, n)))
+        """The people line n may decide this number for on some day: only who is taken from it on all of them is aside. Beside a
+        blank strength a more specific line may take the number on one day and not on the next."""
+        taken = set().union(*(reached[w] for w in winners.get((n, key), ()) if None not in (strength_of(lines[n]['numbers'][key]), strength_of(lines[w]['numbers'][key])) and whos[w].groups and spans[w][0] <= spans[n][0] and spans[w][1] >= spans[n][1] and dated(w, n)))
         return reached[n] - (taken if same_groups is None else taken & same_groups)
 
     def dated(k, n):

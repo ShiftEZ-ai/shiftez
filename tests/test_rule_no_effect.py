@@ -205,6 +205,15 @@ def test_a_blank_strength_covers_nothing_unless_its_kind_always_must_hold(h):
         assert len(lines) - 1 not in {n - 1 for n in said('workload_limit', lines, people)}, name
         written = [*broader, {**blank, 'numbers': {'max': {'value': 2, 'level': 'mandatory'}}}, loose]
         assert said('workload_limit', written, people)[len(lines)] == {'max': [len(lines) - 1]}, name
+    # One person's blank limit takes its strength from the rank's advice, so it does not replace the must of everyone: that one
+    # still decides for this person, though everybody else has a tighter line.
+    at = one('service_ids', clinic)
+    everyone, ranked, own, others = (line('max', value, level, settings=WEEK, **more) for value, level, more in (
+        (4, None, {'where': at}), (6, 'medium', {'who': one('category_ids', rank), 'where': at}), (5, None, {'who': one('person_ids', a), 'where': at}),
+        (3, 'mandatory', {'who': one('person_ids', b, c)})))
+    assert 1 not in said('workload_limit', [everyone, ranked, own, others], people)
+    musts = [{**row, 'numbers': {'max': {**row['numbers']['max'], 'level': 'mandatory'}}} for row in (everyone, own)]
+    assert said('workload_limit', [musts[0], ranked, musts[1], others], people)[1] == {'max': [4]}  # a must beside a must is replaced for good
     # Rest is a safety line whatever is written: it must hold for everyone, always.
     assert said('duty_spacing', [line('min', 20, None), line('min', 8, who=one('person_ids', a))], people) == {2: {'min': [1]}}
 

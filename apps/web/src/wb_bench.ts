@@ -236,10 +236,11 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       b.addEventListener('click',()=>{if(saving||grid.getAttribute('aria-busy')==='true')return;
         if(pick){h.fill(shift,place?.replace||undefined,name);return;}
         saving=true;grid.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
-        void ask.assign(c,result).then(done=>{saving=false;grid.removeAttribute('aria-busy');
+        void ask.assign(c,result).then(done=>{
           // The next open place of the same session, or everyone again: never a place that is filled now.
           if(done&&place?.shift===shift.id&&(place.replace||c.fills===true&&openPlaces(coverOf(h.data).get(shift.id))<=1)){place=null;find='';}
-          if(!done)redraw();}).catch(reportError);});
+          // Drawn again at once, so the same place is never offered twice; a list still on the page asks afresh.
+          saving=false;grid.removeAttribute('aria-busy');redraw();}).catch(reportError);});
       return b;};
     const stop=(c:Row)=>{const name=String(c.display_name||''),why=candidateLine(c),b=el('button',{type:'button',class:'wg-stop','aria-label':`${name}: ${why}. See why`,'data-tip':(c.findings||[]).map(findingWords).join(' · ')||why},el('span',{class:'truncate'},'Why'));
       b.addEventListener('click',()=>h.fill(shift,place?.replace||undefined,name));return b;};
@@ -250,7 +251,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       const cut=<T,>(l:T[])=>l.slice(0,limit),noLead=!find&&need==='Team lead'&&final&&![...fits,...warned].some(c=>c.can_lead);
       const line=(c:Row,o:{put:HTMLElement;stopped?:boolean})=>row(c.person_id,String(c.display_name||''),{sub:[o.stopped?'':rank(c),candidateLine(c)].filter(Boolean).join(' · '),stopped:o.stopped,at:shift,put:o.put});
       const rows=[...(noLead?[()=>el('div',{class:'wg-wait',role:'row'},el('span',{role:'gridcell'},'Nobody free can lead. Someone put here still leaves the team lead to choose.'))]:[]),...cut(fits).map(c=>()=>line(c,{put:put(c,result,'ok')})),...(warned.length?[()=>heading('Would add a warning',warned.length)]:[]),...cut(warned).map(c=>()=>line(c,{put:put(c,result,'warn')})),
-        ...(stopped.length&&every?[()=>heading(fits.length+warned.length?'A rule stops them':'Nobody fits every rule',stopped.length)]:[]),...(every?cut(stopped):[]).map(c=>()=>line(c,{put:stop(c),stopped:true}))];
+        ...(stopped.length&&every?[()=>heading(find||fits.length+warned.length?'A rule stops them':'Nobody fits every rule',stopped.length)]:[]),...(every?cut(stopped):[]).map(c=>()=>line(c,{put:stop(c),stopped:true}))];
       if(!rows.length&&final&&find)return nobody();
       if(!rows.length&&final){grid.replaceChildren(el('div',{class:'wg-wait'},'Nobody fits every rule.'));return;}
       list(rows,!final?el('div',{class:'wg-wait',role:'status'},'Still checking others…')

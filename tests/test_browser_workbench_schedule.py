@@ -123,8 +123,17 @@ def test_people_panel_finds_a_person_and_names_the_replacement(browser, live_ser
         find.fill(name)
         expect(put).to_have_count(1)
         expect(find).to_be_focused()
+        # The page's own read after the save is held: the grid and the list are right without it.
+        held = []
+        page.route(f"**/api/workspaces/{d['id']}*", lambda route: held.append(route) if route.request.method == 'GET' else route.continue_())
         put.click()
         toast = page.locator('.toast').filter(has_text=f'{name} replaces ')
+        expect(toast).to_be_visible(timeout=30000)
+        expect(grid.locator(f'.pchip[data-shift="{shift}"][data-person="{leaving}"]:visible')).to_have_count(0)
+        expect(bench.get_by_role('button', name=re.compile(r'^Put .* here'))).to_have_count(0)
+        page.unroute(f"**/api/workspaces/{d['id']}*")
+        for route in held:
+            route.continue_()
         expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible(timeout=30000)
         expect(details.get_by_role('heading', name=name, exact=True)).to_be_visible()
         expect(page.get_by_text('This person is no longer on this session.')).to_have_count(0)

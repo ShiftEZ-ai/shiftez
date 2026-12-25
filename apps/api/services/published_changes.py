@@ -834,7 +834,8 @@ def command(db, actor, command, settings):
         else:
             source['participants'].append({**source['participants'][0], 'id': command_id(db), 'person_id': value.person_id,
                 'start': source['start'], 'end': source['end'], 'fixed': False, 'supervisor_person_id': None,
-                'team_lead': False, 'segments': []} if source['participants'] else {
+                # Overtime was decided for the person already there, not for this one.
+                'team_lead': False, 'segments': [], 'overtime': False} if source['participants'] else {
                     'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
                     'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
                     'participation': 'staff', 'overtime': False, 'fixed': False, 'supervisor_person_id': None,

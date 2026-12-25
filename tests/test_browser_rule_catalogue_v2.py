@@ -966,7 +966,7 @@ def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h,
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
         page.evaluate("location.hash='rules'")
-        if role in {'staff', 'installation_admin'}:
+        if role in {'staff', 'installation_admin', 'billing'}:
             expect(page.get_by_text('Restricted page', exact=True)).to_be_visible()
         else:
             expect(page.locator('#main li.rt-item')).to_have_count(3)
@@ -984,7 +984,7 @@ def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h,
                 expect(panel.get_by_role('button', name='Keep change', exact=True)).to_have_count(0)
                 expect(panel.locator('input:not([readonly]):not([disabled]):not([type=hidden]), textarea:not([readonly]):not([disabled]), select:not([disabled])')).to_have_count(0)
             panel.get_by_role('button', name='Close panel', exact=True).click()
-        if role == 'installation_admin':
+        if role in {'installation_admin', 'billing'}:
             main = page.locator('#main')
             main.evaluate("node => {node.removeAttribute('data-loaded-view'); location.hash='people';}")
             expect(main).to_have_attribute('data-loaded-view', 'restricted')

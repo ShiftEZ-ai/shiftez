@@ -30,7 +30,7 @@ EXPECTED = {
     ('POST', '/api/admin/branding/images'): {**INSTALLATION, 'role_refusal': (403, 'APPLICATION_ADMIN_REQUIRED')},
     # Only these roles have a list of people to select from.
     **dict.fromkeys((('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows')),
-                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin'})}),
+                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin', 'billing'})}),
     **dict.fromkeys((('POST', '/api/bulk/leave-file/check'), ('POST', '/api/people/properties'), ('POST', '/api/account-onboarding/preview'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/check'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/effect')), LEFT_OUT),

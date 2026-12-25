@@ -112,7 +112,7 @@ def inventory_server(tmp_path_factory, database_template):
     tmp_dir = tmp_path_factory.mktemp('inventory')
     for harness in sqlite_harness(tmp_dir, database_template):
         seed_inventory(harness)
-        for extra_role in ('programme_lead', 'installation_admin'):
+        for extra_role in ('programme_lead', 'installation_admin', 'billing'):
             identity(harness, extra_role, [extra_role])
         with transaction(harness.app.state.engine, write=True) as db:
             for role_name in ROLE_NAMES:

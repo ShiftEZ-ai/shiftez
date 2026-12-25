@@ -36,6 +36,7 @@ ROLE_PAGES = {
     'staff': set('home schedule requests people insights inbox'.split()),
     'operator': set('home inbox configuration access system'.split()),
     'installation_admin': set('home inbox configuration access'.split()),
+    'billing': set('home inbox configuration'.split()),
     # Auditors and programme leads read pending person facts in Requests (read-only; maintenance).
     'auditor': set('home schedule requests people insights access system inbox'.split()),
     'programme_lead': set('home schedule requests people programmes insights access system inbox'.split()),  # System › Bulk editor
@@ -59,7 +60,7 @@ ROLE_TABS = {
 @pytest.fixture
 def all_roles(h):
     assert set(ROLE_PAGES) == set(ROLE_NAMES)
-    for role in ('programme_lead', 'installation_admin'):
+    for role in ('programme_lead', 'installation_admin', 'billing'):
         identity(h, role, [role])
     return h
 
@@ -119,7 +120,7 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
                     expect(page.get_by_role('button', name='Authorise eligibility', exact=True)).to_have_count(0)
                 if key == 'configuration' and role == 'operator':
                     sections = page.locator('.config-nav [data-section]')
-                    permitted = {'integrations', 'branding', 'sign_in'}
+                    permitted = {'integrations', 'branding', 'sign_in', 'billing_plans'}
                     if h.get(role, '/api/me')['department']['score_check_enabled']:
                         permitted.add('ai_provider')
                     expect(sections).to_have_count(len(permitted))

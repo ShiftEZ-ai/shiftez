@@ -408,6 +408,7 @@ def _(h, kind):
     if kind == 'billing.plan.save':
         return Change('operator', {**value, 'price_minor': 60000}, plan)
     choice = {'trial': False, 'subscription_revision': None, 'reason': REASON}
+    h.client('billing')
     if kind == 'billing.plan.choose':
         return Change('billing', choice, plan)
     row = h.command('billing', 'billing.plan.choose', choice, plan['id'], plan['revision'])['subscription']

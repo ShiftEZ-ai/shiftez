@@ -29,12 +29,13 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   a line never repeats its heading, and what the context already says is not said (no date in the footer).
 - **A number has its word or its mark**: "22 open", "≥ 11 h", never a bare "22".
 - **One mark, one look**, by shape and word, never by colour alone: **must** a filled block, **prefer** an outlined pill
-  with the word "prefer", **no effect** a grey block with ⊘, **cannot be met** a red outline and hatch with both numbers
-  ("3 needed, at most 2"), **safety** a dark badge with a lock. A list or panel not redrawn yet keeps Rule numbers, below.
-- **Budget of sentences** (more than 8 words) at rest: list 0, form 1, panel 1, dialog 2 (what happens, what cannot be
-  undone); an error or an empty page adds its own. The approved Rules drawings hold about 190 words in all for a list or
-  an open panel. `scripts/screen_words.py` counts both (command in AGENTS.md): a change adds no words without saying
-  why in its pull request. Exceptions: Rules › Explained, the rules pack, print, help that was opened, and what people wrote.
+  with the word "prefer", **covered** a grey block with ⊘ and what covers it ("Covered by at most 4"), **cannot be met**
+  a red outline and hatch with both numbers ("3 needed, at most 2"), **safety** a dark badge with a lock. A screen not
+  redrawn yet keeps Rule numbers, below.
+- **A guide for sentences** (more than 8 words) at rest, never a check that fails: list 0, form 1, panel 1, dialog 2
+  (what happens, what cannot be undone); an error or an empty page adds its own. The approved Rules drawings hold about
+  190 words in all. `scripts/route_screens.py` counts both against a base commit; a change that adds words says why in its
+  pull request. Exceptions: Rules › Explained, the rules pack, print, help that was opened, and what people wrote.
 - **A Week cell**: before "+1 open · Mandatory headcount gap | Mandatory qualification gap", after "+1 open · Role gap",
   the full state in its tip and read out. **The Schedule's help**: before nine paragraphs, after a drawn sample beside each
   short line ("Grey days: not in this draft; read only").

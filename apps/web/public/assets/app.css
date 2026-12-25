@@ -20,7 +20,7 @@
   --emblem-bg:#FFFFFF;
   --font:Geist,"Geist Fallback",Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   --mono:"Geist Mono",ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
-  --bg:#F8FAFC;--surface:#FFFFFF;--subtle:#F9FAFB;--sub:#F1F5F9;--hover:#F1F5F9;--overlay:rgba(15,23,42,.42);
+  --bg:#F8FAFC;--surface:#FFFFFF;--subtle:#F9FAFB;--sub:#F1F5F9;--hover:#F1F5F9;--overlay:rgba(15,23,42,.42);--bg-dimmed:#969BA4;
   --line:#E4E7EC;--line-2:#D0D5DD;--line-soft:#EEF1F4;
   /* Boundary of a control you type in, pick from or switch (3:1 on every surface, WCAG 1.4.11); --line/--line-2 are dividers. */
   --control-line:#838C9B;
@@ -76,7 +76,7 @@
 }
 :root[data-theme=dark],.splash-mini.dark{
   color-scheme:dark;
-  --bg:#0E1011;--surface:#16191B;--subtle:#131517;--sub:#1C1F22;--hover:#1F2327;--overlay:rgba(0,0,0,.6);
+  --bg:#0E1011;--surface:#16191B;--subtle:#131517;--sub:#1C1F22;--hover:#1F2327;--overlay:rgba(0,0,0,.6);--bg-dimmed:#060607;
   --line:#26292D;--line-2:#33373C;--line-soft:#202326;--control-line:#737980;
   --ink:#ECEDEE;--ink-2:#C9CDD1;--muted:#9BA1A8;--faint:#6B7178;
   --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#737980;--tip-warn:#FCD34D;--tip-err:#FCA5A5;--knob:#16191B;
@@ -107,7 +107,7 @@
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){
   color-scheme:dark;
-  --bg:#0E1011;--surface:#16191B;--subtle:#131517;--sub:#1C1F22;--hover:#1F2327;--overlay:rgba(0,0,0,.6);
+  --bg:#0E1011;--surface:#16191B;--subtle:#131517;--sub:#1C1F22;--hover:#1F2327;--overlay:rgba(0,0,0,.6);--bg-dimmed:#060607;
   --line:#26292D;--line-2:#33373C;--line-soft:#202326;--control-line:#737980;
   --ink:#ECEDEE;--ink-2:#C9CDD1;--muted:#9BA1A8;--faint:#6B7178;
   --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#737980;--tip-warn:#FCD34D;--tip-err:#FCA5A5;--knob:#16191B;
@@ -803,6 +803,9 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
    this rule; tests/test_browser_sticky.py finds any that leaves a gap or is covered. */
 :is(.sheet-tabs,.stepper-head,.step-rail-wrap,.person-panel .page-tabs){top:calc(-1 * var(--pad-top,0px))}
 .dialog::backdrop{background:var(--overlay)}
+/* The room kept for a scrollbar lies outside the backdrop: dimmed as the page is, so no bright strip stays at the edge. A browser paints it in
+   the root's plain colour alone (never a layer over it): --bg as --overlay leaves it. */
+html:has(dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .dialog-head{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--space-4);padding:var(--space-5) var(--space-6) var(--space-4);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--surface);z-index:2}
 .dialog-head h2{font-size:var(--text-xl);margin:0}
 .dialog-head p{font-size:var(--text-sm);max-width:620px;margin:var(--space-1) 0 0}
@@ -1676,11 +1679,14 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .wk-rule.broken{background:var(--err-soft)}.wk-rule.broken .wk-rule-icon{background:var(--surface);color:var(--err-text)}.wk-rule.broken .wk-rule-status,.wk-rule.broken .wk-rule-name{color:var(--err-text)}
 .wk-rule.warning .wk-rule-icon{background:var(--warn-soft);color:var(--warn-text)}.wk-rule.warning .wk-rule-status{color:var(--warn-text)}
 .wk-rule.unchecked .wk-rule-icon{background:var(--sub);color:var(--muted)}.wk-rule.unchecked .wk-rule-status,.wk-rule.unchecked .wk-rule-name{color:var(--muted)}
-.wk-help{list-style:none;margin:0;padding:var(--space-3-5) var(--space-4);display:flex;flex-direction:column;gap:var(--space-3-5);overflow:auto}
-.wk-help li{display:flex;gap:var(--space-2-5)}
-.wk-help li>span:last-child{display:flex;flex-direction:column;gap:var(--space-0-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2);line-height:1.5}
-.wk-help strong{font-size:var(--text-sm);color:var(--ink)}
-.wk-num{width:22px;height:22px;border-radius:var(--r-full);background:var(--accent-soft);color:var(--accent-text);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:700;display:grid;place-items:center;flex:none}
+.wk-help-parts{padding:var(--space-3-5) var(--space-4);display:flex;flex-direction:column;gap:var(--space-5);overflow:auto}
+.wk-help{list-style:none;margin:var(--space-2) 0 0;padding:0;display:flex;flex-direction:column;gap:var(--space-3)}
+.wk-help li{display:grid;grid-template-columns:96px minmax(0,1fr);gap:var(--space-3);align-items:start}
+.wk-help li>span:last-child{display:flex;flex-direction:column;font-size:var(--text-sm);color:var(--ink-2)}
+.wk-help strong{color:var(--ink);font-weight:600}
+.wk-help-sample{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);min-height:20px;color:var(--muted)}.wk-help-sample>svg{width:18px;height:18px}
+.wk-help-day{width:44px;height:20px;border-radius:var(--r-sm);background:var(--sub);border:1px solid var(--line)}
+.wk-help-dot{width:10px;height:10px;border-radius:var(--r-full);border:1.5px solid var(--accent)}.wk-help-dot.full{background:var(--accent)}.wk-help-dot.half{background:linear-gradient(90deg,var(--accent) 50%,transparent 50%)}
 /* hover cards shared by grid cells */
 .hc-badge{min-width:30px;height:26px;padding:0 var(--space-1-5);box-sizing:border-box;border-radius:calc((var(--radius-sm) + var(--radius-md)) / 2);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink-2));font-family:var(--mono);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;display:grid;place-items:center;flex:none}
 .hc-badge.gap{background:var(--warn-soft);color:var(--warn-text)}
@@ -2387,7 +2393,7 @@ button.tag-chip.suggest:hover{border-color:var(--accent)}
 .rc-panel-body{overflow-x:hidden}
 .rc-issue .issue-text{min-width:0;overflow-wrap:anywhere}
 /* every page uses the full width; long text stays readable */
-.page{max-width:none}
+.page{max-width:none;overflow-wrap:break-word}  /* a word longer than its place breaks: it never makes the page wider */
 .page p:not(.panel){max-width:110ch}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 tr.empty-row td{color:var(--muted);text-align:center;padding:var(--space-4-5) var(--space-3)}
@@ -3029,6 +3035,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pick{position:relative;min-width:0}
 .pick-button{display:flex;align-items:center;gap:var(--space-2);min-height:38px;padding:calc(var(--space-2) - var(--space-px)) calc(var(--space-3) - var(--space-px));border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);cursor:pointer;list-style:none;font:inherit;font-size:var(--text-base);color:var(--ink);width:100%;text-align:left}
 .pick-button:hover{border-color:var(--muted)}
+.pick-button[aria-invalid=true]{border-color:var(--err)}  /* again here: the shared red border's layer is below this one's */
 .pick-button[aria-expanded=true],.pick-button:focus-visible{outline:2px solid transparent;outline-offset:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .pick-button .icon{margin-left:auto;width:16px;height:16px;color:var(--muted);flex:none;transition:transform .15s var(--ease)}
 .pick-text{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -3582,7 +3589,7 @@ details>summary{padding:var(--space-1-5) 0}
 .score-pill .score-delta.up{color:var(--ok-text)}
 .score-pill .score-delta.down{color:var(--err-text)}
 .score-bars{gap:var(--space-1-5)}
-.score-bar{display:grid;grid-template-columns:minmax(0,7.5em) 1fr 3.2em;align-items:center;gap:var(--space-2);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.score-bar{display:grid;grid-template-columns:minmax(0,7.5em) 1fr max-content;align-items:center;gap:var(--space-2);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* Meters (wish points, score): a track with a 3:1 boundary even when empty (WCAG 1.4.11), filled in the status palette.
    appearance:none hands the bar to these rules; -webkit- and -moz- pseudo-elements stay in separate rules. */
 meter{appearance:none;box-sizing:border-box;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--sub);overflow:clip}
@@ -3594,8 +3601,8 @@ meter:-moz-meter-optimum::-moz-meter-bar{background:var(--ok)}
 meter:-moz-meter-sub-optimum::-moz-meter-bar{background:var(--warn)}
 meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .score-bar meter{width:100%;height:8px}
-.score-bar small{text-align:right;font-variant-numeric:tabular-nums}
-.score-why{max-height:40vh;overflow:auto;padding:0}
+.score-bar small{min-width:4.6em;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.score-why{max-height:40vh;overflow:auto;padding:0}.menu-list:has(>.score-line){padding:0}
 .score-line{padding:var(--space-1-5) var(--space-2)}
 .score-line .issue-text,.score-why .issue-text{display:flex;flex-direction:column;min-width:0}
 .score-line small,.score-why small{color:var(--muted)}
@@ -4261,7 +4268,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--space-4);align-items:start}
 @container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}}  /* SW3-C-14: a doctor's Home is a short main column; Coming up gets the room to keep each clinic on one line */
 .home-main,.home-side{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}
-.home-main>.panel,.home-side>.panel{margin:0}
+.home-main>.panel,.home-side>.panel{margin:0;overflow-x:clip}  /* whatever a card holds, it never widens the page */
 .home-card{padding:var(--space-3-5) var(--space-4)}
 .home-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);min-height:24px;margin-bottom:var(--space-2-5);min-width:0}  /* every card head one height: cards with links line up with cards without */
 .home-head h2{margin:0;font-size:var(--text-base);font-weight:600}
@@ -4337,10 +4344,15 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-away-list small{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);white-space:nowrap}
 .home-dot{flex:none;width:8px;height:8px;border-radius:var(--r-full);background:var(--duty)}
 .home-notice-list li+li{margin-top:var(--space-3);padding-top:var(--space-3);border-top:1px solid var(--line-soft)}
-.home-notice-list strong{display:flex;align-items:center;gap:var(--space-2);font-weight:500;font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
+.home-notice-list strong{display:block;overflow-wrap:anywhere;font-weight:500;font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
 .home-notice-list p{margin:var(--space-1) 0 0;font-size:var(--text-sm);color:var(--muted)}
-.home-notice-list a{display:inline-block;margin-top:var(--space-1);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
-.home-notice-list .home-notice-ack{display:flex;width:max-content;margin-top:var(--space-2)}
+.home-notice-list strong>.badge{margin-inline-end:var(--space-2)}
+.home-notice-list .home-notice-text{white-space:pre-line;overflow-wrap:anywhere}
+.home-notice-text.folded{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-clamp:4;overflow:hidden}
+.home-notice-acts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.home-notice-acts:has(>:not([hidden])){margin-top:var(--space-2)}
+.home-notice-list li>a{display:inline-block;margin-top:var(--space-1);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.home-notice-list .home-notice-ack{display:flex;width:max-content}
 .home-hero{background:var(--accent-soft);border-color:var(--accent-ring);padding:var(--space-4)}
 .home-hero-when{display:block;font-size:var(--text-xs);letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
 .home-hero h2{margin:var(--space-1-5) 0 var(--space-1);font-size:var(--text-3xl);font-weight:600;letter-spacing:-.3px}
@@ -6672,9 +6684,9 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-pop .fix-detail{margin-left:0}
 .fix-pop-foot{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2-5) var(--space-3-5);border-top:1px solid var(--line)}
 .fix-pop-foot .grow{flex:1}
-.score-line{display:flex;align-items:baseline;gap:var(--space-2);margin:0;padding:var(--space-2-5) 0 var(--space-1)}
-.score-line b{font-size:var(--text-3xl);font-weight:600;font-variant-numeric:tabular-nums}
-.score-line .muted{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+p.score-line{display:flex;align-items:baseline;gap:var(--space-2);margin:0;padding:var(--space-2-5) 0 var(--space-1)}
+p.score-line b{font-size:var(--text-3xl);font-weight:600;font-variant-numeric:tabular-nums}
+p.score-line .muted{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* Submit with acknowledged gaps (A5) and the approver's read of the reasons (A6) */
 .gap-ack{display:inline-flex;align-items:center;gap:var(--space-2);font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
 .gap-reason{display:flex;flex-direction:column;gap:var(--space-1-5);padding:0 0 var(--space-2-5)}
@@ -6941,6 +6953,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* The fix in place: the session's day on one line, then the people who can work it (the session panel's cards). */
 .fix-fill-box{margin:0 var(--space-1) var(--space-3) var(--space-9);border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
 .fix-fill-head{display:flex;align-items:baseline;gap:var(--space-2);min-width:0;padding:var(--space-2) var(--space-2-5);border-bottom:1px solid var(--line-soft);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.fix-fill>.button{margin:var(--space-2)}
 .fix-fill-day{white-space:nowrap;flex:none}
 .fix-session-meta{margin:0;padding:var(--space-2) var(--space-2-5) 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .fix-session-box>.actions{padding:var(--space-2) var(--space-2-5)}

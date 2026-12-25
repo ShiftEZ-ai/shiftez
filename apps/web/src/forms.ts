@@ -1078,7 +1078,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       if(missingServices)missingServices.hidden=!need;
       const holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
       const was=holder.required;if(holder instanceof HTMLSelectElement)holder.required=need;
-      holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic.':'');
+      holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic':'');
       syncProblem(holder);
       const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
@@ -2262,23 +2262,23 @@ function patternFields(ctx:Context,kind:string,config:HTMLElement,given:Record<s
   config.append(mode.wrap,level.wrap,people.wrap,help('Set by a coordinator and activated by an approver. Only planners see this rule; the people named are never told about each other.'));
   return ()=>({kind,mode:mode.input.value,level:level.input.value,person_ids:people.values()});
 }
-/** Step one of Propose rule: rule kinds as cards. The hidden input keeps the form's existing value/change contract. */
+/** Step one of Propose rule: rule kinds as cards, none chosen until the person chooses (#4578). The hidden input keeps the
+ *  form's existing value/change contract. */
 function ruleTypeCards(kinds:string[]){
   const input=el('input',{type:'hidden',value:''}) as HTMLInputElement;
-  const wrap=el('fieldset',{class:'multi-field span-2 rule-cards',role:'radiogroup','aria-label':'Supported rule'},el('legend',{},'Supported rule'),'');
-  let first='';
+  const wrap=el('fieldset',{class:'multi-field span-2 rule-cards',role:'radiogroup','aria-label':'Rule type'},el('legend',{},'Rule type'),
+    // Said above the cards: at their end, where a group's message goes by itself, it stands far below the first card that gets the focus.
+    el('small',{class:'field-error',id:'rule-type-problem','data-auto':'',hidden:true}));
   for(const {name:group,kinds:list} of RULE_TOPICS){
     const cards=RULE_KINDS.filter(k=>list.includes(k[0])&&kinds.includes(k[0]));
     if(!cards.length)continue;
     wrap.append(el('div',{class:'rule-card-group'},el('span',{class:'rule-card-label'},group),el('div',{class:'rule-card-grid'},...cards.map(([value,name,desc,eg])=>{
-      if(!first)first=value;
       const radio=el('input',{type:'radio',name:'rule-kind',value,'aria-label':name,required:true}) as HTMLInputElement;
       radio.addEventListener('change',()=>{if(radio.checked){input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));}});
       return el('label',{class:'rule-card'},radio,el('span',{class:'rule-card-text'},el('strong',{},name),el('span',{},desc),el('small',{},'e.g. '+eg)));
     }))));
   }
   const choose=(value:string)=>{const r=wrap.querySelector<HTMLInputElement>(`input[value="${value}"]`);if(r){r.checked=true;input.value=value;}};
-  choose(kinds.includes('restriction')?'restriction':first);
   wrap.append(input);
   return {wrap,input,choose};
 }
@@ -2359,6 +2359,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     const config=el('div',{class:'span-2 form-grid'});let readRule=()=>({} as Record<string,unknown>),readPeople=():PersonAmount[]=>[],readListed=()=>false;
     let unsupported='';
     function render(){unsupported='';queueMicrotask(syncStrength);config.replaceChildren();const value=type.input.value;severity.input.disabled=false;allowed.input.disabled=false;readPeople=()=>[];readListed=()=>false;
+      if(!value){config.dataset.step='Settings';config.append(el('p',{class:'hint span-2'},'Choose a rule type first: its settings appear here.'));readRule=()=>({kind:''});return;}
       if(catalogue.always_mandatory_kinds.includes(value)){
         severity.input.value='mandatory';severity.input.disabled=true;
       }
@@ -2646,7 +2647,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
       const kind=RULE_KINDS.find(k=>k[0]===type.input.value)?.[1]||'';
       const num=config.querySelector<HTMLInputElement>('input[type=number]');
       const unit=(num?.labels?.[0]?.textContent||'').toLowerCase().match(/hours|days|minutes|duties|people|weekends/)?.[0]||'';
-      offerTitle([kind,num?.value?`${num.value}${unit?' '+unit:''}`:'',who].filter(Boolean).join(' · ').slice(0,160));
+      offerTitle(!kind?'':[kind,num?.value?`${num.value}${unit?' '+unit:''}`:'',who].filter(Boolean).join(' · ').slice(0,160));
     }
     form.addEventListener('input',e=>{if(e.target!==name.input)suggestTitle();});form.addEventListener('change',e=>{if(e.target!==name.input)suggestTitle();});
     // Controlled overrides: this rule replaces others for the people it matches (never a safety rule; the server checks the rest).
@@ -2665,6 +2666,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     form.append(compatibility);
     let checkVersion=0,checkTimer:number|undefined;
     const checkDefinition=async()=>{
+      if(!type.input.value){compatibility.replaceChildren(emptyLine('Nothing to check yet: no rule type is chosen.'));return false;}
       // This check replaces a pending debounced one: that one would start later and discard this check's answer.
       window.clearTimeout(checkTimer);
       const version=++checkVersion,definition=readPolicy().definition;

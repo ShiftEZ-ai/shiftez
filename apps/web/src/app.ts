@@ -135,8 +135,9 @@ import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatche
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
-import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
+import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
+import {showPersonHover} from './person_summary.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
@@ -1413,6 +1414,7 @@ useLabel(labelNow);
 let personIndex:{rows:Row[];by:Map<string,Row>}|null=null;
 const personById=(id:string)=>{const list=rows('people');if(personIndex?.rows!==list)personIndex={rows:list,by:new Map(list.map(p=>[p.id,p]))};return personIndex.by.get(id);};
 useNames({rows,person:personById,label:defaultLabel});
+showPersonHover(ctx);
 /** Sidebar and command-menu label: the page title up to ' & ' (Workload & reports → Workload), so both always start with the same word. */
 /** Sidebar and command-menu label: the page title up to ' & ' (Programmes & rotations → Programmes), so both always start with the same word. */
 const navLabel=(id:string)=>id==='access'?paths[id].title:paths[id].title.split(' & ')[0];
@@ -9268,7 +9270,8 @@ async function peoplePage(target:HTMLElement){
     // The row opens the person's side panel; one visible button per row.
     onOpen:(p,position)=>personDetails(p,position),
     // One person editor: the side panel reviewed; its sections open the forms.
-    rowButtons:p=>manager?[button('Open',()=>personDetails(p),'secondary small',{'aria-label':'Open '+p.display_name})]:[],
+    // The keyboard's way to the row's person: focus shows their card, as the name does under the pointer.
+    rowButtons:p=>manager?[describePerson(button('Open',()=>personDetails(p),'secondary small',{'aria-label':'Open '+p.display_name}),p.id,fullNameOf(p),true)]:[],
     // QA-043b: the row (and its Open button) opens the panel, so the ⋯ menu offers where to go in it (the panel's own
     // sections for this reader, personSections) and what this reader may do, by the contract's permissions.
     rowActions:p=>{if(!full)return [];
@@ -11091,7 +11094,8 @@ function subscriptionPanel(visit:FeedVisit){
   }
   visit.draw=draw;visit.paint=paint;return box;
 }
-/** The same subscription panel in a window, for Schedule tools and search: read first, so focus lands on its first control. */
+/** The same subscription panel in a window, for Schedule tools and search: open at once, saying that it loads; the focus
+ *  goes to its first control once that is there, unless the person moved it meanwhile. */
 function subscriptionDialog(){
   if(!me?.person_id||feedReaderStale)return;
   feedDialog?.stop();
@@ -11109,13 +11113,13 @@ function subscriptionDialog(){
   const handle={current:visit.current,stop};
   feedDialog=handle;page.addEventListener('abort',stop,{once:true});
   const panel=visit.panel=subscriptionPanel(visit);
-  void visit.draw?.().then(()=>{
-    if(!visit.current())return;
-    closeDialog=showDialog('Calendar subscription','',(_body,_close,_tryClose,onClose)=>{
-      _body.append(panel);
-      onClose(()=>{stop();if(feedVisit?.current())void feedVisit.draw?.();});
-    }).close;
-  }).catch(error=>{stop();reportError(error);});
+  closeDialog=showDialog('Calendar subscription','',(_body,_close,_tryClose,onClose)=>{
+    _body.append(panel);
+    onClose(()=>{stop();if(feedVisit?.current())void feedVisit.draw?.();});
+  }).close;
+  const at=document.activeElement;
+  void visit.draw?.().then(()=>{if(visit.current()&&document.activeElement===at)panel.querySelector<HTMLElement>('button,input,a')?.focus({preventScroll:true});})
+    .catch(error=>{stop();reportError(error);});
 }
 
 /** A source file's yes/no column as words ("true", "1" or "yes" is Yes; empty or anything else is No). */
@@ -13102,7 +13106,7 @@ function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
   const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
     el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),words),
     owed?button('I acknowledge',async()=>{await acknowledge(n);after();},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
-      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack'}));
+      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack',once:true}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
   item.append(more);
   observeSize(words,()=>{if(!item.classList.contains('open'))more.hidden=words.scrollHeight<=words.clientHeight+1;});
@@ -13193,7 +13197,7 @@ async function inboxPage(target:HTMLElement){
   inboxSnapshot=inboxSig(page.notifications);
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
-    unread?(phoneQuery.matches?iconButton:(label:string,_:IconName,run:()=>void)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
+    unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
   const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
   const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
   // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
@@ -14433,6 +14437,12 @@ window.setInterval(()=>{
   if(!recovering&&live&&Date.now()-lastPoll<60_000&&!(view==='system'&&routeParts[0]==='operations'&&opsBusy))return;
   lastPoll=Date.now();void onPulse();
 },10_000);
+// Back from the background: a phone may have ended the stream without a word, so one that said nothing for longer than
+// its own beat is opened again, and the state is asked for at once (never waiting for the next check above).
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden||!me||resuming()||Date.now()-streamSeen<45_000||Date.now()-lastPoll<5_000)return;
+  streamLost=true;listen();lastPoll=Date.now();void onPulse();
+});
 // The live stream carries the unread count: the bell follows it, and a new arrival shows a message in the app, or a
 // desktop alert when the tab is in the background and alerts are on (Account menu).
 let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null,tabPushEnabled=false;

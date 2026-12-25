@@ -7,6 +7,8 @@ import math
 import re
 from pathlib import Path
 
+from .test_theme_colour_tokens_guard import _strip_css_comments
+
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / 'apps/web/public'
 SHEETS = {href: (PUBLIC / href.lstrip('/')).read_text(encoding='utf-8')
@@ -39,17 +41,26 @@ def test_the_two_dark_token_blocks_are_identical():
     assert declarations(explicit) == declarations(system)
 
 
+def hex_colours(text, start=0):
+    """[(line, colours)] from `start` on. A comment holds none: an issue number such as "(#4569)" is no colour."""
+    found = []
+    for n, line in enumerate(_strip_css_comments(text[start:]).splitlines(), text[:start].count('\n') + 1):
+        # A mask's opaque stop is not a colour anyone sees (mask-image only reads alpha).
+        literal = [h for h in HEX.findall(line) if not ('mask-image' in line and h == '#000')]
+        if literal:
+            found.append((n, literal))
+    return found
+
+
 def test_no_hex_colour_outside_the_token_blocks():
     tokens_end = CSS.index('/* ---------- Base ---------- */')
-    offenders = []
-    for path, text in SHEETS.items():
-        start = tokens_end if path == '/assets/app.css' else 0
-        for n, line in enumerate(text[start:].splitlines(), text[:start].count('\n') + 1):
-            # A mask's opaque stop is not a colour anyone sees (mask-image only reads alpha).
-            literal = [h for h in HEX.findall(line) if not ('mask-image' in line and h == '#000')]
-            if literal:
-                offenders.append(f'{path}:{n}: {", ".join(literal)}')
+    offenders = [f'{path}:{n}: {", ".join(literal)}' for path, text in SHEETS.items()
+                 for n, literal in hex_colours(text, tokens_end if path == '/assets/app.css' else 0)]
     assert not offenders, 'use a token from the :root blocks instead:\n' + '\n'.join(offenders)
+
+
+def test_an_issue_number_in_a_comment_is_no_colour():
+    assert hex_colours('/* scrolled the\n   window away (#4569). */\n.a{color:#4569}/* #abc */\n.b{color:var(--ink)}') == [(3, ['#4569'])]
 
 
 def test_badges_have_one_tone_vocabulary():

@@ -14,7 +14,7 @@ from packages.contracts.rule_catalogue import (PRIMITIVE_CONDITION_FIELDS, QUEST
                                                 question_group_entry, question_group_for_effective_kind)
 
 from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, TAG_FIELDS, _requirements, absolute_values,
-                         active_rules, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
+                         active_rules, choice_scopes, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
                          scope_has_duty_witness)
 from .input_manifest import digest
 from .rule_map import rule_number
@@ -935,6 +935,8 @@ def _scope_reaches_person(data, scope, person_id, first, last):
     last = person_active_end(data['people'].get(person_id), last, data['organisation']['timezone'])
     if last is None or first >= last:
         return False
+    if len(scopes := choice_scopes(data, scope)) > 1:
+        return any(_scope_reaches_person(data, one, person_id, first, last) for one in scopes)
     if not has_session_lines(scope_tree(scope)):
         return scope_applies(data, scope, person_id, None, first, last)
     try:

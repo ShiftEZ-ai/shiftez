@@ -54,6 +54,11 @@ const personPicked=(o:SearchOptions|undefined)=>pickedPeople(o,schedFilters,sche
 /** The Schedule toolbar's refresh: a grid's resized row headings, days or cells belong to the view, so its saved-view
  *  button shows the change (set by each Schedule render; the grips exist from the first draw). */
 let scheduleSync:(()=>void)|null=null;
+/** The new look's answer to a Schedule letter whose layout today's page says is open already (a Board is a week to it). */
+let scheduleLetter:((key:string)=>unknown)|null=null;
+/** The Schedule's address names a person, a service, a place, a duty type or a session, not yet given to the new look's view. `kept`: a
+ *  reload, whose view already holds what was chosen since. */
+let scheduleLinked:''|'link'|'kept'='';
 import {clashNote,cancelButtons,setClashRecheck,type Clash} from './double_booking.js';
 import {personPill} from './person_pill.js';
 import {highlightFocus,dutyColour,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,type FillIssue,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,setWeekLayout,plannerPanels,resolveQueue,startResolve,plannerSessions,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
@@ -1765,7 +1770,7 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openCommandMenu();return;}
   if(typing(e.target)||e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]'))return;
   if(e.key==='?'){e.preventDefault();shortcutsDialog();}
-  else if(view==='schedule'&&!e.shiftKey){const next=SCHED_VIEWS.find(v=>v.letter===e.key.toUpperCase());if(next&&next.key!==schedView){plannerViewId='';plannerPreset='';switchView(next.key);void redraw();}}
+  else if(view==='schedule'&&!e.shiftKey){const next=SCHED_VIEWS.find(v=>v.letter===e.key.toUpperCase());if(next&&next.key!==schedView){plannerViewId='';plannerPreset='';switchView(next.key);void redraw();}else if(next)scheduleLetter?.(next.key);}
 });
 
 let lastSaved=0,saveError='',saveUnconfirmed=false;
@@ -2488,6 +2493,11 @@ function readRoute(fallback:string){
   const canonical=routeHash(view,routeParts,routeQuery);if(location.hash.length>1&&view!=='schedule'&&location.hash!==canonical)writeAddress(canonical);else rememberAddress();
   applyScheduleRoute();
 }
+/** The filters an address names. */
+const linkedFilters=(q:URLSearchParams):Record<string,string[]>=>{const out:Record<string,string[]>={},all=(k:string)=>(q.get(k)||'').split(',').filter(Boolean);
+  if(q.get('person'))out.person_ids=[q.get('person')!];
+  for(const [k,field] of [['service','service_ids'],['location','location_ids'],['type','assignment_type_ids']] as const)if(all(k).length)out[field]=all(k);
+  return out;};
 /** A record link and a reloaded address apply the same schedule state. Bare Schedule keeps this visit's view. */
 function applyScheduleRoute(){
   if(view!=='schedule'||schedSubPage()||!routeParts.length&&!routeQuery.size)return;
@@ -2503,11 +2513,8 @@ function applyScheduleRoute(){
   staffAllDuties=q.get('duties')==='all'||!!linkedPerson&&linkedPerson!==me?.person_id;
   selected.clear();pickedDay='';plannerViewId='';plannerPreset='';routeView=a?.startsWith('v.')?a.slice(2):'';
   // A link must not inherit a search, saved-view restriction or "my duties" filter hiding the linked person/day.
-  searchText='';schedSearch=undefined;schedFilters={};
-  if(q.get('person'))schedFilters.person_ids=[q.get('person')!];
-  const serviceParam=(q.get('service')||'').split(',').filter(Boolean);if(serviceParam.length)schedFilters.service_ids=serviceParam;
-  const locationParam=(q.get('location')||'').split(',').filter(Boolean);if(locationParam.length)schedFilters.location_ids=locationParam;
-  const typeParam=(q.get('type')||'').split(',').filter(Boolean);if(typeParam.length)schedFilters.assignment_type_ids=typeParam;
+  searchText='';schedSearch=undefined;schedFilters=linkedFilters(q);
+  scheduleLinked=Object.keys(schedFilters).length||q.get('shift')||q.get('shifts')?'link':'';
   schedConditions=null;mineOnly=false;gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';
   weekView.onlyOpen=false;weekView.onlyIssues=false;peopleView.find='';viewDays={...DAYS_DEFAULT};
   if(SCHED_VIEWS.some(v=>v.key===a)){schedView=a as SchedView;const r=q.get('range');viewRange=RANGE_NAMES.some(x=>x[0]===r)&&r!==VIEW_RANGE[schedView]?r as SchedRange:'';}
@@ -2761,7 +2768,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
       await agentConsentPage(root,consent,{deployment:me.deployment,onBack:leaveConsentToApp});return;
     }
     const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
-    if(stepOf()===null)writeAddress(undefined,{state:{step:0}});shownStep=stepOf()!;
+    if(stepOf()===null)writeAddress(undefined,{state:{step:0}});else if(scheduleLinked)scheduleLinked='kept';shownStep=stepOf()!;
     shell();framed=true;const main=document.querySelector('#main')!;if(card)fadeOut(card);
     letEarlierGo();
     if(shown?.childElementCount){main.className=shown.className;setEarlier([...shown.children] as HTMLElement[]);main.append(...shown.childNodes);}
@@ -4919,7 +4926,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const newLook=workbenchOn('schedule',routeQuery)&&!phoneQuery.matches&&!['issues','benchmark'].includes(routeParts[0]),wb=newLook?await import('./wb_schedule.js'):null,askedView=routeView;
   if(newLook&&mySerial!==renderSerial)return;if(!wb)weekView.look=null;
   // A change made in the tabs or on the page since the last draw: both are read here, before anything is asked for.
-  wb?.openPage()?.settle();
+  const addressed={view:routeParts[0]===schedView?schedView:null,range:rangeNow()},linked=scheduleLinked?{reveal:scheduleLinked==='link',session:!!(routeShift||routeShifts.length)}:null;
+  const address=(layout:boolean)=>{
+    if(layout&&addressed.view&&addressed.view!==schedView)switchView(addressed.view);if(layout&&addressed.range!==rangeNow()&&routeQuery.has('range'))setLayoutRange(rendererOf(schedView),addressed.range);
+    const named=linkedFilters(routeQuery);if(linked&&(linked.reveal||Object.entries(named).some(([k,v])=>String(schedFilters[k])!==String(v)))){schedFilters=named;schedConditions=null;}};
+  if(wb?.openPage()){const page=wb.openPage()!;if(askedView){await page.visit(askedView,()=>address(false),linked);if(mySerial!==renderSerial)return;routeView='';}else page.settle(false,undefined,linked);scheduleLinked='';}
   // The toolbar is drawn again after the reads, and a body from another view goes to its skeleton first, toolbar
   // included (S-27): an open toolbar popover (key 'schedule:…', collectionToolbar below) waits for its new button.
   awaitAdoptionOnShow('schedule:');
@@ -5046,11 +5057,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     else if(!memo&&!routeShift&&!routeShifts.length){const open=openingView('planner',initialViews.data);if(open!==undefined&&((open?.id||'')!==plannerViewId||!open&&!!plannerPreset)){applyPlannerView(open?.definition.planner,open?.definition.conditions,routeQuery);setTableColumns('planner-list',open?.definition);plannerViewId=open?.id||'';plannerPreset='';}}
   }
   // The new look's open view, over whatever today's saved views chose above.
-  const addressed={view:routeParts[0]===schedView?schedView:null,range:rangeNow()};
   const tabs=wb&&!weekView.forPrint?await wb.openSchedule({planner,asked:askedView,redraw:()=>void redraw(),
     state:{read:()=>plannerDefinition(),show:(d,id,first)=>{applyPlannerView(d.planner||undefined,d.conditions,first?routeQuery:undefined);setTableColumns('planner-list',{hidden:d.hidden||[],order:d.order||[],wrap:d.wrap||[],...(d.widths?{widths:d.widths}:{})});plannerViewId=id;plannerPreset='';}},
-    address:()=>{if(addressed.view&&addressed.view!==schedView)switchView(addressed.view);if(addressed.range!==rangeNow()&&routeQuery.has('range'))setLayoutRange(rendererOf(schedView),addressed.range);}}):wb?.openPage()||null;
-  if(newLook&&mySerial!==renderSerial)return;
+    address,link:linked}):wb?.openPage()||null;
+  if(newLook&&mySerial!==renderSerial)return;if(tabs)scheduleLinked='';
   // An explicit publication is an exact version, including one outside the newest publications list.
   // Missing or forbidden versions show the normal read failure; never silently substitute a different rota.
   let source:PublicData|null=null;
@@ -5847,7 +5857,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(proposal){const p=proposal;target.append(el('div',{class:'proposal-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},'Showing the auto-schedule proposal'),` · ${p.additions.length} to add · ${p.removals.length} to remove · nothing is saved until you apply it`),
     el('div',{class:'actions'},formButton('Review and apply',()=>inspectSchedulingJob(p.job),'primary'),button('Dismiss',()=>{proposal=null;renderPage();},'ghost'))));}
   // An empty view's "Show all" (schedule.ts scheduleEmpty): the filters and the search go; the layers stay.
-  const showAllSessions=()=>{schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;weekView.onlyOpen=false;weekView.onlyIssues=false;void redraw();};
+  const showAllSessions=()=>{
+    if(tabs){const was=tabs.view;wb!.showAll(tabs.store);if(tabs.view===was)void redraw();return;}
+    schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;weekView.onlyOpen=false;weekView.onlyIssues=false;void redraw();};
   const showPublishedScope=(everyone:boolean)=>{
     staffAllDuties=everyone;
     if(!everyone){showAllSessions();return;}
@@ -6282,11 +6294,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         show:{label:'Show',options:Object.entries(PLANNER_PERSON_DISPLAYS).map(([key,label])=>({key,label})),value:()=>personDisplay,defaultKey:PLANNER_PERSON_DISPLAY_DEFAULT,set:k=>changeView(v=>{v.personDisplay=k as typeof personDisplay;}),when:personPicked}}},
       fields:()=>planner?fields.map(f=>({key:f.key,label:f.label,choices:f.choices})):[],groupWords:peopleGroupWords,counts:()=>({shown:inDays(schedView==='people'?visibleData.shifts:applyFilters(visibleData.shifts,scheduleCatalogues)),of:inDays(unfiltered),noun:['session','sessions']}),
       label:{now:labelNow,preview:l=>sample?displayName(sample,l):'',part:(part,l)=>sample?labelPart(sample,part,l.honorific,labelFacts(sample)):''},tags:()=>rows('tags').filter(t=>((t.labels||[]) as string[]).includes('people')),
-      supports:k=>spec.properties?.supports?.(k)!==false,layers:body=>{spec.layers?.build(body);},totals:spec.totals&&{choices:spec.totals.choices,name:spec.totals.name,hint:spec.totals.example}},nav);
+      supports:k=>spec.properties?.supports?.(k)!==false,layers:body=>{spec.layers?.build(body);},totals:spec.totals&&{choices:spec.totals.choices,name:spec.totals.name,hint:spec.totals.example},columns:()=>listParts.columns||[]},nav);
     tbar.root.replaceWith(top.bar);top.bar.after(top.strip);bodyWrap.classList.add('wb-area');bodyWrap.append(top.panel);
   }
   // A grid's resized row headings, days or cells belong to the view: its saved-view button shows the change.
-  scheduleSync=()=>tbar.sync();
+  scheduleSync=()=>{if(tabs)tabs.note();else tbar.sync();};scheduleLetter=tabs?key=>wb!.showLayout(key):null;
   // Year draws day summaries: search and filters stay in their place, switched off, instead of vanishing (SR-10).
   if(schedView==='year'&&tbar.search){tbar.search.disabled=true;tbar.search.setAttribute('aria-label','Search sessions (not in Year)');tbar.sync();}
   if(reading)for(const n of tbar.root.querySelectorAll<HTMLElement>('.dt-search-wrap :is(input,button),.dt-tool[aria-label^="Filter"]'))hold(n);

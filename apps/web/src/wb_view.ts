@@ -16,7 +16,7 @@ export type WbDim=Dim|'team'|'part'|'status'|'date'|'duty';
 export type WbColumn=TimeAxis|WbDim;
 export type WbStatus='breaks'|'open'|'improve'|'away'|'overtime'|'locked'|'staffed';
 export type Dir='asc'|'desc';
-export type SortField='time'|'service'|'type'|'location'|'trouble'|'filled'|'name'|'rank'|'duties'|'hours'|'code';
+export type SortField='time'|'service'|'type'|'location'|'trouble'|'filled'|'name'|'rank'|'duties'|'hours'|'code'|'people';
 export type ColourRule={hue:Hue;when:Conditions};
 export type Palette=Partial<Record<WbDim,Record<string,{hue?:Hue;icon?:WbIcon}>>>;
 export type Density='compact'|'cosy'|'roomy';
@@ -101,7 +101,7 @@ function readSchedule(d:Partial<TableViewDefinition>):ScheduleView{
   const columns=p.columns||'day';v.columns=columns;v.cells=p.cells==='counts'?'counts':'names';
   v.group=p.group_by||'service';v.then=p.subgroup||'none';
   if(mode==='year'){v.layout='year';v.range='year';}
-  else if(mode==='list')v.layout='list';
+  else if(mode==='list'){v.layout='list';v.group=v.then='none';}  // today's List has a group and sort of its own, which no view keeps
   else if(mode==='coverage'){v.layout='coverage';v.cells='counts';v.rows=p.coverage?.rows||p.rows||'type';v.columns=p.coverage?.columns||p.columns||'day';}
   else if(mode==='person'){v.layout='people';v.rows='person';v.group=['rank','tag','team','none'].includes(p.group_by||'')?p.group_by!:'rank';}
   else if(mode==='timeline'){v.rows=isDim(p.rows)?p.rows:'person';v.layout=v.rows==='person'?'people':'grid';if(v.cells!=='counts')v.cells='codes';}
@@ -112,7 +112,7 @@ function readSchedule(d:Partial<TableViewDefinition>):ScheduleView{
   v.search=p.search||'';v.searchOptions=normalSearch(p.search_options)||null;v.filter=joinFilter(savedFilters(p),d.conditions);
   if(p.only_open)v.status.push('open');if(p.only_issues)v.status.push('breaks');if(v.status.length>1)v.statusMatch='all';
   if(p.person_display)v.personDisplay=p.person_display;
-  v.sort=mode==='person'?[PEOPLE_SORT[p.people_sort||'hours_desc']]:SORT_IN[p.sort_by||'']?[{key:SORT_IN[p.sort_by!],dir:p.sort_by==='hours'?'desc':'asc'}]:[];
+  v.sort=mode==='list'?[]:mode==='person'?[PEOPLE_SORT[p.people_sort||'hours_desc']]:SORT_IN[p.sort_by||'']?[{key:SORT_IN[p.sort_by!],dir:p.sort_by==='hours'?'desc':'asc'}]:[];
   for(const [k,dir] of p.group_sort||[])if(dir==='desc'){if(k===v.group)v.groupDir='desc';else if(k===v.then)v.thenDir='desc';}
   // Coverage keeps axes of its own beside the grid's.
   if(mode!=='coverage'&&p.coverage&&(p.coverage.rows||p.coverage.columns))v.axes.coverage={rows:p.coverage.rows||'type',columns:p.coverage.columns||'day',group:'none',then:'none',cells:'counts',range:'week'} as Axes;
@@ -247,6 +247,7 @@ function firstAxes(v:ScheduleView,layout:Layout):Partial<Axes>{
     case 'hours':return {group:group==='none'?'service':group,range:'day'};
     case 'month':return {range:'month'};
     case 'year':return {range:'year'};
+    case 'list':return {group:'none',then:'none'};
     default:return {};}
 }
 /** Turns the view to another layout. Each layout keeps the axes it was left with. */

@@ -3,6 +3,7 @@ and warnings, that rule.propose refuses duplicate lines but accepts ordered over
 that approvers see the same on the waiting version, and that the validator and the scheduler apply the
 line the check says wins."""
 import copy
+import re
 import uuid
 
 import pytest
@@ -154,6 +155,22 @@ def test_the_check_and_propose_agree_case_by_case(h, case):
         assert found['line_replaces'] == expected
 
 
+def relations_in(alone, sent, original):
+    """The relations said without a copy, each with the number its line has among all that were sent, copies included."""
+    place = {row['id']: n for n, row in enumerate(sent, 1)}
+    return {ident: {**said, 'line_no': place[said['line_id']]} for ident, said in alone['relations'].items() if ident != original['id']}
+
+
+def numbers_name_the_lines(found, sent):
+    """Every line number in the answer, in a field or in the words, is the place of the line it names among all that were sent."""
+    for row in [*found['overlaps'], *found['warnings']]:
+        named = [(row[at], row[ident]) for at, ident in (('line', 'line_id'), ('other', 'other_id')) if ident in row]
+        named += list(zip(row.get('winners', []), row.get('winner_ids', []), strict=True))
+        assert [sent[n]['id'] for n, _ in named] == [ident for _, ident in named], row
+        said = {int(n) for part in re.findall(r'[Ll]ines? \d+(?: and \d+)?', row['message']) for n in re.findall(r'\d+', part)}
+        assert said <= {n + 1 for n, _ in named}, row
+
+
 @pytest.mark.parametrize('case', [case for case, row in CASES.items() if not row[0]])
 def test_a_line_that_is_there_twice_silences_no_other_line(h, case):
     """The second copy, with another number, is refused as a copy; everything said of the others stays word for word."""
@@ -165,7 +182,8 @@ def test_a_line_that_is_there_twice_silences_no_other_line(h, case):
         assert [d['lines'] for d in found['duplicates']] == [[n, len(lines)]] and found['issues'] == []
         for part in ('overlaps', 'line_overlaps', 'line_replaces', 'warnings'):
             assert found[part] == alone[part], (n, part)
-        assert found['relations'] == {ident: said for ident, said in alone['relations'].items() if ident != original['id']}
+        assert found['relations'] == relations_in(alone, [*lines, copy_of], original)
+        numbers_name_the_lines(found, [*lines, copy_of])
         assert {ident: found['inherited'].get(ident) for ident in alone['inherited']} == alone['inherited']
     assert any(alone[part] for part in ('overlaps', 'warnings', 'relations')) or case.startswith('other') or case == 'safety minimum of a kind'
     refused = propose(h, entry, [*lines, copy_of], status=422)
@@ -200,14 +218,19 @@ def test_the_line_in_force_keeps_its_hints_wherever_a_copy_stands(h, case):
         turned = {side: {**tree, 'conditions': [{**c, 'values': c['values'][::-1]} if 'values' in c else c for c in tree['conditions'][::-1]]}
                   for side in ('who', 'where') if (tree := original.get(side)) and tree.get('conditions')}
         for at, extra in ((0, [copy_of()]), (1, [copy_of()]), (len(lines), [copy_of()]), (0, [copy_of(), copy_of(note='Written again')]), (0, [copy_of(**turned)])):
-            found = check(h, entry, [*lines[:at], *extra, *lines[at:]])
+            sent = [*lines[:at], *extra, *lines[at:]]
+            found = check(h, entry, sent)
             assert found['duplicates'] and found['issues'] == [], (n, at)
             assert by_id(found) == by_id(alone), (n, at)
-            assert found['relations'] == {ident: said for ident, said in alone['relations'].items() if ident != original['id']}, (n, at)
+            assert found['relations'] == relations_in(alone, sent, original), (n, at)
+            numbers_name_the_lines(found, sent)
             assert {ident: found['inherited'].get(ident) for ident in alone['inherited']} == alone['inherited'], (n, at)
             asked += 1
-        both_sides = check(h, entry, [copy_of(), *lines, copy_of()])
+        sent = [copy_of(), *lines, copy_of()]
+        both_sides = check(h, entry, sent)
         assert by_id(both_sides) == by_id(alone)
+        assert both_sides['relations'] == relations_in(alone, sent, original)
+        numbers_name_the_lines(both_sides, sent)
         refused = h.command('coordinator', 'rule.propose', {'catalogue_id': entry, 'expected_policy_id': record['id'], 'expected_revision': record['revision'],
                                                             'lines': [copy_of(), *lines], 'acknowledged_overlaps': [], 'reason': 'A copy in front'}, status=422)
         assert refused['error']['code'] == 'DUPLICATE_LINES'

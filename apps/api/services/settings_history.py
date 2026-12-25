@@ -17,6 +17,7 @@ from apps.api.errors import require
 from packages.contracts import schemas as s
 from .access import can_edit_organisation_settings
 from .display_settings import STORED_BEFORE_DEFAULTS
+from .score_settings import scoring_part
 
 # The command that saves each section. Sign-in is saved outside the command bus, by its own permission.
 COMMANDS = {
@@ -219,10 +220,9 @@ def _older_first_pairs(db, model, clauses, start):
 
 
 def _scoring(definition):
-    """The scoring part of a department's saved options, or of a scoring version, with its defaults filled in."""
-    part = (definition or {}).get('scoring', definition) or {}
+    """The scoring part of a department's saved options or of a scoring version, as its restore reads it."""
     try:
-        return s.ScoreSettingsDefinition.model_validate({key: part[key] for key in s.ScoreSettingsDefinition.model_fields if key in part}).model_dump(mode='json')
+        return scoring_part(definition)
     except ValidationError:
         return None  # not scoring settings as they are read today: no save is matched with it
 
@@ -311,8 +311,10 @@ def _department(db, actor, sections, start):
     def back(kind, version, kept, before, expected_revision):
         if version is None:
             return {'no_restore': True}
-        # It made the latest version when it also left behind what was in force before that one.
-        latest = version.id == kept.latest.id and kept.settings(before.get(SNAPSHOT_KEY[kept.model])) == kept.before_latest
+        # It made the latest version when it also left behind what was in force before that one. The first version of all
+        # has none before it (v0.1.0 kept no baseline): there is nothing to go back to.
+        latest = version.id == kept.latest.id and (version.previous_id is None
+                                                   or kept.settings(before.get(SNAPSHOT_KEY[kept.model])) == kept.before_latest)
         return {'undo': _restore(kind, version, latest, expected_revision, target_id=department.id)}
 
     # Every kind shares the department's counter, so the save before may be of another kind: all are read.

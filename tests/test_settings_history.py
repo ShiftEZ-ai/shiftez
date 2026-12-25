@@ -1,10 +1,12 @@
 """One settings history: who may read which section, nothing from elsewhere, no secret, and no value it was not told."""
 from datetime import date, datetime, timedelta, timezone
+import importlib.util
 import json
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, text
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -830,3 +832,102 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
         assert all(rows <= 1 for rows in by_id) and (place != 'first' or not by_id), (place, scans)
         assert {index for table, _, index, _ in scans if table == 'definition_history'} - {'definition_history_pkey'} == {
             'uq_definition_history_department_object_revision'}, (place, scans)
+
+
+def stored(h, model):
+    with transaction(h.app.state.engine) as db:
+        return db.execute(select(model.id, model.revision, model.definition).where(
+            model.department_id == h.seed['department_id']).order_by(model.revision)).all()
+
+
+def test_every_settings_command_records_the_settings_its_version_holds(on_each):
+    """Restore finds a save's version by the settings both hold: each command that writes a version writes the same
+    into the save's record, one version a command (the first one also keeps what was there before)."""
+    h = on_each
+    scoring = me(h)[0]['generation_defaults']['scoring']
+    numbers = {part: scoring[part] for part in ('weights', 'strengths')}
+    department = h.seed['department_id']
+    display_, score = m.DisplaySettingsVersion, m.ScoreSettingsVersion
+
+    def scored(fairness):
+        return {**numbers, 'weights': {**numbers['weights'], 'fairness': fairness}}
+
+    def command(kind, payload, revision):
+        return h.command('admin', kind, {**payload, 'reason': REASON}, department, revision)
+    saves = [
+        ('department_display', {display_}, lambda: display(h, whereabouts={'area_share': 31, 'max_areas': 2}, honorifics=[' Dr ', 'Prof'])),
+        ('department_display', {display_}, lambda: command(
+            'department.display.restore', {'version_id': stored(h, display_)[0].id}, me(h)[0]['revision'])),
+        ('department_settings', {display_}, lambda: save(h, print_min_scale=0.75)),
+        ('department_settings', {display_}, lambda: save(h, generation_controls={'extension_minutes': 7})),
+        ('department_settings', {score}, lambda: save(h, generation_defaults={'scoring': scored(31)})),
+        ('department_settings', {score}, lambda: command('score.settings', {'definition': scored(32)}, stored(h, score)[-1].revision)),
+        ('department_settings', {score}, lambda: command(
+            'score.settings.rollback', {'version_id': stored(h, score)[-2].id}, stored(h, score)[-1].revision)),
+        ('department_settings', {display_, score}, lambda: save(h, print_min_scale=0.8, generation_defaults={'scoring': scored(33)})),
+    ]
+    for step, (kind, writes, act) in enumerate(saves):
+        before = {model: len(stored(h, model)) for model in (display_, score)}
+        act()
+        with transaction(h.app.state.engine) as db:
+            row = db.execute(select(m.DefinitionHistory.kind, m.DefinitionHistory.snapshot).where(
+                m.DefinitionHistory.object_id == department, m.DefinitionHistory.kind.in_(settings_history.DEPARTMENT_KINDS))
+                .order_by(m.DefinitionHistory.object_revision.desc()).limit(1)).one()
+        assert row.kind == kind, step
+        for model, count in before.items():
+            now = stored(h, model)
+            assert len(now) - count == ((1 if count else 2) if model in writes else 0), (step, model)
+            if model in writes:
+                read = settings_history._scoring if model is score else dict
+                assert read(now[-1].definition) == read(row.snapshot[settings_history.SNAPSHOT_KEY[model]]), (step, model)
+
+
+def migration_0140(db):
+    """The migration's own statement that keeps what a department had as its first scoring version."""
+    path, = Path(__file__).resolve().parents[1].glob('migrations/versions/0140_*.py')
+    spec = importlib.util.spec_from_file_location('migration_0140', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class Filled(Exception):
+        pass
+
+    class Op:
+        def create_table(self, *_, **__): pass
+        def create_index(self, *_, **__): pass
+
+        def execute(self, statement):
+            assert statement.startswith('INSERT INTO score_settings_versions')
+            db.execute(text(statement))
+            raise Filled
+    module.op = Op()
+    with pytest.raises(Filled):
+        module.upgrade()
+
+
+def test_the_first_scoring_version_of_an_older_department_can_be_restored(on_each):
+    """Migration 0140 kept the options whole, not only the scoring: the way back to them reads the scoring out of them."""
+    h = on_each
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        department.generation_defaults = s.GenerationOptions().model_dump(mode='json')
+        db.flush()
+        assert not db.scalars(select(m.ScoreSettingsVersion)).all()
+        migration_0140(db)
+    first, = stored(h, m.ScoreSettingsVersion)
+    assert 'scoring' in first.definition and 'weights' not in first.definition
+    was = me(h)[0]['generation_defaults']['scoring']
+    save(h, generation_defaults={'scoring': {'weights': {**was['weights'], 'fairness': 41}}})
+    undo = entries(h, section='auto_schedule')[0]['undo']
+    assert undo['payload']['version_id'] == first.id and undo['latest']
+    redo(h, 'admin', undo)
+    assert me(h)[0]['generation_defaults']['scoring'] == was
+    assert stored(h, m.ScoreSettingsVersion)[-1].definition == {part: was[part] for part in ('weights', 'strengths')}
+
+
+def test_the_first_scoring_version_without_one_before_offers_nothing(h):
+    """v0.1.0 kept no baseline: its first scoring save has no version before it, and it is what is in force."""
+    save(h, reason='Synthetic start', print_min_scale=0.9)
+    restorable_saves(h, 'auto_schedule', [44], [datetime(2026, 1, 5, 9, tzinfo=timezone.utc)])
+    saved = next(entry for entry in entries(h, section='auto_schedule') if 'scoring.weights.fairness' in said(entry))
+    assert said(saved)['scoring.weights.fairness'][1] == 44 and not saved.get('undo') and not saved.get('no_restore')

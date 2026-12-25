@@ -97,7 +97,7 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   The CI guard `tests/legend_guard.py` (`assert_legend_matches`) renders each view with every kind of mark, then fails
   on a stamped mark with no entry, an entry with no mark, or a mark of the shared vocabulary (`MARKS`) drawn unstamped.
   `data-lg-self` is the only exception: an element whose own words are its whole meaning (the Rotation board's palette,
-  and a #tag or rank chip that names its own tag or rank on a screen without a key). A band, swatch or mark that stands
+  a #tag or rank chip that names its own tag or rank on a screen without a key, and Home's **Away today**, whose rows each say their kind). A band, swatch or mark that stands
   for a value it does not name is never self-explained: it goes through the key (`tests/test_web_ssot_guards.py` lists the
   allowed places). The session panel has its own key (its pills' duty hue and its team boxes); Year keys its today ring
   and the underline of a named date.
@@ -261,7 +261,7 @@ can act on its next step and never repeats a Needs you row; a credentialer gets 
 is not a coordinator **Decided requests**. Needs you holds only what this person may act
 on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column then holds **My next duties**
 (staff on a phone: **Coming up**, after a hero card for the next duty: when, the place, the duty, who they are with, then Offer swap, Add to calendar and Can’t make it; the colleagues come from one read of that duty's day, which fails and retries on its own line and says when the role may not read it; Add to calendar is drawn once its place is known, on the card, or beside Coming up when the duties could not be read, so it never moves under a tap), **My requests** (own,
-not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind, "N people", or "Nobody"; the reason only as Department details allow) and **Notices** (the first four lines as written, **More** when there is more; line breaks kept, web addresses are links, nothing else is markup). Every card loads, fails and retries alone; a planner's footer
+not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind beside its word, so no key; "N people", or "Nobody"; the reason only as Department details allow) and **Notices** (the first four lines as written, **More** when there is more; line breaks kept, web addresses are links, nothing else is markup). Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
 With nothing else for the side column, Notices joins the main column, so no column stands empty.
 On a desktop staff Home's **Coming up** is a calendar under the next duty (`home_weeks.ts`), so the same duties are never listed twice: this week and the four after it, from the organisation's first weekday, their own duties and time

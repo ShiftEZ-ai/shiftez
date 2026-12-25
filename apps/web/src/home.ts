@@ -999,11 +999,12 @@ function awayToday(ctx:Context,today:string){
     const kind=(e:Row)=>e.kind==='rotation'?'Rotation':e.leave_type_name||(leaveShown()==='none'?'Away':(String(e.label).split(' · ')[1]||String(e.label).replace(/^./,c=>c.toUpperCase())));
     const hue=(e:Row,k:string)=>colourOf(e.leave_type_id?leaveTypes().find(t=>t.id===e.leave_type_id):undefined,k.toLowerCase());
     const last=(e:Row)=>toLocal(new Date(Date.parse(e.end)-1).toISOString(),zone).slice(0,10);
-    const LIMIT=8,key=legend('Key');
-    return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e),dot=()=>el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'});
-      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),personRef(e.person_id,names.get(e.person_id),ctx.navigate,{class:'truncate',missing:'Someone'}),
+    const LIMIT=8;
+    // Each row says its kind in words, so the dot needs no key.
+    return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e);
+      return el('li',{'data-lg-self':''},el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'}),personRef(e.person_id,names.get(e.person_id),ctx.navigate,{class:'truncate',missing:'Someone'}),
         el('small',{class:'muted'},until<=today?k:`${k} · to ${leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
-      away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null),key.root];
+      away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null)];
   });
 }
 

@@ -93,7 +93,7 @@ def test_export_pages_keep_the_stamps_and_the_key_on_every_page(browser, live_se
 
 
 @pytest.mark.parametrize('role', ['coordinator', 'staff'])
-def test_home_tags_and_away_dots_are_keyed(browser, live_server, h, role):
+def test_home_tags_are_keyed_and_away_dots_are_named_in_their_row(browser, live_server, h, role):
     populated(h)
     context, page = sign_in(browser, live_server, role)
     try:
@@ -103,8 +103,10 @@ def test_home_tags_and_away_dots_are_keyed(browser, live_server, h, role):
             today = main.locator('.home-today')
             expect(today.locator('.home-strip-now .wk-tag.lead')).to_have_text('TL')
             expect(main.locator('.home-away-list li')).to_have_count(1)
-            names = assert_legend_matches(page, root='#main', expect_marks=['tag:lead'])
-            assert any(n.startswith('k:') for n in names), sorted(names)  # the away dot's kind
+            assert_legend_matches(page, root='#main', expect_marks=['tag:lead'])
+            away = main.locator('.home-away')
+            expect(away.get_by_text('Annual', exact=False)).to_have_count(1)  # beside the name, never again in a key
+            expect(away.locator('.view-legend')).to_have_count(0)
         else:
             # The duty's own tag (the hero's key draws the same TL swatch beside "Team lead").
             expect(main.locator('.home-hero > p .wk-tag.lead')).to_have_text('TL')

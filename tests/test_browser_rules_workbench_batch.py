@@ -312,8 +312,8 @@ def test_numbers_being_typed_stay_while_the_open_rules_check_answers(browser, li
     """The page opens on a rule and has it checked. Whoever is quicker than that answer keeps what they typed."""
     two_rules(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
-    held = []
-    page.route('**/api/rules/catalogue/*/check', lambda route: held.append(route))
+    held, released = [], []
+    page.route('**/api/rules/catalogue/*/check', lambda route: route.continue_() if released else held.append(route))
     try:
         with page.expect_request(lambda asked: asked.url.endswith('/check')):
             navigate(page, 'rules')
@@ -323,6 +323,7 @@ def test_numbers_being_typed_stay_while_the_open_rules_check_answers(browser, li
         window = page.get_by_role('dialog', name='Numbers')
         window.get_by_label('Max', exact=True).fill('2')
         with page.expect_response(lambda reply: reply.url.endswith('/check')):
+            released.append(True)  # Apply asks for a check of its own
             for route in held:
                 route.continue_()
         drawn(page)

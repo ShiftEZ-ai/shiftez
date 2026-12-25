@@ -546,8 +546,6 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
         return answers[key]
     def unknown(copies):
         return any(answers.get(id(c), False) is None for c in copies)
-    def authored(copy):  # whom and where as written: a tag by its id, not its members
-        return copy.get('_authored_scope') or copy['definition'].get('scope') or {}
     def night(copy):
         end = until.get(id(copy))
         return ({}, '') if end is None else ({'until': end.isoformat()}, f'For a duty that runs until {end:%a %H:%M}. ')
@@ -562,7 +560,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
                 safety = s.safety_rule(c['definition'])
                 line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
-                               "applies": True, "rule": c["definition"]["rule"], "scope": authored(c), "own_line": line, "overridden_by": [], "overrides": [],
+                               "applies": True, "rule": c["definition"]["rule"], "scope": line_scope(c), "own_line": line, "overridden_by": [], "overrides": [],
                                **extra, "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
             if unknown(mine):
@@ -587,10 +585,25 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
-                       "applies": hit is not None, "rule": base["definition"]["rule"], "scope": authored(base), "own_line": line,
+                       "applies": hit is not None, "rule": base["definition"]["rule"], "scope": line_scope(base), "own_line": line,
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
                        **extra, "why": why})
     return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
+
+
+def line_scope(copy):
+    """Who, where, days and hours as they were written: a tag by its id (read with `with_tags(explain=True)`), and
+    without the conditions precedence adds for the checks."""
+    from packages.domain.conditions import INTERNAL
+    def kept(node):
+        if 'conditions' not in node:
+            return None if node.get('field') in INTERNAL else node
+        lines = [line for child in node['conditions'] if (line := kept(child)) is not None]
+        if len(lines) == 1 < len(node['conditions']) and 'conditions' in lines[0]:
+            return lines[0]  # precedence had wrapped the line's own conditions
+        return {**node, 'conditions': lines} if lines else None
+    scope = copy.get('_authored_scope') or copy['definition'].get('scope') or {}
+    return {**scope, 'conditions': kept(scope['conditions'])} if scope.get('conditions') else scope
 
 
 def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None, details=False, policy_id=None, line_id=None, *, people=None):

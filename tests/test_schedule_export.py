@@ -700,9 +700,9 @@ def test_every_minute_is_stored_as_itself_and_never_a_moment_before():
         wall = [at.astimezone(zone).replace(tzinfo=None) for at in instants]
         assert len(stored) == 1440 and len({(w.hour, w.minute) for w in wall}) == {"2026-03-29": 1380}.get(night, 1440 if night == "2026-12-21" else 1380)
         for text, at in zip(stored, wall):
-            seconds = float(text) * 86400
+            stored_at = float(text) * 86400
             whole = (at - datetime(1899, 12, 30)).total_seconds()
-            assert abs(seconds - whole) < .001 and int(seconds + .0005) // 60 == whole // 60, (text, at)
+            assert abs(stored_at - whole) < .001 and int(stored_at + .0005) // 60 == whole // 60, (text, at)
 
 
 def test_findings_in_the_workbook_have_the_departments_clock_too():

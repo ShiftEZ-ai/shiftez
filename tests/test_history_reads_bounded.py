@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import event, func, select, text
 
-from apps.api import models as m
+from apps.api import input_changes, models as m
 from apps.api.db import transaction
 from apps.api.services import audit_log, common, home
 from apps.worker import cover_alerts, main as worker
@@ -136,3 +136,16 @@ def test_cover_alerts_are_looked_for_once_a_minute_and_again_while_some_are_foun
 def test_queries_are_never_compiled(pg):
     with transaction(pg.app.state.engine) as db:
         assert db.scalar(text('SHOW jit')) == 'off'
+
+
+@BOTH
+def test_the_watermark_is_the_last_recorded_event_of_this_department(h, monkeypatch):
+    engine, department = h.app.state.engine, h.seed['department_id']
+    monkeypatch.setattr(input_changes, 'WATERMARK_EVENTS', 5)
+    # Recorded last with an earlier time than others of its batch, as when several events are written at once.
+    add_events(h, [{'created_at': START + timedelta(days=1, minutes=n)} for n in (3, 1, 2)] + [{'created_at': START}] * 20)
+    add_events(h, [{'created_at': START + timedelta(days=2, minutes=n)} for n in (3, 1, 2)])
+    with transaction(engine) as db:
+        last = db.scalar(select(func.max(m.AuditEvent.seq)).where(m.AuditEvent.department_id == department))
+        assert input_changes.watermark(db, department) == last
+        assert input_changes.watermark(db, 'another-department') == 0

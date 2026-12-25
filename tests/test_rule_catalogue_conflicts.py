@@ -12,6 +12,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain import cp_sat
 from packages.domain.validation import evaluate
+from tests.test_rule_catalogue_in_force import add_policy
 
 
 def line(**fields):
@@ -215,17 +216,23 @@ def test_the_line_in_force_keeps_its_hints_wherever_a_copy_stands(h, case):
 
 
 def test_a_copy_of_another_strength_lends_it_to_no_other_line(h):
-    """A strength left blank is a broader line's. A copy that is a must must not make it one: it would win over the limit of everyone."""
+    """A strength an older rule left blank is a broader line's: here advice, as of the rank. A copy of the rank's line that is a
+    must makes it none: this person's number would seem to replace the must of everyone."""
     a, week = h.seed['people'][0], {'max_duties': {'window': 'week'}}
 
     def limit(value, level, who=None):
         return line(numbers={'max': {'value': value, 'level': level}}, settings=week, **({'who': who} if who else {}))
+
+    def checked(lines):
+        response = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines})
+        assert response.status_code == 200, response.text
+        return response.json()
     lines = [limit(6, 'mandatory'), limit(4, 'medium', rank(h.seed['category'])), limit(5, None, person(a))]
-    alone = check(h, 'workload_limit', lines)
-    assert all(row['line_id'] != lines[0]['id'] for row in alone['overlaps'])  # advice, as its rank's: the must of everyone stays
-    copy_of = {**limit(4, 'mandatory', rank(h.seed['category']))}
-    for at in (0, 2, 3):
-        found = check(h, 'workload_limit', [*lines[:at], copy_of, *lines[at:]])
+    add_policy(h, {'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2, 'lines': lines}, approved_by=h.seed['identities']['approver'])
+    alone = checked(lines)
+    assert [(row['line_id'], row['winner_ids']) for row in alone['overlaps']] == [(lines[1]['id'], [lines[2]['id']])]
+    for at in range(4):
+        found = checked([*lines[:at], limit(4, 'mandatory', rank(h.seed['category'])), *lines[at:]])
         assert len(found['duplicates']) == 1 and found['issues'] == []
         assert by_id(found) == by_id(alone), at
 

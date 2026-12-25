@@ -269,6 +269,30 @@ def test_without_a_covered_line_the_verdict_stays_and_only_its_own_findings_go(h
     assert named > 15 and spoken > 5 and several > 2
 
 
+@pytest.mark.parametrize('seed', range(5))
+def test_a_covered_line_among_blank_strengths_changes_no_verdict(h, rota, seed):
+    """Everyone's, a rank's and one person's limit at one place, most of them blank, beside a must around them: who takes a number
+    from whom then hangs on the person."""
+    rng, (a, b, c), clinics = random.Random(seed), h.seed['people'], h.seed['services'][:2]
+    spoken = blank = 0
+    while blank < 20:
+        key, entry, week = 'max', rng.choice(ADVISED), {'settings': WEEK}
+        same = {'where': rng.choice([one('service_ids', clinics[0]), one('location_ids', SITE)]), **(week if entry == 'workload_limit' else {})}
+        strength = lambda: rng.choice([None, None, None, 'mandatory', 'medium'])  # noqa: E731
+        lines = [line(key, rng.randint(1, 4), strength(), **same), line(key, rng.randint(1, 4), strength(), who=one('category_ids', h.seed['category']), **same),
+                 line(key, rng.randint(1, 4), strength(), who=one('person_ids', a), **same),
+                 line(key, rng.randint(1, 3), who=rng.choice([None, one('person_ids', b, c)]), **{k: v for k, v in same.items() if k != 'where'})]
+        policy = rule(entry, lines, 'd')
+        ids = [lines[n]['id'] for n in without_effect(policy, reach(policy, [a, b, c]), PLACES)]
+        if not ids or all(number['level'] for row in lines for number in row['numbers'].values()):
+            continue
+        blank += 1
+        for _ in range(2):
+            data = with_shifts(rota, [(rng.randint(4, 9), rng.choice([8, 13, 18]), clinics[0], ROOM, [a, *rng.sample([b, c], rng.randint(0, 2))]) for _ in range(8)])
+            spoken += bool(assert_covered(data, entry, lines, set(ids)))
+    assert spoken > 5
+
+
 def test_the_check_says_it_once_on_the_line(h):
     a = h.seed['people'][0]
     lines = [line('max', 2, settings=WEEK), line('max', 4, settings=WEEK, who=one('person_ids', a), weekdays=[0, 1, 2, 3, 4])]

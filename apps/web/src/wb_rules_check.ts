@@ -2,18 +2,19 @@
  *  replaces. The server decides (/api/policies/applies); this only draws its answer. */
 import {el,select,field,badge,formatDate,departmentToday,readFailed,emptyLine,plural} from './dom.js';
 import {get,sessionChanged} from './api.js';
-import {dateValue} from './date_picker.js';
+import {dateValue,lastIncludedDate,shortRange} from './date_picker.js';
 import {peopleChoices} from './forms.js';
 import {pills,treeText,settingsOf,linesOf,type Entry} from './rule_catalogue.js';
 import {personName} from './person_label.js';
-import {copyNumbers} from './rule_view.js';
+import {copyNumbers,openRulesWords,partExceptionWords} from './rule_view.js';
 import {working} from './loading.js';
 import {whenShort,ruleIcon,storedNumber,sayKey,linkButton,type RulesDesk} from './wb_rules_model.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import type {RuleLine} from './generated.js';
 
-type Applies={policy_id:string;name:string;kind:string;severity:string;applies:boolean;rule:Row;own_line:{id:string;line:number;slot:string}|null;overridden_by:unknown;why:string};
+type Applies={policy_id:string;name:string;kind:string;severity:string;applies:boolean;rule:Row;own_line:{id:string;line:number;slot:string}|null;overridden_by:unknown;why:string;
+  /** An approved exception for them on this day. `whole`: it holds the whole period the rule counts, so the check lifts the rule. */exception?:{id:string;starts_on:string;ends_on:string;whole:boolean}};
 /** Whom and which day were asked about last, while this page is used. */
 const last={person:'',day:'',name:'',lines:new Map<string,'wins'|'replaced'>()};
 export const askedNow=()=>last.person&&last.lines.size?{name:last.name,lines:last.lines}:null;
@@ -22,19 +23,20 @@ export const forgetAsked=()=>{last.person='';last.day='';last.name='';last.lines
 export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day:string)=>void,answered:()=>void):{root:HTMLElement;start:()=>void;turned:()=>void}{
   const who=select('Person',peopleChoices(ctx),last.person),day=field('Day','date',last.day||departmentToday(),{required:true}),out=el('div',{class:'wr-applies','aria-live':'polite'});
   who.wrap.dataset.lookup='';day.wrap.dataset.lookup='';
-  let request=0,answer:{rules:Applies[];on:string;person:string;first:string}|null=null;
-  const show=()=>{const {rules,on,person}=answer!;answer!.first=desk.current();out.replaceChildren(...draw(rules,on),linkButton('See on the Schedule',()=>schedule(person,on)));};
+  let request=0,answer:{rules:Applies[];open:string;on:string;person:string;first:string}|null=null;
+  const show=()=>{const {rules,open,on,person}=answer!;answer!.first=desk.current();out.replaceChildren(open?el('p',{class:'notice warning',role:'note'},open):'',...rules.length||!open?draw(rules,on):[],linkButton('See on the Schedule',()=>schedule(person,on)));};
   async function run(){
     const current=++request,person=who.input.value,on=dateValue(day.input);last.person=person;last.day=on||'';answer=null;
     if(!person||!on){last.lines=new Map();out.replaceChildren(emptyLine('Choose a person to see the number each rule gives them.'));answered();return;}
     out.replaceChildren(working('Finding the rules…'));
     try{
-      const {rules}=await get<{rules:Applies[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}`);if(current!==request)return;
+      const {rules,incomplete}=await get<{rules:Applies[];incomplete:{name:string}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}&partial=true`);if(current!==request)return;
       const name=personName(person);
       last.name=name;last.lines=new Map();
-      for(const r of rules)if(r.own_line&&last.lines.get(r.own_line.id)!=='wins')last.lines.set(r.own_line.id,r.applies?'wins':'replaced');
+      // A line that an approved exception lifts does not hold for them, and none takes its place.
+      for(const r of rules)if(r.own_line&&!r.exception?.whole&&last.lines.get(r.own_line.id)!=='wins')last.lines.set(r.own_line.id,r.applies?'wins':'replaced');
       // The session decides the rest (its clinic, duty type and hours): the Schedule shows that day's.
-      answer={rules,on,person,first:''};show();answered();
+      answer={rules,open:openRulesWords(incomplete.map(r=>r.name)),on,person,first:''};show();answered();
     }catch(error){if(current===request&&!sessionChanged(error))out.replaceChildren(readFailed('the rules',error,()=>void run()));}
   }
   function draw(rules:Applies[],on:string):Node[]{
@@ -48,26 +50,32 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     return [...groups.values()].sort((a,b)=>Number(b.e?.id===desk.current())-Number(a.e?.id===desk.current())||Number(own(b))-Number(own(a))).map(({e,name,rows})=>{
       const lineOf=(r:Applies)=>lineIn(e,r),personal=rows.some(r=>named(e,r))||!e;
       const head=e?wbHead(e):el('h3',{},name);
-      if(!personal&&rows.length>4)return el('section',{},head,el('p',{class:'wr-hint'},`${plural(rows.length,'line')} by place, the same for everyone`));
-      const wins=new Map<string,{l:RuleLine;n:number;r:Applies}>(),plain:Applies[]=[],lost:RuleLine[]=[];
-      for(const r of rows){const l=lineOf(r);if(!l){plain.push(r);continue;}if(!r.applies){if(!lost.includes(l))lost.push(l);continue;}
-        const k=oneClinic(l)?sayKey(l)+JSON.stringify(besides(l)):l.id,was=wins.get(k);if(was){if(was.l!==l)was.n++;}else wins.set(k,{l,n:1,r});}
+      if(!personal&&rows.length>4&&!rows.some(r=>r.exception))return el('section',{},head,el('p',{class:'wr-hint'},`${plural(rows.length,'line')} by place, the same for everyone`));
+      // A line gives a number each for its minimum and its maximum: the ones it won for them, which need not be all it says.
+      const wins=new Map<string,{l:RuleLine;n:number;rs:Applies[]}>(),plain:Applies[]=[],lost:RuleLine[]=[],given=new Map<RuleLine,Applies[]>();
+      for(const r of rows){const l=lineOf(r);if(!l){plain.push(r);continue;}if(!r.applies){if(!lost.includes(l))lost.push(l);continue;}(given.get(l)||given.set(l,[]).get(l)!).push(r);}
+      for(const [l,rs] of given){const k=(oneClinic(l)?sayKey(l)+JSON.stringify(besides(l)):l.id)+rs.map(r=>r.own_line!.slot+(r.exception?.id||'')).sort().join(),was=wins.get(k);if(was)was.n++;else wins.set(k,{l,n:1,rs});}
       const still=lost.filter(l=>![...wins.values()].some(w=>w.l===l));
-      const won=[...wins.values()],mine=won.filter(w=>w.l.who?.conditions?.length),others=won.length>6&&mine.length?won.filter(w=>!mine.includes(w)):[],first=others.length?mine:won;
-      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,r})=>row(e!,l,n,r.why)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),copyNumbers(r.rule,r.severity),r.applies?'':badge('Replaced','neutral')))),
+      const won=[...wins.values()],mine=won.filter(w=>w.l.who?.conditions?.length),others=won.length>6&&mine.length?won.filter(w=>!mine.includes(w)&&!w.rs.some(r=>r.exception)):[],first=others.length?won.filter(w=>!others.includes(w)):won;
+      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),r.exception?.whole?el('s',{},copyNumbers(r.rule,r.severity)):copyNumbers(r.rule,r.severity),r.exception?exceptionBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
         first.length>10?el('p',{class:'wr-hint'},`${first.length-10} more`):'',
         others.length?el('p',{class:'wr-hint'},`${plural(others.length,'line')} by place, the same for everyone`):'',
-        still.length?el('details',{},el('summary',{},`Replaced for this person (${still.length})`),el('ul',{},...still.map(l=>row(e!,l,1,'',true)))):'');
+        still.length?el('details',{},el('summary',{},`Replaced for this person (${still.length})`),el('ul',{},...still.map(l=>row(e!,l,1,[])))):'');
     });
   }
   const wbHead=(e:Entry)=>{const b=el('button',{type:'button',class:'wr-applies-rule'},ruleIcon(e.id,14),el('span',{},e.name));b.addEventListener('click',()=>desk.open(e.id));return el('h3',{},b);};
   /** The one clinic a line names (with or without a duty type), and what it names besides. */
   const oneClinic=(l:RuleLine)=>l.where?.match!=='any'&&!!l.where?.conditions?.some(c=>'field' in c&&c.field==='service_ids'&&(c.op||'any')==='any'&&(c.values as string[]|undefined)?.length===1);
   const besides=(l:RuleLine)=>({match:'all' as const,conditions:(l.where?.conditions||[]).filter(c=>!('field' in c&&c.field==='service_ids'))});
-  function row(e:Entry,l:RuleLine,n:number,why:string,lost=false):HTMLElement{
-    const names=desk.list().names,big=storedNumber(desk.list(),e,l),where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
+  const days=(x:NonNullable<Applies['exception']>)=>shortRange(x.starts_on,lastIncludedDate(x.ends_on));
+  const exceptionBadge=(x:NonNullable<Applies['exception']>)=>x.whole?badge(`Approved exception ${days(x)}`,'info'):badge('Exception for part','info','',{tip:partExceptionWords(days(x))});
+  /** One line with the numbers it gives them (`rs`); none: another line took its place. */
+  function row(e:Entry,l:RuleLine,n:number,rs:Applies[]):HTMLElement{
+    const won=new Set(rs.flatMap(r=>r.own_line!.slot.split('+'))),part=rs.length>0&&(['min','max','target'] as const).some(k=>l.numbers[k]?.value!=null&&!won.has(k)),exceptions=[...new Map(rs.flatMap(r=>r.exception?[[r.exception.id,r.exception] as const]:[])).values()];
+    const lost=!rs.length||rs.every(r=>r.exception?.whole),why=[...new Set(rs.map(r=>r.why))].join(' ');
+    const names=desk.list().names,stored=storedNumber(desk.list(),e,l),big=part?{...stored,number:el('span',{},...rs.map(r=>copyNumbers(r.rule,r.severity))),levels:[]}:stored,where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
     const b=el('button',{type:'button',class:'wr-num','aria-label':`${big.number.textContent} ${big.unit}: open this line`},lost?el('s',{},big.number):big.number,big.unit?el('small',{},big.unit):'');b.addEventListener('click',()=>desk.open(e.id,l.id));
-    return el('li',{},b,el('span',{class:'wr-applies-level'},...big.levels),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),why?el('small',{class:'wr-applies-why'},why):'');
+    return el('li',{},b,el('span',{class:'wr-applies-level'},...big.levels),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(exceptionBadge)):'',why&&!lost?el('small',{class:'wr-applies-why'},why):'');
   }
   who.input.addEventListener('change',()=>void run());day.input.addEventListener('change',()=>void run());
   return {root:el('div',{class:'wr-check'},el('div',{class:'wr-check-ask'},who.wrap,day.wrap),out),/** Once the rules are there: asks again for whoever was asked about last. */start:()=>void run(),/** Another rule is open: it comes first. */turned:()=>{if(answer&&answer.first!==desk.current())show();}};

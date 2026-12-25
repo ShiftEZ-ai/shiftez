@@ -27,11 +27,41 @@ def approve(h, exc):
     return h.command('approver', 'exception.approve', {'reason': REASON}, exc['id'], exc['revision'])['record']
 
 
-def test_which_rule_applies_shows_the_exception_instead_of_the_number(browser, live_server, h):
+def excepted(h):
+    """A limit for each day and one for each week, both with an exception of four days for the first person."""
     policy = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'day'}, exception=True)
     weekly = h.policy({'kind': 'max_duties', 'maximum': 9}, exception=True)
     for rule in (policy, weekly):
         approve(h, ask(h, rule, day(-1), day(3)))
+    return policy, weekly
+
+
+def test_beside_the_rules_a_number_that_an_exception_lifts_is_struck_out(browser, live_server, h):
+    policy, weekly = excepted(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        side = page.get_by_role('complementary', name='Beside the rule')
+        choose = "(s, id) => { s.value = id; s.dispatchEvent(new Event('change', {bubbles: true})); }"
+        row, part = (side.locator('.wr-applies section').filter(has_text=rule['name']) for rule in (policy, weekly))
+        side.locator('select').first.evaluate(choose, h.seed['people'][0])
+        expect(row.locator('s .rule-num')).to_contain_text('3')
+        expect(row).to_contain_text('Approved exception')
+        # Four days never hold a whole week: that number still counts, and says so.
+        expect(part.locator('.rule-num')).to_contain_text('9')
+        expect(part.locator('s')).to_have_count(0)
+        expect(part).to_contain_text('Exception for part')
+        side.locator('select').first.evaluate(choose, h.seed['people'][1])
+        expect(row.locator('.rule-num')).to_contain_text('3')
+        expect(side.locator('.wr-applies')).not_to_contain_text('xception')
+        expect(side.locator('.wr-applies s')).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.todays_rules
+def test_which_rule_applies_shows_the_exception_instead_of_the_number(browser, live_server, h):
+    policy, weekly = excepted(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')

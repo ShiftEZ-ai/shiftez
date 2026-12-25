@@ -480,3 +480,37 @@ def test_a_rule_on_the_week_opens_its_details_beside_it(browser, live_server, h)
         assert errors == []
     finally:
         context.close()
+
+
+def test_a_line_that_an_exception_lifts_holds_neither_beside_the_rule_nor_in_the_week(browser, live_server, h):
+    flag(h, legacy=False)
+    who, clinic = h.seed['people'][0], h.seed['services'][0]
+    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 3, 'level': 'mandatory'}}, measure='duties', period={'kind': 'calendar_day'}, who=person(who))])
+    v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
+    both = {'match': 'all', 'conditions': [*at('service_ids', clinic)['conditions'], *at('assignment_type_ids', h.seed['type'])['conditions']]}
+    v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}}), line({'min': {'value': 2, 'level': 'mandatory'}}, where=both)])
+    day = dt.date.fromisoformat(TEST_NOW[:10])
+    with transaction(h.app.state.engine, write=True) as db:
+        stored = db.get(m.Policy, rule['id'])
+        stored.definition = {**stored.definition, 'exception_allowed': True}
+    asked = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': who, 'starts_on': str(day - dt.timedelta(days=1)),
+                      'ends_on': str(day + dt.timedelta(days=2)), 'reason': 'Synthetic exception'})['record']
+    h.command('approver', 'exception.approve', {'reason': 'Synthetic exception'}, asked['id'], asked['revision'])
+    choose = "(s, id) => { s.value = id; s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        side = page.get_by_role('complementary', name='Beside the rule')
+        side.locator('select').first.evaluate(choose, who)
+        row = side.locator('.wr-applies li').filter(has_text='Approved exception')
+        expect(row.locator('s .rule-num')).to_contain_text('3')
+        expect(page.locator('.wr-card').first).not_to_have_class(re.compile('is-wins'))
+        view(page, 'Week map')
+        page.locator('.wr-week').get_by_role('button', name='A person').click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        beside = page.locator('.wr-week-side')
+        expect(beside.get_by_role('button', name=re.compile('^Days in a row'))).to_be_visible()
+        expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).to_have_count(0)
+        expect(beside).to_contain_text('As on ')
+        assert errors == []
+    finally:
+        context.close()

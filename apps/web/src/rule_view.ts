@@ -142,6 +142,8 @@ export function numbersEl(parts:NumberPart[],from:(id:string)=>string=()=>'a bro
   return el('span',{class:'rule-num'},...parts.flatMap((x,i)=>one===null&&x.level!=null&&runEnds(parts,i)?[num(x),' ',levelBadge(x.level,parts.find(p=>p.level===x.level&&p.reason)?.reason)]:[num(x)]),...(one?[' ',levelBadge(one.level,one.reason)]:[]));
 }
 const inheritedEl=(text:string,source:string)=>el('span',{class:'rc-inh','data-tip':`Inherited from ${source}`,'aria-label':`${text.replace('↰','')}, inherited from ${source}`},text);
+/** Said of an approved exception that holds only a part of the period a rule counts: the number still counts. */
+export const partExceptionWords=(days:string)=>`The approved exception (${days}) lifts it only for a period wholly inside those days.`;
 /** A checked copy's numbers (Which rule applies?): "≤ 5" and its strength. */
 export function copyNumbers(rule:Row,severity:string):HTMLElement{
   const l=ruleLimits(rule),level=severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};

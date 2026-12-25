@@ -2,7 +2,7 @@
  *  with its team, next, leave, every visible contact (tap to copy, Call / Message where configured), hours against the
  *  limit in force, clinics and skills, and how many rules apply. It comes from GET /api/people/{id}/card (sections and
  *  contacts the server permits) and the contact-type rows; nothing about a type, label or visibility is decided here. */
-import {bidi,el,keepFocus,button,formButton,opensForm,icon,iconButton,note,notify,formatDate,formatDay,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,labelOf,colourOf,holdsLists,overflowMore,type Child,departmentToday} from './dom.js';
+import {bidi,el,keepFocus,focusQuietly,button,formButton,opensForm,icon,iconButton,note,notify,formatDate,formatDay,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,labelOf,colourOf,holdsLists,overflowMore,type Child,departmentToday} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,sessionChanged,sessionKey,ApiError} from './api.js';
 import {skeleton} from './loading.js';
@@ -54,9 +54,9 @@ function mount(m:Mounted){
 
 export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
   const box=el('div',{class:'pc'}),opened=new Set<string>(),who=()=>`${ctx.me?.identity_id}|${ctx.me?.department?.id}`,owner=who();
-  let shown:PersonCard|null=null,drawn='',reading=false;
+  let shown:PersonCard|null=null,drawn='',reading=false,again=false;  // `again`: something changed while it was read
   const load=async()=>{
-    if(reading)return;reading=true;const generation=sessionKey(),over=()=>generation!==sessionKey();
+    if(reading)return;reading=true;again=false;const generation=sessionKey(),over=()=>generation!==sessionKey();
     if(!shown)box.replaceChildren(skeleton('lines','Loading…'));  // later the old card stands until the new one is there
     try{
       const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
@@ -73,18 +73,27 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
       if(!shown||e instanceof ApiError&&(e.status===403||e.status===404)){shown=null;box.replaceChildren(failed);}
       else if(!box.querySelector(':scope>.pc-failed'))box.prepend(el('div',{class:'pc-failed'},failed));
       drawn='';
-    }finally{reading=false;if(over()||shown&&!cardCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed'))checkSoon();}  // changed while it was read
+    }finally{reading=false;if(again||over()||shown&&!cardCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed'))checkSoon();}  // changed while it was read
   };
   const m:Mounted={check:()=>{if(!box.isConnected||who()!==owner){mounted.delete(m);return;}
     if(document.querySelector('dialog.login-resume')){checkSoon();return;}  // whoever signs in over the page is not known yet
-    if(shown?!cardCurrent(p.id,shown):!reading)void load();},
+    if(reading){again=true;return;}
+    if(!shown||!cardCurrent(p.id,shown))void load();},
     clear:()=>{shown=null;drawn='';box.replaceChildren();}};
   mount(m);void load();return box;
+}
+/** Swaps part of an open panel: the control in use keeps the focus; when it is gone with the change, the focus goes to the
+ *  panel's open tab (without tabs: its first control), never to the page behind. */
+export function swapInPanel(part:HTMLElement,swap:()=>void){
+  const had=part.contains(document.activeElement);keepFocus(part,swap);
+  if(!had||document.activeElement&&document.activeElement!==document.body)return;
+  const panel=part.closest<HTMLElement>('.dock-panel,.side-panel')||part,next=panel.querySelector<HTMLElement>('[role=tab][aria-selected=true]')||part.querySelector<HTMLElement>('a[href],button');
+  if(next)focusQuietly(next);
 }
 /** The new card in the old one's place: keyboard focus and the panel's scroll place stay. */
 function swapCard(box:HTMLElement,next:(Node|string)[]){
   const scroller=box.closest<HTMLElement>('.dock-body'),at=scroller?.scrollTop;
-  keepFocus(box,()=>box.replaceChildren(...next));
+  swapInPanel(box,()=>box.replaceChildren(...next));
   if(scroller&&at)scroller.scrollTop=at;
 }
 

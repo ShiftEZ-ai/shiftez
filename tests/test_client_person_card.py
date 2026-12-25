@@ -7,7 +7,7 @@ import pytest
 
 from .test_client_app_fragments import node
 from .test_client_bidi import DOM_GLOBALS
-from .test_client_person_summary import CARD, LISTS
+from .test_client_person_summary import CARD, LISTS, summary
 
 NOW = '2026-12-24T09:00:00Z'
 TAGS = [f'Tag {i}' for i in range(12)]
@@ -103,3 +103,14 @@ def test_the_card_draws_a_colleague_and_oneself_as_before(client_modules):
     assert not any(word in colleague for word in (*TAGS, 'Community', 'Cohort 27'))
     own = ' '.join(w for _, w in drawn(client_modules, card(), own=True))
     assert 'Community' in own and 'Cohort 27' in own and not any(tag in own for tag in TAGS)
+
+
+def test_the_note_of_a_leave_is_on_no_card(client_modules):
+    """The card and the hover say the leave's days and kind; its note stands in the Requests tab alone."""
+    leave = [{'start': '2027-01-04T00:00:00Z', 'end': '2027-01-11T00:00:00Z', 'label': 'Annual leave', 'note': 'MARKER NOTE', 'absence_reason': 'MARKER REASON'}]
+    full = card(availability={'availability': leave})
+    for own in (False, True):
+        words = ' '.join(w for _, w in drawn(client_modules, full, LISTS, own=own))
+        assert 'Annual leave' in words and 'MARKER' not in words
+    hover = summary(client_modules, f"m.awayLines({json.dumps(full)},'UTC',Date.parse({json.dumps(NOW)}))")
+    assert [set(line) for line in hover] == [{'dates', 'label'}] and 'MARKER' not in json.dumps(hover)

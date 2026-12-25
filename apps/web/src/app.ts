@@ -135,7 +135,7 @@ import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadU
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
-import {personCard} from './person_card.js';
+import {personCard,swapInPanel} from './person_card.js';
 import {showPersonHover} from './person_summary.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
@@ -9467,7 +9467,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         const place=el('div');held=card&&shown==='overview'?place:null;const next=body(p) as HTMLElement;held=null;
         // The card is moved, not drawn again: the browser takes the focus from a control that moves, so it is given back.
         const on=document.activeElement as HTMLElement|null,back=on&&card?.contains(on)?()=>focusQuietly(on):()=>{};
-        if(view!=='people'){if(lists(next)===lists(root))return;const at=root.scrollTop;keepFocus(root,()=>{place.replaceWith(card!);root.replaceChildren(next);});back();root.scrollTop=at;setHead(fullNameOf(p),sub(p));return;}
+        if(view!=='people'){if(lists(next)===lists(root))return;const at=root.scrollTop;swapInPanel(root,()=>{place.replaceWith(card!);root.replaceChildren(next);back();});root.scrollTop=at;setHead(fullNameOf(p),sub(p));return;}
         if(card)place.replaceWith(card);
         const inside=root.contains(document.activeElement);root.replaceChildren(next);back();setHead(fullNameOf(p),sub(p));
         // The control that opened a form may be gone: focus lost with it goes to the open tab rather than the page.

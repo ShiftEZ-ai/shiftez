@@ -29,8 +29,9 @@ export function awayLines(card:PersonCard,zone:string,now=Date.now()):{dates:str
       return {dates:first===last?first:`${first} – ${last}`,label:String(r.label||'')};});
 }
 
-/** A card's answer is kept until any live change but the inbox's, a save, another day or sign-out (api.ts keptRead). */
-const KEPT:KeptReadOptions={keepScopes:['inbox','feedback'],cap:30};
+/** A card's answer is kept until any live change but the inbox's, a save, another day or sign-out (api.ts keptRead). A read
+ *  on its way when that happens may be older than the change: whoever asks then waits for it and reads once more. */
+const KEPT:KeptReadOptions={keepScopes:['inbox','feedback'],cap:30,queueBehindInFlight:true};
 /** A name must be rested on this much longer than the card takes to open before anything is asked. */
 const REST=220;
 let rest=0;const failed=new Map<string,number>();

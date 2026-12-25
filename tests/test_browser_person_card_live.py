@@ -115,6 +115,16 @@ def test_a_planners_open_card_on_the_schedule_keeps_the_place_while_it_follows(b
         # The records under the card say the same as the card.
         expect(panel.locator('.ph-section').filter(has=page.get_by_role('heading', name='Rank', exact=True))).to_contain_text('Synthetic new rank')
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        # The control in use disappears with a change: the focus goes to the open tab, never to the page behind.
+        pager = next(t for t in h.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'pager')
+        gone = card.get_by_role('button', name='Copy ' + pager['name'], exact=True)
+        gone.focus()
+        kept = next(c for c in h.get('admin', f'/api/people/{trainee}/card')['contacts'] if c['contact_type_id'] == pager['id'])
+        h.command('admin', 'person.contact.set', {'person_id': trainee, 'contact_type_id': pager['id'], 'value': '', 'reason': 'Synthetic removal'},
+                  kept['id'], kept['revision'])
+        reconnect(page)
+        expect(gone).to_have_count(0)
+        expect(panel.get_by_role('tab', name='Overview', exact=True)).to_be_focused()
     finally:
         context.close()
 

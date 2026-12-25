@@ -60,6 +60,28 @@ def test_a_failed_read_keeps_the_card_but_lost_access_leaves_nothing_of_it(clien
     assert got[0][0] == left and got[1][0] == 'Second'
 
 
+HOVER = "const sum=await at('person_summary.js');"
+
+
+def test_pointing_at_the_name_while_the_card_reads_never_keeps_an_answer_from_before_a_change(client_modules):
+    """Change A: the open card reads. Change B while that read is on its way, then somebody points at the same name: the
+    hover does not take the older answer for the new one, and neither does the card."""
+    got = live(client_modules, HOVER + """slow=250;tags=['Second'];change('people');await wait(330);say();
+      tags=['Third'];change('people');const hover=sum.cardRead('p1',true);await wait(1500);say();
+      out.push((await hover).person.tags,(await sum.cardRead('p1',true)).person.tags);""")
+    assert got[0] == ['First', 2]  # the read for change A is on its way
+    assert got[1][0] == 'Third' and got[1][1] <= 4
+    assert got[2] == got[3] == ['Third']
+
+
+@pytest.mark.parametrize('pointing', [False, True], ids=['card alone', 'and a hover'])
+def test_a_change_during_a_read_that_then_fails_is_still_read(client_modules, pointing):
+    hover = "sum.cardRead('p1',true).catch(()=>{});" if pointing else ''
+    got = live(client_modules, HOVER + f"""slow=700;status=503;tags=['Second'];change('people');await wait(330);
+      status=200;tags=['Third'];change('people');{hover}await wait(2600);say();""")
+    assert got[0][0] == 'Third'
+
+
 @pytest.mark.parametrize('then,left', [('', ['Second', 1]), ("ctx.me.identity_id='another';", ['empty', 0]), ("ctx.me.department={id:'elsewhere'};", ['empty', 0])],
                          ids=['same person', 'another account', 'another department'])
 def test_a_new_sign_in_empties_the_card_at_once_and_only_the_same_person_gets_it_back(client_modules, then, left):

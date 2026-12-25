@@ -1,4 +1,5 @@
 import {el,icon,button,releaseToasts,openerOf,returnFocus,type IconName} from './dom.js';
+import {announce,plural} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 
 export interface PaletteItem {group:string;label:string;hint?:string;icon:IconName;keywords?:string;run:()=>unknown}
@@ -14,7 +15,7 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
   const dialog=el('dialog',{class:'palette','aria-label':'Command menu'},
     // No key legend (N-19): the Esc chip says how to leave, on a desktop only (app.css).
     el('div',{class:'palette-search'},icon('search'),input,el('kbd',{},'Esc')),list,status);
-  let active=0,shown:PaletteItem[]=[],serial=0,timer:ReturnType<typeof setTimeout>|undefined,loading=false;
+  let active=0,shown:PaletteItem[]=[],serial=0,saying=0,timer:ReturnType<typeof setTimeout>|undefined,loading=false;
   const close=()=>{serial++;clearTimeout(timer);dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(previous);};
   const run=(item:PaletteItem)=>{
     close();
@@ -25,6 +26,9 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
     }
     item.run();
   };
+  /** How many results there are, said once typing pauses and the answer is there. */
+  const sayCount=(n:number)=>{window.clearTimeout(saying);if(loading||!input.value.trim())return;
+    saying=window.setTimeout(()=>{if(dialog.isConnected)announce(n?plural(n,'result'):'No matches',true);},400);};
   const render=()=>{
     const q=input.value.trim().toLowerCase(),key=compactSearch(q);
     // Several words match each on its own, at a word's start, in any order: "synthetic 4" finds "Synthetic clinician 4".
@@ -47,7 +51,7 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
     // A search shows at most 8 of a group, so one long group (a rule's lines, many rotas) cannot hide the others.
     const per=new Map<string,number>(),fits=(g:string)=>!q||(per.set(g,(per.get(g)||0)+1).get(g)!<=8);
     shown=scored.sort((a,b)=>rank(a)[0]-rank(b)[0]||rank(a)[1]-rank(b)[1]||a.score-b.score||a.i-b.i).filter(x=>fits(x.item.group)).slice(0,40).map(x=>x.item);
-    active=Math.min(active,Math.max(0,shown.length-1));list.replaceChildren();
+    active=Math.min(active,Math.max(0,shown.length-1));list.replaceChildren();sayCount(shown.length);
     if(!shown.length){input.removeAttribute('aria-activedescendant');list.append(el('li',{class:'palette-empty',role:'presentation'},loading?'Searching…':'No matches. Try a page name, a person or an action.'));return;}
     let group='';
     shown.forEach((item,i)=>{

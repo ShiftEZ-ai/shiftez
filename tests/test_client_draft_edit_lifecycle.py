@@ -800,7 +800,7 @@ def test_results_loading_gate_footer_and_submit_never_offer_a_check_and_retry_ke
     got = node(save_harness(client_modules, PAGE)
         + modules(client_modules, ('fix_list.js', 'fixGate,fixPills'),
                   ('rule_check_api.js', 'summaryGateCheck,checkUnfinished,CHECK_STOPPED_WHY,CHECK_INCOMPLETE,CHECK_RESULTS_WAIT'),
-                  ('dom.js', 'button,compact,popup,notYet'))
+                  ('dom.js', 'button,formButton,compact,popup,notYet'))
         + r"""
 const CAPABILITY={COORDINATOR:'coordinator'},permits=()=>true,editableDraft=()=>true,me={identity_id:'u1'},phoneQuery={matches:false};
 let checkUnstarted='',checkJob=null,autoChecking=false,checkStop=null,checkCancelled='',autoCheckKey='',manualRequests=new Map(),

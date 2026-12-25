@@ -3751,6 +3751,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 person_id = actor.person_id
             if person_id:
                 require(person_id in projection["people"], "NOT_FOUND", "Person not found in this publication", 404)
+            if format in {'print', 'assignments', 'ics'}:
+                # A copy taken now says who is absent now, to the readers who see it on the Schedule.
+                from packages.domain.participation import mark_absent
+                from .services.schedule_view import publication_session_flags
+                projection['shifts'] = mark_absent(publication_session_flags(
+                    db, actor, pub, projection['shifts'], projection['timezone']))
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 require(layout in {'day', 'week', 'month'}, 'PRINT_LAYOUT', 'Choose day, week or month')

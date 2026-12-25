@@ -6,7 +6,7 @@ hours use the same intervals. Earlier snapshots without segments remain valid.
 """
 from datetime import timedelta
 from functools import cache
-from packages.contracts.schemas import ParticipantInput
+from packages.contracts.schemas import ABSENT_WORD, ParticipantInput
 from .time import aware
 
 
@@ -53,6 +53,34 @@ def presence_intervals(participant: dict, *, cache_result=True) -> list[tuple]:
     intervals = _cached_presence_intervals if cache_result else _presence_intervals
     return list(intervals(participant.get('person_id'), participant.get('start'), participant.get('end'),
                           participant.get('participation'), participant.get('overtime'), segments))
+
+
+_ABSENCE_CODES = frozenset({'UNAVAILABLE', 'EXTERNAL_ROTATION'})
+# After the name of an absent person, as the List writes it (planner_tools.ts `tl`).
+ABSENT_MARK = f' ({ABSENT_WORD})'
+
+
+def absent_people(shift) -> set[str]:
+    """Who on this session is absent now, from the flags the Schedule reads (planner_logic.ts absentFrom)."""
+    away = {row['person_id'] for row in shift.get('absence_reports') or ()}
+    away |= {row['person_id'] for row in shift.get('double_booking_conflicts') or () if row['code'] in _ABSENCE_CODES}
+    return away & {p['person_id'] for p in shift.get('participants') or ()}
+
+
+def double_booked_people(shift) -> set[str]:
+    return {row['person_id'] for row in shift.get('double_booking_conflicts') or () if row['code'] == 'TIME_OVERLAP'}
+
+
+def mark_absent(shifts) -> list[dict]:
+    """The same sessions for the files, marking who is absent and whose supervisor is: never the kind of absence or its
+    reason."""
+    result = []
+    for shift in shifts:
+        away = absent_people(shift)
+        result.append({**shift, 'participants': [
+            {**p, 'absent': p['person_id'] in away, 'supervisor_absent': p.get('supervisor_person_id') in away}
+            for p in shift['participants']]} if away else shift)
+    return result
 
 
 def shifted_segments(participant: dict, offset: timedelta) -> list[dict]:

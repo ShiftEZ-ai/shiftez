@@ -98,6 +98,16 @@ console.log(JSON.stringify(out));""", {k: b64(v) for k, v in files.items()})
     assert 'could not be read' in got['later'][0] and got['later'][1:] == [0, 'J\ufffdrg']  # its preview asks
 
 
+def test_fields_refused_in_one_turn_are_all_shown_and_the_first_on_the_page_gets_the_focus(client_modules):
+    """The timers decide whether two files are refused in one turn or in two: here they always are in one."""
+    got = run(client_modules, FIELD + r"""
+const first=made(false),second=made(false);
+pick(second,p);pick(first,p);await settle();
+console.log(JSON.stringify([first.wrap.contains(document.activeElement),first.input.getAttribute('aria-invalid'),second.input.getAttribute('aria-invalid'),
+  first.input.validationMessage,second.input.validationMessage]));""", b64(b'a' * 201))
+    assert got == [True, 'true', 'true', 'Too large.', 'Too large.']
+
+
 def test_a_leave_table_reaches_the_server_as_utf8_or_is_refused(client_modules):
     got = run(client_modules, """const say=async([name,b])=>{const file=new File([bytes(b)],name);
   return m.asUtf8(file).then(async r=>[r.file===file,await r.file.text(),r.shown&&r.shown.textContent],e=>e.message);};

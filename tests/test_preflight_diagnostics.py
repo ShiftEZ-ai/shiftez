@@ -4,6 +4,7 @@ import csv
 from datetime import date
 from io import StringIO
 import json
+from random import Random
 
 import pytest
 from sqlalchemy import event, select
@@ -827,3 +828,100 @@ def test_saved_acknowledgement_hash_is_unchanged_by_the_published_key():
     before = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': issue_key(finding)}
               for row in cause['evidence']]
     assert cause['evidence_hash'] == hashlib.sha256(json.dumps(before, sort_keys=True).encode()).hexdigest()
+
+
+@pytest.mark.parametrize('seed', range(6))
+def test_record_completeness_asks_once_for_duties_that_share_an_answer(h, monkeypatch, seed):
+    """Grouping duties changes the work, never the issues: records end inside the rota and duties differ in every
+    way that qualification reads."""
+    from packages.domain import validation
+    from tests.scheduler_departments import department
+    data, info = department(h, seed, people=14, days=14, rules='none')
+    rng = Random(seed)
+    data['programmes'] = {name: {'id': name, 'name': name, 'active': True, 'ends_on': ends}
+                          for name, ends in (('first', None), ('second', '2026-10-12'))}
+    data['programme_memberships'] = [
+        {'id': f'{pid}-{name}', 'person_id': pid, 'programme_id': name, 'department_id': None}
+        for pid in data['people'] for name in ('first', 'second') if rng.random() < .5]
+    days = rng.sample([f'2026-10-{day:02}' for day in range(4, 20)], 4)
+    for name in ('memberships', 'eligibilities', 'programme_memberships'):
+        for row in data[name]:
+            if rng.random() < .4:
+                row[rng.choice(('starts_on', 'ends_on'))] = rng.choice(days)
+    for person in rng.sample(list(data['people'].values()), 3):
+        person.update(active=False, inactive_from=rng.choice(days))
+    ranks = sorted({row['category_id'] for row in data['memberships']})
+    for shift in data['shifts']:
+        definition = shift['type_snapshot']['definition']
+        change = rng.randrange(6)
+        if change == 0:
+            shift['required_programme_ids'] = [rng.choice(('first', 'second'))]
+        elif change == 1:
+            definition['required_programme_ids'] = [rng.choice(('first', 'second'))]
+        elif change == 2:
+            definition['supervision'] = {'programme_required': True, 'trainee_category_ids': [rng.choice(ranks)]}
+        elif change == 3:
+            definition['allowed_category_ids'] = [rng.choice(ranks)]
+    data.pop('_person_rows', None)  # Rows were edited in place.
+    offered = {(shift['id'], pid) for shift in data['shifts'] for pid in data['people'] if rng.random() < .3}
+    grouped, asked = validation._completeness_peers, []
+    answer = validation.qualification_failures
+    monkeypatch.setattr(validation, 'qualification_failures', lambda *args: asked.append(1) or answer(*args))
+
+    def issues(population_filter, peers):
+        asked.clear()
+        monkeypatch.setattr(validation, '_completeness_peers', peers)
+        return validation.record_completeness_issues(data, data['shifts'], population_filter=population_filter), len(asked)
+
+    def one_by_one(source, shifts):
+        return [peer for shift in shifts for peer in grouped(source, [shift])]
+
+    for population_filter in (None, lambda shift, pid: (shift['id'], pid) in offered):
+        expected, every_duty = issues(population_filter, one_by_one)
+        found, once = issues(population_filter, grouped)
+        assert found == expected and len({row['code'] for row in found}) >= 3
+        assert once < every_duty
+
+
+def test_record_completeness_work_does_not_grow_with_repeated_duties(h, monkeypatch):
+    from packages.domain import validation
+    from tests.scheduler_departments import department
+    data, _ = department(h, 0, people=14, days=28, rules='none')
+    asked = []
+    answer = validation.qualification_failures
+    monkeypatch.setattr(validation, 'qualification_failures', lambda *args: asked.append(1) or answer(*args))
+    validation.record_completeness_issues(data, data['shifts'])
+    assert len(data['shifts']) == 28 * 3
+    assert len(asked) == len(data['people']) * 3  # no record starts or ends in these weeks: one answer per duty type
+
+
+def test_duties_share_a_completeness_answer_only_when_every_record_it_reads_is_the_same(h):
+    from packages.domain import validation
+    from tests.scheduler_departments import department
+    data, _ = department(h, 0, people=4, days=7, rules='none')
+    data['memberships'][0]['ends_on'] = '2026-10-10'
+    data.pop('_person_rows', None)
+    duty = data['shifts'][0]
+    duty['type_snapshot']['definition']['supervision'] = {'programme_required': True, 'trainee_category_ids': ['one']}
+
+    def groups(edit):
+        other = deepcopy(duty)
+        edit(other, other['type_snapshot']['definition'])
+        return len(validation._completeness_peers(data, [duty, other]))
+
+    def move(day):
+        return lambda shift, _: shift.update(start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00')
+
+    assert groups(lambda shift, _: shift.update(id='another')) == 1
+    assert groups(move('09')) == 1  # the last day of the membership that ends
+    for edit in (move('10'),
+                 lambda shift, _: shift.update(service_ids=['another']),
+                 lambda shift, _: shift.update(assignment_type_id='another'),
+                 lambda shift, _: shift.update(programme_required=True),
+                 lambda shift, _: shift.update(required_programme_ids=['one']),
+                 lambda _, definition: definition.update(programme_required=True),
+                 lambda _, definition: definition.update(required_programme_ids=['one']),
+                 lambda _, definition: definition.update(allowed_category_ids=['one']),
+                 lambda _, definition: definition['supervision'].update(programme_required=False),
+                 lambda _, definition: definition['supervision'].update(trainee_category_ids=['two'])):
+        assert groups(edit) == 2

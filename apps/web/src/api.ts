@@ -1074,7 +1074,8 @@ type Row={id:string;revision:number;[k:string]:any};
 // `done`: what the message says once undone (else the general "Undone.").
 /** An undo step. A bound draft edit keeps the content revision it left, even if a later check changes the rota revision. */
 type Step=Command&{edit?:number};
-type Undo={said:string;undo:Step[];now?:boolean;done?:string};
+/** `together`: what one Undo of several such changes says. */
+type Undo={said:string;undo:Step[];now?:boolean;done?:string;together?:string};
 export const WITHDRAWN='Withdrawn with Undo by the person who proposed it';
 const back=(kind:string,payload:Record<string,unknown>,row?:Row):Command[]=>row?.id?[{kind,payload,target_id:row.id,expected_revision:row.revision}]:[];
 /** The server's own reverse of a command, as it returned it (its receipt binding, e.g. `undo_of`, included): never rebuilt here. */
@@ -1224,7 +1225,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
   'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
-    :({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
+    :({said:'Rule proposed',done:'Proposal withdrawn.',together:'Proposals withdrawn. The changes are unsent again.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Only a catalogue rule's: the legacy Rules page sends declines inside its own flows (a corrected proposal, its own
   // Undo), where a decline ends the undo batch rather than offering a second Undo.
   'policy.decline':(p,x)=>({said:p?.reason===WITHDRAWN?'Proposal withdrawn':'Proposal declined',done:'The proposal is waiting for approval again.',undo:x?.record?.kind==='catalogue'?back('policy.restore_proposal',{reason:'Undo'},x.record):[]}),
@@ -1408,7 +1409,8 @@ export async function withdrawApprovals(replies:any[]){
  *  each undo command with its reply (a governed one may come back waiting for approval: see awaitingApproval). */
 export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|null{
   if(!undoBatch.length)return null;
-  const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,done=undoBatch.length===1?undoBatch[0].done:undefined,generation=sessionGeneration;
+  const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,together=undoBatch[0].together,
+    done=undoBatch.length===1?undoBatch[0].done:undoBatch.every(u=>u.together===together)?together:undefined,generation=sessionGeneration;
   undoBatch=[];window.clearTimeout(undoTimer);
   // How many steps were handed over to be sent: each of those is told by its own answer. The app started again before the
   // others were, so they are never sent.

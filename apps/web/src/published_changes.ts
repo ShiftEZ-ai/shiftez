@@ -3,7 +3,7 @@
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList,allRows} from './issue_marker.js';
-import {el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
+import {keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
 import {ApiError,onSessionReset,readOutcome,outcomeData,sessionChanged,type ReadOutcome} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
@@ -196,7 +196,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
   const {body,setHead}=dock,zone=hooks.zone,when=sessionWhen(s,zone),title=dock.panel.querySelector('h2')?.textContent||'',sub=dock.panel.querySelector('.side-head-text>small:not(.side-pos)')?.textContent||'';
   const place=hooks.place(s),type=s.type_snapshot.name as string,stepSub=`${type} · ${place} · ${when}`;
   let stop=()=>{};
-  const show=(...nodes:(Node|string)[])=>{stop();stop=()=>{};body.replaceChildren(...nodes);};
+  const show=(...nodes:(Node|string)[])=>{stop();stop=()=>{};const sections=keepSections(body);body.replaceChildren(...nodes);sections(body);};
   const back={label:'session',go:()=>session()};
   const set=()=>setOf(pub);
   const mine=()=>live(pub).filter(c=>c.shift_id===s.id||c.target_shift_id===s.id);

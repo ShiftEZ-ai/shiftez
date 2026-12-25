@@ -139,7 +139,7 @@ def test_add_session_missing_duty_type_or_clinic_focuses_and_shows_clear_error(b
         first_clinic = clinics.locator('input[type=checkbox]').first
         expect(first_clinic).to_have_attribute('aria-invalid', 'true')
         expect(first_clinic).to_be_focused()
-        expect(clinics.locator(':scope > .field-error')).to_have_text('Choose at least one clinic.')
+        expect(clinics.locator(':scope > .field-error')).to_have_text('Choose at least one clinic')
         expect(form.locator('[role=alert]').first).to_contain_text('Choose at least one clinic.')
 
         form.get_by_role('button', name='Save draft session', exact=True).click()
@@ -150,6 +150,32 @@ def test_add_session_missing_duty_type_or_clinic_focuses_and_shows_clear_error(b
         clinics.locator('input[type=checkbox]').nth(1).check()
         expect(clinics.locator('[aria-invalid=true]')).to_have_count(0)
         expect(clinics.locator('.field-error:visible')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_time_put_right_loses_its_red_and_a_night_duty_ends_the_next_day_with_one_press(browser, live_server, h):
+    h.workspace()
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page)
+        open_add_session(page)
+        form = page.locator('.dock-panel')
+        end = form.get_by_label('Session end time', exact=True)
+        end.fill('25:99')
+        form.get_by_role('button', name='Calculate draft impact', exact=True).click()
+        expect(end).to_have_attribute('aria-invalid', 'true')
+        end.fill('09:30')
+        expect(end).not_to_have_attribute('aria-invalid', 'true')
+        # 20:00 to 07:00 on one day: the end is meant on the next one.
+        offer = form.get_by_role('button', name=re.compile('^Ends the next day · '))
+        expect(offer).to_have_count(0)
+        form.get_by_label('Session start time', exact=True).fill('20:00')
+        end.fill('07:00')
+        offer.click()
+        expect_when(form, 'Session start', '2026-10-04T20:00')
+        expect_when(form, 'Session end', '2026-10-05T07:00')
+        expect(offer).to_have_count(0)
     finally:
         context.close()
 

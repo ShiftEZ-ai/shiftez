@@ -1,5 +1,5 @@
 """A version 2 rule the Rules list has no row for, beside an older rule: the page names it, and its name opens the
-detail where a waiting one is reviewed and approved and one in force is retired."""
+detail where a waiting one is reviewed and approved. One in force has its ordinary page, to change it or retire it."""
 import re
 from datetime import date
 
@@ -11,7 +11,7 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .governance_support import retirement_vote
 from .test_browser import browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
-from .test_browser_rule_catalogue import flag
+from .test_browser_rule_catalogue import flag, rule_action, shot
 from .test_waiting_rule_beside_older_rule import WEEKLY_CAP, activate, version, waiting_rest
 
 NAME = 'Rest between duties'
@@ -64,16 +64,20 @@ def test_a_waiting_rule_is_approved_and_one_in_force_retired_from_the_sentence(h
         # picture 3-review
         review.get_by_label('Reason', exact=True).fill('Independent review')
         go.click()
-        expect(sentence).to_have_text(f'Open this rule here: {NAME}.', timeout=30000)
+        # In force, this address is the rule's own page.
+        expect(main.locator('.rc-crumb').get_by_role('heading', name=NAME, exact=True)).to_be_visible(timeout=30000)
         assert state() == 'active' and version(h) == 1
 
         navigate(page, 'rules')
         reads_settled(page)
         expect(main.get_by_text(NAME, exact=True)).to_have_count(1)
-        sentence.get_by_role('button', name=NAME).click()
-        expect(sheet).to_contain_text('Effective from')
-        # picture 4-in-force-open
-        sheet.get_by_role('button', name='Retire rule').click()
+        listed = main.get_by_role('note').filter(has_text='in force: ')
+        expect(listed).to_have_text(f'1 more rule in force: {NAME}.')
+        shot(page, '4640-list')
+        listed.get_by_role('button', name=NAME).click()
+        expect(main.get_by_text('a coordinator proposes changes')).to_be_visible()
+        shot(page, '4640-page')
+        rule_action(page, 'Retire rule')
         confirm = page.get_by_role('dialog', name='Retire rule')
         confirm.get_by_label(re.compile('^Reason')).fill('No longer needed')
         # picture 5-retire
@@ -85,7 +89,7 @@ def test_a_waiting_rule_is_approved_and_one_in_force_retired_from_the_sentence(h
         navigate(page, 'home')
         navigate(page, 'rules')
         reads_settled(page)
-        expect(sentence).to_have_count(0, timeout=60000)
+        expect(listed).to_have_count(0, timeout=60000)
         expect(main.get_by_text(NAME, exact=True)).to_have_count(1)  # the first catalogue's own row is back
         # picture 6-retired
     finally:

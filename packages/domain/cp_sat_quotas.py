@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import timedelta
 from fractions import Fraction
 
+from .assignment_override import limit_excuse
 from .quota_capacity import DutyCapacity
 from .conditions import reported_rule_id
 from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution,
@@ -130,11 +131,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         potential_hours = Fraction(0)
         potential_weekends = 0
         target = quota_window_amount(policy, row['amount'])
+        excused = (limit_excuse(data, policy, QUOTA_DEVIATION_CODES['above_maximum'], data.get('_kept_overlap_pairs', ()))
+                   if row['comparison'] == 'maximum' else None)
         needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and target > 0
         for shift, participant, _, _, x in (*by_person.get(pid, ()), *closed_by_person.get(pid, ())):
             check()
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue
+            if excused is not None and excused(shift['id'], participant, kept=(
+                    hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1)):
+                continue  # As in the check: a kept booking with a reason is left out of this maximum.
             if rule['metric'] == 'lead_turns':
                 # Leading is its own choice: count this form of the duty only when the person also leads it.
                 lead = (leads or {}).get((shift['id'], pid), int(bool(participant.get('team_lead'))))

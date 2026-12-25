@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {departmentWeekend,probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
@@ -33,10 +33,12 @@ import {mayDecide} from './independence.js';
 import {goalMeasure,METRIC_WORDS,RANKED_METRICS,RANKED_OFF,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
 import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {departmentWeekend} from './dom.js';  // the weekend a new rule starts from
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
 import {routeHash,ruleNotice,writeAddress} from './routes.js';
-import {STAFFING_COMBINATION_KIND,WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT} from './generated.js';
+import {STAFFING_COMBINATION_KIND} from './generated.js';
 import {staffingCombinationChanges,staffingCombinationEditor} from './staffing_combinations.js';
 
 export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;/** Older kinds in force beside its rule. */also_in_force?:{id:string}[];reach:Record<string,number>;people:number;overlaps:number;

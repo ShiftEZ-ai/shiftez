@@ -1,7 +1,10 @@
 """Which other rotas lose this published rota's duties when it is archived (read only, for the Archive dialog).
 
 A check reads published duties for some days around its own rota, and further back where a duty run, a quota or a
-fairness goal looks back further. An archived rota is left out of all of them (`schedule.current_publications`)."""
+fairness goal looks back further. An archived rota is left out of all of them (`schedule.current_publications`).
+
+Checks in other departments change too where somebody works in both. Neither those rotas nor that fact is said here: a
+planner is shown the memberships of their own department only, so it would tell them who works elsewhere."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
 

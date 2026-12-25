@@ -3,6 +3,8 @@ database refuses another one on its days. A new rota there is refused when it is
 refused at Submit, Approve and Publish. The refusal names the archived rota, its days and the way out: restore it.
 
 Its duties also leave the checks of other rotas, on purpose (issue 2146): the Archive dialog names those rotas first."""
+from datetime import date
+
 import pytest
 from sqlalchemy import func, select
 
@@ -247,3 +249,26 @@ def test_archived_days_are_listed_for_new_rota_and_the_archived_version_is_label
     assert labels() == {'September rota': True, 'October rota': True}
     h.lifecycle(archived, 'restore')
     assert listed() == [] and labels()['October rota'] is False
+
+
+def test_the_reply_never_tells_that_somebody_on_the_rota_works_in_another_department(rotas):
+    """One department, two of them, and somebody on this rota in both: the same reply each time."""
+    h = rotas
+    publication = finished(h)
+    create(h, '2026-10-03', '2026-10-10')
+    alone = readers(h, publication)
+    assert [r['name'] for r in alone['rotas']] == ['Planned again']
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Other synthetic department')
+        db.add(other)
+        db.flush()
+        category = m.Category(department_id=other.id, name='Synthetic rank', starts_on=date(2020, 1, 1))
+        db.add_all([category, m.Workspace(department_id=other.id, name='Rota over there', starts_on=date(2026, 10, 3),
+                    ends_on=date(2026, 10, 10), created_by=h.seed['identities']['coordinator'],
+                    last_edited_by=h.seed['identities']['coordinator'])])
+        db.flush()
+        ids = other.id, category.id
+    assert readers(h, publication) == alone
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Membership(department_id=ids[0], person_id=h.seed['people'][0], category_id=ids[1], starts_on=date(2020, 1, 1)))
+    assert readers(h, publication) == alone

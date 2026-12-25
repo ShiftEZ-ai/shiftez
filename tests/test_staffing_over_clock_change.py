@@ -26,7 +26,8 @@ at = lambda text: aware(datetime.fromisoformat(text))
 
 
 def row(first, last, minimum, **more):
-    return {'from_minute': first, 'to_minute': last, 'minimum': minimum, 'target': None, 'maximum': None, 'capabilities': [], **more}
+    return {'from_minute': first, 'to_minute': last, 'minimum': minimum, 'target': None, 'maximum': None, 'capabilities': [],
+            'distinct_capability_seats': False, **more}
 
 
 def night(zone, day, begins='20:00', ends='08:00'):
@@ -171,7 +172,8 @@ def test_a_row_that_begins_in_the_last_hour_of_the_maximum_is_published(london):
     w = h.workspace(start='2027-10-18', end='2027-11-08')
     for start, end in SATURDAYS:
         w = h.shift(w, start, end, people=h.seed['people'][:2], typ=typ['id'], seed_restricted=True)['workspace']
-    assert h.detail(w)['workspace']['validation']['findings'] == []
+    # The second person is one more than the first row needs: a remark on both nights, no error.
+    assert {f['code'] for f in h.detail(w)['workspace']['validation']['findings']} <= {'SURPLUS_COVER'}
     assert h.publish(w)['publication_id']
 
 
@@ -199,11 +201,11 @@ def test_generated_types_with_a_maximum_of_the_duty_length_give_both_nights_the_
         for operational in (False, True):
             found = [f for f in evaluate({**data, 'operational': operational})['findings']]
             clock = lambda text: aware(text).astimezone(ZoneInfo('Europe/London')).strftime('%H:%M') if text else None
-            by_night = [sorted((f['code'], clock(f['start']), clock(f['end']), str(f['detail'].get('required'))) for f in found if f['shift_id'] == s['id'])
+            by_night = [sorted((f['code'], clock(f.get('start')), clock(f.get('end')), str((f.get('detail') or {}).get('required'))) for f in found if f['shift_id'] == s['id'])
                         for s in sorted(data['shifts'], key=lambda s: s['start'])]
             assert by_night[0] == by_night[1], rows
             seen |= {code for code, *_ in by_night[1]}
-    assert seen == {'COVERAGE_GAP', 'POOLED_RESOURCE_CAPACITY'} and stored
+    assert {'COVERAGE_GAP', 'POOLED_RESOURCE_CAPACITY'} <= seen <= {'COVERAGE_GAP', 'POOLED_RESOURCE_CAPACITY', 'SURPLUS_COVER', 'MAXIMUM_PARTICIPANTS'} and stored
     assert all(max(r['from_minute'] for r in [*requirements, *resources]) < 720 for requirements, resources in stored)
 
 
@@ -273,7 +275,9 @@ def equipment(h, zone, last, first=0):
         db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
     item = pool(h)
     need = {'resource_pool_id': item['id'], 'units': 1}
-    night_typ, _ = nights(h, resources=[{**need, 'from_minute': first, 'to_minute': last}])
+    night_typ = h.configure('assignment_types', {'name': 'Night', 'starts_on': '2020-01-01', 'definition': {
+        'default_timing': {'start_time': '20:00', 'end_time': '08:00'}, 'requirements': [{'minimum': 0}],
+        'resources': [{**need, 'from_minute': first, 'to_minute': last}]}})['record']
     morning = h.configure('assignment_types', {'name': 'Morning', 'starts_on': '2020-01-01', 'definition': {
         'requirements': [{'minimum': 0}], 'resources': [need]}})['record']
     return night_typ, morning

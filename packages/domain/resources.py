@@ -134,8 +134,9 @@ def resource_intervals(shift, definition, zone):
     demands = definition.get("resources", [])
     if not demands:
         return
+    from .validation import maximum_duration_minutes
     start, end = aware(shift["start"]), aware(shift["end"])
-    for demand in duty_minutes(demands, start, end, zone):
+    for demand in duty_minutes(demands, start, end, zone, maximum_duration_minutes(definition)):
         a = start + timedelta(minutes=demand["from_minute"])
         b = start + timedelta(minutes=demand["to_minute"]) if demand.get("to_minute") is not None else end
         yield demand, a, b, min(b, end)

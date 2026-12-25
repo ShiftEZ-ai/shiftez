@@ -68,8 +68,8 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
             continue
         connected, conflicts = set(), set()
         intervals = [{pid: presence_intervals(p) for pid, p in rows.items()} for rows in (a, b, c, initial)]
-        requirements = (now or original).get('type_snapshot', {}).get('definition', {}).get('requirements', [])
-        requirements = staffing_rows({'organisation': organisation}, original, requirements)
+        requirements = staffing_rows({'organisation': organisation}, original,
+                                     (now or original).get('type_snapshot', {}).get('definition', {}))
         start, end = (aware(original['start']), aware(original['end'])) if requirements else (None, None)
         points = {t for rows in intervals for spans in rows.values() for span in spans for t in span}
         points.update(start + timedelta(minutes=r.get('from_minute', 0)) for r in requirements)

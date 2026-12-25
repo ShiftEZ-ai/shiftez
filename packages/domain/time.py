@@ -238,11 +238,12 @@ def repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
     return max(timedelta(0), aware(start).astimezone(local).utcoffset() - aware(end).astimezone(local).utcoffset())
 
 
-def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str) -> list[dict]:
+def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str, maximum_minutes: int) -> list[dict]:
     """Staffing and reserved rooms or equipment count minutes from the start of the duty. When the clocks go back during
     it, those minutes are times on the wall: a row that reaches the end on the wall lasts until the end, and later
     boundaries move with the clock. A time that comes twice means the first of its two moments, for the end of one row and
-    the start of the next alike. Returns the rows with real minutes; any other duty gets its own rows back. Apply it once."""
+    the start of the next alike. Returns the rows with real minutes; any other duty gets its own rows back. Apply it once.
+    `maximum_minutes` is the maximum of the definition that holds these rows."""
     if all(row.get('to_minute') is None and not row.get('from_minute') for row in rows):
         return rows
     repeated = repeated_time(start, end, zone)
@@ -252,18 +253,23 @@ def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str) ->
     first, last = start.astimezone(local), end.astimezone(local)
     clock, real = first.replace(tzinfo=None), (end - start) // minute
     wall = real - repeated // minute
-    # Two kinds keep their stored minutes: a duty that begins and ends inside the hour that comes twice, where the wall
-    # says nothing useful, and rows of which one begins after the end on the wall, so written for the real length.
-    if (all(t.replace(fold=0).utcoffset() != t.replace(fold=1).utcoffset() for t in (first, last))
+    # Two kinds keep their stored minutes, but only while the maximum covers the real length, so that rows can reach the
+    # real end: a duty that begins and ends inside the hour that comes twice, where the wall says nothing useful, and rows
+    # of which one begins after the end on the wall, so written for the real length.
+    if real <= maximum_minutes and (
+            all(t.replace(fold=0).utcoffset() != t.replace(fold=1).utcoffset() for t in (first, last))
             or any(row.get('from_minute', 0) >= wall for row in rows)):
         return rows
 
     def moment(value):
         return ((clock + value * minute).replace(tzinfo=local, fold=0).astimezone(UTC) - start) // minute
 
+    def begin(value):  # from the end on the wall onwards it is outside the session, as on any other date
+        return 0 if not value else real if value >= wall else moment(value)
+
     def last(value):  # beyond the real end it stays, so that the check reports it as outside the session
         return value if value is None or value > real else None if value >= wall else moment(value)
-    return [{**row, 'from_minute': moment(row.get('from_minute', 0)), 'to_minute': last(row.get('to_minute'))} for row in rows]
+    return [{**row, 'from_minute': begin(row.get('from_minute', 0)), 'to_minute': last(row.get('to_minute'))} for row in rows]
 
 
 def within_duty_duration_limit(start: datetime, end: datetime, maximum_minutes: int, zone: str) -> bool:

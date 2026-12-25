@@ -43,14 +43,14 @@ def floors(rows, start, end, step=5):
 @pytest.mark.parametrize('zone', AUTUMN)
 def test_every_part_of_the_night_keeps_its_minimum(zone):
     start, end = night(zone, AUTUMN[zone])
-    dated = lambda *rows: [(r['from_minute'], r['to_minute']) for r in duty_minutes(list(rows), start, end, zone)]
+    dated = lambda *rows: [(r['from_minute'], r['to_minute']) for r in duty_minutes(list(rows), start, end, zone, 900)]
     assert dated(row(0, 720, 2)) == [(0, None)]
     assert dated(row(0, 600, 3), row(600, 720, 2)) == [(0, 660), (660, None)]
     # Evening boundaries stay; "until the end" stays.
     assert dated(row(0, 120, 3), row(120, None, 2)) == [(0, 120), (120, None)]
     # A row after the end on the wall was written for the real length of this night: all rows keep their minutes.
     rows = [row(0, 720, 1), row(720, 780, 2)]
-    assert duty_minutes(rows, start, end, zone) is rows
+    assert duty_minutes(rows, start, end, zone, 780) is rows
     # Up to the real end is until the end. Beyond it a row is outside the session, and stays visible.
     assert dated(row(0, 780, 2), row(0, 900, 2)) == [(0, None), (0, 900)]
 
@@ -58,7 +58,7 @@ def test_every_part_of_the_night_keeps_its_minimum(zone):
 def test_a_boundary_that_comes_twice_means_its_first_moment_for_both_rows():
     zone = 'Europe/Berlin'
     start, end = night(zone, AUTUMN[zone])
-    rows = duty_minutes([row(0, 390, 3), row(390, 720, 2)], start, end, zone)
+    rows = duty_minutes([row(0, 390, 3), row(390, 720, 2)], start, end, zone, 720)
     first = datetime(2027, 10, 31, 2, 30, tzinfo=ZoneInfo(zone), fold=0)
     assert start + rows[0]['to_minute'] * MINUTE == start + rows[1]['from_minute'] * MINUTE == aware(first)
     # No gap and nothing counted twice: exactly one row at every moment.
@@ -66,7 +66,7 @@ def test_a_boundary_that_comes_twice_means_its_first_moment_for_both_rows():
         assert len(duty_requirements({'requirements': rows}, start, end, t, t + MINUTE)) == 1
     # A duty that begins in the first of the two hours starts with its first row.
     begins = aware(datetime(2027, 10, 31, 2, 15, tzinfo=ZoneInfo(zone), fold=0))
-    assert [(r['from_minute'], r['to_minute']) for r in duty_minutes([row(0, 30, 2), row(30, 345, 1)], begins, end, zone)] == [(0, 30), (30, None)]
+    assert [(r['from_minute'], r['to_minute']) for r in duty_minutes([row(0, 30, 2), row(30, 345, 1)], begins, end, zone, 720)] == [(0, 30), (30, None)]
 
 
 def test_generated_patterns_match_the_ordinary_night_and_leave_every_other_duty_alone():
@@ -82,11 +82,11 @@ def test_generated_patterns_match_the_ordinary_night_and_leave_every_other_duty_
             rows.append(row(rng.choice((0, 60, 300)), rng.choice((480, 600, 720, None)), rng.randint(1, 5)))
         kept = deepcopy(rows)
         for plain in (AUTUMN[zone] - 7 * DAY, date(2027, 3, 27), date(2027, 3, 13), date(2027, 6, 5)):
-            assert duty_minutes(rows, *night(zone, plain), zone) is rows
+            assert duty_minutes(rows, *night(zone, plain), zone, 720) is rows
             untouched += 1
         ordinary = floors(rows, *night(zone, AUTUMN[zone] - 7 * DAY))
         start, end = night(zone, AUTUMN[zone])
-        got, was = floors(duty_minutes(rows, start, end, zone), start, end), floors(rows, start, end)
+        got, was = floors(duty_minutes(rows, start, end, zone, 720), start, end), floors(rows, start, end)
         local = [(start + i * 5 * MINUTE).astimezone(ZoneInfo(zone)) for i in range(len(got))]
         clock = local[0].replace(tzinfo=None)
         twice = [t for t in local if t.fold]
@@ -110,7 +110,7 @@ def test_until_the_end_and_up_to_the_maximum_are_equal_so_that_change_is_no_redu
         end = start + rng.randint(3, 160) * 5 * MINUTE
         if within_duty_duration_limit(start, end, 720, zone):
             seen += 1
-            assert set(floors(duty_minutes(upto['requirements'], start, end, zone), start, end)) == {2}
+            assert set(floors(duty_minutes(upto['requirements'], start, end, zone, 720), start, end)) == {2}
     assert seen > 1000
 
 
@@ -166,10 +166,123 @@ def test_a_type_written_for_the_real_length_of_that_night_stays_accepted(london,
 
 @pytest.mark.parametrize('starts,ends', [('01:30', '01:30'), ('01:45', '01:15'), ('01:30', '01:45')])
 def test_a_duty_inside_the_hour_that_comes_twice_keeps_its_rows(starts, ends):
-    """From the first 01:30 to the second 01:45 is 75 real minutes and 15 on the wall: a row from minute 30 is inside."""
+    """From the first 01:30 to the second 01:45 is 75 real minutes and 15 on the wall: a row from minute 30 is inside, in a
+    type that allows 75 minutes."""
     moment = lambda clock, fold: aware(datetime.combine(date(2027, 10, 31), datetime.strptime(clock, '%H:%M').time(), ZoneInfo('Europe/London')).replace(fold=fold))
     rows = [row(0, 30, 1), row(30, None, 2)]
-    assert duty_minutes(rows, moment(starts, 0), moment(ends, 1), 'Europe/London') is rows
+    assert duty_minutes(rows, moment(starts, 0), moment(ends, 1), 'Europe/London', 75) is rows
+
+
+def test_generated_duties_that_are_longer_than_their_maximum_never_lose_a_minute_silently():
+    """A duty that is over its maximum in real time fits by the wall only. It keeps the last minimum it has on the wall until
+    its end, and a row beyond the end on the wall is outside. A duty within the maximum does not depend on the maximum."""
+    rng, only_by_the_wall, would_lose, kept_as_stored = Random(45), 0, 0, 0
+    for _ in range(6000):
+        zone = rng.choice(list(AUTUMN))
+        local = ZoneInfo(zone)
+        turn = local_stamp(AUTUMN[zone] + DAY, '00:00', zone)
+        while not turn.astimezone(local).fold:
+            turn += 30 * MINUTE
+        start = turn - rng.randint(1, rng.choice((12, 12, 90))) * 5 * MINUTE
+        end = turn + rng.randint(1, rng.choice((11, 11, 90))) * 5 * MINUTE
+        real = (end - start) // MINUTE
+        wall = real - 60
+        maximum = max(15, rng.choice((wall, wall, wall + 5 * rng.randint(0, 11), real, real + 5 * rng.randint(0, 24))))
+        edges = [0, *sorted(rng.sample(range(5, maximum, 5), min(rng.randint(0, 3), len(range(5, maximum, 5))))), rng.choice((None, maximum))]
+        rows = [row(a, b, rng.randint(0, 4)) for a, b in zip(edges, edges[1:])]
+        if rng.random() < .4:
+            rows.append(row(rng.randrange(0, maximum, 5), rng.choice((None, maximum)), rng.randint(1, 5)))
+        assert within_duty_duration_limit(start, end, maximum, zone)
+        dated = duty_minutes(rows, start, end, zone, maximum)
+        if real <= maximum:
+            assert dated == duty_minutes(rows, start, end, zone, 2160)
+            inside = start.astimezone(local).replace(fold=1).utcoffset() != start.astimezone(local).utcoffset() and end.astimezone(local).fold
+            whole = all(not r['from_minute'] and r['to_minute'] is None for r in rows)
+            assert (dated is rows) == bool(whole or inside or any(r['from_minute'] >= wall for r in rows))
+            if dated is rows:
+                kept_as_stored += 1
+                continue
+        clock = start.astimezone(local).replace(tzinfo=None)
+        reached, expected = 0, []
+        for i in range(0, real, 5):  # the latest time that the wall has shown so far, up to the end on the wall
+            reached = max(reached, ((start + i * MINUTE).astimezone(local).replace(tzinfo=None) - clock) // MINUTE)
+            minute = max(0, min(reached, wall - 1))
+            expected.append(max((r['minimum'] for r in rows if r['from_minute'] <= minute < (r['to_minute'] or 9999)), default=0))
+        assert floors(dated, start, end) == expected, (start, end, maximum, rows)
+        assert [r['from_minute'] >= real for r in dated] == [r['from_minute'] >= max(wall, 1) for r in rows]
+        if real > maximum:
+            only_by_the_wall, would_lose = only_by_the_wall + 1, would_lose + (floors(rows, start, end) != expected)
+    assert only_by_the_wall > 2000 and would_lose > 500 and kept_as_stored > 500
+
+
+def test_a_definition_without_a_maximum_has_the_twelve_hours_of_the_contract():
+    from pydantic import ValidationError
+    from packages.contracts.schemas import TypeDefinition
+    assert TypeDefinition().maximum_duration_minutes == 720
+    with pytest.raises(ValidationError):
+        TypeDefinition(maximum_duration_minutes=None)
+    data, shift = {'organisation': {'timezone': 'Europe/London'}}, {'start': START, 'end': SEVEN}  # 12 real hours, 11 on the wall
+    longer = {'start': START, 'end': '2027-10-31T07:30:00+00:00'}
+    old = {'requirements': [row(0, 660, 1), row(690, None, 2)]}
+    for duty, begins in ((shift, 690), (longer, 750)):  # within the maximum: as stored; beyond it: outside the session
+        read = on_its_date(data, duty, old)['requirements']
+        assert read == on_its_date(data, duty, {**old, 'maximum_duration_minutes': 720})['requirements']
+        assert read[1]['from_minute'] == begins
+
+
+SHORT = ('2027-10-31T01:00:00+01:00', '2027-10-31T01:45:00+00:00')  # from the first 01:00 to the second 01:45
+PLAIN_SHORT = ('2027-11-07T01:00:00+00:00', '2027-11-07T01:45:00+00:00')
+LONG = (START, '2027-10-31T07:30:00+00:00')
+PLAIN_LONG = ('2027-11-06T20:00:00+00:00', '2027-11-07T07:30:00+00:00')
+
+
+@pytest.mark.parametrize('maximum,plain,change,parts,since', [
+    (45, PLAIN_SHORT, SHORT, [(0, 45)], ('2027-11-07T01:10:00+00:00', '2027-10-31T01:00:00+00:00')),
+    (720, PLAIN_LONG, LONG, [(0, 720), (690, 720)], ('2027-11-07T07:00:00+00:00', '2027-10-31T07:00:00+00:00'))])
+@pytest.mark.parametrize('kind', ['equipment', 'staffing'])
+def test_a_duty_that_fits_by_the_wall_only_is_refused_like_an_ordinary_night(london, kind, maximum, plain, change, parts, since):  # noqa: F811
+    """Its equipment is needed again before its end, or everybody is away: no submit, on both dates."""
+    from .test_resources_calendars import pool
+    h = london
+    items = [pool(h, name=f'Equipment {i}') for i in range(len(parts))]
+    needs = [{'resource_pool_id': item['id'], 'units': 1, 'from_minute': a, 'to_minute': b} for item, (a, b) in zip(items, parts)]
+    timed = {'requirements': [{'minimum': 0}], 'resources': needs} if kind == 'equipment' else {
+        'requirements': [row(a, b, 1 if a else 2) for a, b in parts]}
+    typ = h.configure('assignment_types', {'name': 'Timed', 'starts_on': '2020-01-01', 'definition': {'maximum_duration_minutes': maximum, **timed}})['record']
+    other = h.configure('assignment_types', {'name': 'Other', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 0}],
+        'resources': [{'resource_pool_id': items[0]['id'], 'units': 1}]}})['record']
+    seen = []
+    for (start, end), away in zip((plain, change), since):
+        w = h.workspace(start='2027-10-25', end='2027-11-15')
+        back = (at(end) - MINUTE).isoformat()
+        people = [] if kind == 'equipment' else [{'person_id': p, 'start': start, 'end': end, 'segments': [
+            {'start': start, 'end': away}, {'start': back, 'end': end}]} for p in h.seed['people'][:2]]
+        w = h.shift(w, start, end, people=people, typ=typ['id'], seed_restricted=True)['workspace']
+        if kind == 'equipment':
+            w = h.shift(w, away, (at(end) + 60 * MINUTE).isoformat(), people=[], typ=other['id'])['workspace']
+        findings = h.detail(w)['workspace']['validation']['findings']
+        code = 'POOLED_RESOURCE_CAPACITY' if kind == 'equipment' else 'COVERAGE_GAP'
+        short = gaps((aware(f['start']), aware(f['end'])) for f in findings if f['code'] == code)
+        assert short == [(at(away), at(end) if kind == 'equipment' else at(back))]
+        seen.append({f['code'] for f in findings})
+        assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+    assert seen[0] == seen[1]
+
+
+def test_a_published_duty_is_read_with_the_maximum_it_was_published_with(london):  # noqa: F811
+    """The type allows 12 hours and needs two people since then. The missing second one is missing until the end."""
+    h = london
+    typ = h.configure('assignment_types', {'name': 'Timed', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 45, 'requirements': [row(0, 45, 1)]}})['record']
+    w = h.shift(h.workspace(start='2027-10-25', end='2027-11-08'), *SHORT, people=h.seed['people'][:1], typ=typ['id'], seed_restricted=True)['workspace']
+    pub = h.publish(w)['publication_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        stored = db.get(m.AssignmentType, typ['id'])
+        stored.definition = {**stored.definition, 'maximum_duration_minutes': 720, 'requirements': [row(0, 45, 2)]}
+        stored.revision += 1
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    found = h.get('coordinator', f'/api/publications/{pub}/coverage')['evaluation']['findings']
+    assert cover_gaps(found) == [(at(SHORT[0]), at(SHORT[1]), 2, 1)]
 
 
 SATURDAYS = [('2027-10-23T20:00:00+01:00', '2027-10-24T08:00:00+01:00'), (START, END)]

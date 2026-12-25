@@ -2,7 +2,7 @@
  *  draw again on `store.on`; where a view is kept is known here only. Views are today's saved views (table_view.*), so
  *  the server's permissions, limits, defaults, Undo and live changes are the same ones. */
 import {notify,ownDefault,phoneQuery,CAPABILITY} from './dom.js';
-import {command,onSessionReset,sessionChanged} from './api.js';
+import {ApiError,command,ownErrors,onSessionReset,sessionChanged} from './api.js';
 import {bulkContext} from './bulk.js';
 import {fetchViewList,keepPageState,keepShown,keptPageState,takeView,viewsNow,type SavedView} from './table_view.js';
 import type {TableViewDefaults,TableViewDefinition,ViewTabs} from './generated.js';
@@ -23,6 +23,7 @@ const NOTHING:Kept={open:'',order:[],hidden:[],style:'both',extras:{},drafts:{},
 type Tab<V>={meta:ViewMeta;view:V;extra:WbExtra;row?:Saved};
 export type StoreEvent='view'|'tabs';
 
+const changedWords=(name:string)=>`“${name}” was changed by someone else. Undo your changes to see it as it is now, or save what you see as a new view.`;
 export class ViewStore<V extends WbView=WbView>{
   readonly page:Page;readonly ready:Promise<void>;
   /** Why the saved views could not be read, for the page's Retry; the built-in ones still work. */
@@ -33,8 +34,11 @@ export class ViewStore<V extends WbView=WbView>{
     this.page=page;this.#builtIns=builtIns;
     this.#kept={...structuredClone(NOTHING),...(keptPageState<Partial<Kept>>('wb-'+page)||{})};
     this.#build();this.#open=this.#tabs[0].meta.id;this.#view=this.#shown(this.#open);
-    const heard=(e:Event)=>{const kind=String((e as CustomEvent).detail?.kind);if(!kind.startsWith('table_view.'))return;
-      const own=this.#own.findIndex(x=>x.kind===kind);if(own>=0)this.#own.splice(own,1);else void this.refresh();};
+    const heard=(e:Event)=>{const {kind='',result}=(e as CustomEvent).detail||{};if(!String(kind).startsWith('table_view.'))return;
+      const own=this.#own.findIndex(x=>x.kind===kind);if(own>=0){this.#own.splice(own,1);return;}
+      // An Undo, or a save from today's menu: made here, so the view is shown as it is now and nobody else changed it.
+      if(result?.view?.id)this.#rows=this.#rows.map(x=>x.id===result.view.id?result.view:x);
+      void this.refresh();};
     window.addEventListener('rota-saved',heard);this.#stop.push(()=>window.removeEventListener('rota-saved',heard),onSessionReset(()=>{clearTimeout(this.#wait);this.#wait=0;/* another account's from here */this.close();}));
     this.ready=this.#load(asked);
   }
@@ -141,8 +145,9 @@ export class ViewStore<V extends WbView=WbView>{
     this.#say('tabs');notify(!on?'Default cleared.':scope==='personal'?`${t.meta.name} opens first for you.`:`${t.meta.name} opens first for everyone without a default of their own.`);}
   /** Whether this person has a default of their own for this screen size, which can be cleared for the department's. */
   get ownDefaultSet():boolean{return !!ownDefault(this.#defaults).set;}
-  /** The view's address: its page with this view open. */
-  link():string{const [base,route='']=location.href.split('#');return `${base}#${route.split('?')[0]}?view=${encodeURIComponent(this.#open)}`;}
+  /** The view's address: its page with this view open, on the draft it shows now. */
+  link():string{const [base,route='']=location.href.split('#'),[path,query='']=route.split('?'),draft=new URLSearchParams(query).get('edit');
+    return `${base}#${path}?${draft?`edit=${encodeURIComponent(draft)}&`:''}view=${encodeURIComponent(this.#open)}`;}
 
   /** The saved views read again; the one on screen keeps what it shows until it is chosen again. */
   async refresh(fresh=false):Promise<void>{
@@ -171,6 +176,8 @@ export class ViewStore<V extends WbView=WbView>{
     if(!this.#tab(this.#open)){const to=this.#tab(this.#standing(this.#open))||this.#tabs[0];
       if(!this.#listed){this.#open=to.meta.id;this.#view=this.#shown(to.meta.id);return;}  // #load chooses the view
       this.#open='';this.open(to.meta.id);return;}
+    // Changed by somebody else: it stays on screen as it was, until it is chosen again.
+    if(this.#tab(this.#open)!.row?.latest)return;
     this.#view=this.#shown(this.#open);if(canonical(this.#view)!==was)this.#say('view');}
   #plain():V{return (this.page==='schedule'?scheduleDefaults():rulesDefaults()) as V;}
   /** The saved view that stands in a built-in one's place, for links and defaults that name the built-in. */
@@ -193,11 +200,15 @@ export class ViewStore<V extends WbView=WbView>{
   #say(what:StoreEvent){for(const f of [...this.#listeners])f(what);}
   #extra(id:string,next:Partial<WbExtra>){this.#kept.extras[id]={...this.#kept.extras[id],...next};this.#build();this.#keep();this.#say('tabs');}
   #free(name:string){const names=new Set(this.#tabs.map(t=>t.meta.name));let out=name,n=2;while(names.has(out))out=`${name} ${n++}`;return out;}
-  #changedByOthers(t:Tab<V>){if(!t.row?.latest)return false;notify(`“${t.meta.name}” was changed by someone else. Undo your changes to see it as it is now, or save what you see as a new view.`,'warning');return true;}
+  #changedByOthers(t:Tab<V>){if(!t.row?.latest)return false;notify(changedWords(t.meta.name),'warning');return true;}
   /** A save of its own: the reply updates the tabs, so its announcement does not read them again. Any other save's does, an
    *  Undo during this one included. */
   async #sending<T>(kind:string,payload:Record<string,unknown>,id?:string,revision?:number):Promise<T>{const own={kind};this.#own.push(own);
-    try{return await command<T>(kind,payload,id,revision);}finally{this.#own=this.#own.filter(x=>x!==own);}}
+    try{return await ownErrors(()=>command<T>(kind,payload,id,revision));}
+    // Changed or deleted elsewhere: the tabs say so, and offer what can still be done.
+    catch(e){if(!(id&&e instanceof ApiError&&(e.status===404||e.status===409)))throw e;
+      await this.refresh(true);const t=this.#tab(id);throw t?.row?.latest?new ApiError(e.code,changedWords(t.meta.name),e.status,e.details):e;}
+    finally{this.#own=this.#own.filter(x=>x!==own);}}
   async #create(name:string,shared:boolean,view:V,extra:WbExtra,after='',from=this.#open){
     const saved=toSaved(this.page,view),r=await this.#sending<{view:Saved}>('table_view.create',{table_key:KEY[this.page],name,definition:withExtra(this.page,saved.definition,{...extra,...saved.extra}),...(shared?{scope:'department'}:{})});
     this.#rows=[...this.#rows.filter(x=>x.id!==r.view.id),r.view];

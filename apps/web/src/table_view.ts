@@ -539,7 +539,11 @@ function scrollEdge(s:HTMLElement){s.addEventListener('scroll',()=>edgeMark(s),{
 
 const leads=()=>bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
 /** The options of the new Schedule and Rules a view holds, which today's lists do not show: an update here keeps them. */
-const keptLook=(view:SavedView<any>)=>view.definition?.look?{look:view.definition.look}:{};
+export function keptLook(view:SavedView<any>,next:any){const look=view.definition?.look;if(!look)return {};
+  // The groups it hides belong to its grouping: grouped another way here, it hides none.
+  const by=(d:any)=>JSON.stringify([d?.planner?.group_by??null,d?.planner?.subgroup??null]);
+  if(!look.schedule?.hiddenGroups||by(next)===by(view.definition))return {look};
+  const {hiddenGroups,...schedule}=look.schedule;return {look:{...look,schedule}};}
 export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
   const t=o.thing||'view',T=t[0].toUpperCase()+t.slice(1);
   const found=o.saved.find(x=>x.id===o.activeId),active=found?.can_edit===false?undefined:found;  // a read-only shared view: Save as new only
@@ -574,7 +578,7 @@ export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
     // A copy of what is on screen now (unsaved changes included), opened at once.
     duplicate:found?()=>named(`Duplicate ${t}`,`A new ${t} with the same settings; the original stays as it was.`,`${found.name} copy`,'Duplicate',async name=>{await create(name);notify(`${T} duplicated.`);}):null,
     rename:active?unlessChanged((name?:string)=>name!==undefined?renameTo(active,name):named(`Rename ${t}`,'Only the name changes; the settings stay as saved.',active.name,'Rename',name=>renameTo(active,name))):null,
-    update:active?unlessChanged(async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:{...o.current(),...keptLook(active)}},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}):null,
+    update:active?unlessChanged(async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:{...o.current(),...keptLook(active,o.current())}},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}):null,
     remove:active?unlessChanged(async()=>{await command('table_view.delete',{},active.id,active.revision);o.done(o.saved.filter(x=>x!==active),'');notify(`${T} deleted.`);}):null};
   async function renameTo(view:SavedView<D>,name:string){
     if(!name.trim()||name.trim()===view.name)return;

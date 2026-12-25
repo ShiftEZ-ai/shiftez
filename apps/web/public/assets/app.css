@@ -6233,6 +6233,7 @@ button.tl-ag-item{cursor:pointer}
 /* The body's text settings, so a page measures the same in the app, off screen and in the PNG's own document */
 .export-png{color-scheme:light;line-height:1.5;overflow-wrap:break-word;font-family:var(--font);color:var(--ink)}
 .export-png .export-page{box-shadow:none}
+.export-page:has(>.export-alone){position:relative}.export-page>.export-alone{position:absolute;top:max(2mm,var(--pm) - 7mm);inset-inline:var(--pm);margin:0;text-align:center;font-size:var(--text-xs);font-weight:600;color:var(--ink)}
 .export-head{display:flex;flex-direction:column;gap:var(--space-0-5);padding-bottom:var(--space-1-5);margin-bottom:var(--space-2-5);border-bottom:1px solid var(--ink);font-size:var(--text-xs)}
 .export-head-main{display:flex;align-items:baseline;gap:var(--space-2-5)}
 .export-title{font-size:var(--text-lg)}
@@ -6338,7 +6339,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-day .xl-col-sub.xl-monthed{white-space:normal;line-height:1}
 .xl-table.xl-dense :is(.xl-day,.xl-cover){padding-inline:0}.xl-table.xl-dense .xl-cover{font-size:var(--text-3xs)}
 .xl-table .weekend{background:var(--print-wkend)}
-.xl-table .xl-tail{background:var(--sub)}.xl-table thead .xl-tail .xl-col-sub{font-weight:500;color:var(--muted)}
+.xl-table .xl-tail{background:var(--surface);border-inline-start:1px dashed var(--control-line)}.xl-table thead .xl-tail .xl-col-sub{font-weight:500;color:var(--muted)}
 .xl-table .xl-head{min-width:104px;font-weight:600}
 .xl-head>small{display:block;margin-top:var(--space-px);font-size:var(--text-3xs);font-weight:400;color:var(--muted)}
 .xl-table .xl-group>*{padding-block:var(--space-1-5) var(--space-1);border-bottom-color:var(--line-2);background:var(--sub);vertical-align:middle}
@@ -6369,7 +6370,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-people{list-style:none;margin:0;padding:0;font-size:inherit}
 .xl-person{color:var(--ink);font-weight:500}.xl-people>.xl-person{display:block}
 .xl-under{padding-inline-start:var(--space-2);font-weight:400}.xl-branch{color:var(--control-line)}
-.xl-muted,.xl-state,.xl-note{color:var(--muted)}.xl-state{font-style:italic}
+.xl-muted,.xl-state,.xl-note{color:var(--muted)}.xl-state{font-style:italic}.xl-table:not(.xl-persons) .xl-whole{white-space:nowrap}
 .xl-absent>bdi,.xl-leaving>bdi,.xl-off .xl-facts>:not(.xl-closed){text-decoration:line-through}
 .xl-open{display:inline-block;padding:0 var(--space-1);border:1px dashed var(--err);border-radius:var(--r-xs);background:var(--surface);color:var(--err-text);font-weight:700}
 .xl-off,.xl-context{background:var(--sub);color:var(--muted)}
@@ -6377,7 +6378,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-day-num{padding:0 var(--space-0-5) var(--space-0-5);font-size:var(--text-xs);font-weight:700;color:var(--ink)}.xl-table .xl-outside{background:var(--sub)}.xl-outside>.xl-day-num{font-weight:400;color:var(--muted)}
 .xl-note{margin:var(--space-1-5) 0 0;font-size:var(--text-3xs)}
 .xl-table .xl-empty{padding:var(--space-8);text-align:center;font-size:var(--text-md);color:var(--muted)}
-.xl-table .xl-total{text-align:right;white-space:nowrap;font-weight:700}
+.xl-table .xl-total{text-align:right;white-space:nowrap;font-weight:700}.xl-table thead .xl-total>small{display:block;white-space:normal;font-weight:400;font-size:var(--text-3xs);line-height:1.15}
 .xl-table.xl-counts :is(.xl-cell,.xl-col){text-align:center}
 .xl-bars{table-layout:fixed;min-width:calc(var(--head) + var(--cols)*var(--day-min) + var(--totals)*46px)}
 .xl-bars .xl-corner{width:var(--head)}.xl-bars .xl-head{min-width:0;max-width:none}.xl-bars thead .xl-total{width:46px}
@@ -6393,7 +6394,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-bar.xl-gap{border:1px dashed var(--err);background-color:var(--surface);color:var(--err-text)}
 .xl-bar.xl-none{border-style:dashed;background-color:var(--surface)}
 .xl-bar:is(.xl-off,.xl-context){background-color:var(--sub);border-color:var(--control-line);color:var(--muted)}
-.xl-bar.xl-alone{border:2px dashed var(--ink)}
+.xl-bar.xl-hollow{background-color:var(--surface);border:1.5px solid var(--duty-ink,var(--ink));color:var(--duty-ink,var(--ink))}.xl-bar.xl-alone{border:2px dashed var(--ink)}
 .xl-bar.xl-off::after{content:"";position:absolute;inset-inline:0;top:50%;border-top:1px solid var(--control-line)}
 .xl-bar:is(.xl-absent,.xl-leaving){background-color:var(--surface);border-style:dashed;color:var(--ink-2);text-decoration:line-through}.xl-bar.xl-proposed{border-style:dashed}
 .view-legend .xl-bar.lg-mark{position:relative;display:inline-block;top:auto;left:auto;width:18px;height:9px;padding:0;vertical-align:-1px}

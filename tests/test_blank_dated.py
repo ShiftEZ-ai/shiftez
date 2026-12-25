@@ -6,7 +6,7 @@ A line for some weekdays applies on those days only: what holds above it on the 
 "No limit" is no number to keep: it frees only the days on which it is a must itself."""
 import copy
 import random
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -14,6 +14,7 @@ from packages.contracts.schemas import PolicyDefinition
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
+from packages.domain.rule_map import reach
 from packages.domain.validation import evaluate
 from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, snapshot, uid
 
@@ -41,17 +42,22 @@ KINDS = {
     'a quota of the whole block': ('block_quota', BLOCK, [(0, 28)]),
     'a limit a week': ('max_duties', {'window': 'week'}, WEEKS),
 }
+# Ways to count without fixed windows, for the test that needs none.
+OTHER_KINDS = {
+    'a quota of any seven days': ('block_quota', {**BLOCK, 'window_alignment': 'rolling', 'window_days': 7}, None),
+    'days in a row': ('max_consecutive_days', {}, None),
+}
 LONG = {kind for kind, (_, _, windows) in KINDS.items() if windows != WEEKS}
 
 
 def rule(kind, lines, hours=False, weekdays=range(7), clock=('00:00', '24:00')):
     """`lines`: (tier, value, strength, first day, end day). No value is "No limit". Weekdays and hours are those of every line."""
-    name, settings, _ = KINDS[kind]
+    name, settings, _ = {**KINDS, **OTHER_KINDS}[kind]
     settings = {**copy.deepcopy(settings), **({'metric': 'scheduled_hours'} if hours and name == 'block_quota' else {})}
     name = 'max_hours' if hours and name == 'max_duties' else name
     rows = [{'id': uid(f'dated-{n}'), 'who': WHO[tier], 'settings': {name: settings}, 'starts_on': on(a), 'ends_on': on(b),
              'weekdays': list(weekdays), 'start_time': clock[0], 'end_time': clock[1], 'numbers': {'max': {'value': value if value is None else value * (8 if hours else 1), 'level': strength}}} for n, (tier, value, strength, a, b) in enumerate(lines)]
-    definition = PolicyDefinition.model_validate({'rule': {'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2, 'on': True, 'settings': {}, 'lines': rows}},
+    definition = PolicyDefinition.model_validate({'rule': {'kind': 'catalogue', 'id': 'days_in_a_row' if name == 'max_consecutive_days' else 'workload_limit', 'catalogue_version': 2, 'on': True, 'settings': {}, 'lines': rows}},
                                                  context={'historical': True}).model_dump(mode='json')
     return {'id': uid('dated-rule'), 'name': 'dated', 'kind': 'catalogue', 'department_id': DEPARTMENT, 'status': 'active', 'active': True,
             'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition}
@@ -492,3 +498,166 @@ def test_an_incomplete_descriptor_stops_nothing_and_is_never_read_as_no_limit(ki
     found = {f['detail']['line'] for f in evaluate({**copy.deepcopy(data), 'policies': policies})['findings'] if f['severity'] == 'error'}
     above = missing == 'the number of the line above'  # then the person's 4 is a must and replaces everyone's 2
     assert found == ({2} if above else {0})
+
+
+# A blank strength ("Same as the broader line") and that strength written out are one rule. The readers before #4577 answered each of
+# these sets differently: the lines, the days with a duty, and how the rule counts.
+MORNING = ('06:00', '12:00')
+SETS = {
+    'a quota each calendar week': [
+        ([(1, 1, MUST, 10, None), (2, 3, 'high', None, None), (3, 2, BLANK, None, None)], (22, 25), {}),
+        ([(1, 1, BLANK, None, None), (3, 2, 'high', None, None)], (14, 17),
+         {'hours': True, 'clock': MORNING}),
+        ([(2, 2, BLANK, 3, None), (3, 2, 'high', None, None)], (9, 10, 11),
+         {'hours': True, 'weekdays': (0, 1, 2, 3, 4)}),
+        ([(1, 1, MUST, None, None), (2, 3, 'high', None, None), (3, 5, BLANK, 14, None)], (8, 9),
+         {'hours': True}),
+    ],
+    'a quota each seven days': [
+        ([(1, 1, BLANK, None, 18), (2, 3, ADVICE, None, None)], (5, 6), {}),
+        ([(1, 1, MUST, None, None), (2, 3, 'low', None, None), (3, 5, BLANK, None, None)], (25, 26),
+         {'hours': True}),
+        ([(2, 1, BLANK, None, None), (3, 1, 'low', None, None)], (7, 9),
+         {'weekdays': (0, 2, 4)}),
+        ([(1, 3, BLANK, None, None), (2, 4, 'low', None, 7)], (0, 3, 4, 6),
+         {'hours': True, 'clock': MORNING}),
+    ],
+    'a quota each calendar month': [
+        ([(1, 1, BLANK, None, 10), (2, None, 'high', None, None)], (2, 3), {}),
+        ([(1, 1, MUST, None, None), (2, 2, 'high', None, None), (3, 1, BLANK, None, 10)], (21, 25),
+         {'hours': True, 'weekdays': (0, 2, 4)}),
+        ([(2, 1, BLANK, 18, None), (3, 5, ADVICE, 3, None)], (25, 27),
+         {'hours': True, 'clock': MORNING}),
+        ([(2, 1, BLANK, None, None), (3, 5, 'high', None, None)], (19, 25),
+         {'hours': True}),
+    ],
+    'a quota of the whole block': [
+        ([(1, 1, BLANK, None, None), (3, 1, ADVICE, None, None)], (7, 13),
+         {'hours': True}),
+        ([(1, 2, MUST, 18, None), (2, 5, 'low', None, None), (3, 5, BLANK, None, None)], (20, 23, 25),
+         {'clock': MORNING}),
+        ([(1, 5, BLANK, None, None), (3, None, 'low', None, None)], (8, 9, 11, 15, 18, 21),
+         {'hours': True, 'weekdays': (0, 1, 2, 3, 4)}),
+        ([(2, 2, BLANK, None, 14), (3, 2, ADVICE, None, None)], (3, 4, 5), {}),
+    ],
+    'a limit a week': [
+        ([(2, 1, BLANK, None, None), (3, 3, ADVICE, None, None)], (16, 18),
+         {'weekdays': (0, 1, 2, 3, 4)}),
+        ([(1, 3, MUST, None, 7), (2, 5, ADVICE, None, None), (3, 5, BLANK, None, None)], (0, 2, 3, 5), {}),
+        ([(2, 1, BLANK, 18, None), (3, None, 'high', None, None)], (24, 25), {}),
+        ([(2, 2, BLANK, None, 3), (3, 5, 'low', None, None)], (1, 5, 6), {}),
+        ([(1, 1, MUST, 3, None), (2, 1, 'high', None, None), (3, 5, BLANK, None, 18)], (17, 18),
+         {'hours': True}),
+        ([(1, 2, BLANK, None, 10), (2, 2, ADVICE, None, None)], (7, 9, 12),
+         {'hours': True, 'clock': MORNING}),
+        ([(2, 3, BLANK, None, None), (3, 1, ADVICE, None, None)], (8, 9, 11, 12),
+         {'hours': True}),
+        ([(2, 1, BLANK, None, None), (3, 1, 'high', None, 18)], (15, 17),
+         {'hours': True}),
+    ],
+    'a quota each fourteen days': [
+        ([(2, 1, BLANK, 7, None), (3, 3, ADVICE, 3, None)], (24, 26),
+         {'hours': True, 'clock': MORNING}),
+        ([(1, 1, MUST, None, None), (2, 5, 'high', None, None), (3, 3, BLANK, 7, None)], (25, 26), {}),
+        ([(1, 1, BLANK, None, 10), (2, 2, ADVICE, 7, None)], (7, 9),
+         {'weekdays': (0, 2, 4)}),
+        ([(2, 2, BLANK, None, None), (3, 1, 'high', None, None)], (22, 25, 27),
+         {'hours': True}),
+    ],
+    'a quota repeated each week': [
+        ([(2, 1, BLANK, 14, None), (3, 3, ADVICE, 14, None)], (23, 25),
+         {'hours': True}),
+        ([(1, 3, MUST, None, None), (2, 4, 'high', None, None), (3, 1, BLANK, None, None)], (21, 22, 23, 26), {}),
+        ([(1, 1, BLANK, None, None), (3, 1, 'low', None, None)], (23, 27), {}),
+        ([(2, 1, BLANK, None, None), (3, 3, ADVICE, None, None)], (24, 25),
+         {'weekdays': (0, 1, 2, 3, 4)}),
+    ],
+    'a quota of any seven days': [
+        ([(2, 1, BLANK, None, None), (3, 2, 'low', None, None)], (13, 18),
+         {'weekdays': (4, 5, 6)}),
+        ([(1, 2, MUST, 10, None), (2, 4, 'high', 7, None), (3, 3, BLANK, 10, None)], (22, 25, 26),
+         {'hours': True}),
+        ([(1, 2, BLANK, None, 10), (2, None, 'high', None, 10)], (2, 3, 4),
+         {'hours': True}),
+        ([(1, 1, MUST, None, None), (2, 3, 'high', None, None), (3, 4, BLANK, None, None)], (13, 19),
+         {'weekdays': (4, 5, 6)}),
+    ],
+    'days in a row': [
+        ([(2, 1, BLANK, None, None), (3, 4, 'low', None, None)], (16, 17),
+         {'clock': MORNING}),
+        ([(1, 1, MUST, None, 3), (2, 4, 'high', None, None), (3, 4, BLANK, None, None)], (2, 3), {}),
+        ([(1, 2, BLANK, 7, None), (3, 2, 'high', 14, None)], (25, 26, 27),
+         {'weekdays': (4, 5, 6)}),
+        ([(1, 1, BLANK, 7, None), (3, 3, 'high', None, None)], (8, 9), {}),
+    ],
+}
+
+
+def written_out(lines):
+    """The lines with every blank strength in words: on each day of the line, the strongest strength of the nearest broader tier that
+    has a number and a strength that day; with none, a must. The sets are those in which that is the same on all days of the line."""
+    order = ('low', 'medium', 'high', 'critical', MUST)
+
+    def days(line):
+        return set(range(line[3] or 0, DAYS if line[4] is None else line[4]))
+    out = []
+    for line in lines:
+        strength = line[2]
+        if strength is None:
+            taken = set()
+            for day in days(line):
+                above = [other for other in lines if other[0] < line[0] and None not in other[1:3] and day in days(other)]
+                nearest = max((other[0] for other in above), default=None)
+                taken.add(max((other[2] for other in above if other[0] == nearest), key=order.index, default=MUST))
+            [strength] = taken
+        out.append((*line[:2], strength, *line[3:]))
+    return out
+
+
+def findings(data, policy, warnings=True):
+    """Everything the check says, sorted. Left out are two keys made from the rule's own text, which has the strength in
+    words or not, and an empty scope of a hint, which is there as nothing or not at all."""
+    def plain(said):
+        if isinstance(said, dict):
+            return {key: plain(value) for key, value in said.items() if key not in ('finding_key', 'quota_bound') and not (key == 'conditions' and not value)}
+        return [plain(one) for one in said if warnings or not (isinstance(one, dict) and one.get('severity') == 'warning')] if isinstance(said, list) else said
+    return sorted(plain(evaluate({**copy.deepcopy(data), 'policies': [policy]})['findings']), key=str)
+
+
+def hides_a_warning(lines):
+    """#4732: a must replaces the advice of a broader line as soon as one of the two strengths is blank. Written out, both
+    apply, and the advice still warns."""
+    written = written_out(lines)
+    return any(broad[0] < narrow[0] and broad[2] != MUST and narrow[2] == MUST and None in (lines[n][2], lines[w][2])
+               for n, broad in enumerate(written) for w, narrow in enumerate(written))
+
+
+@pytest.mark.parametrize('kind,lines,days,how', [(kind, *one) for kind, some in SETS.items() for one in some])
+def test_a_blank_strength_says_exactly_what_the_same_strength_written_out_says(kind, lines, days, how):
+    data, written = world(days), rule(kind, written_out(lines), **how)
+    # Delete this check with #4732: from then on the warnings of these sets are compared as well.
+    warnings = not hides_a_warning(lines)
+    said = findings(data, written, warnings)
+    assert any(finding['severity'] == 'error' for finding in said)
+    assert findings(data, rule(kind, lines, **how), warnings) == said
+
+
+@pytest.mark.parametrize('kind', ['a limit a week', 'a quota each calendar week'])
+def test_a_blank_strength_of_a_line_for_each_of_25_clinics(kind):
+    """The check, and whom each clinic's line reaches."""
+    data, ids = world((0, 1)), [CLINIC, *(uid(f'clinic {n}') for n in range(1, 25))]
+    data['services'] = {ident: {**data['services'][CLINIC], 'id': ident} for ident in ids}
+    lines = [(1, 1, MUST, None, None), (2, 2, ADVICE, None, None), (3, 3, BLANK, None, None)]
+
+    def said(lines):
+        policy = rule(kind, lines)
+        for line in policy['definition']['rule']['lines']:
+            line['where'] = {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': ids, 'count': 'each'}]}
+        reached = reach({**copy.deepcopy(data), 'policies': [policy]}, [policy], datetime(2027, 6, 14, tzinfo=timezone.utc),
+                        datetime(2027, 7, 12, tzinfo=timezone.utc), details=True)['details'][policy['id']]['lines']
+        people = {(row['line'], clinic, person['person_id']) for row in reached for _, clinic in row['bucket'] for person in row['people']}
+        return [(f['severity'], f['detail']['line'], f['detail']['actual']) for f in findings(data, policy)], people
+    found, people = said(written_out(lines))
+    assert found == [('error', 0, 2)]
+    assert people == {(line, clinic, uid('p0')) for line in (0, 2) for clinic in ids}
+    assert said(lines) == (found, people)

@@ -2336,7 +2336,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...warningLines(c,nameOf(c),({finding:f,text})=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?text:f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+text))),
         choose?supervisorPick(c,plan!):'');
     };
-    const limit=whole?Infinity:search.value?50:o.limit||8;
+    const limit=whole?Infinity:search.value?50:o.limit||8,shownBlocked=whole?Infinity:q?100:60;
     list.replaceChildren(
       result.issue_gone?note('The rota was checked again and this issue changed. Everyone who can work the session is listed; open the Fix list for its current causes.'):'',
       // Nobody listed resolves it on their own (the server said so for each): said once, before the people, with the
@@ -2355,20 +2355,22 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         :[warned(el('details',{class:'wk-warned',open:warnOpen||!ok.length},el('summary',{},'Would add a warning · '+warn.length),...warn.map((c:Row)=>card(c,'warn'))))]),
       // ME-08: the people a reason keeps out are listed under it once, with how many ("Not eligible for this clinic · 120").
       blocked.length&&!o.brief?el('section',{class:'wk-blocked','aria-label':`Not available · ${blocked.length}`},el('h3',{class:'wk-h3'},`Not available · ${blocked.length}`),
-        ...[...blocked.slice(0,q?100:60).reduce((by:Map<string,Row[]>,c:Row)=>{const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},k=say(f);by.set(k,[...(by.get(k)||[]),c]);return by;},new Map<string,Row[]>())].map(([why,list],g)=>{
+        ...[...blocked.slice(0,shownBlocked).reduce((by:Map<string,Row[]>,c:Row)=>{const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},k=say(f);by.set(k,[...(by.get(k)||[]),c]);return by;},new Map<string,Row[]>())].map(([why,list],g)=>{
           const id=`wk-blocked-${++blockedSerial}-${g}`;
           return el('div',{class:'wk-blocked-group'},el('p',{class:'wk-blocked-why',id},el('span',{class:'wk-blocked-cause'},why),` · ${list.length}`),el('ul',{'aria-labelledby':id},...list.map((c:Row)=>{
             const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'};
             const anyway=el('button',{type:'button',class:'link-button small','aria-expanded':'false','aria-label':`Break rule and assign ${nameOf(c)}`},'Break rule and assign');anyway.addEventListener('click',()=>breakRule(c,anyway));
             const reasons=reasonLines(c),offered=f.kind!=='NOT ELIGIBLE'&&breakable(c),alsoId=`wk-also-${++alsoSerial}`;
+            // One reason in all ("… · 2 times", under a heading that has no count): said in words, as nothing is left to count.
+            const inWords=offered||reasons.length+reasonsCut(c)===1;
             // The heading says the first reason; it stands here again only to say it holds more than once.
             const more=reasons[0]&&reasons[0].text!==say(f)?reasons:reasons.slice(1);
             // What blocks is all in words; of the advice up to three, else two and "+N more".
             const advice=more.filter(r=>r.finding.severity==='warning'),hidden=advice.length+reasonsCut(c)>3?Math.max(0,advice.length-2)+reasonsCut(c):0;
             const words=[...more.filter(r=>r.finding.severity!=='warning'),...advice.slice(0,hidden?2:3)];
-            const said=offered&&words.length?el('span',{class:'wk-blocked-also',id:alsoId},...words.map(r=>el('small',{},r===reasons[0]?r.text:`${r.finding.severity==='warning'?'Warning':'Also'}: ${r.text}`))):null;
+            const said=inWords&&words.length?el('span',{class:'wk-blocked-also',id:alsoId},...words.map(r=>el('small',{},r===reasons[0]?r.text:`${r.finding.severity==='warning'?'Warning':'Also'}: ${r.text}`))):null;
             if(said&&words.length>8){said.classList.add('long');said.style.setProperty('--lines',String(words.length));}
-            const also=!more.length&&!reasonsCut(c)?[]:offered?[said,hidden?moreReasons(c,reasons.length+reasonsCut(c)-hidden,nameOf(c)):null]:[moreReasons(c,1,nameOf(c))];
+            const also=!more.length&&!reasonsCut(c)?[]:inWords?[said,hidden?moreReasons(c,reasons.length+reasonsCut(c)-hidden,nameOf(c)):null]:[moreReasons(c,1,nameOf(c))];
             if(offered)anyway.setAttribute('aria-describedby',said?`${id} ${alsoId}`:id);
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
               // The heading says the first reason, once for everyone under it (.wk-blocked-cause).
@@ -2376,12 +2378,13 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
               // nothing can be broken, a "+N" opens them.
               ...also),
               f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)?anyway:null);})));}),
-        blocked.length>(q?100:60)?el('p',{class:'muted'},`Search to see the other ${blocked.length-(q?100:60)}.`):''):'',
+        blocked.length>shownBlocked?moreButton('blocked',blocked.length,shownBlocked):''):'',
       '');
   };
   /** Everyone, and the focus on the first person who was not there. */
-  const moreButton=(tone:'ok'|'warn',total:number,from:number)=>{const b=el('button',{type:'button',class:'link-button'},`Show all ${total}`);
-    b.addEventListener('click',()=>{whole=true;render();list.querySelectorAll<HTMLElement>(`.wk-cand.${tone}`)[from]?.querySelector<HTMLElement>('button,select')?.focus();});return b;};
+  const moreButton=(tone:'ok'|'warn'|'blocked',total:number,from:number)=>{const b=el('button',{type:'button',class:'link-button'},`Show all ${total}`);
+    b.addEventListener('click',()=>{whole=true;render();const next=list.querySelectorAll<HTMLElement>(tone==='blocked'?'.wk-blocked-group li':`.wk-cand.${tone}`)[from],control=next?.querySelector<HTMLElement>('button,select');
+      if(next&&!control)next.tabIndex=-1;(control||next)?.focus();});return b;};
   search.addEventListener('input',()=>{whole=false;o.onSearch?.(search.value);render();sayCount();});
   /** RUL-E04: breaking a mandatory rule (leave, time away, protected time, an "at most 0" line) is a manual, reasoned
    *  decision: a required reason, then the same-button armed confirm. The blocking issue stays visible after saving. */

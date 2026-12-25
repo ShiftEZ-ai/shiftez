@@ -180,7 +180,8 @@ const RESULT:Record<string,[string,Tone]>={ready:['Gets an account','info'],alre
   created:['Account created','ok'],conflict:['Conflict','err'],stopped:['Not created','warn']};
 const CONFLICT:Record<string,string>={PERSON_NOT_IN_DEPARTMENT:'Not in this department',
   DUPLICATE_SELECTION:'Same sign-in name or email as another selected person',PERSON_IDENTITY_CONFLICT:'Already has a different sign-in',
-  SIGN_IN_TAKEN:'Sign-in name or email already in use',INVITATION_RECEIPT_STALE:'Invitation not confirmed'};
+  SIGN_IN_TAKEN:'Sign-in name or email already in use',INVITATION_RECEIPT_STALE:'Invitation not confirmed',
+  INVITATION_DOMAIN:'Email address outside the domains your organisation invites'};
 const COUNTED:Record<keyof Counts,string>={ready:'to create',already_linked:'already set up',created:'created',conflict:'with a conflict',stopped:'not created'};
 type Ledger=Record<string,{status:string;code?:string}>;
 type Counts={ready:number;already_linked:number;created:number;conflict:number;stopped:number};

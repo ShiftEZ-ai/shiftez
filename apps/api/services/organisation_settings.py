@@ -1,0 +1,110 @@
+"""An organisation's own settings: one store, one reader, one save.
+
+Its name, timezone, week start and shared search are columns of the organisation, because rotas are planned with them.
+Every other organisation-wide setting is a field of schemas.OrganisationSettings, stored only where it differs from its
+default, so a changed default reaches each organisation that never chose. Both are saved together, on the organisation's
+revision, with one history. Never read the stored values directly: `effective` fills in the defaults.
+"""
+from sqlalchemy import func, select, update
+
+from apps.api import models as m
+from apps.api.auth import department_person
+from apps.api.errors import require
+from apps.api.serialization import record
+from packages.contracts import schemas as s
+from .access import can_edit_organisation_settings
+from .common import expected, history
+
+# Payload name -> the organisation's column.
+DETAILS = {'organisation_name': 'name', 'timezone': 'timezone', 'week_start': 'week_start',
+           'share_people_between_departments': 'share_people_between_departments'}
+
+
+def require_editor(db, actor):
+    require(can_edit_organisation_settings(db, actor), 'ORGANISATION_ADMIN_REQUIRED',
+            f"Changing organisation-wide settings requires the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role", 403)
+
+
+def _row(db, organisation_id):
+    return db.scalar(select(m.OrganisationSettings).where(m.OrganisationSettings.organisation_id == organisation_id))
+
+
+def effective(db, organisation_id) -> s.OrganisationSettings:
+    """The organisation's settings with each default filled in."""
+    row = _row(db, organisation_id)
+    return s.OrganisationSettings.model_validate(row.values if row else {})
+
+
+def invitable(domains, email):
+    return not domains or email.rpartition('@')[2].lower() in domains
+
+
+def require_invitable(db, organisation_id, email):
+    domains = effective(db, organisation_id).invitation_email_domains
+    require(invitable(domains, email), 'INVITATION_DOMAIN',
+            f"Your organisation only invites addresses at {', '.join(domains)}", 409)
+
+
+def keep(db, actor, organisation, reason):
+    """One history of the organisation, whichever command saved it: the row and its stored settings together."""
+    row = _row(db, organisation.id)
+    history(db, actor, 'organisation_settings', organisation, reason,
+            snapshot_extra={'settings': dict(row.values) if row else {}})
+
+
+def change(db, actor, command):
+    require_editor(db, actor)
+    require(command.target_id == actor.organisation_id, 'NOT_FOUND', 'Organisation not found', 404)
+    value = s.OrganisationSettingsInput.model_validate(command.payload)
+    organisation = db.get(m.Organisation, actor.organisation_id)
+    expected(organisation, command.expected_revision)
+    details = {name: given for name in DETAILS if (given := getattr(value, name)) is not None}
+    previous = {name: getattr(organisation, DETAILS[name]) for name in details}
+    row = _row(db, organisation.id)
+    stored = dict(row.values) if row else {}
+    if value.settings:
+        previous['settings'] = {key: stored.get(key) for key in value.settings}
+    defaults = s.OrganisationSettings().model_dump(mode='json')
+    chosen = {key: kept for key, kept in {**stored, **value.settings}.items()
+              if kept is not None and kept != defaults.get(key)}
+    changed = {name for name, given in details.items() if given != previous[name]}
+    if changed or chosen != stored:
+        for name in changed:
+            setattr(organisation, DETAILS[name], details[name])
+        if chosen != stored:
+            if row is None:
+                db.add(m.OrganisationSettings(organisation_id=organisation.id, values=chosen))
+            else:
+                row.values, row.revision = chosen, row.revision + 1
+        organisation.revision += 1
+        if 'timezone' in changed:
+            # Events are materialised in the organisation's timezone: every department checks its own again.
+            db.execute(update(m.Department).where(m.Department.organisation_id == organisation.id)
+                       .values(events_checked_on=None))
+        db.flush()
+        keep(db, actor, organisation, value.reason)
+    return {'organisation': record(organisation), 'previous': previous}
+
+
+def overview(db, actor):
+    """What the Organisation page shows beside the organisation itself: its settings, and each department with who
+    administers it now."""
+    require_editor(db, actor)
+    from .access import live_role_holder
+    from .independence import today
+    departments = list(db.scalars(select(m.Department).where(m.Department.organisation_id == actor.organisation_id)
+                                  .order_by(func.lower(m.Department.name), m.Department.id)))
+    ids = [department.id for department in departments]
+    admins = {}
+    for binding, name in db.execute(select(m.RoleBinding, m.Identity.display_name)
+                                    .join(m.Identity, m.Identity.id == m.RoleBinding.identity_id)
+                                    .where(m.RoleBinding.department_id.in_(ids), m.RoleBinding.role == 'admin',
+                                           m.RoleBinding.revoked.is_(False)).order_by(m.Identity.display_name)):
+        if live_role_holder(db, binding, today(db, binding.department_id)):
+            admins.setdefault(binding.department_id, {})[binding.identity_id] = name
+    people = {identifier: count for identifier, count in db.execute(select(m.Department.id, select(func.count()).select_from(m.Person).where(
+        m.Person.active.is_(True), department_person(actor.organisation_id, m.Department.id)).scalar_subquery())
+        .where(m.Department.id.in_(ids)))}
+    return {'settings': effective(db, actor.organisation_id).model_dump(mode='json'),
+            'departments': [{'id': department.id, 'name': department.name, 'people': people[department.id],
+                             'admins': list(admins.get(department.id, {}).values())} for department in departments]}

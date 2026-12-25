@@ -134,7 +134,8 @@ def command_roles(command):
         return ['approver']
     if kind == "account.end_other_sessions":
         return ALL_ROLES
-    if kind in {'department.settings', 'department.display', 'department.display.restore', 'department.sessions'} or kind.startswith('account.'):
+    if kind in {'organisation.settings', 'department.settings', 'department.display', 'department.display.restore',
+                'department.sessions'} or kind.startswith('account.'):
         return ['admin']
     if kind.startswith("planner_view."):
         return sorted(planner_tools.PLANNER_ROLES)
@@ -346,6 +347,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == "session.revoke":
         from .services import person_accounts
         return person_accounts.revoke(db, actor, command, settings)
+    if kind == 'organisation.settings':
+        from .services import organisation_settings
+        return organisation_settings.change(db, actor, command)
     if kind == 'department.settings':
         return access.department_settings(db, actor, command, settings)
     if kind in {'score.settings', 'score.settings.rollback'}:
@@ -798,6 +802,9 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         branding.require_editor(actor)
+    if kind == 'organisation.settings':
+        from .services import organisation_settings
+        organisation_settings.require_editor(db, actor)
     if kind in {'role.grant', 'role.restore', 'role.revoke'}:
         from .services.access import require_role_change
         require_role_change(db, actor, result['record']['role'], grant=kind != 'role.revoke')

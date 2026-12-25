@@ -24,7 +24,6 @@ from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 from .test_classification import write_classification
 
-LINK_HOURS = {"invite": 72, "reset": 24}
 LOCAL_ISSUER = "local-development"
 PENDING = "pending:"  # subject prefix until the first sign-in through the provider binds the real subject
 
@@ -75,12 +74,15 @@ def issue_link(db, actor, identity_id, purpose, settings):
     if purpose == "invite":
         require(account.accepted_at is None, "ALREADY_ACCEPTED",
                 "This invitation was already accepted; send a password reset link instead", 409)
+    from .organisation_settings import effective
+    chosen = effective(db, actor.organisation_id)
+    lasts = {"invite": timedelta(days=chosen.invitation_days), "reset": timedelta(hours=chosen.password_reset_hours)}
     moment = m.now()
     for old in open_links(db, identity_id, purpose):
         old.revoked_at, old.revision = moment, old.revision + 1
     token = secrets.token_urlsafe(32)
     link = m.AccountLink(department_id=actor.department_id, identity_id=identity_id, purpose=purpose,
-                         token_hash=digest(token), expires_at=moment + timedelta(hours=LINK_HOURS[purpose]),
+                         token_hash=digest(token), expires_at=moment + lasts[purpose],
                          created_by=actor.identity_id)
     db.add(link)
     db.flush()
@@ -181,6 +183,8 @@ def invite(db, actor, value, settings):
     for role in set(value.roles):
         require_role_change(db, actor, role, grant=True)
     users = store(settings)
+    from .organisation_settings import require_invitable
+    require_invitable(db, actor.organisation_id, value.email)
     from .independence import today
     day = today(db, actor.department_id)
     if value.person_id:

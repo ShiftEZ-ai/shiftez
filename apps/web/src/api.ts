@@ -1168,6 +1168,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'trainee_note.delete':(_,x)=>({said:'Note deleted',undo:back('trainee_note.restore',{},x?.record)}),
   'role.grant':(_,x)=>({said:'Role granted',undo:back('role.revoke',{reason:'Undo'},x?.record)}),
   'identity.disable':(_,x)=>({said:'Sign-in disabled',undo:back('identity.enable',{reason:'Undo'},x?.record)}),
+  'organisation.settings':(_,x)=>({said:'Organisation settings saved',undo:x?.previous?back('organisation.settings',{...x.previous,reason:'Undo'},x.organisation):[]}),
   'department.sessions':(_,x)=>({said:'Session settings saved',undo:x?.previous?back('department.sessions',{...x.previous,reason:'Undo'},x.department):[]}),
   // Application branding: the server keeps the version before the latest change and puts it back (revision-bound).
   ...Object.fromEntries(['branding.update','branding.undo'].map(k=>[k,(_:unknown,x:any)=>({said:k==='branding.update'?'Name and logo saved':'Name and logo restored',

@@ -387,6 +387,15 @@ def _(h, kind):
     return Change('admin', {'version_id': first['version_id'], 'reason': REASON}, second['department'])
 
 
+@case('organisation.settings')
+def _(h, _kind):
+    from .conftest import grant_branding_editor
+    grant_branding_editor(h)
+    organisation = h.get('admin', '/api/me')['organisation']
+    return Change('admin', {'organisation_name': 'Synthetic renamed organisation', 'settings': {'invitation_days': 5},
+                            'reason': REASON}, organisation)
+
+
 @case('branding.update', 'branding.undo')
 def _(h, kind):
     from datetime import date

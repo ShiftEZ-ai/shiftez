@@ -265,10 +265,10 @@ def department_settings(db, actor, command, settings):
     org_values = {'name': value.organisation_name, 'timezone': value.timezone, 'week_start': value.week_start}
     if value.share_people_between_departments is not None:
         org_values['share_people_between_departments'] = value.share_people_between_departments
+    from . import organisation_settings
     changed_org = any(getattr(organisation, key) != val for key, val in org_values.items())
     if changed_org:
-        require(can_edit_organisation_settings(db, actor), 'ORGANISATION_ADMIN_REQUIRED',
-                f"Changing organisation-wide settings requires the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role", 403)
+        organisation_settings.require_editor(db, actor)
     stored_defaults = s.GenerationOptions.model_validate(generation_defaults_record(department.generation_defaults) or {})
     from . import score_settings
     previous_score_definition = score_settings.definition_from_options(stored_defaults.model_dump(mode='json'))
@@ -437,7 +437,7 @@ def department_settings(db, actor, command, settings):
     if changed_org or changed_inputs:
         bump_inputs(db, actor)
     if changed_org:
-        history(db, actor, 'organisation_settings', organisation, value.reason)
+        organisation_settings.keep(db, actor, organisation, value.reason)
     if changed_events or changed_org:
         department.events_checked_on = None
     return {'organisation': record(organisation), 'department': record(department),

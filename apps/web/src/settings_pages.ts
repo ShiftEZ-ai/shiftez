@@ -3,17 +3,18 @@
  *  session, the leave guard and the redraw (SettingsHost). */
 import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace} from './api.js';
-import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
+import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,type OrganisationOverview} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
 import {SWAP_KIND_WORDS} from './governance.js';
 import {drawnBase} from './settings_base.js';
 import {settingDiff,sayChanges,type Change} from './settings_changes.js';
-import {defOf,savedSettings,settingsPayload,type Values} from './settings_defs.js';
+import {defOf,same,savedSettings,settingsPayload,type Values} from './settings_defs.js';
 import {historyButton} from './settings_history.js';
 import {leadTimesControl,numberControl,selectControl,setControl,settingRows,switchControl,textControl,type SettingEntry} from './settings_rows.js';
 import {flow,hoursShort,timeline} from './settings_visuals.js';
+import {dataTable} from './table_view.js';
 import {TERMS} from './terms.js';
 import type {Me,Row} from './types.js';
 
@@ -39,7 +40,7 @@ type DrawnRows=ReturnType<typeof settingRows>;
 export type Revision=ReturnType<typeof drawnBase>;
 export interface Base{dept:Revision;/** Only where its save is checked against it. */org?:Revision}
 /** Commands that change the department without touching another section's settings. */
-const DEPARTMENT_COMMANDS=['department.settings','department.sessions','department.display','department.display.restore'];
+const DEPARTMENT_COMMANDS=['department.settings','department.sessions','department.display','department.display.restore','organisation.settings'];
 
 /** Draws one section: rows, the save bar, the conflict notice and the footer's saved time. */
 export function draw(target:HTMLElement,host:SettingsHost,p:Page){
@@ -82,24 +83,17 @@ const dayOf=(cell:Element)=>Number(cell.querySelector('input')!.value);
 type Rows={entries:SettingEntry[];leads?:Record<string,Node>;notices?:Node[];limits?:Record<string,number>|null;check?:(now:Values)=>void};
 const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
   department(host,v){
-    const locked=host.me().can_edit_organisation_settings?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!!locked;
-    // Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice.
-    const zones=((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone'))||[];
-    const zoneChoices=[...new Set([String(v.timezone),...zones,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z}));
     const d=(k:string)=>defOf('department',k);
     // The week as a strip that starts on the chosen first day, its weekend shaded.
     const weekend=setControl(d('weekend_days'),v.weekend_days,weekdayOptions(),'No weekend',day=>day.slice(0,3)),grid=weekend.node.querySelector('.check-grid')!;
     weekend.node.classList.add('set-week');
     const days=[...grid.children].sort((a,b)=>dayOf(a)-dayOf(b)),start=(n:number)=>{if(dayOf(grid.children[0])!==n)grid.append(...days.slice(n),...days.slice(0,n));};
-    return {check:now=>start(Number(now.week_start)||0),entries:[
+    start(Number(v.week_start)||0);
+    return {entries:[
       ['department_name',textControl(d('department_name'),v.department_name,{maxLength:160})],
-      ['organisation_name',textControl(d('organisation_name'),v.organisation_name,{maxLength:160,disabled}),{locked}],
-      ['timezone',selectControl(d('timezone'),v.timezone,zoneChoices,{disabled}),{locked}],
-      ['week_start',selectControl(d('week_start'),v.week_start,weekdayOptions(),{disabled}),{locked}],
       ['weekend_days',weekend],
       ['operating_calendar_id',selectControl(d('operating_calendar_id'),v.operating_calendar_id,host.calendars(String(v.operating_calendar_id)),{required:false,empty:'Department weekend days'})],
       ['leave_reason_display',selectControl(d('leave_reason_display'),v.leave_reason_display,LEAVE_DISPLAY_CHOICES)],
-      ['share_people_between_departments',switchControl(d('share_people_between_departments'),v.share_people_between_departments,{disabled}),{locked}],
       ['print_min_scale',numberControl(d('print_min_scale'),v.print_min_scale,{min:Math.round(PRINT_MIN_SCALE_LIMITS.minimum*100),max:Math.round(PRINT_MIN_SCALE_LIMITS.maximum*100)})],
       ['offline_duties_ttl_hours',numberControl(d('offline_duties_ttl_hours'),v.offline_duties_ttl_hours,{min:OFFLINE_DUTIES_TTL_HOURS_LIMITS.minimum,max:OFFLINE_DUTIES_TTL_HOURS_LIMITS.maximum})],
     ]};
@@ -181,6 +175,43 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
     says:'Drafts are checked again. Published rotas keep their dates and timezone; opening hours keep their own timezone.',
     saved,...drawn,command:'department.settings',base,
     send:(now,reason)=>command('department.settings',settingsPayload(saved,now,base.dept.revision,reason),base.dept.id,base.org.revision),at:[dept.updated_at,org.updated_at]});
+}
+/** Organisation details: what every department shares, and the departments it holds (organisation.settings). Any admin
+ *  sees the organisation's own values; only who may change them reads the rest. */
+export async function organisationSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){
+  const {organisation:org,department:dept,can_edit_organisation_settings:may}=host.me(),base:Base&{org:Revision}={dept:drawnBase(dept),org:drawnBase(org)};
+  const read=may?await get<OrganisationOverview>('/api/organisation'):null;if(!current())return;
+  const locked=may?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!may,d=(k:string)=>defOf('organisation',k);
+  // Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice.
+  const zones=((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone'))||[];
+  const zoneChoices=[...new Set([String(org.timezone),...zones,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z}));
+  const listed=(v:unknown)=>String(v).split(/[\s,]+/).filter(Boolean),limits=ORGANISATION_SETTING_LIMITS;
+  const saved:Values={organisation_name:org.name,timezone:org.timezone,week_start:String(org.week_start),share_people_between_departments:org.share_people_between_departments===true,
+    ...(read?{...read.settings,invitation_email_domains:(read.settings.invitation_email_domains||[]).join(', ')}:{})};
+  const own:SettingEntry[]=[
+    ['organisation_name',textControl(d('organisation_name'),saved.organisation_name,{maxLength:160,disabled}),{locked}],
+    ['timezone',selectControl(d('timezone'),saved.timezone,zoneChoices,{disabled}),{locked}],
+    ['week_start',selectControl(d('week_start'),saved.week_start,weekdayOptions(),{disabled}),{locked}],
+    ['share_people_between_departments',switchControl(d('share_people_between_departments'),saved.share_people_between_departments,{disabled}),{locked}]];
+  const details=own.map(([k])=>k),rest:SettingEntry[]=read?[
+    ['invitation_days',numberControl(d('invitation_days'),saved.invitation_days,limits.invitation_days)],
+    ['password_reset_hours',numberControl(d('password_reset_hours'),saved.password_reset_hours,limits.password_reset_hours)],
+    ['invitation_email_domains',textControl(d('invitation_email_domains'),saved.invitation_email_domains,{required:false,placeholder:'Any domain',spellcheck:'false'})]]:[];
+  const departments=read?.departments||[];
+  draw(target,host,{kind:'organisation',what:'organisation settings',title:'Save organisation settings',confirm:'Save settings',done:'Organisation settings saved.',
+    says:'Applies to every department. Drafts are checked again after a change to the name, timezone or week. Published rotas keep their dates and timezone.',saved,entries:[...own,...rest],
+    below:read?[el('section',{class:'set-group','aria-labelledby':'org-departments'},el('h3',{id:'org-departments'},'Departments'),dataTable<OrganisationOverview['departments'][number]>({id:'organisation-departments',noun:['department','departments'],rows:departments,rowId:r=>r.id,
+      searchLabel:'Search departments',searchPlaceholder:'Department or admin',empty:['No departments yet',''],columns:[
+        {key:'name',label:'Department',text:r=>r.name,sort:r=>r.name,cell:r=>el('span',{},el('strong',{},r.name),r.id===dept.id?el('small',{class:'muted'},' · You are here'):null)},
+        {key:'people',label:'People',sort:r=>r.people,cell:r=>String(r.people)},
+        {key:'admins',label:'Admins',text:r=>r.admins.join(' '),cell:r=>r.admins.length?r.admins.join(', '):el('span',{class:'ct-warn'},'No active admin')}]}).root)]:[],
+    command:'organisation.settings',base,
+    // Only what changed: another setting keeps following its default.
+    send:(now,reason)=>{
+      const moved=Object.keys(now).filter(k=>!same(now[k],saved[k])),value=(k:string)=>k==='week_start'?Number(now[k]):k==='invitation_email_domains'?listed(now[k]):now[k];
+      const part=(keys:string[])=>Object.fromEntries(keys.map(k=>[k,value(k)])),settings=part(moved.filter(k=>!details.includes(k)));
+      return command('organisation.settings',{...part(moved.filter(k=>details.includes(k))),...(Object.keys(settings).length?{settings}:{}),reason},base.org.id,base.org.revision);},
+    at:[org.updated_at]});
 }
 /** Page display: which areas Where is everyone names, and how the Rules page is laid out (department.display). */
 export function displaySection(target:HTMLElement,host:SettingsHost){

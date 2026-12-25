@@ -117,6 +117,14 @@ class Organisation(Record, Base):
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
+class OrganisationSettings(Record, Base):
+    """The settings one organisation changed from their defaults; no row means none (services/organisation_settings.py).
+    Beside the organisation, not on it: that row is a scheduling input everyone reads, and none of these are."""
+    __tablename__ = "organisation_settings"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+
+
 class OrganisationFeatureFlag(Record, Base):
     """One optional feature switched on or off for one organisation; no row means off (services/feature_flags.py)."""
     __tablename__ = "organisation_feature_flags"

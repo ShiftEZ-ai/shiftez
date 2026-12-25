@@ -1078,7 +1078,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function paint(){
     const n=totalChanges(),on=all.filter(e=>isOn(e)).length,activeLine=(l:RuleLine)=>!v2||effective(l)==='active',inUse=all.filter(e=>isOn(e)&&linesOf(e).some(activeLine)),lineCount=all.filter(isOn).reduce((a,e)=>a+linesOf(e).filter(activeLine).length,0);
-    relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');disabledWhy(proposeBtn,n?bench?.held()||'':TERMS.nothingToPropose);proposeTip(proposeBtn,n);discardBtn.hidden=!n;simplify?.drafting(n>0);
+    relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);const held=n?bench?.held():'';if(held)disabledWhy(proposeBtn,held);proposeTip(proposeBtn,n);discardBtn.hidden=!n;simplify?.drafting(n>0);
     // The same count as the Rules view button (one predicate); how many of them are in force only when that differs.
     // What needs attention is said once, on the saved-view button (F-R1), not again here.
     const listed=all.filter(current).length;

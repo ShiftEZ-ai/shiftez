@@ -2,7 +2,8 @@
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
 import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
-import {background,command,get,sessionChanged,undoInPlace} from './api.js';
+import {background,command,get,onSessionReset,sessionChanged,undoInPlace} from './api.js';
+import {answered,sideBySide} from './two_editors.js';
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
@@ -11,7 +12,7 @@ import {SWAP_KIND_WORDS} from './governance.js';
 import {drawnBase} from './settings_base.js';
 import {settingDiff,sayChanges,type Change} from './settings_changes.js';
 import {defOf,savedSettings,settingsPayload,type Values} from './settings_defs.js';
-import {leadTimesControl,numberControl,selectControl,setControl,settingRows,switchControl,textControl,type SettingEntry} from './settings_rows.js';
+import {leadTimesControl,numberControl,selectControl,setControl,settingRows,switchControl,textControl,type SettingEntry,type Typed} from './settings_rows.js';
 import {flow,hoursShort,timeline} from './settings_visuals.js';
 import {TERMS} from './terms.js';
 import type {Me,Row} from './types.js';
@@ -40,14 +41,21 @@ export interface Base{dept:Revision;/** Only where its save is checked against i
 /** Commands that change the department without touching another section's settings. */
 const DEPARTMENT_COMMANDS=['department.settings','department.sessions','department.display','department.display.restore'];
 
+/** What was typed on a page that had to be read again (Reload), for the drawing that follows. */
+let kept:{kind:string;typed:Typed}|null=null;
+onSessionReset(()=>{kept=null;});
 /** Draws one section: rows, the save bar, the conflict notice and the footer's saved time. */
 export function draw(target:HTMLElement,host:SettingsHost,p:Page){
   const conflict=el('div',{}),rows=settingRows(p.kind,p.saved,p.entries,p.leads),foot=el('span',{class:'muted'}),laid=p.layout?.(rows);
   const changes=()=>[...rows.changes(),...(p.extra?.changes()||[])];
-  const stale=watchChangedWhileEditing({slot:conflict,what:p.what,scopes:['settings'],reload:host.reload,
+  const stale=watchChangedWhileEditing({slot:conflict,what:p.what,scopes:['settings'],keeps:p.extra?undefined:'Reload to see them; your changes here are not saved yet, and stay.',
+    reload:async()=>{kept={kind:p.kind,typed:rows.typed()};try{return await host.reload();}finally{kept=null;}},
     check:p.moved||(async()=>{const latest=await background<Me>('/api/me');return latest.department.revision!==p.base.dept.revision||!!p.base.org&&latest.organisation.revision!==p.base.org.revision;})});
   const savedKey=`department:${p.base.dept.id}`;
+  const both=kept?.kind===p.kind?rows.putBack(kept.typed):[];kept=null;
+  const asked=el('div',{class:'two-editors',role:'group','aria-label':'Changed by someone else',hidden:!both.length},...(both.length?[note('You both changed this. Choose one.','warning'),sideBySide(both)]:[]));
   const save=button(p.button||'Save settings',()=>{
+    answered(asked);
     if(!rows.valid(laid?.open)||p.extra&&!p.extra.valid())return;
     confirmAction(p.title,typeof p.says==='string'?p.says:p.says(),async reason=>{
       try{const result=await p.send(rows.values(),reason);notify(p.done);markSettingsSaved(savedKey,result.department?.updated_at||result.organisation?.updated_at);await host.saved(result);}
@@ -58,13 +66,13 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
   const form=el(laid?'div':'form',{class:'settings-rows',...(laid?{}:{novalidate:true})},...(p.notices||[]),laid?.node||rows.panel());
   form.addEventListener('input',touched);form.addEventListener('change',touched);
   form.addEventListener('submit',e=>{e.preventDefault();if(!save.disabled)save.click();});
-  host.setLeave(()=>!save.disabled);touched();
+  host.setLeave(()=>!save.disabled||both.length>0);touched();
   // Undo of a save made on another section, while this one is being edited: the edits stay, on the new revision.
   undoInPlace(done=>{
     if(!form.isConnected||save.disabled||done.some(d=>d.kind===p.command||!DEPARTMENT_COMMANDS.includes(d.kind)))return false;
     for(const {result} of done){if(result.department)p.base.dept=drawnBase(result.department);if(result.organisation&&p.base.org)p.base.org=drawnBase(result.organisation);host.patched(result);}
     return true;});
-  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[])),conflict,form,...(p.below||[]),saveBar(save,host.discard),footerStatus(p.count||null,foot));
+  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[])),conflict,asked,form,...(p.below||[]),saveBar(save,host.discard),footerStatus(p.count||null,foot));
 }
 
 /** Every route page: the swap route in use must stay choosable even when it is not on the first page; null when unread. */

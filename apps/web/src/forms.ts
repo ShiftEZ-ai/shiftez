@@ -10,9 +10,10 @@ import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChang
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
+import {twoEditors} from './two_editors.js';
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
-import {runBulk} from './bulk_change.js';
+import {bulkWords,runBulk} from './bulk_change.js';
 import {renderPager} from './table_view.js';
 import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
@@ -309,7 +310,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const many=multi('People',choices,[],'Choose one or more people');many.wrap.classList.add('span-2');forEachPerson=many;return {wrap:many.wrap,ids:many.values,names:many.labels,get:()=>who};
     };
     let forEachPerson:{values:()=>string[];labels:()=>string[]}|null=null;
-    let clashes:ReturnType<typeof liveClashCheck>|null=null;
+    let clashes:ReturnType<typeof liveClashCheck>|null=null,both:ReturnType<typeof twoEditors>|null=null;
     let value:()=>Record<string,unknown>=()=>({name:name.input.value,description:description.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,active:active.input.checked});
     if(kind==='people'){
       const own=!!ctx.me.person_id&&row?.id===ctx.me.person_id;
@@ -671,10 +672,10 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
           excluded.wrap.querySelectorAll<HTMLButtonElement>('.date-chip button')[excluded.values().indexOf(day)]?.focus();};
         const proposal=(choices?:ClockCorrections)=>{
           const v=value();
-          return {value:choices?{...v,definition:{...(v.definition as object),time_overrides:choices}}:v,series_id:row?.id??null,expected_revision:row?.revision??null};
+          return {value:choices?{...v,definition:{...(v.definition as object),time_overrides:choices}}:v,series_id:row?.id??null,expected_revision:both?.revision()??row?.revision??null};
         };
         const clock=seriesClockEditor(form,seriesZone,days,d.time_overrides||{},row?.id,exclude,proposal);
-        clashes=liveClashCheck(form,proposal,exclude,clock.draw);
+        clashes=liveClashCheck(form,proposal,exclude,clock.draw,async e=>{const was=both?.revision();return !!both&&await both.refused(e)&&both.revision()!==was;});
         clashes.box.append(clock.box);form.append(clashes.box);
         value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,assignment_type_id:typ.input.value,location_id:location.input.value,definition:{schema_version:1,timezone:seriesZone,anchor:dateValue(anchor.input),interval_weeks:Number(interval.input.value),month_occurrence:occurrence.input.value?Number(occurrence.input.value):null,excluded_dates:excluded.values(),service_ids:services.values(),default_person_ids:assignees.values(),
           // Always sent: what the form shows is what is saved (the server's default for a new series is Keep).
@@ -685,17 +686,24 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     }
     reason.wrap.classList.add('span-2');form.append(reason.wrap);
     if(then?.note){const next=note(then.note,'info');next.classList.add('span-2');form.append(next);}
+    // Someone else saved this record while it was open here: their changes beside one's own, then both are saved.
+    const mine=value,pair=both=twoEditors(form,kind,row,()=>mine(),bulkWords,{department:kind==='people'&&ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),meant:Object.keys(preset||{})});
+    if(row)value=pair.value;
+    const shown=async(e:unknown):Promise<never>=>{if(await pair.refused(e))throw new Error('');throw e;};
     // Announcements change no rota, so there is no impact to preview: save and say who is told.
     if(kind==='department_content')return async()=>{
-      const result=await command(row?'catalogue.update':'catalogue.create',{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Announcement')},row?.id,row?.revision);
+      pair.settled();
+      const result=await command(row?'catalogue.update':'catalogue.create',{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Announcement')},row?.id,pair.revision()).catch(shown);
       notify(String(result.message||'Announcement saved.'));await ctx.refresh();};
-    const one=():Command=>({kind:row?'catalogue.update':'catalogue.create',payload:{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Configuration update')},target_id:row?.id,expected_revision:row?.revision});
+    const one=():Command=>({kind:row?'catalogue.update':'catalogue.create',payload:{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Configuration update')},target_id:row?.id,expected_revision:pair.revision()});
     const people=forEachPerson as {values:()=>string[];labels:()=>string[]}|null;
     const save=people?configurationImpact(form,()=>people.values().map(id=>{who=id;return one();}),{names:people.labels})
-      :configurationImpact(form,one,{previous:row,series:clashes??undefined,finalize:c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c});
+      :configurationImpact(form,one,{previous:pair.record,stale:pair.refused,series:clashes??undefined,finalize:c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c});
     return async()=>{
       if(people&&!people.values().length)throw new Error('Choose at least one person.');
-      await clashes?.ready();
+      pair.settled();
+      // The check above may be the first to meet a newer version: what it shows is read before it is saved.
+      const seen=pair.revision();await clashes?.ready();if(pair.revision()!==seen)throw new Error('');
       const {count:n,staffingMessage}=await save();
       if(staffingMessage){notify(staffingMessage);await ctx.refresh();return;}
       const saved={...row,...value()} as Row;

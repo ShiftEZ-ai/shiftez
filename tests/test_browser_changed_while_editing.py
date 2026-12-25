@@ -42,6 +42,8 @@ def test_department_settings_shows_immediate_changed_notice_and_preserves_overwr
         pane = page.locator('.config-pane')
         dept_name = pane.get_by_label('Department name', exact=True)
         dept_name.fill('Local unsaved department name')
+        kept = pane.locator('[data-setting=offline_duties_ttl_hours] input')
+        kept.fill('30')
         expect(page.get_by_role('region', name='Unsaved changes')).to_be_visible()
 
         # Another session saves department settings while this form is open and dirty.
@@ -74,10 +76,25 @@ def test_department_settings_shows_immediate_changed_notice_and_preserves_overwr
         expect(dept_name).to_have_value('Local unsaved department name')
         assert h.get('admin', '/api/me')['department']['name'] == 'Saved Elsewhere Department'
 
-        # Clicking Reload loads the newer server state and clears the notice.
+        # Clicking Reload loads the newer server state and clears the notice. What was typed is kept: a setting that only
+        # this person changed is put back, one that both changed waits for an answer (issue 4626).
         notice.get_by_role('button', name='Reload', exact=True).click()
         expect(notice).to_have_count(0)
         expect(pane.get_by_label('Department name', exact=True)).to_have_value('Saved Elsewhere Department')
+        both = pane.get_by_role('group', name='Changed by someone else')
+        expect(both.locator('tbody tr')).to_have_count(1)
+        page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save settings', exact=True).click()
+        expect(page.get_by_role('dialog')).to_have_count(0)  # not before the answer
+        both.get_by_role('radio', name='Local unsaved department name: Department name, Use mine', exact=True).check()
+        expect(pane.get_by_label('Department name', exact=True)).to_have_value('Local unsaved department name')
+        expect(kept).to_have_value('30')
+        page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save settings', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Save department settings')
+        dialog.get_by_label('Reason', exact=True).fill('Both changes')
+        save_dialog(dialog, 'Save settings')
+        expect(page.get_by_text('Department settings saved.').first).to_be_visible()
+        assert h.get('admin', '/api/me')['department']['name'] == 'Local unsaved department name'
+        expect(pane.locator('[data-setting=offline_duties_ttl_hours] input')).to_have_value('30')
         assert errors == []
     finally:
         context.close()

@@ -1,6 +1,8 @@
 /** Tags (Configuration › Tags): one flat list of department tags. Members are references, so a
  *  rule, filter or saved view naming a tag includes whoever is a member at that moment. */
 import {shownName,bidi,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine} from './dom.js';
+import {twoEditors} from './two_editors.js';
+import {bulkWords} from './bulk_change.js';
 import {working} from './loading.js';
 import {kindLabel,createLabel,purposeOf} from './config_kinds.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
@@ -140,14 +142,16 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
     nameField.input.addEventListener('input',changed);
     paintMembers();
     if(!canEdit)for(const c of form.querySelectorAll<HTMLInputElement|HTMLTextAreaElement|HTMLButtonElement>('input,textarea,.swatch-row button'))c.disabled=true;
+    const pair=twoEditors(form,'tags',tag,value,bulkWords);
     return async()=>{
       if(!canEdit)return;
-      const next=value(),members=delta();
+      pair.settled();
+      const next=(tag?pair.value():value()) as ReturnType<typeof value>,members=delta();
       if(!next.labels.length)throw new Error('Choose at least one kind of record this tag can label.');
-      const same=tag&&next.name===tag.name&&next.colour===(tag.colour||'')&&next.description===(tag.description||'')&&next.active===(tag.active!==false)
+      const same=tag&&pair.record()===tag&&next.name===tag.name&&next.colour===(tag.colour||'')&&next.description===(tag.description||'')&&next.active===(tag.active!==false)
         &&next.labels.length===(tag.labels||[]).length&&next.labels.every(k=>(tag.labels||[]).includes(k));
       if(same&&!members.add.length&&!members.remove.length){notify('No changes to save.','info');return;}
-      await command(tag?'catalogue.update':'catalogue.create',{catalogue:'tags',value:next,...(members.add.length||members.remove.length?{members}:{}),reason:tag?'Tag updated':'Tag created'},tag?.id,tag?.revision);
+      await command(tag?'catalogue.update':'catalogue.create',{catalogue:'tags',value:next,...(members.add.length||members.remove.length?{members}:{}),reason:tag?'Tag updated':'Tag created'},tag?.id,pair.revision()).catch(async e=>{if(await pair.refused(e))throw new Error('');throw e;});
       notify(tag?'Tag saved.':`Tag #${next.name} created.`);await ctx.refresh();
     };
   };

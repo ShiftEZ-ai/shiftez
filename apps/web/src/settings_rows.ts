@@ -6,6 +6,9 @@ import {COVER_ALERT_LEAD_TIMES} from './generated.js';
 import {defOf,same,type SettingDef,type Values} from './settings_defs.js';
 import type {Change} from './settings_changes.js';
 import {hoursShort} from './settings_visuals.js';
+import type {Pair} from './two_editors.js';
+
+export interface Typed{start:Values;now:Values}
 
 type Input=HTMLInputElement|HTMLSelectElement;
 export interface SettingControl{node:HTMLElement;
@@ -145,6 +148,13 @@ export function settingRows(kind:string,saved:Values,entries:readonly SettingEnt
   const sync=()=>{for(const r of rows)r.sync(edited(r));};sync();
   return {panel,sync,
     values:():Values=>({...saved,...Object.fromEntries(rows.filter(edited).map(r=>[r.key,r.c.read()]))}),
+    /** What was typed, and what each setting held before. */
+    typed:():Typed=>({start,now:Object.fromEntries(rows.filter(edited).map(r=>[r.key,r.c.read()]))}),
+    /** Puts back what was typed before a newer version was read. The settings both changed keep the newer value and are returned. */
+    putBack:(k:Typed):Pair[]=>rows.flatMap(({key,c,d})=>{const theirs=c.read(),mine=k.now[key];
+      if(!(key in k.now)||same(theirs,mine))return [];
+      if(same(theirs,k.start[key])){c.write(mine);return [];}
+      return [{label:d.label,mine:c.say(mine),theirs:c.say(theirs),pick:side=>c.write(side==='mine'?mine:theirs)}];}),
     changes:():Change[]=>rows.filter(edited).map(r=>({label:r.d.label,was:r.c.say(start[r.key]),now:r.c.say(r.c.read())})),
     /** Puts every setting that has one back to its default; nothing is saved. */
     reset:()=>{for(const r of rows)if(r.fallback!==undefined&&!same(r.c.read(),r.fallback))r.c.write(r.fallback);},

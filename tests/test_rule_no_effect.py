@@ -11,7 +11,7 @@ import pytest
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.rule_no_effect import covered_words, settled, without_effect
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, finding_observations
 
 SITE, ROOM, ELSEWHERE = (f'00000000-0000-4000-8000-0000000000{n}' for n in ('a1', 'a2', 'a3'))
 PLACES = {SITE: None, ROOM: SITE, ELSEWHERE: None}
@@ -70,14 +70,15 @@ ADVISED = ('workload_limit', 'days_in_a_row')
 
 
 def listed(data, entry, lines):
-    """What the rota check lists for these lines: [(the line's id, the finding, all it says apart from which line says it)]."""
+    """What the rota check finds for each of these lines, also where it folds several broken lines of a rule into one finding:
+    [(the line's id, the finding, all it says apart from which line says it)]."""
     policy, out = rule(entry, lines, data['department_id'] if 'department_id' in data else data['workspace']['department_id']), []
-    for f in evaluate({**copy.deepcopy(data), 'policies': [policy]})['findings']:
+    for f in finding_observations(evaluate({**copy.deepcopy(data), 'policies': [policy]})):
         if f.get('rule_id') == policy['id']:
             detail = dict(f.get('detail') or {})
             owner = lines[detail.pop('line')]['id']
             detail.pop('slot', None)
-            out.append((owner, f, json.dumps({**{k: v for k, v in f.items() if k != 'message'}, 'detail': detail}, sort_keys=True, default=str)))
+            out.append((owner, f, json.dumps({**{k: v for k, v in f.items() if k not in ('message', 'finding_key')}, 'detail': detail}, sort_keys=True, default=str)))
     return out
 
 
@@ -103,8 +104,8 @@ def test_the_cases_the_audit_found_silent(h):
     everyone = line('max', 2, settings=WEEK)
     looser = lambda **more: said('workload_limit', [everyone, line('max', 4, settings=WEEK, **more)], people)  # noqa: E731
     never = {2: {'max': [1]}}
-    # What the exception holds back is no tighter than what holds anyway.
-    assert said('workload_limit', [everyone, line('max', 3, settings=WEEK, where=one('service_ids', clinic)), line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))], people) == {2: {'max': [1]}, 3: {'max': [1]}}
+    # An exception is never covered, though the line it replaces is: without it that line would list its own findings again.
+    assert said('workload_limit', [everyone, line('max', 3, settings=WEEK, where=one('service_ids', clinic)), line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))], people) == {2: {'max': [1]}}
     assert looser(who=one('person_ids', a), where=one('service_ids', clinic)) == never  # one person at one clinic
     assert looser(who=one('person_ids', a), weekdays=[0, 1, 2, 3, 4]) == never  # one person from Monday to Friday
     assert looser(who=one('person_ids', a), start_time='08:00', end_time='12:00') == never
@@ -151,6 +152,22 @@ def test_nothing_is_said_where_the_line_has_an_effect_or_that_is_not_certain(h):
         'no limit': ('workload_limit', [everyone, line('max', None, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))]),
     }
     assert {name: said(*case, people) for name, case in quiet.items()} == dict.fromkeys(quiet, {})
+
+
+def test_an_exception_is_never_covered_even_where_a_third_line_forbids_as_much(h, rota):
+    """Without it the line it replaces holds for these people again, and the rota check lists a finding of that line."""
+    a, b, c = people = h.seed['people']
+    clinic, day = h.seed['services'][0], {'settings': {'max_duties': {'window': 'day'}}}
+    at = one('service_ids', clinic)
+    per_day = [line('max', 2, where=at, **day), line('max', 2, who=one('person_ids', a), where=at, **day), line('max', 2, **day)]
+    in_a_row = [line('max', 1, where=at), line('max', 4, None, who=one('category_ids', h.seed['category']), where=at), line('max', 1)]
+    shifts = {'workload_limit': [(5, hour, clinic, ROOM, [a]) for hour in (8, 13, 18)], 'days_in_a_row': [(day, 8, clinic, ROOM, [b]) for day in (4, 5)]}
+    for entry, lines in (('workload_limit', per_day), ('days_in_a_row', in_a_row)):
+        assert said(entry, lines, people) == {1: {'max': [3]}}, entry  # the line behind the third one, never the exception to it
+        data = with_shifts(rota, shifts[entry])
+        with_it, without = ({owner for owner, _, _ in listed(data, entry, rows)} for rows in (lines, [lines[0], lines[2]]))
+        assert lines[0]['id'] not in with_it and lines[0]['id'] in without, entry
+        assert lines[2]['id'] in with_it, entry
 
 
 def test_a_line_is_covered_only_if_that_holds_on_each_of_its_days(h):

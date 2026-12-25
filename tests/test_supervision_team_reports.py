@@ -35,7 +35,7 @@ def exports(data, person='s'):
 def test_team_summary_in_all_reports_retains_supervisor_column_and_attendance():
     data = snapshot()
     csv_text, printed, static, feed = exports(data)
-    team = 'Supervisor: Dr X — R2 A, R1 B'
+    team = 'Supervisor: Dr X with R2 A, R1 B'
     rows = list(csv.DictReader(io.StringIO(csv_text)))
     assert [r['team'] for r in rows] == [team, team, team, '']
     assert rows[0]['supervisor'] == 'Dr X'
@@ -136,7 +136,7 @@ def test_personal_calendar_does_not_disclose_other_trainees_or_other_sessions():
     for text in exports(data, 'a')[2:]:
         assert all(value not in text for value in ('R2 A', 'Dr X', 'R1 B', 'Other synthetic', 'R1', 'R2'))
     printed = schedule_print(data, 1, True, person_id='s', stylesheet_url='/print.css')
-    assert 'Supervisor: Dr X — R2 A, R1 B' in printed
+    assert 'Supervisor: Dr X with R2 A, R1 B' in printed
 
 
 def test_legacy_attendance_without_ids_and_repeated_supervisor_rows_remain_exportable():
@@ -149,4 +149,4 @@ def test_legacy_attendance_without_ids_and_repeated_supervisor_rows_remain_expor
     data['shifts'][0]['participants'].append({**supervisor, 'id': 's-later',
         'start': '2026-10-04T14:00:00+02:00', 'end': '2026-10-04T16:00:00+02:00'})
     rows = list(csv.DictReader(io.StringIO(exports(data)[0])))
-    assert rows[1]['team'] == rows[-1]['team'] == 'Supervisor: Dr X — R2 A, R1 B'
+    assert rows[1]['team'] == rows[-1]['team'] == 'Supervisor: Dr X with R2 A, R1 B'

@@ -43,3 +43,26 @@ def test_duties_are_read_beside_the_saved_views_and_drawn_before_the_leave_read(
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+@pytest.mark.parametrize('role', ['staff', 'coordinator'])
+def test_a_live_check_that_changes_nothing_draws_nothing_again(browser, live_server, h, role):
+    """The published days are drawn once: not a second time for a live check that only repeats what they show, on the
+    first week opened and on the next one."""
+    day, _ = published(h)
+    context, page = sign_in(browser, live_server, role, viewport=PHONE)
+    try:
+        page.evaluate("""() => {window.draws = 0; const measure = performance.measure;
+          performance.measure = (name, o) => {if (name.startsWith('render:schedule')) window.draws++; return measure.call(performance, name, o);};}""")
+        draws = 'window.draws'
+        with page.expect_response(re.compile(r'/api/publications/[^/]+/coverage')):
+            page.evaluate("day => {location.hash = '#schedule/week/' + day;}", day.isoformat())
+        view = page.locator('#schedule-view[data-live-checked]')
+        expect(view.locator('.ag-item').first).to_be_visible()
+        assert page.evaluate(draws) == 1
+        page.get_by_role('button', name='Next week', exact=True).click()
+        page.wait_for_function('() => window.draws >= 2')
+        expect(view).to_be_visible()
+        assert page.evaluate(draws) == 2
+    finally:
+        context.close()

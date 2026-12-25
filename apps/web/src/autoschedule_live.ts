@@ -131,7 +131,7 @@ export function peopleView(grid:LiveHost,c:Ctx):View{
   const work=(p:string,s:string,sign:number)=>{const h=hours.get(p);if(!h)return;
     const match=h.dataset.target?grid.quotaOf?.(p,'hours'):undefined;
     // The rota total also includes changes on days outside this page.
-    if(match?.period){
+    if(match?.row&&match.period){
       const day=c.day(s);if(day<match.row.starts_on||day>=match.row.ends_on)return;
     }else if(!cellOf(p,s))return;
     const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s),p);h.dataset.hours=String(now);

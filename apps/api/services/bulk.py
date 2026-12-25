@@ -2432,8 +2432,9 @@ def _impact_sources(db, actor, value, items, *, cover=None):
     # Session-only edits use the draft's captured openings. Configuration changes compare department openings.
     current_openings = not _session_writes(value, items, _SESSION_EDITS)
     live_memberships = cover is not None and not _impactful(value, items)
-    before = {w.id: domain_snapshot(db, w, operational=True, current_openings=current_openings,
-                                   shared_inputs=shared, live_memberships=live_memberships) for w in targets}
+    # Only evaluate_preview reads these snapshots, and it never reads their input manifest.
+    before = {w.id: domain_snapshot(db, w, operational=True, current_openings=current_openings, shared_inputs=shared,
+                                    include_manifest=False, live_memberships=live_memberships) for w in targets}
     return targets, before, draft_edits, current_openings
 
 
@@ -2485,7 +2486,7 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     captured = [{"workspace_id": w.id, "name": w.name, "status": w.status, "before": before[w.id],
                  "publication_id": publications.get(w.id),
                  "after": domain_snapshot(db, w, operational=True, current_openings=current_openings,
-                                          shared_inputs=shared, live_memberships=cover_only),
+                                          shared_inputs=shared, include_manifest=False, live_memberships=cover_only),
                  "saved": None} for w in targets]
     comparison = catalogue_preview.evaluate_preview({
         "response": {}, "workspaces": captured, "cover_only": cover_only,
@@ -2601,15 +2602,7 @@ def _simulate_rows(db, actor, value, items, settings, only=None, undo_source=Non
             entry = plan.get(row["index"], {})
             if not row.get("issues") and entry.get("resolution_issue"):
                 row["issues"] = [entry["resolution_issue"]]
-        stamped_organisations = tuple((db.info.get("_snapshot_input_revisions") or {})
-                                      .get("organisations", {}).values())
-        savepoint.rollback()
-        _restore_preview_metadata(db, previous, state)
-        # Rollback restores the row but leaves before_flush counters in the identity map.
-        with db.no_autoflush:
-            for organisation in stamped_organisations:
-                db.expire(organisation, ["input_revision", "availability_revision"])
-                db.refresh(organisation, ["input_revision", "availability_revision"])
+        _roll_back_writes(db, savepoint, previous, state)
         try:
             _prepare_approval_context(db, actor, value, plan, settings)
         except Problem as error:
@@ -2643,6 +2636,20 @@ def _restore_preview_metadata(db, previous, state):
     db.info.update(previous)
     db.info.update(listeners)
     db.info.pop('_planning_group_authority_contexts', None)
+
+
+def _roll_back_writes(db, savepoint, previous, state, error=None):
+    stamped_organisations = tuple((db.info.get("_snapshot_input_revisions") or {})
+                                  .get("organisations", {}).values())
+    savepoint.rollback()
+    _restore_preview_metadata(db, previous, state)
+    if error is not None:
+        _problem(error)  # Infrastructure failures leave here for the outer transaction's retry/timeout handlers.
+    # Rollback restores the row but leaves before_flush counters in the identity map.
+    with db.no_autoflush:
+        for organisation in stamped_organisations:
+            db.expire(organisation, ["input_revision", "availability_revision"])
+            db.refresh(organisation, ["input_revision", "availability_revision"])
 
 
 @contextmanager
@@ -2838,9 +2845,39 @@ def _retained_items(value, indexed):
     return preserved
 
 
+def _writes_first(value, items):
+    """A plain batch of tag and catalogue changes: every row runs as sent, or the whole batch is refused.
+    A choice, a partial or staged batch and Undo keep their own routes; so do recurring sessions (acknowledged
+    overlaps) and department content (no rota impact)."""
+    if (value.get("resolutions") or value.get("apply_ready_only") or value.get("only") is not None
+            or value.get("staged_id") or value.get("undo_of")):
+        return False
+    try:
+        commands = [command for item in items for command in _intended_commands(item, value)]
+    except (Problem, ValidationError):
+        return False  # Malformed operations still use the ordinary row diagnostics.
+    return bool(commands) and all(
+        kind.startswith(("tag.", "catalogue.")) and payload.get("catalogue") != "recurring_series"
+        and not is_department_content_write(kind, payload) for kind, payload in commands)
+
+
+def _write_first(db, write):
+    """The reply of a batch written and checked once, or None with nothing changed: any refusal is left to the
+    ordinary trial and write, which alone decide its code, message and row."""
+    db.flush()  # What the command already wrote is not part of this attempt.
+    previous, state = _copy_preview_metadata(db.info), db.info.get("bulk")
+    savepoint = db.begin_nested()
+    try:
+        reply = write()
+        savepoint.commit()
+        return reply
+    except Exception as error:
+        _roll_back_writes(db, savepoint, previous, state, error)
+        return None
+
+
 def apply(db, actor, command, settings):
-    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
-    from .bulk_staged import authorize_payload, project_result
+    from .bulk_staged import authorize_payload
     payload = authorize_payload(db, actor, command.payload, for_apply=True) if command.payload.get("staged_id") else command.payload
     fingerprint = command.expected_fingerprint or command.payload.get("fingerprint")
     # The command transaction holds the writer lock across the leave import check and all resulting writes.
@@ -2857,6 +2894,21 @@ def apply(db, actor, command, settings):
                 "The selected records or inputs changed; preview this change again", 409)
     only = set(value["only"]) if value.get("only") is not None else None
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
+    write = partial(_apply_prepared, db, actor, value, items, settings, only=only, undo_source=undo_source,
+                    stage_owner=stage_owner, stage_review_role=stage_review_role)
+    if _writes_first(value, items):
+        reply = _write_first(db, partial(write, write_first=True))
+        if reply is not None:
+            return reply
+        # The rollback expired the targets; refresh them together instead of reloading every row.
+        loaded = _preload(db, actor, items, value)
+    return write()
+
+
+def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, stage_owner, stage_review_role,
+                    write_first=False):
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
+    from .bulk_staged import project_result
     suggestions = {}
     resolutions = value.get("resolutions", {})
     resolve_issues = any(not key.isdigit() or choice not in {"shorten_anyway", "skip", "keep"}
@@ -2865,7 +2917,7 @@ def apply(db, actor, command, settings):
     # Catalogue content retains the batch's row diagnostics without acquiring rota sources.
     impactful = _impactful(value, items, include_content=True)
     creation_only = _session_creation(value, items)
-    check_after_write = creation_only or bool(
+    check_after_write = write_first or creation_only or bool(
         undo_source and impactful and not resolve_issues and not value.get("apply_ready_only"))
     if resolve_issues or value.get("apply_ready_only") or impactful and not check_after_write:
         check = db.begin_nested()
@@ -2967,6 +3019,8 @@ def apply(db, actor, command, settings):
                 raise Problem(409, issue["code"], issue["message"],
                               {**row.get("_refusal_details", {}), "failed_index": row["index"],
                                "completed": 0, "total": len(items)})
+        if write_first:
+            warnings, impacts = [], []  # As after a separate trial: Undo reads the impacts its receipt keeps.
     staged = None
     reviews = []
     if waiting:

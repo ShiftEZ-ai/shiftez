@@ -803,6 +803,8 @@ def test_quota_subject_report_and_participation_bounds_are_explicit(h, monkeypat
             patch.setattr(q, constant, 0)
             result = evaluate(data)
             assert "QUOTA_SCOPE_LIMIT" in codes(result) and not result["quota_report"]["complete"]
+            if constant in ("MAX_SUBJECTS", "MAX_ROWS"):
+                assert all(q.FEWER_ROWS in f["message"] for f in result["findings"] if f["code"] == "QUOTA_SCOPE_LIMIT")
 
 
 def test_quota_recovery_preserves_issued_values_and_revokes_restored_sessions(h, tmp_path):

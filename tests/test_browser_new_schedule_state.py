@@ -137,6 +137,8 @@ def test_the_grid_keeps_what_was_closed_and_sized_and_a_session_link_is_never_hi
         bar.get_by_role('button', name='Undo changes to this view').click()
         save = bar.get_by_role('button', name='Save', exact=True)
         expect(save).to_have_count(0)
+        # The bar is ahead of the grid: a key pressed before the grid is drawn again is lost with the handle it was for.
+        expect(grid).not_to_have_class(re.compile('wg-roomy'))
         # A new width shows Save at once, and stays with its tab.
         grid.locator('.wk-head .dt-resize').first.press('ArrowRight')
         expect(save).to_be_visible()

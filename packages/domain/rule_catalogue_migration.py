@@ -129,6 +129,11 @@ def numbers_of(entry, rule, d, field):
     return numbers, {k: v for k, v in rule.items() if k not in used}
 
 
+def row_number_key(entry, kind, numbers, field):
+    """The one of these numbers that a row of an old rule sets itself; without it, the rule's own number holds."""
+    return next((key for key in numbers if any(slot['kind'] == kind and slot['field'] == field for slot in entry['numbers'][key])), None)
+
+
 def _later(a, b):
     return b if a is None or b is not None and str(b) > str(a) else a
 
@@ -936,8 +941,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 field = line_field(d)
                 for n, row in enumerate(d.get('per_person') or []):
                     line = _source_line({'id': entry_id}, legacy_lines[n + offset])
-                    amount_key = next((key for key in line['numbers'] if any(
-                        slot['kind'] == original['kind'] and slot['field'] == field for slot in entry['numbers'][key])), None)
+                    amount_key = row_number_key(entry, original['kind'], line['numbers'], field)
                     if row.get('amount') is None and amount_key:
                         if len(line['numbers']) > 1:
                             line['numbers'].pop(amount_key, None)

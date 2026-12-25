@@ -674,6 +674,26 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
     return existing_order.get(pid, [])
 
 
+def still_led(data, shift):
+    """Whether this duty has a team lead as it stands: somebody marked as one may lead it, and at every time they are as
+    many as the rules ask for. Without such a rule whoever is marked leads."""
+    leads = [p for p in shift['participants'] if p.get('team_lead')]
+    start, end = aware(shift['start']), aware(shift['end'])
+    if not leads or not requirements(data, shift, start, end):
+        return bool(leads)
+    def may(seat):
+        others = {**shift, 'participants': [p for p in shift['participants'] if p is not seat]}
+        return not nomination_failures(data, others, seat, boundaries=lead_order_boundaries(data, others))
+    if not any(may(seat) for seat in leads):
+        return False
+    from .validation import coverage_boundaries
+    # A rule for simultaneous duties counts them together, so the duty is counted as it stands here.
+    trial = {**data, 'shifts': [shift if row['id'] == shift['id'] else row for row in data.get('shifts', ())]}
+    points = sorted(coverage_boundaries(trial, shift, start, end))
+    rows = (counts(trial, shift, a, b) for a, b in zip(points, points[1:]))
+    return all(row is None or row['available'] >= row['minimum'] for row in rows)
+
+
 def counts(data, shift, a, b, *, available=None, scheduled=None):
     """The shared numeric population: qualified available minima, all factual flags for maxima."""
     from .validation import rule_coverage_people

@@ -19,7 +19,7 @@ export const handoverCommand=(c:Row):DutyHandover|undefined=>{const h=of(c);
     supervisors:(h.supervision||[]).map(t=>({trainee_person_id:t.person_id,supervisor_person_id:t.supervisor_person_id}))};};
 /** "Team lead: Name", "Trainee: supervised by Name": the same words in the check, the list of changes and the approval. */
 export const handoverWords=(h:DutyHandover|null|undefined,name:(id:string)=>string,led:boolean)=>!h?[]:[
-  ...(led?[`Team lead: ${h.team_lead_person_id?name(h.team_lead_person_id):'nobody'}`]:[]),
+  ...(led||h.team_lead_person_id?[`Team lead: ${h.team_lead_person_id?name(h.team_lead_person_id):'nobody'}`]:[]),
   ...(h.supervisors||[]).map(t=>`${name(t.trainee_person_id)}: ${t.supervisor_person_id?`supervised by ${name(t.supervisor_person_id)}`:'no named supervisor'}`)];
 
 /** On a person's card: each role with who takes it. A choice only where there is one; it is never made silently. */

@@ -31,10 +31,12 @@ def test_the_change_names_every_role_and_says_it_in_words(client_modules):
     assert command == {'team_lead_person_id': 'here', 'supervisors': [{'trainee_person_id': 'trainee', 'supervisor_person_id': 'new'}]}
     words = 'm.handoverWords(v[0],id=>id.toUpperCase(),v[1])'
     assert run(client_modules, words, command, True) == ['Team lead: HERE', 'TRAINEE: supervised by NEW']
-    assert run(client_modules, words, command, False) == ['TRAINEE: supervised by NEW']
+    assert run(client_modules, words, command, False) == ['Team lead: HERE', 'TRAINEE: supervised by NEW']
     assert run(client_modules, words, {'team_lead_person_id': None, 'supervisors': [
         {'trainee_person_id': 'trainee', 'supervisor_person_id': None}]}, True) == ['Team lead: nobody', 'TRAINEE: no named supervisor']
     assert run(client_modules, words, None, True) == []
+    # Another lead stayed (no word about it), or did not suffice and somebody was named.
+    assert run(client_modules, words, {**command, 'team_lead_person_id': None}, False) == ['TRAINEE: supervised by NEW']
 
 
 def test_a_draft_session_is_saved_without_a_word_about_a_handover():

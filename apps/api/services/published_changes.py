@@ -18,6 +18,7 @@ from apps.api.snapshots import (COVER_AUTHORITY_KEYS, COVER_EVIDENCE_FIELDS, COV
                                  domain_snapshot, issued_type_definition, project_series_shifts, snapshot_hash,
                                  workspace_content, workspace_shifts)
 from packages.contracts import schemas as s
+from packages.domain import leadership
 from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
 from packages.domain.participation import depends_on, hand_over, replaced_participants
 from packages.domain.assignment_override import assignment_override_allowed
@@ -763,12 +764,15 @@ def change_assignment_blockers(data, before, after):
     return findings
 
 
-def replaced_by(participants, leaving, person_id, handover):
-    """Somebody takes a seat. The lead and the trainees of whoever leaves go only to the people named for them, on this
-    duty; whether those may take them is for the check, as for any assignment."""
+def replaced_by(data, duty, leaving, person_id, handover):
+    """The people of a duty after somebody takes a seat. The lead and the trainees of whoever leaves go only to the people
+    named for them, on this duty; whether those may take them is for the check, as for any assignment. The lead goes to
+    nobody while another team lead still leads the duty."""
+    participants = duty['participants']
     led, trainees = depends_on(participants, leaving)
     seats = [{**p, 'team_lead': False} if p['id'] == leaving['id'] else p for p in
              replaced_participants(participants, {leaving['id']: person_id}, redirect_supervision=False)]
+    led = led and not leadership.still_led(data, {**duty, 'participants': seats})
     require(handover is not None or not led and not trainees, 'HANDOVER_REQUIRED',
             'Name who leads and who supervises the trainees after this change', 422,
             {'team_lead': led, 'trainee_person_ids': trainees})
@@ -874,7 +878,7 @@ def command(db, actor, command, settings):
         first = selected or next(iter(source['participants']), {})
         overtime = issued_type_definition(source).get('extra_cover', False) and first.get('overtime', False)
         if selected:
-            source['participants'] = replaced_by(source['participants'], selected, value.person_id, value.handover)
+            source['participants'] = replaced_by(data, source, selected, value.person_id, value.handover)
         else:
             source['participants'].append({
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,

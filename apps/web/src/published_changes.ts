@@ -130,8 +130,8 @@ function chooseSupervisor(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void){
   pick.wrap.classList.add('wk-pick');
   pick.input.addEventListener('change',()=>{if(pick.input.value){withSupervisor(c,pick.input.value);redraw();}});
   return pick.wrap;}
-/** Whether this seat led the session. */
-const ledBy=(s:Row|undefined,assignment?:string|null)=>!!(s?.participants as Row[]|undefined)?.find(p=>p.id===assignment)?.team_lead;
+/** Whether this seat was the only one that led the session. */
+const ledBy=(s:Row|undefined,assignment?:string|null)=>{const leads=((s?.participants||[]) as Row[]).filter(p=>p.team_lead);return leads.length===1&&leads[0]!.id===assignment;};
 /** One change in words (the change list row and the session panel say it the same way). */
 function changeWhat(c:PublishedChange,hooks:PublishedHooks,byId:Map<string,Row>){
   const s=byId.get(c.shift_id),t=c.target_shift_id?byId.get(c.target_shift_id):undefined;
@@ -318,7 +318,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const told=el('p',{class:'pc-told muted'},leaving?`${joining} and ${old} are told once it is approved.`:`${joining} is told once it is approved.`);
     const discard=button('Discard',async()=>{if(reply){after(await undoChange(pub,reply.change.id,set()));}session();},'ghost small');
     show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?old:gone?`${gone} · absent`:'Open place',leaving&&cmd.absence_reason?el('span',{class:'muted'},' · '+cmd.absence_reason.toLowerCase()):'')),
-      el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},joining),roleWords(reply?.change,hooks.name)?el('span',{class:'muted'},roleWords(reply?.change,hooks.name)):''),...handoverWords(cmd.handover,hooks.name,!!leaving?.team_lead).map(t=>el('p',{},el('span',{class:'change-label'}),el('span',{},t)))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
+      el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},joining),roleWords(reply?.change,hooks.name)?el('span',{class:'muted'},roleWords(reply?.change,hooks.name)):''),...handoverWords(cmd.handover,hooks.name,ledBy(s,leaving?.id)).map(t=>el('p',{},el('span',{class:'change-label'}),el('span',{},t)))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
     paint();readReach();
     const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){try{reply=await makeChange(pub,cmd,set());after(reply);readReach();}catch(e){if(!offline(e))reportError(e);}}paint();};
     addEventListener('online',online);addEventListener('offline',paint);stop=()=>{removeEventListener('online',online);removeEventListener('offline',paint);};

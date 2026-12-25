@@ -139,6 +139,67 @@ def test_somebody_already_there_leads_when_the_new_person_may_not(rota):  # noqa
     assert not changed['change']['must_fix'] and send(h, publication_id, changed)['workspace']['status'] == 'submitted'
 
 
+def test_nobody_is_asked_about_the_lead_while_another_lead_stays(rota):  # noqa: F811
+    """Two lead the duty and one is enough: whoever comes joins as anybody does, also when they may lead."""
+    h = rota
+    leaving, stays, able = h.seed['people']
+    unable = colleague(h, 'Synthetic newcomer')
+    activate(h, proposal(h, [line(h.seed['type'], [leaving, stays, able], maximum=2)]))
+    publication_id, duty = published(h, None, booked(leaving, team_lead=True), booked(stays, team_lead=True))
+    rows, workspace = listed(h, publication_id, leaving)
+    before = exactly(h, workspace)
+    for new in (able, unable):
+        assert (rows[new]['status'], rows[new]['findings'], rows[new].get('handover')) == ('ok', [], None), rows[new]
+        changed = replace(h, publication_id, duty, leaving, new, workspace)
+        assert roles(h, changed['workspace']) == {stays: (True, None), new: (False, None)}
+        assert not changed['change']['must_fix']
+        workspace = undo(h, publication_id, changed, changed)['workspace']
+        assert exactly(h, workspace) == before
+    refused = replace(h, publication_id, duty, leaving, able, workspace, lead=able, status=422)
+    assert refused['error']['code'] == 'HANDOVER_INVALID', 'nobody is made a lead beside the one who stays'
+    changed = replace(h, publication_id, duty, leaving, unable, workspace)
+    _, after = publish(h, publication_id, changed)
+    assert {p['person_id']: p['team_lead'] for p in after['participants']} == {stays: True, unable: False}
+
+
+def test_the_trainee_is_still_handed_over_while_another_lead_stays(rota):  # noqa: F811
+    h = rota
+    leaving, stays, trainee = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    new = colleague(h, 'Synthetic newcomer')
+    typ = duty_type(h, 1)
+    activate(h, proposal(h, [line(typ, [leaving, stays], maximum=2)]))
+    publication_id, duty = published(h, typ, booked(leaving, team_lead=True), booked(stays, team_lead=True), booked(trainee, supervisor_person_id=leaving))
+    rows, workspace = listed(h, publication_id, leaving)
+    assert 'team_lead' not in rows[new]['handover'] and [t['person_id'] for t in rows[new]['handover']['supervision']] == [trainee]
+    asked = replace(h, publication_id, duty, leaving, new, workspace, status=422)['error']
+    assert (asked['code'], asked['details']) == ('HANDOVER_REQUIRED', {'team_lead': False, 'trainee_person_ids': [trainee]})
+    changed = replace(h, publication_id, duty, leaving, new, workspace, pairs={trainee: new})
+    assert roles(h, changed['workspace']) == {stays: (True, None), new: (False, None), trainee: (False, new)}
+    assert not changed['change']['must_fix']
+
+
+@pytest.mark.parametrize('why', ['the rules ask for two', 'the other one leads half the time', 'the other one may not lead any more'])
+def test_the_lead_is_handed_over_when_the_other_lead_is_not_enough(rota, why):  # noqa: F811
+    h = rota
+    leaving, stays, new = h.seed['people']
+    two, half, barred = (why == reason for reason in (
+        'the rules ask for two', 'the other one leads half the time', 'the other one may not lead any more'))
+    activate(h, proposal(h, [line(h.seed['type'], [leaving, stays, new], minimum=2 if two else 1, maximum=2, continuity='continuous')]))
+    publication_id, duty = published(h, None, booked(leaving, team_lead=True),
+                                     booked(stays, team_lead=True, **({'end': '2026-10-06T10:00:00+02:00'} if half else {})))
+    if barred:
+        activate(h, proposal(h, [line(h.seed['type'], [leaving, new], maximum=2, continuity='continuous')]))
+    rows, workspace = listed(h, publication_id, leaving)
+    assert choices(rows[new], 'team_lead') == ([new], new), rows[new]
+    asked = replace(h, publication_id, duty, leaving, new, workspace, status=422)['error']
+    assert (asked['code'], asked['details']) == ('HANDOVER_REQUIRED', {'team_lead': True, 'trainee_person_ids': []})
+    changed = replace(h, publication_id, duty, leaving, new, workspace, lead=new)
+    assert roles(h, changed['workspace']) == {stays: (True, None), new: (True, None)}
+    if not barred:
+        assert not changed['change']['must_fix']
+
+
 @pytest.mark.parametrize('named', ['somebody who may not', 'nobody'])
 def test_a_duty_that_needs_a_lead_is_never_sent_without_one(rota, named):  # noqa: F811
     h = rota

@@ -1632,7 +1632,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 ident != pid, source['people'][ident]['display_name'].casefold(), ident))]
             return rows, pid if pid in able else rows[0]['person_id'] if len(rows) == 1 else None
         seats, answer = kept, {}
-        if led:
+        if led and not leadership.still_led(lead_data, {**shift, 'participants': [*kept, candidate]}):
             able = set()
             if any(rules for _, _, rules in leadership.segments(lead_data, shift, start, end)):
                 for seat in (candidate, *(p for p in kept if not p.get('team_lead'))):
@@ -1720,8 +1720,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             return explained({**info, 'status': 'blocked', 'fills': False, 'findings': reasons})
         seats = kept
         if led or trainees:
-            seats, candidate, info['handover'] = handing_over(candidate)
+            seats, candidate, handed = handing_over(candidate)
             candidate_participants = seats + [candidate]
+            if handed:
+                info['handover'] = handed
         before = [d[0]['id'] for d in mine if d[0]['start'] < shift['start']][-1:]
         after = [d[0]['id'] for d in mine if d[0]['start'] > shift['start']][:1]
         own = {d[0]['id'] for d in mine}

@@ -80,7 +80,8 @@ def replaced_participants(participants, replacements, *, redirect_supervision=Tr
 
 
 def depends_on(participants, leaving):
-    """What a duty loses with the person in the seat `leaving`: the lead, and the trainees who are named to them."""
+    """What the person in the seat `leaving` has on a duty: the lead, and the trainees who are named to them. Another lead
+    may stay: leadership.still_led."""
     return bool(leaving.get('team_lead')), sorted(p['person_id'] for p in participants if p['id'] != leaving['id']
                                                   and p.get('supervisor_person_id') == leaving['person_id'])
 

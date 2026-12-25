@@ -175,10 +175,12 @@ def test_people_outside_the_readers_list_are_counted_with_who_can_help(client_mo
               "const find=(k,id)=>k==='people'?catalogues.people.find(p=>p.id===id):undefined,name=(k,id)=>find(k,id)?.name??'Unavailable record',"
               "zone=()=>'UTC',showOnSchedule=()=>{},findingCodeLabel=()=>'No current rank',PRECHECK_GROUPS=[['unresolved','Not resolved yet','info']];" + source
               + ";const read=()=>{const n=precheckIssues({shifts:[a.shift]},[a.issue]);return [n.textContent,n.querySelectorAll('.icon-button').map(x=>x.dataset.tip)];};"
-              "const said=read();catalogues={people:[]};console.log(JSON.stringify([said,read()]));",
+              "const some=read();a.issue.count=3;const said=read();catalogues={people:[]};console.log(JSON.stringify([said,read(),some]));",
               {'people': [{'id': 'p1', 'name': 'Staff 01'}], 'issue': issue, 'shift': shift, 'modules': client_modules.as_uri() + '/'})
-    (words, tips), (unread, none) = got
+    (words, tips), (unread, none), (some, _) = got
     assert '2 people not in your list' in words and 'Staff 01' in words and 'Unavailable record' not in words
+    # 24 findings, three of them shown: a number of the examples would be smaller than the truth.
+    assert 'People not in your list' in some and '2 people' not in some and 'Staff 01' in some
     assert 'Morning clinic' in words  # the session is still the way there
     assert tips == ['An administrator can see them.']
     assert 'not in your list' not in unread and 'Unavailable record' not in unread and none == []  # the list is not read yet

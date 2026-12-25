@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from apps.worker.main import process_one
 
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, live_server, sign_in, wait_until  # noqa: F401
 from .test_browser_autoschedule_live import start_run
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_live_scopes import command
@@ -47,15 +47,18 @@ def assert_as_fresh(page, h, what):
     try:
         fresh.goto(page.url)
         whole(fresh)
-        for _ in range(60):
+        seen = {}
+
+        def same():
             while process_one(h.app.state.engine):
                 pass
-            mine, theirs = page.evaluate(GRID), fresh.evaluate(GRID)
-            if mine and mine == theirs:
-                return
-            page.wait_for_timeout(250)
-        differ = [line for line in difflib.unified_diff(theirs or [], mine or [], 'loaded afresh', 'left open', lineterm='', n=0)]
-        raise AssertionError(f'after {what} the open page differs:\n' + '\n'.join(line[:400] for line in differ[:12]))
+            seen.update(mine=page.evaluate(GRID), theirs=fresh.evaluate(GRID))
+            return bool(seen['mine']) and seen['mine'] == seen['theirs']
+
+        def differ():
+            lines = difflib.unified_diff(seen['theirs'] or [], seen['mine'] or [], 'loaded afresh', 'left open', lineterm='', n=0)
+            return f'after {what} the open page differs:\n' + '\n'.join([line[:400] for line in lines][:12])
+        wait_until(page, same, differ)
     finally:
         fresh.close()
 

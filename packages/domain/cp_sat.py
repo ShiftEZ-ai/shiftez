@@ -3077,8 +3077,8 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
               deterministic=False, _on_model=None, _on_objectives=None, resume_state=None, checkpoint=None,
               _diagnostic_continuation=False, _candidate_evidence=None, recovering_checkpoint=False,
               _prepared_cache=None):
-    from .solver_resume import (checkpoint_strict_conflict, in_memory_preparation_key, _checked_resume_key, prepared_state,
-                                restore, decompress_state, has_active_personal_scope)
+    from .solver_resume import (checkpoint_strict_conflict, in_memory_preparation_key, _checked_resume_key, paused_cycle_collection,
+                                prepared_state, restore, decompress_state, has_active_personal_scope)
     def check_resume():
         # Stop must restore an incumbent for score completion; cancellation must avoid decoding it.
         if control.cancelled():
@@ -3092,9 +3092,11 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     issues = compatibility_issues(checked)
 
     def prepare():
-        return _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
-                        diagnostic_proposal, deterministic, _on_model, _on_objectives, _diagnostic_continuation,
-                        _candidate_evidence, issues)
+        # Nearly everything built here is kept, so collection passes over it only cost time.
+        with paused_cycle_collection():
+            return _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
+                            diagnostic_proposal, deterministic, _on_model, _on_objectives, _diagnostic_continuation,
+                            _candidate_evidence, issues)
 
     if issues:
         return prepare(), None

@@ -1,4 +1,5 @@
 """The solver asks a rule about each person only where the duty itself can match; the model is unchanged."""
+import gc
 from collections import Counter
 from copy import deepcopy
 
@@ -110,3 +111,27 @@ def test_people_facts_are_identified_once_per_duty(h, monkeypatch):
     prepare(data)
     assert calls['evidence'] >= len(data['shifts']) * 2
     assert calls['during'] == 0
+
+
+def test_model_build_pauses_cycle_collection_and_restores_it(h, monkeypatch):
+    data, seen = clinic_snapshot(h), []
+    original = cp_sat._prepare
+
+    def watched(*args, **kwargs):
+        seen.append(gc.isenabled())
+        result = original(*args, **kwargs)
+        seen.append(gc.isenabled())
+        return result
+    monkeypatch.setattr(cp_sat, '_prepare', watched)
+    was = gc.isenabled()
+    assert cp_sat.generate(data, 5, feasibility_only=True, _on_model=lambda model: None)['status'] == 'model_ready'
+    assert seen == [False, False] and gc.isenabled() == was
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('synthetic')
+    monkeypatch.setattr(cp_sat, '_prepare', broken)
+    try:
+        cp_sat.generate(data, 5, feasibility_only=True)
+    except RuntimeError:
+        pass
+    assert gc.isenabled() == was

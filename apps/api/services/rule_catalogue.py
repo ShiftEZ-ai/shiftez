@@ -1556,7 +1556,7 @@ def _catalogue_stamp(db, actor):
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
     # The issue number instead of a next one: other branches count on. Who takes a number is told anew (#4577).
-    return ('rules-in-force-v16-4577', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v16-4772', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -2061,7 +2061,7 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b):
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
-    from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, ending_facts, ends_after_block_year, outranking_by_number, tier, when
+    from packages.domain.rule_lines import contradictions, counting_attention, inherited, ending_facts, ends_after_block_year, outranking_by_number, tier, weaker_lines, when
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
@@ -2242,36 +2242,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
                              "message": f"Lines {k + 1} and {n + 1} both apply to {count} {'person' if count == 1 else 'people'} today: "
                                         "neither is more specific, so each of their numbers holds"})
-        if entry["safety"]:
-            # Where, days, hours and what a line counts; when it counts; how specific its who is.
-            measures = [measure(rule, line) for line in tagged]
-            keys = [(s.line_key(catalogue_id, {**line, "who": None}), json.dumps(m, sort_keys=True, default=str)) for line, m in zip(tagged, measures)]
-            safety_kinds = [{key: slot_for_number(entry, key, rule, line, line['numbers'])['kind']
-                             for key in line['numbers'] if key in ('min', 'max')} for line in tagged]
-            dates, tiers, same = [when(rule, line) for line in tagged], [tier(line) for line in tagged], {}
-            for n, key in enumerate(keys):
-                same.setdefault(key, []).append(n)
-            for n, line in enumerate(lines):
-                for k in same[keys[n]]:
-                    other = lines[k]
-                    if (tiers[n] <= tiers[k] or not _overlap(dates[n], dates[k])
-                            or not (would.get(line['id'], set()) & would.get(other['id'], set()))):
-                        continue
-                    # A narrower minimum cover counts a different pool, so it is a separate requirement.
-                    weaker = []
-                    for key, kind in safety_kinds[n].items():
-                        if kind not in s.NEVER_OVERRIDDEN or kind != safety_kinds[k].get(key):
-                            continue
-                        value, broader = line['numbers'][key]['value'], other['numbers'][key]['value']
-                        if value is None or broader is None:
-                            continue
-                        if (key == 'min' and kind != 'minimum_cover' and value < broader
-                                or key == 'max' and value > broader):
-                            weaker.append(key)
-                    if weaker:
-                        warnings.append({"kind": "weaker", "line": n, "line_id": line["id"], "broader": k, "other": k, "other_id": other["id"],
-                                         "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
-                                                    f"safety lines all apply, so line {k + 1} still binds"})
+        for n, k, weaker in weaker_lines(row, would):
+            warnings.append({"kind": "weaker", "line": n, "line_id": lines[n]["id"], "broader": k, "other": k, "other_id": lines[k]["id"],
+                             "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
+                                        f"safety lines all apply, so line {k + 1} still binds"})
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],

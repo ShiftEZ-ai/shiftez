@@ -93,6 +93,7 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   inherits:{label:'Inherits a conflict',tone:'err',level:'must',about:'a blank number taken from a broader line contradicts the line’s own'},
   shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people today'},
   both:{label:'Both apply',tone:'warn',level:'could',about:'equally specific lines both count; the stricter number binds'},
+  weaker:{label:'Weaker than another line',tone:'warn',level:'could',about:'a broader safety line allows less, and it holds for the same people'},
   duplicate:{label:'Duplicate',tone:'err',level:'must',about:'the same who, where and days twice'},
   ended:{label:'Ended',tone:'warn',level:'could',about:'a mandatory limit that is no longer checked'},
   ending:{label:'Ending soon',tone:'info',level:'could',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
@@ -846,6 +847,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const L=(id:string)=>`line ${(byId.get(x.catalogue_id)?linesOf(byId.get(x.catalogue_id)!):[]).findIndex(l=>l.id===id)+1}`,f=x.facts,p=plural(x.people||0,'person','people');
     if(x.kind==='inherits')return `${cap(L(f.line))} inherits ${Object.entries(f.inherited as Record<string,{value:number;from:string}>).map(([k,v])=>`${k} ${numberText(v)} from ${L(v.from)}`).join(' and ')}, which contradicts its own numbers`;
     if(x.kind==='both')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} both apply to ${p}: the stricter number binds`;
+    if(x.kind==='weaker')return `${cap(L(x.line_ids[0]))} is covered by ${(f.covers as {number:string;value:number;line_id:string}[]).map(c=>`${c.number==='min'?'at least':'at most'} ${numberText(c)} in ${L(c.line_id)}`).join(' and ')} for ${p}`;
     if(x.kind==='duplicate')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} are the same line (who, where, days and what they count)`;
     if(x.kind==='ending'&&f.days<0)return `Ended ${formatDate(f.last_day)}. No longer checked`;
     if(x.kind==='ending')return `Ends ${formatDate(f.last_day)} (${plural(f.days,'day')})`;

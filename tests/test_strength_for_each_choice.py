@@ -86,11 +86,13 @@ def test_both_schedulers_keep_everyones_must_in_each_choice(schedule):
     assert len(result['additions']) == 2
 
 
-def test_the_explanation_names_both_strengths_of_the_line():
+def test_the_explanation_keeps_everyones_must_beside_the_line_of_the_person():
     data = {**sets(world(EARLY)), 'policies': [blank(2, 2, 5, BOTH)]}
+    data['workspace'].update(starts_on=on(7), ends_on=on(14))
     [person] = data['people']
-    found = {sentence['level'] for row in explain_rules(data, who=f'person:{person}')['rules'] for sentence in row['sentences'] if sentence['number'].startswith('5') or ' 5' in sentence['number']}
-    assert found == {'mandatory', 'advisory'}
+    lines = [line['id'] for line in data['policies'][0]['definition']['rule']['lines']]
+    musts = {line for row in explain_rules(data, who=f'person:{person}')['rules'] for sentence in row['sentences'] if sentence['level'] == 'mandatory' for line in sentence['source_line_ids']}
+    assert {lines[0], lines[2]} <= musts
 
 
 @pytest.mark.parametrize(('day', 'level'), [(8, 'medium'), (12, 'mandatory')])
@@ -121,19 +123,21 @@ def test_a_limit_a_week_takes_its_strength_in_each_choice(form):
 
 def test_the_choices_take_no_more_of_the_shared_limit(monkeypatch):
     """One reading of the window serves every choice, and stops counting at the first must as a rule without choices does."""
-    def left(policy):
-        seen, read = [], conditions._scope_duty_contexts
-        monkeypatch.setattr(conditions, '_scope_duty_contexts', lambda *a, **k: seen.append(k.get('budget')) or read(*a, **k))
-        purses = []
-        real = conditions._inherited_level
-        monkeypatch.setattr(conditions, '_inherited_level', lambda data, *a, **k: (real(data, *a, **k), purses.append(data['_quota_subject_context_budget'][0]))[0])
-        checked(sets(world(EARLY)), policy)
-        monkeypatch.undo()
-        return purses[-1]
-    each = left(blank(2, 2, 5, BOTH))
+    left, real = [], conditions._inherited_level
+
+    def watched(data, *args, **settings):
+        answer = real(data, *args, **settings)
+        left.extend(data.get('_quota_subject_context_budget') or ())
+        return answer
+    monkeypatch.setattr(conditions, '_inherited_level', watched)
+
+    def after_a_check():
+        left.clear()
+        assert checked(sets(world(EARLY)), blank(2, 2, 5, BOTH))['quota_report']['complete']
+        return left[-1]
+    each = after_a_check()
     monkeypatch.setattr(conditions, '_choice_days', lambda tree, keys: None)  # one strength for all choices, as before
-    before = left(blank(2, 2, 5, BOTH))
-    assert before <= each
+    assert each >= after_a_check()
 
 
 def drawn(seed):

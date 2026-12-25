@@ -2784,6 +2784,9 @@ function bootFailure(error:unknown,retry:()=>void,signedIn=false){
   window.addEventListener('online',()=>{if(again.isConnected)retry();},{once:true});
 }
 let renderedView='',renderedTab='';
+/** The page just opened that no draw has shown yet: whichever draw shows it first opens it, also one that overtook the
+ *  draw it was opened with (a live update while it loads). */
+let unopened='';
 /** The page being opened, as a skeleton in its own layout: tables, grouped rules, settings forms, cards (Home,
  *  Insights, Access › Review routes, Configuration › Setup guide), the calendar (Schedule). One per page load: the
  *  shell redrawn around it keeps it (and its timing). */
@@ -2940,9 +2943,11 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const typingIn=!changedPage&&active instanceof HTMLInputElement&&active.type==='search'&&active.getAttribute('aria-label')?{label:active.getAttribute('aria-label')!,at:active.selectionStart??active.value.length}:null;
   const pageHeld=!changedPage&&active?.id==='main'; // the page itself (a panel closed whose opener had gone): the fresh #main holds it
   const navKey=!changedPage&&active?.closest('.config-nav')?active.textContent:null; // a section switch keeps focus on its button
+  if(changedPage)unopened=view;
+  const opens=changedPage||unopened===view&&!typingIn&&navKey===null&&!focus&&!kept&&!pageHeld;  // what the person already holds in it is theirs
   // The frame stays across pages (SH-07): focus left on its nav item or top bar after a page change moves to the page too.
-  const idle=()=>{const a=document.activeElement;return !a||a===document.body||changedPage&&!!a.closest('.sidebar,.topbar');};
-  const orient=()=>{if(!idle())return;if(changedPage){scrollTo(0,0);
+  const idle=()=>{const a=document.activeElement;return !a||a===document.body||opens&&!!a.closest('.sidebar,.topbar')&&!a.matches('input,select,textarea');};  // not from somebody typing there
+  const orient=()=>{unopened='';if(!idle())return;if(opens){scrollTo(0,0);
     // Focus after the first paint: focusing now would force a layout of the whole new page before it is shown.
     // Only when focus has not moved since: a control focused after the page was drawn keeps it (issue 2113).
     const left=document.activeElement,opened=pageStep();requestAnimationFrame(()=>setTimeout(()=>{const a=document.activeElement;if(a&&a!==left&&a!==document.body)return;

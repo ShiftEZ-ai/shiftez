@@ -5999,16 +5999,23 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(!draftData&&person&&permits(CAPABILITY.STAFF)&&!readsTeamLeave()){
     const own=visibleData.shifts.filter(s=>s.participants.some(p=>p.person_id===person));
     if(own.length){
-      try{
-        const {returned,partial}=await myLeave(own,zoneNow,visibleData);
-        if(mySerial!==renderSerial)return;
+      const duties=own.map(s=>s.id).join(),late=leaveLate?.duties===duties?leaveLate.read:null;leaveLate=null;
+      const asked=late?Promise.resolve(late):myLeave(own,zoneNow,visibleData).then(answer=>({answer}),(error:unknown)=>({error}));
+      // Only a duty that already holds approved leave says more once the leave is read. The others are drawn at once; a
+      // read that fails or comes back short draws them again, and is waited for from then on.
+      const read=late||leaveOwed===duties||weekView.forPrint||own.some(s=>s.own_approved_leave_ids?.length)?await asked:null;
+      if(mySerial!==renderSerial)return;
+      if(!read)void asked.then(r=>{if(mySerial!==renderSerial||'answer' in r&&!r.answer.partial||'error' in r&&sessionChanged(r.error))return;
+        leaveLate={duties,read:r};void redraw();});
+      else if('error' in read){
+        if(sessionChanged(read.error))return;
+        leaveUnavailable=read.error;leaveOwed=duties;
+        visibleData.shifts=visibleData.shifts.map(s=>s.participants.some(p=>p.person_id===person)?{...s,leave_status_unknown:true}:s);
+      }else{
+        const {returned,partial}=read.answer;leaveOwed=partial?duties:'';
         visibleData.shifts=visibleData.shifts.map(s=>s.own_approved_leave_ids?.some(id=>returned.has(id))
           ?{...s,approvedLeaveFor:person}:s);
         if(partial)viewPanel.append(note(TERMS.leaveIncomplete,'warning'));
-      }catch(e){
-        if(mySerial!==renderSerial||sessionChanged(e))return;
-        leaveUnavailable=e;
-        visibleData.shifts=visibleData.shifts.map(s=>s.participants.some(p=>p.person_id===person)?{...s,leave_status_unknown:true}:s);
       }
     }
   }
@@ -8442,6 +8449,8 @@ async function setLocked(data:WorkspaceData,shifts:Row[],on:boolean){
   notify(on?`${what} locked: auto-schedule keeps ${shifts.length===1?'it':'them'} as ${shifts.length===1?'it is':'they are'}.`:`${what} unlocked.`);
   await refresh();
 }
+/** A staff leave read that failed, or was incomplete, after its duties were drawn: the redraw it asks for takes it. */
+let leaveLate:{duties:string;read:{answer:Awaited<ReturnType<typeof myLeave>>}|{error:unknown}}|null=null,leaveOwed='';
 /** Cover the staff member's duties, including the far side of midnight on an overnight duty. */
 async function myLeave(duties:PlannerSession[],z:string,source:DutyRevisions){
   let first=Infinity,last=-Infinity;

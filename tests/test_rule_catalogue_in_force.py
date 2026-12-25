@@ -410,8 +410,7 @@ def test_the_counts_say_how_many_people_have_no_limit_from_today_on(h):
 
     def joins(category):
         person = h.configure('people', {'display_name': 'Synthetic newcomer'})['record']['id']
-        h.command('admin', 'membership.create', {'person_id': person, 'category_id': category, 'starts_on': '2026-01-01',
-                                                 'reason': 'Synthetic membership'})
+        h.command('admin', 'membership.create', {'person_id': person, 'category_id': category, 'starts_on': '2026-01-01'})
     rest = {'kind': 'min_rest', 'hours': 11}
     add_policy(h, rest, definition={'scope': {'category_ids': [rank]}})
     assert limited(h) == [1, 0, people, others, 0]

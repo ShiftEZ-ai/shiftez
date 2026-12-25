@@ -1560,6 +1560,28 @@ def test_approver_can_review_a_live_catalogue_rule_from_detail_actions(browser, 
         context.close()
 
 
+@pytest.mark.parametrize('role', ('admin', 'coordinator', 'approver', 'programme_lead'))
+def test_a_rules_page_previews_its_impact_for_whoever_the_server_lets(browser, live_server, h, role):
+    """The preview the rule's sheet had is on its page too, for the same roles."""
+    flag(h, legacy=False)
+    active = v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
+    context, page = sign_in(browser, live_server, role)
+    try:
+        navigate(page, 'rules/days_in_a_row')
+        page.locator('.topbar').get_by_role('button', name='More actions for this rule', exact=True).click()
+        expect(page.get_by_role('menuitem', name='History', exact=True)).to_be_visible()
+        item = page.get_by_role('menuitem', name='Preview impact', exact=True)
+        if role == 'programme_lead':
+            expect(item).to_have_count(0)
+            return
+        with page.expect_response(lambda r: r.url.endswith(f"/api/policies/{active['id']}/impact")) as read:
+            item.click()
+        assert read.value.status == 200
+        expect(page.get_by_role('dialog', name='What this rule changes', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_catalogue_rule_page_has_retire_and_in_draft(browser, live_server, h):
     """UX-16: the catalogue rule page shows how the rule fares in the draft being planned and lets an approver retire it."""
     flag(h, legacy=False)

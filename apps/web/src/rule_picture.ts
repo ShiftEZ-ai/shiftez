@@ -59,7 +59,8 @@ export function dayRun(days:readonly number[]|null,order:readonly number[]):{at:
   return at.length&&at.every((x,i)=>x===at[0]+i)?{at:at[0],len:at.length}:null;
 }
 
-export type PictureOptions={/** Some lines that must hold are no safety lines: the locked ones are drawn apart. Otherwise the rule's own badge says it for all. */lockApart?:boolean;open:(ids:{id:string;place:string}[],at:HTMLElement)=>void;pointed:string|null;/** A new line for one duty and day; `places`: the clinics the grid is about. Absent where nothing may be added. */add?:(places:readonly string[],duty:string,day:number,at:HTMLElement)=>void;/** Rows shown of a long list. */all:boolean;showAll:()=>void};
+export type PictureOptions={/** The safety lock, where the rule's own badge does not say it for every line: once at the name of a card whose lines are
+ *  all safety, in the block where a card holds others too. */lock?:()=>HTMLElement;open:(ids:{id:string;place:string}[],at:HTMLElement)=>void;pointed:string|null;/** A new line for one duty and day; `places`: the clinics the grid is about. Absent where nothing may be added. */add?:(places:readonly string[],duty:string,day:number,at:HTMLElement)=>void;/** Rows shown of a long list. */all:boolean;showAll:()=>void};
 const LANES_SHOWN=12;
 const lower=(x:string)=>x.charAt(0).toLowerCase()+x.slice(1);
 const dayName=(d:number)=>WEEKDAYS[d].slice(0,3);
@@ -74,14 +75,19 @@ export function placesWords(places:readonly string[]):string{
 }
 
 export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
-  const order=weekOrder();
+  const order=weekOrder(),mixed=new Set<PicLine>();
+  /** A card's name; its lock where every line in it is safety, else each safety block carries its own. */
+  const cardName=(lines:readonly PicLine[],...name:Child[])=>{const all=lines.every(l=>l.lock);
+    if(o.lock&&!all)for(const l of lines)mixed.add(l);
+    return el('h3',{},...name,...(o.lock&&all?[' ',o.lock()]:[]));};
   const block=(l:PicLine,tint:number,name:string,twins:{id:string;place:string}[],place:string):HTMLElement=>{
+    const own=l.lock&&mixed.has(l);
     const pref=l.asks.length>0&&l.asks.every(a=>a.pref===true),unit=l.asks.length===1?l.asks[0].unit.trim():'';
     // Spoken as it is drawn, then the line's own sentence.
     const shown=[pref?'prefer':'',l.miss||askWords(l),l.miss?'':unit,name,lower(l.idle)].filter(Boolean);
-    const b=el('button',{type:'button',class:'rg-step pic-block'+(pref?' is-pref':'')+(l.idle?' is-idle':'')+(l.lock&&o.lockApart?' is-lock':'')+(l.miss?' is-miss':'')+(o.pointed===l.id?' is-pointed':''),...(tint?{'data-tint':String(tint)}:{}),'data-line':l.id,'data-row':l.id,
+    const b=el('button',{type:'button',class:'rg-step pic-block'+(pref?' is-pref':'')+(l.idle?' is-idle':'')+(own?' is-lock':l.lock?' is-safe':'')+(l.miss?' is-miss':'')+(o.pointed===l.id?' is-pointed':''),...(tint?{'data-tint':String(tint)}:{}),'data-line':l.id,'data-row':l.id,
       'aria-label':shownName([shown.join(' ')],[l.says,l.lock?'safety, always mandatory':'',l.miss?`cannot be met: ${l.miss}`:''].filter(Boolean).join('. ')),'data-tip':l.says},
-      l.idle?icon('ban'):l.lock&&o.lockApart?icon('lock'):'',pref?el('small',{},'prefer'):'',' ',el('b',{},l.miss||askWords(l)),' ',unit&&!l.miss?el('small',{},unit):'',' ',name?el('span',{class:'rg-name'},name):'',' ',l.idle?el('small',{},lower(l.idle)):'',l.more?el('small',{'aria-hidden':'true'},'+'):'');
+      l.idle?icon('ban'):own?icon('lock'):'',pref?el('small',{},'prefer'):'',' ',el('b',{},l.miss||askWords(l)),' ',unit&&!l.miss?el('small',{},unit):'',' ',name?el('span',{class:'rg-name'},name):'',' ',l.idle?el('small',{},lower(l.idle)):'',l.more?el('small',{'aria-hidden':'true'},'+'):'');
     b.addEventListener('click',()=>o.open([{id:l.id,place},...twins],b));return b;};
   const daysWords=(l:PicLine)=>[l.days?daysText(l.days,order):'',l.hours].filter(Boolean).join(' ');
   /** The lines of `twins` that say what line n of the section says. */
@@ -107,19 +113,20 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
   for(const g of p.grids){
     const under=g.also.flatMap(x=>x.lines),bad=g.rows.some(r=>r.cells.some(c=>c.some(l=>l.miss)))||under.some(l=>l.miss);
     const twinCell=(r:number,c:number,i:number)=>[...g.twins].flatMap(([place,rows])=>{const t=rows[r]?.[c]?.[i];return t?[{id:t.id,place}]:[];});
+    const head=cardName([...g.rows.flatMap(r=>r.cells.flat()),...under],placesWords(g.places),g.places.length>1?el('small',{class:'muted'},' the same'):'');
     const table=el('table',{class:'pic-grid'},el('caption',{class:'sr-only'},`${g.places.join(', ')}: people for each duty and day`),
       el('thead',{},el('tr',{},el('td',{}),...g.days.map(d=>el('th',{scope:'col'},el('span',{'aria-hidden':'true'},dayName(d)),el('span',{class:'sr-only'},WEEKDAYS[d]))))),
       el('tbody',{},...g.rows.map((r,ri)=>el('tr',{},el('th',{scope:'row'},r.duty),...r.cells.map((c,ci)=>el('td',{},...c.map((l,i)=>{const b=block(l,0,'',twinCell(ri,ci,i),g.places[0]);b.tabIndex=-1;return b;}),c.length?'':empty(g,r.duty,g.days[ci])))))));
     oneTabStop(table);
-    parts.push(el('section',{class:'pic-card'+(bad?' is-miss':'')},el('h3',{},placesWords(g.places),g.places.length>1?el('small',{class:'muted'},' the same'):''),table,
+    parts.push(el('section',{class:'pic-card'+(bad?' is-miss':'')},head,table,
       g.also.length?laneList(g.also,flat,l=>g.alsoTwins.filter(t=>JSON.stringify([sayKey(t),t.at?.duty||''])===JSON.stringify([sayKey(l),l.where])).map(t=>({id:t.id,place:t.at?.place??t.where})),g.places[0],`${placesWords(g.places)}, for every day or a group`):''));
   }
   // A place's lines in the order its lanes hold them, so the same position is the same line at each of the places.
   const inLanes=(ls:readonly PicLine[])=>lanesOf(ls).flatMap(l=>l.lines);
   for(const x of p.sections){const all=x.lanes.flatMap(l=>l.lines),twins=new Map([...x.twins].map(([place,ls])=>[place,inLanes(ls)])),name=x.places[0]?placesWords(x.places):'Everywhere';
-    parts.push(el('section',{class:'pic-card'},el('h3',{},name,x.places.length>1?el('small',{class:'muted'},' the same'):''),laneList(x.lanes,tint,l=>twinsOf(twins,all,l),x.places[0],name)));}
+    parts.push(el('section',{class:'pic-card'},cardName(all,name,x.places.length>1?el('small',{class:'muted'},' the same'):''),laneList(x.lanes,tint,l=>twinsOf(twins,all,l),x.places[0],name)));}
   if(p.own.length)
-    parts.push(el('section',{class:'pic-card'},el('h3',{},'Own numbers ',el('small',{class:'muted'},plural(p.own.length,'person','people'))),laneList(p.own,tint,()=>[],'','Lines for one person')));
+    parts.push(el('section',{class:'pic-card'},cardName(p.own.flatMap(x=>x.lines),'Own numbers ',el('small',{class:'muted'},plural(p.own.length,'person','people'))),laneList(p.own,tint,()=>[],'','Lines for one person')));
   return el('div',{class:'pic'},...parts);
 }
 const daysText=(days:readonly number[],order:readonly number[])=>{const run=dayRun(days,order);

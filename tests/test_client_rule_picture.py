@@ -130,11 +130,16 @@ console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.text
                    ['prefer ≤ 6 / week covered by at most 4', 'prefer ≤ 6 / week covered by at most 4: Everyone: at most 6 duties per calendar week']]
 
 
-def test_safety_blocks_are_drawn_apart_only_beside_other_musts(client_modules):
-    """Where every must is safety, the badge beside the rule's name says it once; each block still says it when read out."""
-    lines = [line('own', ask(hi=0), who='Consultant', lock=True), line('all', ask(hi=4), lock=False), line('behind', ask(hi=6), lock=True, idle='Covered by at most 4')]
-    got = run(client_modules, """console.log(JSON.stringify([true,false].map(lockApart=>[...P.rulePicture(P.pictureOf(payload,[0,1,2,3,4,5,6]),{open(){},pointed:null,all:true,showAll(){},lockApart}).querySelectorAll('.pic-block')]
-  .map(b=>[b.getAttribute('data-line'),b.classList.contains('is-lock'),b.querySelectorAll('svg').length,b.getAttribute('aria-label').includes('safety, always mandatory')]).sort())));""", lines)
-    apart, together = got
-    assert apart == [['all', False, 0, False], ['behind', True, 1, True], ['own', True, 1, True]]
-    assert together == [['all', False, 0, False], ['behind', False, 1, True], ['own', False, 0, True]]
+def test_a_safety_lock_is_said_once_for_a_card_and_in_a_block_only_beside_other_lines(client_modules):
+    """Where the badge beside the rule's name says it for every line, no card repeats it. Each block keeps its frame and says it when read out."""
+    lines = [line('own', ask(hi=0), who='Consultant', where='Clinic 1', lock=True), line('behind', ask(hi=6), where='Clinic 1', lock=True, idle='Covered by at most 4'),
+             line('safe', ask(hi=4), where='Clinic 2', lock=True), line('free', ask(hi=5), who='Resident', where='Clinic 2', lock=False)]
+    got = run(client_modules, """console.log(JSON.stringify([true,false].map(some=>{
+  const pic=P.rulePicture(P.pictureOf(payload,[0,1,2,3,4,5,6]),{open(){},pointed:null,all:true,showAll(){},...(some?{lock:()=>{const x=document.createElement('i');x.className='the-lock';return x;}}:{})});
+  return {cards:[...pic.querySelectorAll('.pic-card')].map(c=>c.querySelectorAll('.the-lock').length),
+    blocks:Object.fromEntries([...pic.querySelectorAll('.pic-block')].map(b=>[b.getAttribute('data-line'),[b.classList.contains('is-lock'),b.classList.contains('is-safe'),b.querySelectorAll('svg').length,b.getAttribute('aria-label').includes('safety, always mandatory')]]))};})));""", lines)
+    mixed, every = got
+    assert mixed['cards'] == [1, 0]
+    assert mixed['blocks'] == {'own': [False, True, 0, True], 'behind': [False, True, 1, True], 'safe': [True, False, 1, True], 'free': [False, False, 0, False]}
+    assert every['cards'] == [0, 0]
+    assert every['blocks'] == {**mixed['blocks'], 'safe': [False, True, 0, True]}

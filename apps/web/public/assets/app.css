@@ -5579,6 +5579,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .pic-card:has(.pic-grid,.is-week),.pic-card:only-child{grid-column:1/-1}
 .pic-card>h3{margin:0 0 var(--space-2);font-size:var(--text-base);font-weight:650;color:var(--ink)}
 .pic-card>h3 small{font-size:var(--text-sm);font-weight:500}
+.pic-card>h3 .rk-lockmark{margin-left:var(--space-1);vertical-align:1px}
 .pic-lanes ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-1-5)}
 .pic-lane,.pic-days{display:grid;grid-template-columns:minmax(90px,180px) minmax(0,1fr);align-items:center;gap:var(--space-3)}
 .pic-lanes.is-week{--who:180px}
@@ -5597,9 +5598,10 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .pic-lanes .pic-block b{flex:0 1 auto;white-space:normal}
 .pic-block:hover{filter:brightness(.96)}
 .pic-block.is-pointed{outline:2px solid var(--accent);outline-offset:1px}
+.pic-block.is-safe{box-shadow:inset 0 0 0 1.5px var(--ink)}
 .pic-block.is-lock{background:var(--ink);color:var(--surface)}
 .pic-block.is-idle{background:var(--sub);color:var(--muted)}
-.pic-block.is-miss{border:1px solid var(--err);background:repeating-linear-gradient(135deg,var(--err-soft) 0 6px,var(--err-line) 6px 12px);color:var(--err-text)}
+.pic-block.is-miss{border:1px solid var(--err);box-shadow:none;background:repeating-linear-gradient(135deg,var(--err-soft) 0 6px,var(--err-line) 6px 12px);color:var(--err-text)}
 /* In a day of the grid both numbers, or what covers it, take a second line before they are cut. */
 .pic-grid .pic-block:is(.is-miss,.is-idle){flex-wrap:wrap;justify-content:center;height:auto;min-height:27px;padding:var(--space-0-5) var(--space-1);white-space:normal}
 .pic-grid .pic-block.is-miss>b{flex:0 1 auto;white-space:normal}

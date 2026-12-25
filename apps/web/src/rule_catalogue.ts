@@ -80,6 +80,7 @@ export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;nav
   resolveSource?:(id:string,opts?:{lineId?:string;personId?:string})=>Promise<boolean>;
   /** One row of a rule: a catalogue rule's line, or an older rule's person row. */openLine?:(ruleId:string,at:{lineId?:string;personId?:string})=>void;
   /** "In <draft>": how the rule in force fares in a draft being planned (app.ts draftHealth). */inDraft?:(rule:Row)=>HTMLElement;
+  /** What the rule changes in the rotas being planned (app.ts previewImpact), as from its sheet. */impact?:(rule:Row)=>Promise<void>;
   /** The rule a notice is about, old kind, catalogue line or personal limit (app.ts). */openNotice?:(n:RuleNotice,all?:RuleNotice[])=>void;
   source?:{workspace:string};
   frame?:()=>void;
@@ -991,6 +992,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   let layout=linesLayout(draft.lines.length),pictureAll=false,table:ReturnType<typeof lineTable>|null=null,wordOrder:string[]=[],wordQuery='',allShown=false,endedToo=false;
   const wordList=el('div',{class:'rp-words'}),pictureHost=el('div',{class:'rp-picture'}),linesHost=el('div',{class:'rp-lines'});
   let mounted=false;  // the first draw is showLines, once the page is put together
+  // The badge beside the rule's name: every line is safety, or the rule's kind is.
+  const locked=lockedRule(e),headLock=locked||e.safety&&!e.mixed_safety;
   const drawLines=(filtering=false)=>{if(!mounted)return;if(layout==='table')table?.refresh(filtering||undefined);else if(layout==='picture')drawPicture();else drawWords();};
   const lineIds=()=>layout==='table'?table?.ids()||[]:wordOrder;
   const linePosition=(id:string):PanelPosition|undefined=>{if(layout==='table')return table?.position(id);const index=wordOrder.indexOf(id);
@@ -1067,7 +1070,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const picture=pictureOf(lines,weekOrder());wordOrder=shown.map(l=>l.id);
     const others=[...(later?[]:[[ahead.length,ahead.length===1?'line begins later':'lines begin later'] as const]),[draft.lines.filter(l=>at(l)==='ended').length,'ended'] as const].filter(([n])=>n>0).map(([n,w])=>`${n} ${w}`),waitingLines=proposedRows.length;
     pictureHost.replaceChildren(later?el('p',{class:'pic-from'},`From ${formatDate(from)}`):'',
-      lines.length?rulePicture(picture,{pointed,lockApart:base.some(l=>!lockedLine(e,l,inhOf(l.id))&&said.get(l.id)!.levels.some(x=>x.level==='mandatory')),...(editable&&!later?{add:addAt}:{}),all:pictureAll||!!wordQuery,showAll:()=>{pictureAll=true;drawPicture();},open:(ids,from)=>{
+      lines.length?rulePicture(picture,{pointed,...(!headLock||base.some(l=>!lockedLine(e,l,inhOf(l.id)))?{lock:safetyLock}:{}),...(editable&&!later?{add:addAt}:{}),all:pictureAll||!!wordQuery,showAll:()=>{pictureAll=true;drawPicture();},open:(ids,from)=>{
         if(ids.length===1){panel.open(ids[0].id,linePosition(ids[0].id));return;}
         // The same at several places: each has a line of its own, so one says which place is meant.
         popover(from,(pop,close)=>pop.append(whichPlace(ids.map(x=>({place:x.place,run:()=>{close();panel.open(x.id,linePosition(x.id));}})))),{label:'Which place'});}})
@@ -1110,12 +1113,12 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const reviewAction=live&&ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
     ?compact(button(TERMS.checkRuleAgainstRotas,()=>{void proposalReview(live.id).catch(()=>undefined);void ruleReview(live,true,false,refresh,
       (kind,id)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id)),departmentTimeZone(),false,[],e.name,'',ctx);},'secondary'),'shield'):'';
-  const locked=lockedRule(e);
+  const impact=live&&o.impact&&ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?compact(button('Preview impact',()=>o.impact!(live),'secondary'),'chart'):'';
   const about=[e.description,whoWins(e),locked?'It is a safety rule, so it is always on.':'',`A line for one person is allowed${e.safety&&!e.mixed_safety?', never weaker,':''} with approval. The rule is checked against rotas being planned.`,balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
   const ruleFactsNow=factsNode(ruleSettingFacts(ctx,e,draft.settings,names));
-  target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(formButton('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(editable?[discardBtn,proposeBtn]:[]),add||''),
+  target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(formButton('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),impact,reviewAction,retire?compact(retire,'close'):'']),...(editable?[discardBtn,proposeBtn]:[]),add||''),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
-locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effectiveOf(l,data.day)!=='ended'),e.inherited)):'',
+headLock?marks.stamp(safetyMark(e,saved.filter(l=>effectiveOf(l,data.day)!=='ended'),e.inherited)):'',
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
     el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts),
     ruleFactsNow?el('p',{class:'rt-all-lines muted'},'For every line: ',ruleFactsNow):'',

@@ -62,6 +62,8 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
         expect(row).to_contain_text(REASON)
         shot(admin, "support-organisation-pending")
         row.get_by_role("button", name="Approve", exact=True).click()
+        # Whoever approves is told how much an auditor reads.
+        expect(admin.get_by_role("dialog").last).to_contain_text("reasons for leave")
         shot(admin, "support-approve")
         confirm(admin, "Approve")
         expect(row).to_contain_text("Approved")

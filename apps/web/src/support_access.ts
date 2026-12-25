@@ -59,7 +59,7 @@ export async function supportAccessPage(target:HTMLElement,zone:string,refresh:(
       {key:'decided',label:'Answered by',text:g=>g.decided_by||'',cell:g=>g.decided_by||''},
     ],
     rowButtons:g=>g.state==='active'?[decide(g,'end','End this support access?',`${g.requested_by} loses access at once.`,'End access','Support access ended.')]
-      :g.state==='pending'?[decide(g,'approve',`Let ${g.requested_by} read ${g.department}?`,`For ${length(g.hours)}. They see what an auditor sees, people’s names included, and can change nothing. You can end it at any time.`,'Approve','Support access approved.'),
+      :g.state==='pending'?[decide(g,'approve',`Let ${g.requested_by} read ${g.department}?`,`For ${length(g.hours)}. They see what an auditor here sees: names, rotas and drafts, requests and reasons for leave, rules, reports, feedback and the audit log. They can change nothing, and you can end it at any time.`,'Approve','Support access approved.'),
         decide(g,'decline','Decline this request?','They get no access.','Decline','Request declined.')]:[],
   }).root);
 }

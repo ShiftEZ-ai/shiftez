@@ -2252,3 +2252,23 @@ def test_making_images_progress_and_cancel_produces_zero_downloads(browser, live
         expect(page.locator('.export-offscreen')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_a_printed_month_stacks_each_days_services_inside_the_day(browser, live_server, h):
+    """Services on the same day go one under the other: side by side they made the month wider than its page."""
+    from .test_browser_schedule import october, show
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        show(page, f"schedule/month/2026-10-14?edit={d['id']}")
+        dialog, preview = open_export(page)
+        expect(preview.locator('.sp-block').first).to_be_visible()
+        wrong = preview.locator('.sp-mo-cell').evaluate_all('''cells => cells.flatMap(c => {
+            const day = c.getBoundingClientRect();
+            c.append(...[0, 1].map(() => c.querySelector('.sp-block')?.cloneNode(true)).filter(Boolean));
+            return [...c.querySelectorAll(':scope > .sp-block')].filter(b => b.getBoundingClientRect().right > day.right + 1).map(() => c.dataset.day);
+        })''')
+        assert wrong == [], wrong
+        expect(dialog).not_to_contain_text('wider than the page')
+    finally:
+        context.close()

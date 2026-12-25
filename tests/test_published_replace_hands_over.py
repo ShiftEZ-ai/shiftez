@@ -2,11 +2,14 @@
 from datetime import date
 
 import pytest
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.worker.main import deliver_notifications
 from packages.domain.participation import depends_on, hand_over
 from packages.domain.time import aware
+from .governance_support import identity
 from .test_fill_options import options
 from .test_governed_leadership import activate, line, proposal
 from .test_reason_stays_with_its_person import FIRST, issued, rota, seats as reasons, send, undo  # noqa: F401
@@ -232,3 +235,33 @@ def test_whoever_comes_has_no_reason_of_the_person_who_leaves(rota):  # noqa: F8
     assert held[aware(FIRST[0]), lead][0]
     changed = replace(h, publication_id, duty, lead, able, workspace, lead=able)
     assert reasons(h, changed['workspace'])[aware(FIRST[0]), able][0] is None
+
+
+def told(h, publication_id, role):
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == 'publication:' + publication_id))
+        deliver_notifications(db, event)
+        event_id = event.id
+    return [n for n in h.get(role, '/api/notifications')['notifications'] if n['outbox_id'] == event_id]
+
+
+def test_the_approver_reads_both_and_the_trainee_who_stays_hears_who_supervises_them(rota):  # noqa: F811
+    h = rota
+    old, new, trainee = h.seed['people']
+    identity(h, 'trainee_login', ['staff'], trainee)
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    publication_id, duty = published(h, duty_type(h, 1), old, booked(trainee, supervisor_person_id=old))
+    _, workspace = listed(h, publication_id, old)
+    changed = replace(h, publication_id, duty, old, new, workspace, pairs={trainee: new})
+    sent = send(h, publication_id, changed)
+    [session] = sent['change_diff']['sessions']
+    pairs = {side: {p['person_id']: p['supervisor_person_id'] for p in session[side]['participants']} for side in ('before', 'after')}
+    assert pairs == {'before': {old: None, trainee: old}, 'after': {new: None, trainee: new}}
+    approved = h.lifecycle(sent['workspace'], 'approve', 'approver')['workspace']
+    next_id = h.lifecycle(approved, 'publish')['publication_id']
+    [notice] = told(h, next_id, 'trainee_login')
+    with transaction(h.app.state.engine) as db:
+        names = {pid: db.get(m.Person, pid).display_name for pid in (old, new)}
+    assert 'new supervisor' in notice['message'] and not [name for name in names.values() if name in notice['message']]
+    assert [d['supervisor'] for d in notice['duty_changes']['added']] == [names[new]]
+    assert [d['supervisor'] for d in notice['duty_changes']['removed']] == [names[old]]

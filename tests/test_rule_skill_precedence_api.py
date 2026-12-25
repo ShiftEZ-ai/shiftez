@@ -75,8 +75,24 @@ def test_person_rules_and_previews_keep_clinic_specific_skill_context(h, monkeyp
 
 
 def test_person_rules_share_one_context_budget_with_inherited_quota_levels(h, monkeypatch):
-    person, _, _, _ = scoped_policy(h, 'quota', True)
-    monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', 1)
-    result = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05', status=422)
-    assert result['error']['code'] == 'VALUE_INVALID'
-    assert 'narrower scope or separate reconciliation' in result['error']['message']
+    """One budget for all lines of the answer: when it is used up, each rule is either complete or named."""
+    person, policy_id, _, _ = scoped_policy(h, 'quota', True)
+
+    def answer(budget):
+        monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', budget)
+        result = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
+        rules = {}
+        for row in result['rules']:
+            rules.setdefault(row['policy_id'], []).append(row)
+        return rules, {row['policy_id']: row['name'] for row in result['incomplete']}
+
+    whole, none = answer(65536)
+    assert whole[policy_id] and none == {}
+    enough = next(budget for budget in range(200) if not answer(budget)[1])
+    assert enough > len(whole) and answer(enough) == (whole, {})  # shared: no rule has a budget of its own
+    assert answer(0)[1][policy_id] == 'Clinic quota context'
+    assert h.get('coordinator', f'/api/people/{person}/card')['rules_incomplete'] > 0
+    for budget in range(enough):
+        found, incomplete = answer(budget)
+        assert incomplete and all(found.get(rule) == rows or rule in incomplete for rule, rows in whole.items())
+        assert all(row in whole[rule] for rule, rows in found.items() for row in rows)

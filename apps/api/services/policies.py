@@ -501,11 +501,12 @@ def sessions_of_day(db, actor, day, zone, *, past_midnight=False):
 def rules_for_person(db, actor, person_id, day, *, view=False):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
-    because a duty runs into the next day also has `until`, when that duty ends.
+    because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
+    to try; `incomplete` names the rules with a line that it could not settle, so no line is missing without a word.
 
     `view` gives what the window draws instead: `lines`, every line about the person with whether it holds, was replaced
     or is covered; and `sessions`, how many people each kind of session of the day needs."""
-    from packages.domain.conditions import active_rules
+    from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import day_lines, holds_on_day, limited, night_duties, night_duty, session_needs
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.time import aware, local_midnight, zone_info
@@ -522,7 +523,7 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
     b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):
-        return {"person_id": person.id, "day": day.isoformat(), "rules": [], } if not view else {"person_id": person.id, "day": day.isoformat(), "lines": [], "sessions": []}
+        return {"person_id": person.id, "day": day.isoformat(), **({"lines": [], "sessions": []} if view else {"rules": []}), "incomplete": []}
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
@@ -533,35 +534,53 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
     data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
     plain = active_rules(policies, overrides=False, context=data)
     names = {p["id"]: p["name"] for p in policies}
-    duties, until = night_duties(data, nights, day, a, b), {}
-    def matched(copy, data=data):
-        if holds_on_day(data, copy, person.id, a, b):
-            return True
-        if (duty := night_duty(data, copy, person.id, duties)) is not None:
-            until[id(copy)] = duty['end'].astimezone(zone_info(zone))
-        return duty is not None
+    duties, until, answers, asked, incomplete = night_duties(data, nights, day, a, b), {}, {}, {}, []
+    def matched(copy, data=data):  # None: not known
+        key = id(copy)
+        asked[key] = copy  # keeps a copy made for one question, so that its id stays its own
+        if key not in answers:
+            try:
+                answers[key] = holds_on_day(data, copy, person.id, a, b)
+                if not answers[key] and (duty := night_duty(data, copy, person.id, duties)) is not None:
+                    answers[key], until[key] = True, duty['end'].astimezone(zone_info(zone))
+            except ScopeContextLimit:
+                answers[key] = None
+        return answers[key]
+    def unknown(copies):
+        return any(answers.get(id(c), False) is None for c in copies)
     def night(copy):
         end = until.get(id(copy))
         return ({}, '') if end is None else ({'until': end.isoformat()}, f'For a duty that runs until {end:%a %H:%M}. ')
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
+        mine = [c for c in data["policies"] if c["id"] == policy["id"]]
+        left = {"policy_id": policy["id"], "name": policy["name"]}
         if policy["definition"]["rule"]["kind"] == "catalogue":
             # Number by number: each copy that holds is one number they get, from the line that sets it (a number their
             # own line leaves blank comes from a broader line, whose copy then holds for them too).
-            for c in (c for c in data["policies"] if c["id"] == policy["id"] and matched(c)):
+            for c in filter(matched, mine):
                 safety = s.safety_rule(c['definition'])
                 line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "own_line": line, "overridden_by": [], "overrides": [],
                                **extra, "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
+            if unknown(mine):
+                incomplete.append(left)
             continue
-        hit = next((c for c in data["policies"] if c["id"] == policy["id"] and matched(c)), None)
-        base = hit or next((c for c in plain if c["id"] == policy["id"] and matched(c)), None)
+        hit = next(filter(matched, mine), None)
+        whole = [c for c in plain if c["id"] == policy["id"]] if hit is None else []
+        base = hit or next(filter(matched, whole), None)
+        others = {o["id"] for o in policies if policy["id"] in (o["definition"].get("overrides") or [])} if hit is None and base else ()
+        above = [c for c in data["policies"] if c["id"] in others]
+        winners = {c["id"] for c in above if matched(c)}
+        if unknown(mine + whole + above):
+            incomplete.append(left)
+            if hit is None:  # "Replaced" would be a guess
+                continue
         if base is None:
             continue
-        winners = [o["id"] for o in policies if policy["id"] in (o["definition"].get("overrides") or [])
-                   and any(c["id"] == o["id"] and matched(c) for c in data["policies"])]
+        winners = [o["id"] for o in policies if o["id"] in winners]
         line, (extra, words) = base.get("template_line"), night(base)
         why = words + ("Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners) if hit is None
                else f"Line {line['line'] + 1} of this rule (the most specific line that holds for them)" if line and line.get("id")
@@ -573,11 +592,12 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
                        **extra, "why": why})
     reply = {"person_id": person.id, "day": day.isoformat()}
     if not view:
-        return {**reply, "rules": result}
+        return {**reply, "rules": result, "incomplete": incomplete}
     names |= {p["id"]: p["name"] for p in policies}
     # The older rules answer whole: one that another rule replaces is told by `rules`, with the rules that do.
     held = [c for c in data["policies"] if matched(c)]
-    lines = day_lines(data, policies, held, person.id, lambda asked, copy: matched(copy, asked))
+    unsettled = {row['policy_id'] for row in incomplete}
+    lines = day_lines(data, policies, held, person.id, lambda asked, copy: matched(copy, asked), unsettled)
     lines += [{'copy': next(c for c in plain if c['id'] == row['policy_id'] and matched(c)), 'state': 'replaced', 'behind': row['overridden_by'],
                'group': limited(row['rule'])} for row in result if not row['applies']]
     reply['lines'] = [{'policy_id': (copy := row['copy'])['id'], 'name': names[copy['id']], 'line_id': (copy.get('template_line') or {}).get('id'),
@@ -585,6 +605,7 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
                        'severity': copy['definition']['severity'], 'strength': copy['definition'].get('strength'),
                        **{key: row[key] for key in ('state', 'behind', 'group')}, **night(copy)[0]} for row in lines]
     reply['sessions'] = session_needs(data, policies, sessions, day)
+    reply['incomplete'] = [{'policy_id': p['id'], 'name': p['name']} for p in sorted(policies, key=lambda p: p['name'].casefold()) if p['id'] in unsettled]
     return reply
 
 

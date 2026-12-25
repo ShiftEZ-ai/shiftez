@@ -3,14 +3,14 @@
 import {badge,button,el,emptyLine,plural,popover,rankColour} from './dom.js';
 import {TERMS} from './terms.js';
 import type {Row} from './types.js';
-import {daysWords,limitPill,ruleLimits,ruleSentence,whoShort} from './rule_view.js';
+import {daysWords,openRulesWords,limitPill,ruleLimits,ruleSentence,whoShort} from './rule_view.js';
 
 export type DayLine={policy_id:string;name:string;line_id:string|null;line:number|null;rule:Row;scope:Row;severity:string;strength?:string|null;
   state:'holds'|'replaced'|'no_effect';behind:string[];group:string;until?:string};
 export type NeedLine={policy_id:string;line_id:string|null;side:'min'|'max';value:number;who:Row[]};
 export type DayNeed={assignment_type_id:string;service_ids:string[];location_id:string;min:number|null;max:number|null;
   groups:{who:Row[];min:number|null;max:number|null}[];lines:NeedLine[];impossible:boolean};
-export type DayView={lines:DayLine[];sessions:DayNeed[]};
+export type DayView={lines:DayLine[];sessions:DayNeed[];/** Rules with a line the server could not settle: what stands here of them surely holds, but may not be all. */incomplete:{policy_id:string;name:string}[]};
 type Name=(kind:string,id:string)=>string;
 /** Equal numbers of the same people as one: where they hold, and the lines behind them. */
 export type Shown={text:string;where:string;/** Of a covered number: the limit that is always reached first, "at most 2". */by?:string;/** The clinics behind "each of 7 clinics". */names?:string[];who:string;/** 'own', 'all', 'group' or the rank's own tint. */tone:string;lines:DayLine[]};
@@ -178,5 +178,6 @@ export function personDayView(view:DayView,o:DayOptions):HTMLElement{
   const hits=markedLines(view.lines,o.marked);
   // A rota is checked against the rules it began with, so its finding can be about one that has changed since.
   const gone=o.marked&&!hits.length?el('p',{class:'pd-gone'},badge('This finding','warn'),' Its rule does not apply here as it stands now. ',button('Open rule',()=>o.open(o.marked!.ruleId,o.marked!.lineId??null),'link-button')):'';
-  return el('div',{class:'person-day'},gone,...topics.map(t=>topicEl(t,linesOf(t),o,hits)),topics.length?'':emptyLine('No rule limits this person on this day.'),sessions);
+  const open=openRulesWords(view.incomplete.map(r=>r.name));
+  return el('div',{class:'person-day'},open?el('p',{class:'notice warning',role:'note'},open):'',gone,...topics.map(t=>topicEl(t,linesOf(t),o,hits)),topics.length||open?'':emptyLine('No rule limits this person on this day.'),sessions);
 }

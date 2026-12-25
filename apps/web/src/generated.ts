@@ -4199,6 +4199,7 @@ export type PersonCard = {
   "availability"?: PersonAvailability | null;
   "can_work"?: Record<string, unknown> | null;
   "rules"?: Array<Record<string, unknown>> | null;
+  "rules_incomplete"?: number | null;
 };
 
 export type PersonCardDuty = {

@@ -138,3 +138,30 @@ def test_a_line_that_lifts_a_tighter_one_is_never_without_effect(h):
     assert found[lifted['id']][0] == 'holds'
     other = states(view(h, b, MONDAY))
     assert other[here['id']][0] == other[everywhere['id']][0] == 'holds' and lifted['id'] not in other
+
+
+def test_a_used_up_budget_never_calls_a_line_replaced_or_covered_by_guess(h, monkeypatch):
+    """Whatever the budget: what the view says is what it says with a large one, and a rule that is not whole is named."""
+    person, clinic = h.seed['people'][0], h.seed['services'][0]
+    own = tree(among('person_ids', person))
+    lines = [limit(6), limit(4, who=tree(among('category_ids', h.seed['category']))), limit(5, who=own),
+             limit(9, who=own, where=tree(among('service_ids', clinic)))]
+    made = approve(h, propose(h, 'workload_limit', lines, catalogue_version=2)['record'])
+
+    def answer(budget):
+        monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', budget)
+        found = view(h, person, MONDAY)
+        rules = {}
+        for row in found['lines']:
+            rules.setdefault(row['policy_id'], []).append((row['line_id'], row['state'], row['behind'], row['rule']))
+        return rules, {row['policy_id'] for row in found['incomplete']}
+
+    whole, none = answer(65536)
+    assert none == set() and {row[1] for rows in whole.values() for row in rows} >= {'holds', 'replaced', 'no_effect'}
+    enough = next(budget for budget in range(400) if not answer(budget)[1])
+    assert enough > len(lines)
+    for budget in range(enough):
+        found, unsettled = answer(budget)
+        assert unsettled and all(found.get(rule) == rows or rule in unsettled for rule, rows in whole.items())
+        assert all(row in whole[rule] or rule in unsettled and row[1] == 'holds' for rule, rows in found.items() for row in rows)
+        assert all(row[1] == 'holds' for rule in unsettled for row in found.get(rule, []) if rule == made['id'])

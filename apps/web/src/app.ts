@@ -11634,9 +11634,9 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
 /** The one way from a run's review into the saved draft: apart from the run's own findings and named, with what the run
  *  had to keep there (`kept`). Never a number of the run's: the draft may hold other causes. `applied`: the draft's
  *  content revision this run made; an edit after it is said here (before Apply, the drift note above says it). */
-function savedDraft(now:WorkspaceData|null,o:{applied?:number|null;/** The run has no score to show: the draft's, said as the draft's. */score?:boolean;close:()=>void;kept?:Issue}):HTMLElement|string{
+function savedDraft(now:WorkspaceData|null,o:{applied?:number|null;/** The run has no score to show: the draft's, said as the draft's, while its own check is current. */score?:boolean;close:()=>void;kept?:Issue}):HTMLElement|string{
   if(!now||now.workspace.status!=='draft'||now.workspace.archived_at||!permits(CAPABILITY.COORDINATOR))return '';
-  const score=o.score&&now.workspace.validation?.score?shownScore(now.workspace.validation.score):null;
+  const score=o.score&&now.workspace.validation_current===true&&now.workspace.validation?.score?shownScore(now.workspace.validation.score):null;
   return el('section',{class:'auto-draft','aria-label':'In the saved draft'},el('div',{class:'auto-draft-head'},el('h3',{},'In the saved draft'),score!=null?el('span',{class:'muted'},`Score ${score}`):'',
     o.applied!=null&&o.applied!==now.workspace.content_revision?badge('Changed since','warn'):'',button('Open Fix list',()=>{o.close();openIssues(now.workspace.id);},'secondary small')),
     o.kept?issueList([{...o.kept,key:undefined}]):'');

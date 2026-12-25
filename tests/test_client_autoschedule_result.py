@@ -306,6 +306,23 @@ def test_issue_cards_and_still_to_fix_keep_their_badges_and_rows(client_modules)
                    'bare': []}
 
 
+def test_the_saved_drafts_place_is_only_for_a_draft_and_never_says_a_score_that_is_out_of_date(client_modules):
+    """app.ts savedDraft: the one way from a run into the draft's own Fix list. The draft's score is a claim only while the
+    draft's own check is current; an archived or approved rota has no such place."""
+    draft = {'id': 'w1', 'status': 'draft', 'content_revision': 4, 'validation_current': True, 'validation': {'score': {'score': 71}}}
+    cases = [draft, {**draft, 'validation_current': False}, {**draft, 'archived_at': '2026-10-01'}, {**draft, 'status': 'approved'}]
+    source = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(function savedDraft\(.*?\n\})')
+    got = run(client_modules, "const {el,badge,button}=await import(new URL('dom.js',a.modules).href),permits=()=>true,CAPABILITY={},"
+              "shownScore=x=>x.score,issueList=()=>'',openIssues=()=>{};" + source
+              + ";console.log(JSON.stringify(a.cases.map(workspace=>[null,3,4].map(applied=>{"
+              "const n=savedDraft({workspace},{applied,score:true,close(){}});return n&&n.textContent;}))));",
+              {'cases': cases, 'modules': client_modules.as_uri() + '/'})
+    assert got == [
+        ['In the saved draftScore 71Open Fix list', 'In the saved draftScore 71Changed sinceOpen Fix list', 'In the saved draftScore 71Open Fix list'],
+        ['In the saved draftOpen Fix list', 'In the saved draftChanged sinceOpen Fix list', 'In the saved draftOpen Fix list'],
+        ['', '', ''], ['', '', '']]
+
+
 def test_changes_say_what_the_run_does_and_count_what_apply_counts(client_modules):
     """LIVE-24: Apply's number (app.ts changeCount) is the sum of the rows, a person put back on their session being one
     change. Each row says what the run does and on which days, never the problem it works on (issue 4548)."""

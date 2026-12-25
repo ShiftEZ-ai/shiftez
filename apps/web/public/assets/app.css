@@ -7,6 +7,11 @@
 @layer reset, base, components, screens, states, utilities;
 
 @layer reset {
+/* Read only by the element that sets them: without this, every element inherits them and one change (a panel's width)
+   styles the whole page again. */
+@property --panel-w{syntax:"*";inherits:false}
+@property --wk-head{syntax:"*";inherits:false}
+@property --wk-col{syntax:"*";inherits:false}
 *{box-sizing:border-box}
 /* Platform-required: the HTML hidden attribute must override every author display rule. */
 [hidden]{display:none!important}
@@ -148,12 +153,12 @@
 }
 :root{font-family:var(--font);font-size:var(--text-base);color:var(--ink);background:var(--bg);font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;caret-color:var(--accent);scrollbar-color:var(--line-2) transparent}
 /* The window scrolls under a sticky top bar and status footer (and action bars): whatever the browser scrolls into view
-   (focus, find, anchors) stops clear of them (WCAG 2.4.11). The heights are measured by dom.ts trackStatusFooter. */
-html{--scroll-pad-top:calc(var(--topbar-height,var(--top-h)) + 8px);--scroll-pad-bottom:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + var(--toast-clearance,0px) + 8px);scroll-padding-block:var(--scroll-pad-top) var(--scroll-pad-bottom)}
+   (focus, find, anchors) stops clear of them (WCAG 2.4.11). The heights are measured by dom.ts trackStatusFooter; a message adds its own (stackToasts). */
+html{--scroll-pad-top:calc(var(--topbar-height,var(--top-h)) + 8px);--scroll-pad-bottom:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px);scroll-padding-block:var(--scroll-pad-top) var(--scroll-pad-bottom)}
 /* A control in one of those bars sits in that padding for good: its scroll box is shifted by the padding into the clear
    area, so focusing it (Tab) never scrolls the page to an end; a bar scrolled away is still brought back into view. */
 .topbar *{scroll-margin-block:calc(-1 * var(--scroll-pad-top)) var(--scroll-pad-top)}
-.app-footer *{scroll-margin-block:var(--scroll-pad-bottom) calc(-1 * var(--scroll-pad-bottom))}
+.app-footer *{--pad:calc(var(--scroll-pad-bottom) + var(--toast-clearance,0px));scroll-margin-block:var(--pad) calc(-1 * var(--pad))}
 .page-planner .view-legend:not(.side-panel *,.wk-session-key *) *{scroll-margin-block:calc(var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px) calc(-8px - var(--bottom-actions-height,0px) - var(--sticky-key-height,0px))}
 /* Not inside a list or panel opened in a bar (the Drafts picker): it scrolls itself and keeps its own margins. */
 :is(.topbar,.app-footer,.page-planner .view-legend) :is(.picker,.popover,[role=listbox],[role=menu],[role=dialog],dialog) *{scroll-margin-block:0}
@@ -942,9 +947,9 @@ p>.icon-button[data-help]{vertical-align:middle;margin-block:calc(-1 * var(--spa
 .scheduling-history .actions>span{flex:1;min-width:160px}
 .toolbar{display:flex;justify-content:flex-start;align-items:flex-end;gap:var(--space-2-5);flex-wrap:wrap;margin-bottom:var(--space-4)}
 .toolbar .field{min-width:150px;flex:0 1 260px}
-.toolbar .field:has(>input[type=search])>label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.toolbar .field>label:has(~input[type=search]){position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .toolbar .field:has(>select),.toolbar .field:has(>.date-box){display:flex;flex-direction:row;align-items:center;gap:var(--space-2)}
-.toolbar .field:has(>select)>label,.toolbar .field:has(>.date-box)>label{margin:0;white-space:nowrap;font-size:var(--text-xs);color:var(--muted)}
+.toolbar .field>label:has(~select),.toolbar .field>label:has(~.date-box){margin:0;white-space:nowrap;font-size:var(--text-xs);color:var(--muted)}
 .toolbar{align-items:center;margin-bottom:var(--space-3)}.toolbar .field{flex:0 1 240px}
 .filters{display:flex;gap:var(--space-2-5);flex-wrap:wrap;align-items:flex-end}
 .period-strip{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3-5);padding:var(--space-2-5) var(--space-3-5);margin-bottom:var(--space-3);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
@@ -2751,7 +2756,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .people-grid.uniform .pg-cell>.pg-more{display:flex;align-items:center;justify-content:center;gap:var(--space-px);min-width:var(--target-min);padding:0 var(--space-px);border:1px solid var(--line-2);border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2)}
 .people-grid.uniform .pg-cell>.pg-rot{flex:0 1 auto;min-width:0}
 .people-grid.uniform .pg-cell>.pg-pt{flex:none;padding:0 calc(var(--space-0-5) + var(--space-px))}
-.people-grid.uniform .pg-cell.two>.pg-chip,.people-grid.uniform .pg-cell:has(>.pg-chip)>.pg-pt,.people-grid.uniform .pg-cell:has(>.pg-pt)>.pg-rot,.pg-more>.pg-held{display:none}
+.people-grid.uniform .pg-cell.two>.pg-chip,.people-grid.uniform .pg-cell:has(>.pg-chip)>.pg-pt,.people-grid.uniform .pg-cell>.pg-rot:has(~.pg-pt),.pg-more>.pg-held{display:none}
 .pg-more{font-size:calc(var(--text-3xs) * 0.95);font-weight:700;color:var(--ink-2);text-align:center;line-height:1;padding:0 var(--space-0-5)}
 button.pg-more{min-width:var(--target-min)}
 .pg-fold{min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0 var(--space-px);border-radius:calc(var(--radius-2xs) + var(--space-px));background:var(--duty-bg);color:var(--duty-ink);font-size:calc(var(--text-3xs) * 0.95);line-height:16px;white-space:nowrap}
@@ -2765,7 +2770,7 @@ button.pg-more{min-width:var(--target-min)}
   .people-grid.uniform .pg-cell>.pg-more>:is(.pg-fold,.pg-fold-iss),.people-grid.uniform .pg-cell>.pg-chip>.pg-pt-in{display:none}
   .people-grid.uniform .pg-cell>.pg-more>.pg-held{display:inline-flex}
   .people-grid.uniform .pg-cell:not(.two):has(>.pg-chip)>.pg-pt{display:grid}
-  .people-grid.uniform .pg-cell:has(>.pg-pt)>.pg-rot{display:block}
+  .people-grid.uniform .pg-cell>.pg-rot:has(~.pg-pt){display:block}
 }}
 @media (max-width:720px){
   .people-grid.uniform{--pg-col:max(calc(var(--target) + 5px),var(--sched-date,0px))}
@@ -6280,6 +6285,7 @@ button.tl-ag-item{cursor:pointer}
 .sp-marks>*+*{margin-inline-start:var(--space-0-5)}
 .sp-grid{font-variant-numeric:tabular-nums}
 .export-body .sp-week{grid-template-columns:var(--wk-head) repeat(var(--days),minmax(min-content,1fr));min-width:min-content;--wk-head:120px;--wk-col:160px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
+.export-body .sp-week *{--wk-col:inherit}  /* on paper the cells read it too */
 .export-body .sp-week :is(.wk-day,.sp-cell){min-width:var(--wk-col)}
 .export-body .sp-week .wk-day{padding:calc(var(--space-1) - var(--space-px)) calc(var(--space-1-5) - var(--space-px));font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2)}
 .export-body .sp-week .wk-group-head{padding:var(--space-0-5) var(--space-1-5);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2)}
@@ -7582,7 +7588,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}  /* a week cell's marker sits at its end: its tap area grows inwards, never past the last day's edge into the grid's scroll */
   :root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}  /* so the first line clears that whole inward tap area, and its own marker stays tappable */
   :root .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--target) - 5px)}
-  :root .wk-cell:has(>.wk-cell-mark)>.wk-first:not(.team-box),:root .wk-cell:has(>.wk-cell-mark)>.team-box.wk-first>.tm-row:first-child{margin-block-end:calc((var(--target) - var(--pill-h)) / 2 - var(--pill-gap) - var(--space-1))}  /* clear the 44 px tap area's bottom edge before line 2 */
+  :root .wk-cell>.wk-first:not(.team-box):has(~.wk-cell-mark),:root .wk-cell>.team-box.wk-first:has(~.wk-cell-mark)>.tm-row:first-child{margin-block-end:calc((var(--target) - var(--pill-h)) / 2 - var(--pill-gap) - var(--space-1))}  /* clear the 44 px tap area's bottom edge before line 2 */
   :root .health-pills:has(>button){row-gap:calc(var(--target) - var(--space-7))}  /* wrapped pills' targets never overlap */
   :root .app-footer{min-height:calc(var(--target) + 1px + env(safe-area-inset-bottom));padding-block:0 env(safe-area-inset-bottom)}
   :root .app-footer>:is(.page-status,.service-status){align-self:stretch}

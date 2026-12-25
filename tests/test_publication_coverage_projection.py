@@ -1,4 +1,5 @@
 """Coverage needs current evaluation and visible duty IDs, without a full issued-rota projection."""
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -197,11 +198,10 @@ def test_publication_coverage_preserves_operator_and_staff_rows_without_copying_
     publication = published_rota(h)
     visible = {row["id"] for row in h.get("staff", f"/api/publications/{publication}")["snapshot"]["shifts"]}
     copies = []
-    deepcopy = api.copy.deepcopy
     def counted(value):
         copies.append(value)
-        return deepcopy(value)
-    monkeypatch.setattr(api, "copy", SimpleNamespace(deepcopy=counted))
+        return copy.deepcopy(value)
+    monkeypatch.setattr(api, "copy", SimpleNamespace(deepcopy=counted), raising=False)
     path = f"/api/publications/{publication}/coverage"
     operator = h.get("coordinator", path)["evaluation"]
     staff = h.get("staff", path)["evaluation"]

@@ -2,7 +2,6 @@ from .services import catalogue_proof_identity  # pins source before application
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
-import copy
 import base64
 import hashlib
 import json
@@ -3451,15 +3450,33 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"publications": [{**record(p, exclude=("snapshot", "validation",)), "name": names[p.workspace_id],
                                       "has_quota_report": labels[p.id][1]} for p in rows]}
 
+    def publication_columns(actor):
+        """Leave a publication's snapshot and check unread until its reader is known to be on it."""
+        return () if actor.permits(*s.PERMISSIONS['publications.read_team']) else (
+            defer(m.Publication.snapshot), defer(m.Publication.validation))
+
+    def require_on_publication(actor, publication, db):
+        """Refuse a staff member with no duty on this publication from the index, before its snapshot is read. The
+        snapshot still decides for everyone else: the index also names people whose duties are no longer in force."""
+        if not actor.permits(*s.PERMISSIONS['publications.read_team']):
+            P = m.PublicationPerson
+            require(db.scalar(select(P.person_id).where(P.publication_id == publication.id,
+                P.person_id == (actor.person_id or ""))) is not None, 'NOT_FOUND', 'Publication not found', 404)
+
     def public_projection(actor, publication, db):
         owner_workspace = db.get(m.Workspace, publication.workspace_id)
         if owner_workspace is not None and owner_workspace.archived_at is not None:
             require(actor.permits(*s.PERMISSIONS['publications.read_team']), 'NOT_FOUND', 'Publication not found', 404)
+        require_on_publication(actor, publication, db)
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
-        data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
-                              if key not in {'fairness_qualification', 'staffing_role_bindings'}})
+        # Only the parts changed below are copied: the rest of the answer shares the stored snapshot, which no reader changes.
+        data = {key: value for key, value in in_force_snapshot(db, publication).items()
+                if key not in {'fairness_qualification', 'staffing_role_bindings'}}
         from .services.former_staff import with_current_labels
-        data = with_current_labels(db, data, data.get('people'))
+        data = {**with_current_labels(db, data, data.get('people'))}
+        for key in ('workspace', 'leadership'):
+            if data.get(key):
+                data[key] = dict(data[key])
         from .auth import can_read_rules
         for container in (data, data.get('workspace') or {}):
             for key in ('validation', 'original_validation'):
@@ -3510,11 +3527,11 @@ def create_app(settings: Settings | None = None, engine=None):
             yield db
 
     @app.get("/api/publications/{publication_id}")
-    def get_publication(publication_id: str, request: Request, response: Response):
+    def get_publication(publication_id: str, request: Request):
         with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
-            pub = scoped(db, m.Publication, publication_id, actor)
+            pub = scoped(db, m.Publication, publication_id, actor, options=publication_columns(actor))
             data = public_projection(actor, pub, db)
             from .services.schedule_view import publication_session_flags
             organisation = db.get(m.Organisation, actor.organisation_id)
@@ -3528,21 +3545,21 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.published_operational import project
             operational = project(db, actor, [pub], [{**row, 'publication_id': pub.id} for row in data['shifts']],
                 zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
-            from packages.domain.rota_summary import rota_summary
             from .services.former_staff import checked
+            from .services.publication_facts import issued_counts, issued_valid
+            from .serialization import fast_json_response
             body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                     "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
-                    **({'summary': rota_summary(pub.validation)['issued_counts']}
+                    **({'summary': issued_counts(db, pub)}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
-                    "original_validation": with_leave_wording(db, actor, checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people'))) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
+                    "original_validation": with_leave_wording(db, actor, checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people'))) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": issued_valid(db, pub)}}
             # as_of is a read timestamp; all meaningful operational changes are fingerprinted.
             tag = 'W/"' + hashlib.sha256(json.dumps(
                 {**body, 'operational': {key: value for key, value in operational.items() if key != 'as_of'}},
                 default=str, sort_keys=True).encode()).hexdigest()[:32] + '"'
             if request.headers.get('if-none-match') == tag:
                 return Response(status_code=304, headers={'ETag': tag})
-            response.headers['ETag'] = tag
-            return body
+            return fast_json_response(body, headers={'ETag': tag})
 
     @app.get('/api/publications/{publication_id}/pending-changes')
     def pending_publication_changes(publication_id: s.ID, request: Request):
@@ -3605,6 +3622,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached_response
             response.headers.update(cached_response)
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
+            require_on_publication(actor, pub, db)
             db.refresh(pub, attribute_names=("snapshot", "validation") if own_only else ("validation",))
             if own_only:
                 visible = {sh["id"] for sh in schedule.in_force_shifts(
@@ -3695,11 +3713,12 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
-            pub = scoped(db, m.Publication, publication_id, actor)
+            pub = scoped(db, m.Publication, publication_id, actor, options=publication_columns(actor))
             projection = public_projection(actor, pub, db)
             from packages.domain.rota_summary import normalized_check
-            issued_score = ((normalized_check(pub.validation) or {}).get('score') or {}).get('score')
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
+            issued_score = (None if own_only else
+                            ((normalized_check(pub.validation) or {}).get('score') or {}).get('score'))
             if own_only:
                 require(person_id in {None, actor.person_id}, "FORBIDDEN", "Personal exports are limited to your identity binding", 403)
                 person_id = actor.person_id

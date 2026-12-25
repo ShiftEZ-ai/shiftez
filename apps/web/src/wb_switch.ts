@@ -5,7 +5,7 @@ import {keepPageState,keptPageState} from './table_view.js';
 
 export type WbPage='schedule'|'rules';
 /** Flip a page to true once it covers every feature of today's page. */
-export const WB_DEFAULT:Readonly<Record<WbPage,boolean>>={schedule:false,rules:false};
+export const WB_DEFAULT:Readonly<Record<WbPage,boolean>>={schedule:false,rules:true};
 /** The page's look from the address, else as last chosen in this browser, else the default. A phone keeps today's page. */
 export function workbenchOn(page:WbPage,query:URLSearchParams=new URLSearchParams(location.hash.split('?')[1]||'')):boolean{
   const asked=query.get('look');

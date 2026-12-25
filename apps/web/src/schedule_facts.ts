@@ -1,0 +1,101 @@
+/** What the Schedule's layouts (Month, Day by the hour, Year, Coverage, List, two drafts) say about a session or a day,
+ *  read once per draw from the same check, absences and double bookings the grid reads. Pure: nothing here draws. */
+import {coverOf} from './planner_week.js';
+import {clashesOf} from './double_booking.js';
+import {absentFrom,findingAppliesTo,isClosed,staffingTally,type StaffingTally} from './planner_logic.js';
+import {toLocal} from './dom.js';
+import type {Finding,Row,WorkspaceData} from './types.js';
+
+export type SessionState='fix'|'open'|'improve'|'ok'|'closed'|'unchecked';
+/** The one thing to say about a session that needs someone, most urgent first. */
+export type Trouble={kind:'away';person:string}|{kind:'clash';person:string}|{kind:'lead'}|{kind:'supervisor'}|{kind:'open';count:number}|{kind:'rule';words:string};
+export interface SessionFacts{day:string;state:SessionState;must:Finding[];could:Finding[];away:ReadonlySet<string>;clashes:number;open:number;have:number;need:number;known:boolean;trouble:Trouble|null}
+export interface ScheduleFacts{of(session:Row):SessionFacts;tally(sessions:readonly Row[]):StaffingTally;byDay(sessions:readonly Row[]):Map<string,Row[]>;
+  /** Sessions with something that must be fixed (an open place a rule requires is a finding too). */toFix(sessions:readonly Row[]):number}
+
+const LEAD=new Set(['LEAD_GAP','LEAD_NOT_QUALIFIED']),SUPERVISOR=new Set(['SUPERVISION_GAP','SUPERVISION_LEVEL','SUPERVISION_PAIRING']);
+const people=(s:Row)=>(s.participants||[]) as Row[];
+
+/** The trouble a session leads with. Someone away or in two places comes before the open place it causes. */
+export function troubleOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trouble|null{
+  const gone=people(s).find(p=>f.away.has(String(p.person_id)));
+  if(gone)return {kind:'away',person:String(gone.person_id)};
+  const clash=clashesOf(s)[0];
+  if(clash?.person_id)return {kind:'clash',person:String(clash.person_id)};
+  if(f.must.some(x=>LEAD.has(x.code)))return {kind:'lead'};
+  if(f.must.some(x=>SUPERVISOR.has(x.code)))return {kind:'supervisor'};
+  if(f.open)return {kind:'open',count:f.open};
+  return f.must[0]?{kind:'rule',words:f.must[0].message}:null;
+}
+
+export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
+  const cover=coverOf(data),status=data.workspace.status,old=!!data.old_check,checked=!!data.workspace.validation&&!old;
+  const found=new Map<string,Finding[]>();
+  for(const f of (data.workspace.validation?.findings||[]) as Finding[]){
+    const shared=Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[];
+    for(const id of new Set([...(f.shift_id?[String(f.shift_id)]:[]),...shared]))if(findingAppliesTo(f as unknown as Row,id)){const l=found.get(id);if(l)l.push(f);else found.set(id,[f]);}
+  }
+  const known=new Map<Row,SessionFacts>();
+  const of=(s:Row):SessionFacts=>{
+    const kept=known.get(s);if(kept)return kept;
+    const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
+    const closed=isClosed(s),c=closed?undefined:cover.get(s.id),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
+    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&!old?Math.max(0,c.available):people(s).length-away.size,need:old?0:c?.required||0,known:!!c&&!old};
+    const urgent=must.length||clashes||away.size;
+    const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':could.length?'improve':!checked?'unchecked':'ok';
+    const facts:SessionFacts={...base,state,trouble:closed?null:troubleOf(s,base)};
+    known.set(s,facts);return facts;
+  };
+  return {of,
+    tally:list=>{const live=list.filter(s=>!isClosed(s));const t=staffingTally(live.map(s=>cover.get(s.id)),live.length);
+      return old?{...t,have:live.reduce((n,s)=>n+of(s).have,0),need:0,filled:0,over:false,pct:0}:t;},
+    byDay:list=>{const out=new Map<string,Row[]>();for(const s of list){const d=of(s).day,l=out.get(d);if(l)l.push(s);else out.set(d,[s]);}return out;},
+    toFix:list=>list.reduce((n,s)=>n+Number(of(s).state==='fix'),0)};
+}
+
+/** A trouble in a few words. `name`: the person as the view names them. */
+export function troubleWords(t:Trouble,name:(id:string)=>string):string{
+  switch(t.kind){
+    case 'away':return `${name(t.person)} away`;
+    case 'clash':return `${name(t.person)} in two places`;
+    case 'lead':return 'No team lead';
+    case 'supervisor':return 'No supervisor';
+    case 'open':return `${t.count} open`;
+    case 'rule':return t.words;
+  }
+}
+
+/** One stretch of the day with the same number of people on duty and needed (minutes from the day's midnight). */
+export interface Staffed{from:number;to:number;have:number;need:number;short:number}
+/** People on duty against places needed through a day: the steps drawn above the hours. A shortfall on one session is
+ *  never hidden by extra people on another at the same time. */
+export function onDuty(items:readonly {from:number;to:number;have:number;need:number;open:number}[],from:number,to:number):Staffed[]{
+  const cuts=[...new Set([from,to,...items.flatMap(i=>[i.from,i.to])])].filter(m=>m>=from&&m<=to).sort((a,b)=>a-b),out:Staffed[]=[];
+  for(let i=0;i+1<cuts.length;i++){
+    const now=items.filter(x=>x.from<=cuts[i]&&x.to>=cuts[i+1]),sum=(k:'have'|'need'|'open')=>now.reduce((n,x)=>n+x[k],0);
+    const step={from:cuts[i],to:cuts[i+1],have:sum('have'),need:sum('need'),short:sum('open')},last=out.at(-1);
+    if(last&&last.have===step.have&&last.need===step.need&&last.short===step.short)last.to=step.to;else out.push(step);
+  }
+  return out;
+}
+
+/** What two versions of the same rota differ in, by session id: who joins and who leaves. */
+export interface Difference{joins:string[];leaves:string[];only?:'this'|'other';moved?:boolean}
+/** Sessions are paired by id first, then by what, where and when they are: a copied draft has ids of its own. */
+export function draftDifferences(mine:readonly Row[],other:readonly Row[]):Map<string,Difference>{
+  const key=(s:Row)=>[s.assignment_type_id,s.location_id,Date.parse(s.start),Date.parse(s.end),[...(s.service_ids||[])].sort().join()].join('|');
+  const byId=new Map(other.map(s=>[String(s.id),s])),left=new Set(other),byKey=new Map<string,Row[]>(),out=new Map<string,Difference>(),pairs:[Row,Row|undefined][]=[];
+  for(const s of mine){const o=byId.get(String(s.id));if(o)left.delete(o);}
+  for(const o of left){const k=key(o),l=byKey.get(k);if(l)l.push(o);else byKey.set(k,[o]);}
+  for(const s of mine){const o=byId.get(String(s.id))||byKey.get(key(s))?.shift();if(o)left.delete(o);pairs.push([s,o]);}
+  const ids=(s:Row)=>isClosed(s)?[]:people(s).map(p=>String(p.person_id));
+  for(const [a,b] of pairs){
+    if(!b){out.set(String(a.id),{joins:[],leaves:ids(a),only:'this'});continue;}
+    const x=ids(a),y=ids(b),joins=y.filter(p=>!x.includes(p)),leaves=x.filter(p=>!y.includes(p)),moved=key(a)!==key(b)||isClosed(a)!==isClosed(b);
+    if(!joins.length&&!leaves.length&&!moved)continue;
+    const d:Difference={joins,leaves,...(moved?{moved}:{})};
+    out.set(String(a.id),d);if(a.id!==b.id)out.set(String(b.id),d);
+  }
+  for(const o of left)out.set(String(o.id),{joins:ids(o),leaves:[],only:'other'});
+  return out;
+}

@@ -28482,6 +28482,10 @@
         "title": "Can Plan",
         "type": "boolean"
       },
+      "can_enrol": {
+        "title": "Can Enrol",
+        "type": "boolean"
+      },
       "can_note": {
         "title": "Can Note",
         "type": "boolean"
@@ -28514,6 +28518,7 @@
       "leave",
       "changes",
       "can_plan",
+      "can_enrol",
       "can_note",
       "note_person_ids"
     ],
@@ -83600,6 +83605,18 @@
             ],
             "default": null,
             "title": "Summary"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Department"
           },
           "count": {
             "anyOf": [

@@ -580,7 +580,8 @@ function fixHead(list:FixList,o:{open:()=>void;close:()=>void;score?:number|null
     ...(must.length?{}:{limit:TAIL}),done:o.close,openAll:{count:list.causes.length,go:o.open}}));
   // SX-11: beside a footer that says "Needs a check", the popover never claims the check is current.
   const stale=(s as {stale?:boolean}).stale;
-  const side=must.length&&could.length?button(couldWords(could.length),go,'link-button'):!must.length&&o.breakdown?button('Score breakdown',()=>{o.close();o.breakdown!();},'link-button'):'';
+  // What could improve has its own pill beside this one: not said again here.
+  const side=!must.length&&o.breakdown?button('Score breakdown',()=>{o.close();o.breakdown!();},'link-button'):'';
   const head=el('div',{class:'popover-head'},el('div',{},el('strong',{},'Rota health'),s.checked_at?el('small',{},checkedAgo(s.checked_at)+(stale?' · the rota changed since':'')):''));
   // Nothing listed (all clear): the Fix list is still one press away.
   return side||!shown.length?[head,body,el('div',{class:'popover-foot fix-pop-foot'},side,el('span',{class:'grow'}),shown.length?'':button('Open Fix list',go,'secondary small'))]:[head,body];

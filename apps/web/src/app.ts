@@ -7003,11 +7003,13 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   // numbers; the score is the whole rota's, so it waits for All groups.
   const g=scopedGroup(id,planningOf(data??displayData,fixCache.get(id)?.list));
   // A7: once nothing must be fixed, the ready popover's Score breakdown opens the score's own "Why this score".
-  const score=data?.workspace.validation?.score,byId=new Map((data?.shifts||[]).map(x=>[x.id,x]));
+  // One count of what must be fixed: the Fix list's causes, as on the pill beside the score (never its findings, session by session).
+  const counted=(v:Row):Row=>s.must?{...v,blocking_count:s.must}:v;
+  const stored=data?.workspace.validation?.score,score=stored&&counted(stored),byId=new Map((data?.shifts||[]).map(x=>[x.id,x]));
   const breakdown=score&&shownScore(score)!=null||loadWhole&&s.score!=null?()=>{
     const open=(d:WorkspaceData|null)=>{const value=d?.workspace.validation?.score,at=document.querySelector<HTMLElement>('.app-footer .fix-pills .health-pill.ok');if(!at||!value)return;
       const review=w?.status==='draft'&&!w.archived_at?reviewScores(id):undefined;
-      popover(at,(panel,close)=>panel.append(...scoreWhy(value,pid=>name('people',pid),sid=>{close();const x=d?.shifts.find(y=>y.id===sid);if(x&&!openSession(x))readOnlySession(x);},review&&(()=>{close();review();}))),{label:'Why this score',placement:'below-end'});};
+      popover(at,(panel,close)=>panel.append(...scoreWhy(counted(value),pid=>name('people',pid),sid=>{close();const x=d?.shifts.find(y=>y.id===sid);if(x&&!openSession(x))readOnlySession(x);},review&&(()=>{close();review();}))),{label:'Why this score',placement:'below-end'});};
     if(loadWhole)void loadWhole(()=>open(scheduleCache.drafts.get(id)||null));else open(data);
   }:undefined;
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows

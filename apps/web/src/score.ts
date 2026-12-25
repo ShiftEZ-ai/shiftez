@@ -42,7 +42,7 @@ export function scoreWhy(score:Row,nameOf:(personId:string)=>string,openShift?:(
   const value=shownScore(score),n=blockingOf(score);
   if(value==null)return [el('div',{class:'popover-head score-head'},el('div',{},el('strong',{},'Schedule score n/a'),el('small',{},score.gate?.message||'Nothing to score yet')))];
   const head=el('div',{class:'popover-head score-head'},el('div',{},el('strong',{},`Schedule score ${value} / 100`),
-    el('small',{},[n?`${mustWords(n)}: not publishable until fixed`:'',value>=100?'Nothing lost: every scored part is at its best':'Lost points below add up to '+(100-value).toFixed(1)].filter(Boolean).join(' · '))));
+    n?el('small',{class:'score-gate'},`${mustWords(n)} before it can be published`):''));
   const bars=el('div',{class:'popover-section score-bars'},...parts.map(([name,c])=>el('div',{class:'score-bar'},
     el('span',{class:'score-bar-label'},COMPONENT_LABELS[name]||name),
     el('meter',{min:'0',max:'1',low:'0.6',high:'0.85',optimum:'1',value:String(c.value),'aria-label':`${COMPONENT_LABELS[name]} ${Math.round(c.value*100)}%`}),

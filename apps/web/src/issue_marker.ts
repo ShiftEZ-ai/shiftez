@@ -155,7 +155,7 @@ export function issueList(xs:readonly Issue[],o:{limit?:number;expand?:boolean;l
     const at=new Map<string,Issue>();
     for(const x of all){const k=`${x.shift||''}|${x.where||''}`,was=at.get(k);if(!was||x.severity==='error'&&was.severity!=='error')at.set(k,x);}
     const g=[...at.values()],i=g[0],one=g.length===1;
-    const words=[icon(GLYPH[worst]),el('span',{class:'iss-text'},i.words,one&&i.where?el('small',{},' · '+i.where):!one?el('small',{},` · ${g.length}`):null)];
+    const words=[icon(GLYPH[worst]),el('span',{class:'iss-text'},i.words,one&&i.where?el('small',{},' · '+i.where):!one&&!String(i.words).startsWith(g.length+' ')?el('small',{},` · ${g.length}`):null)];  // "5 sessions need cover." has said how many
     const head=one&&goes(i)?el('button',{type:'button',class:'iss-go'},...words):el('span',{class:'iss-go'},...words);
     if(one&&goes(i))head.addEventListener('click',go(i));
     const chips=one?null:sessionChips(g.map(x=>{const label=x.where||SEVERITY_WORDS[x.severity];

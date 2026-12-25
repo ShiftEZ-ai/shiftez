@@ -142,7 +142,7 @@ def test_the_footer_says_the_score_of_a_save_checked_at_once(browser, live_serve
     def why(page):
         score(page).click()
         panel = page.get_by_role('dialog', name='Why this score')
-        expect(panel).to_contain_text('Lost points below add up to')
+        expect(panel).to_contain_text('Why this score')
         said = panel.inner_text()
         page.keyboard.press('Escape')
         return said

@@ -53,9 +53,9 @@ def issued(h, publication_id):
     return publication_id, *sorted(shifts, key=lambda row: aware(row['start']))
 
 
-def change(h, publication_id, duty, kind, *, person=None, target=None, after=None):
+def change(h, publication_id, duty, kind, *, person=None, target=None, after=None, **more):
     """One change to `duty`; `after` is the reply to the change before it."""
-    payload = {'kind': kind, 'shift_id': duty['id'], 'reason': 'Arrange cover for a published duty'}
+    payload = {'kind': kind, 'shift_id': duty['id'], 'reason': 'Arrange cover for a published duty', **more}
     if person is not None:
         payload['person_id'] = h.seed['people'][person]
     if kind != 'add':
@@ -323,6 +323,24 @@ def test_a_withdrawn_and_restored_change_does_not_bring_a_carried_reason_through
     restored = h.command('coordinator', 'workspace.restore', {'reason': 'Use it after all'}, archived['id'],
                          archived['revision'])['workspace']
     assert 'UNAVAILABLE' in errors(h.lifecycle(restored, 'submit', status=422), new)
+
+
+def test_an_approved_change_with_an_absence_reason_goes_out_after_it_is_sent_again(rota):
+    """The way out of the stop at Publish: every step works, and the absence is told once."""
+    h = rota
+    publication_id, one, _ = published(h)
+    first, _, new = h.seed['people']
+    candidate = send(h, publication_id, change(h, publication_id, one, 'replace', person=2, absence_reason='sick'))['workspace']
+    candidate = h.lifecycle(candidate, 'approve', 'approver')['workspace']
+    carry(h, candidate, new, one['participants'][0])  # as approved before the update
+    assert h.lifecycle(candidate, 'publish', status=409)['error']['code'] == 'REASON_OF_ANOTHER_PERSON'
+    for step in ('reopen', 'submit', 'approve'):
+        candidate = h.lifecycle(candidate, step, 'approver' if step == 'approve' else 'coordinator')['workspace']
+    _, duty, _ = issued(h, h.lifecycle(candidate, 'publish')['publication_id'])
+    assert [(p['person_id'], p['override_reason']) for p in duty['participants']] == [(new, None)]
+    with transaction(h.app.state.engine) as db:
+        told = [row.payload['person_id'] for row in db.scalars(select(m.Outbox).where(m.Outbox.kind == 'absence_approved'))]
+    assert told == [first]
 
 
 def publish_urgent(h, publication_id, urgent):

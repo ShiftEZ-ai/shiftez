@@ -1,7 +1,6 @@
 """Replacing a person of a draft session in the page: what the list says before a press, and the one command it sends.
 
 The real planner_week module on the fake DOM. The server's half is in tests/test_replace_person_admission.py."""
-import pytest
 
 from tests.test_client_read_recovery import run
 
@@ -94,7 +93,6 @@ assert.equal(sent[1].payload.override_reason,'Nobody else is free');
 """)
 
 
-@pytest.mark.xfail(strict=True, reason='Only the first two warnings are written on the card (#4560)')
 def test_every_warning_a_person_would_add_is_said_before_the_press(client_modules):
     """Written out or counted, as the people a rule keeps out have it ("2 more reasons"): never left out in silence."""
     run(client_modules, ROTA + r"""

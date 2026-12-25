@@ -1,6 +1,6 @@
 import {skeleton,observeSize} from './loading.js';
 import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
-import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
+import {describePerson,nameText,personName,spokenName,fullName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
@@ -839,6 +839,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const person=(r:Row)=>{const b=el('button',{type:'button',class:'fx-link'},(()=>{const who=r.name+(r.partner_name?' · '+r.partner_name:''),shown=personName(r.person_id,r.name)+(r.partner_name?' · '+personName(r.partner_id,r.partner_name):'');
         return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));})(),el('small',{class:'muted'},`${num(r.actual)} of ${countUnit(r.expected,goal.unit)}`));
         const workload=goal.metric==='workload';
+        if(!r.partner_name)describePerson(b,r.person_id,fullName(r.person_id,r.name));  // a pair names two people: its own words stay
         b.addEventListener('click',()=>drillFor(r,workload?{metric:goal.metric,workspace_id:g.workspace.id,goal_id:goal.goal_id}
           :goal.metric==='pair_exposure'?{metric:'pair_exposure',other_person_id:r.partner_id,other_name:r.partner_name}:{metric:goal.metric},
           workload?g.workspace.starts_on:first,workload?g.workspace.ends_on:last));return el('li',{},b);};
@@ -900,12 +901,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         const kept=built.get(r.person_id);
         if(kept){const b=kept.firstElementChild as HTMLElement;scale(b,r);marks(b,r);return kept;}
         const b=el('button',{type:'button',class:'fx-drow','aria-label':`${spokenName(personName(r.person_id,r.name),String(r.name||''))}: ${countUnit(r.value,d.unit)}${r.expected!=null?`, expected ${num(r.expected)} (band ${num(r.low)}–${num(r.high)}), ${words(r)}`:''}. Show sessions`},
-          el('span',{class:'fx-name truncate'},personName(r.person_id,r.name)),
+          describePerson(el('span',{class:'fx-name truncate'},personName(r.person_id,r.name)),r.person_id,fullName(r.person_id,r.name)),
           el('span',{class:'fx-track','aria-hidden':'true'},r.low!=null?el('span',{class:'fx-band'}):'',el('span',{class:'fx-fill '+(r.status||'')}),r.expected!=null?el('span',{class:'fx-exp'}):''),
           el('span',{class:'fx-val'},num(r.value)),el('span',{class:'fx-expv muted'},r.expected!=null?num(r.expected):'—'),
           el('span',{class:'fx-status '+(r.status||'')},r.status==='within'?icon('check'):r.status?icon('alert'):'',r.status==='within'?el('span',{class:'fx-sw'},'Within range'):r.status==='above'?signed(r.value-r.expected):r.status==='below'?signed(r.value-r.expected):''));
         scale(b,r);marks(b,r);b.addEventListener('click',()=>void drillOf(r));
-        const item=el('div',{role:'listitem'},b);built.set(r.person_id,item);return item;
+        describePerson(b,r.person_id,fullName(r.person_id,r.name),true);const item=el('div',{role:'listitem'},b);built.set(r.person_id,item);return item;
       }));
       // A row's fill, band and expected tick, each drawn as its key entry (again after the key is cleared).
       function marks(b:HTMLElement,r:Row){const t=b.querySelector('.fx-track')!;

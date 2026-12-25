@@ -32,7 +32,8 @@ def run(client_modules, body, data):
               f"const m=await import({json.dumps((client_modules/'autoschedule_result.js').as_uri())});"
               "const a=JSON.parse(process.argv[1]);" + body)
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(data)],
-                         capture_output=True, text=True, check=True, timeout=15)
+                         capture_output=True, text=True, timeout=15)
+    assert not out.returncode, out.stderr[-1500:]  # Node's own words, never the whole script
     return json.loads(out.stdout)
 
 
@@ -731,7 +732,11 @@ def test_only_who_may_change_the_draft_gets_a_control_that_changes_it_on_the_cla
     source = cut(app, r'\n(const mayEditDraft = [^\n]*;)') + cut(app, r'\n(function clashHooks\(.*?\n\})')
     draft = {'workspace': {'id': 'w1', 'revision': 1, 'status': 'draft'}, 'shifts': []}
     people = [(True, draft, True), (False, draft, True), (False, draft, False), (True, {**draft, 'workspace': {**draft['workspace'], 'status': 'approved'}}, True)]
-    got = run(client_modules, "const {el,button}=await import(new URL('dom.js',a.modules).href),clashCard=m.clashCard,facts={conflict:a.conflict};let edits=false,pages=false;"
+    # The relax form sets one class by a condition and says beside its button why it is held: both unknown to the shared fake page.
+    toggle = ("const list=Object.getOwnPropertyDescriptor(N.prototype,'classList').get;Object.defineProperty(N.prototype,'classList',{get(){"
+              "const l=list.call(this);return {...l,toggle:(c,on)=>on?l.add(c):l.remove(c)};}});"
+              "N.prototype.after=function(n){const p=this.parentElement;if(!p)return;n.remove();n.parentElement=p;p.kids.splice(p.kids.indexOf(this)+1,0,n);};")
+    got = run(client_modules, toggle + "const {el,button}=await import(new URL('dom.js',a.modules).href),clashCard=m.clashCard,facts={conflict:a.conflict};let edits=false,pages=false;"
               "const may=p=>{if(p!=='planning.draft')throw Error(p);return edits;},allowed=()=>pages,find=(k,id)=>({name:'Rule '+id}),name=(k,id)=>k+' '+id,"
               "openRuleSource=async()=>{},openFiltered=()=>{},navigate=()=>{},setUpRun=()=>{},refresh=async()=>{},reportError=()=>{},fillRest=()=>{},latest={},close=()=>{},"
               "exceptionButton=()=>button('Allow an exception…',()=>{});" + source

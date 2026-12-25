@@ -55,7 +55,7 @@ export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|nu
 export type Applied=NonNullable<RuleCatalogueInForceEntry['applied_strengths']>;
 export type AppliedLine=Applied[string];
 /** One fix of an issue (rule_lines.attention): line ops for the draft; none = keep. */
-export type Fix={kind:string;recommended:boolean;numbers?:string[];ops:{line_id:string;remove?:boolean;/** Its maximum on a line of its own (splitMaximum). */split?:boolean;numbers?:RuleLine['numbers'];ends_on?:string;/** The same line again, for these dates. */renew?:{starts_on:string;ends_on:string}}[];line_id?:string;workspace_id?:string;workspace?:string};
+export type Fix={kind:string;recommended:boolean;numbers?:string[];/** What a 'raise' or 'lower' changes, line by line. */lines?:{line_id:string;number:string;from:number;to:number}[];ops:{line_id:string;remove?:boolean;/** Its maximum on a line of its own (splitMaximum). */split?:boolean;numbers?:RuleLine['numbers'];ends_on?:string;/** The same line again, for these dates. */renew?:{starts_on:string;ends_on:string}}[];line_id?:string;workspace_id?:string;workspace?:string};
 export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;lines:number[];line_ids:string[];people:number|null;facts:Row;fixes:Fix[];
   /** Whether the issue belongs to a mandatory safety rule or safety line (strictest binds; never relaxed). */
   safety?:boolean;
@@ -771,7 +771,7 @@ const RULE_MARKS={numbers:[()=>numbersEl([{text:'2 – 5 → 4'}]),'min – max 
   each:[eachMark,'counted for each'],tag:[()=>el('span',{class:'tag-chip lg-mark duty-teal'},'#tag'),'a tag, in its own colour'],not:[()=>el('span',{class:'rp all except lg-mark'},'not ...'),'everyone except these'],
   proposed:[()=>badge('Proposed','info','lg-mark',{icon:'clock'}),'a line waiting for approval'],starts_later:[()=>el('span',{class:'muted'},'Starts later'),'not in force yet'],ended:[()=>el('span',{class:'muted'},'Ended'),'no longer in force'],
   no_one:[()=>badge('No one','warn','lg-mark'),'reaches no active person today'],gives_way:[()=>badge('Gives way','warn','lg-mark'),'a more specific line wins for some people'],overlaps:[()=>badge('Overlaps','warn','lg-mark'),'another line covers the same people'],
-  overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','warn','lg-mark'),'two lines apply to the same people'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('Weaker','warn','lg-mark'),'weaker than another line'],
+  overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','warn','lg-mark'),'two lines apply to the same people'],impossible:[()=>badge('Cannot be met','err','lg-mark'),'another line allows fewer people'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('Weaker','warn','lg-mark'),'weaker than another line'],
   safety:[()=>el('span',{class:'rk-lockmark lg-mark','aria-hidden':'true'},icon('lock')),TERMS.safetyRuleProtection],waiting:[()=>badge(WAITING,'info','lg-mark',{icon:'clock'}),'read only until approved or declined'],attention:[()=>badge('Needs attention',statusTone('attention'),'lg-mark',{icon:'alert'}),'open the issues to fix'],must_fix:[()=>badge('Must fix','err','lg-mark'),'blocks the rule until fixed'],consolidate:[()=>badge('Consolidate','warn','lg-mark'),'could be merged with other lines'],off:[()=>el('span',{class:'lg-off lg-mark','aria-hidden':'true'}),'Off: not in force'],
   instead:[()=>badge('replaces','neutral'),'the line above, for its people'],also:[()=>el('span',{class:'rt-rel rt-also'},'also applies'),'with the line above'],applies:[()=>badge('applies','ok'),'what holds here'],replaced:[()=>el('span',{class:'rt-rel rt-also'},'replaced'),'a more specific line applies']} satisfies Record<string,[()=>HTMLElement,string]>;
 export type RuleMarkKey=keyof typeof RULE_MARKS;
@@ -862,7 +862,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const issuesOf=(id:string)=>{if(!found)return [];const n=draft.lines.findIndex(l=>l.id===id);
     return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
       ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
-      ...actionableWarnings().filter(w=>w.line_id===id||w.kind==='both'&&w.other_id===id).map(w=>({kind:String(w.kind),
+      ...actionableWarnings().filter(w=>warnsOf(w,id)).map(w=>({kind:String(w.kind),
         title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
@@ -871,7 +871,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
     const warnings=actionableWarnings();
-    const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall'),over=count('already_ended');
+    const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),impossible=count('impossible'),short=count('pool_shortfall'),over=count('already_ended');
     const split=new Set(warnings.filter(w=>w.kind==='split_order').map(w=>w.line_id)).size;
     const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
     // About the rule, not a line. Of a stored one it is said above, or its cause is.
@@ -883,7 +883,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     // The new page steps through what the rule in force has to settle, so only a draft's own findings are counted here;
     // too few eligible people is no finding of a rule in force, so that is always said.
     const told=!!o.bench&&!changes();
-    const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same&&!told?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
+    const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same&&!told?plural(same,'duplicate line'):'',impossible&&!told?`${plural(impossible,'line')} cannot be met`:'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
       weaker?`${weaker} weaker`:'',both&&!told?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',advice?words.warn(advice):'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
@@ -1653,7 +1653,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
                 learnDates([w],c.dated);}
               checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],bare:c.warnings.some(x=>x.kind==='no_number'),messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
                 ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
-                ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
+                ...c.warnings.filter(x=>warnsOf(x,w.id)).map(x=>checkWords(e,withW,names).warn(x))]};
               const rel=relationOf(c,w.id);
               const dup=c.duplicates.find(x=>(x.line_ids as string[]|undefined)?.includes(w.id));
               const bothWarn=c.warnings.find(x=>x.kind==='both'&&(x.line_id===w.id||x.other_id===w.id));
@@ -2136,7 +2136,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>ABOUT_NUMBERS.has(String(w.kind))?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||w.kind==='already_ended'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>ABOUT_NUMBERS.has(String(w.kind))?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||w.kind==='already_ended'||w.kind==='impossible'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -2221,12 +2221,14 @@ export function lineGivesWay(
 export const issueMark=(kind:string):{text:string;tone:'warn'|'err'}=>kind.startsWith('companion_')?{text:'⚠ No cover yet',tone:'warn'}
   :kind==='split_order'?{text:'⚠ Split order',tone:'warn'}
   :kind==='already_ended'?{text:'⚠ Already ended',tone:'warn'}
-  :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
+  :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='impossible'?'⚠ Cannot be met':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
     tone:kind==='weaker'||kind==='both'?'warn':'err'};
+/** Lines that both apply, or that cannot be met together, are each marked; any other warning is said at its own line. */
+export const warnsOf=(w:Row,id:string):boolean=>w.line_id===id||w.kind==='both'&&w.other_id===id||w.kind==='impossible'&&(w.others as {line_id:string}[]).some(o=>o.line_id===id);
 /** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
 export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');
 /** The check's warnings by kind, as a line's issue title. */
-const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',
+const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',impossible:'Cannot be met',pool_shortfall:'Rule cannot be met',
   split_order:'Placement order split across rules',already_ended:'Already ended',
   companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */

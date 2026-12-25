@@ -91,6 +91,7 @@ const ISSUE_COLS=[{key:'issue-rule',label:'Rule'},{key:'issue-lines',label:'Line
 /** `level`: the Fix list level each kind counts as (the footer's words). An issue carries facts only, no level of its own
  *  (rule_lines.attention), so this map is its one source; the tone only colours the badge. */
 export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level:'must'|'could'}>={
+  impossible:{label:'Cannot be met',tone:'err',level:'must',about:'one line needs more people in a session than another allows'},
   inherits:{label:'Inherits a conflict',tone:'err',level:'must',about:'a blank number taken from a broader line contradicts the line’s own'},
   shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people today'},
   both:{label:'Both apply',tone:'warn',level:'could',about:'equally specific lines both count; the stricter number binds'},
@@ -101,6 +102,10 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   calendar_day:{label:'Counts by calendar day',tone:'warn',level:'could',about:'a daily maximum beside a minimum or target is counted from midnight to midnight'},
   nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
   blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
+/** What a staffing line asks for: a minimum must hold, a target is wished for. */
+const wants=(number?:string)=>number==='target'?'prefers':'at least';
+/** "line 4", "lines 12, 40, 41"; past six "… and 27 more" (rule_conflicts.py says it the same way). */
+export const lineList=(lines:string[]):string=>lines.length<2?lines.join():`lines ${lines.slice(0,6).map(x=>x.replace('line ','')).join(', ')}${lines.length>6?` and ${lines.length-6} more`:''}`;
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
 const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};
 /** The kind an issue is shown as: one whose last day has passed is no longer "ending soon". */
@@ -127,7 +132,7 @@ export function rulesText(d:DepartmentRules,name:(r:RuleSummary)=>string,lines:(
   for(const g of groups){const asked=rules.filter(r=>r.question_group===g.key);if(asked.length)out.push(`${g.letter}. ${g.label}`,'',...asked.flatMap(rule));}
   out.push(...rules.filter(r=>!known.has(r.question_group)).flatMap(rule));
   const conflicts=d.conflicts??[];
-  if(conflicts.length)out.push('Conflicts','',...conflicts.map(c=>`- ${c.sentence}${c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`),'');
+  if(conflicts.length)out.push('Conflicts','',...conflicts.map(c=>`- ${c.sentence}${c.kind!=='cannot_be_met'&&c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`),'');
   out.push(...pack?.tail??[]);
   return out.join('\n');
 }
@@ -611,7 +616,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const ids=rows.filter(r=>r.e.rule?.id&&c.rule_ids.includes(String(r.e.rule.id))).map(r=>r.e.id);
     const refs=c.line_refs;
     return el('li',{class:'rt-conflict','data-conflict':c.conflict_id},
-      el('span',{class:'rt-conflict-in'},issueGlyph('error'),el('span',{},c.sentence,refs.length===2?` Lines #${refs[0]} and #${refs[1]}.`:''),
+      el('span',{class:'rt-conflict-in'},issueGlyph('error'),el('span',{},c.sentence,c.kind!=='cannot_be_met'&&refs.length===2?` Lines #${refs[0]} and #${refs[1]}.`:''),
         ids.length?button('Open both',()=>setOpen(ids,true),'secondary small'):''));
   }
   // Reach is today's: only an active line matching no one today ("No one") hides its blank-strength candidates.
@@ -931,6 +936,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** "Line 1 gives way to line 3 for 12 people: they lose its min 2 → target 4" — an issue in words (one place). */
   function what(x:Issue):string{
     const L=(id:string)=>`line ${(byId.get(x.catalogue_id)?linesOf(byId.get(x.catalogue_id)!):[]).findIndex(l=>l.id===id)+1}`,f=x.facts,p=plural(x.people||0,'person','people');
+    if(x.kind==='impossible')return `Cannot be met${f.from?` from ${formatDate(f.from)}`:''}: ${L(x.line_ids[0])} ${wants(f.number)} ${f.need}; ${[...new Set(f.limits as number[])].map(n=>`${lineList(x.line_ids.slice(1).filter((_,at)=>f.limits[at]===n).map(L))} at most ${n}`).join(', ')}`;
     if(x.kind==='inherits')return `${cap(L(f.line))} inherits ${Object.entries(f.inherited as Record<string,{value:number;from:string}>).map(([k,v])=>`${k} ${numberText(v)} from ${L(v.from)}`).join(' and ')}, which contradicts its own numbers`;
     if(x.kind==='both')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} both apply to ${p}: the stricter number binds`;
     if(x.kind==='duplicate')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} are the same line (who, where, days and what they count)`;
@@ -951,6 +957,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function fixWords(x:Issue,f:Fix,action=false):string{
     const e=byId.get(x.catalogue_id),L=(id:string)=>`line ${(e?linesOf(e):[]).findIndex(l=>l.id===id)+1}`;
     if(f.kind==='inherit')return `Let ${L(f.line_id!)} inherit its ${(f.numbers||[]).join(' and ')}`;
+    if(f.kind==='raise'){const to=new Set(f.lines!.map(l=>l.to)),at=lineList(f.lines!.map(l=>L(l.line_id)));
+      return to.size===1?`Raise ${at} to at most ${[...to][0]}`:`Raise ${at} to make room for ${x.facts.need}`;}
+    if(f.kind==='lower')return `Lower ${L(f.lines![0].line_id)} to ${f.lines![0].number==='target'?'a target of':'at least'} ${f.lines![0].to}`;
+    if(f.kind==='change')return 'Change a number…';
     if(f.kind==='none')return `Give ${L(f.ops[0].line_id)} no ${(f.numbers||[]).join(' and ')}`;
     // The line a removal targets: its own id, else its one op's (a fix may carry only the op).
     if(f.kind==='remove')return `Remove ${L(f.line_id??f.ops[0]?.line_id??x.line_ids[0])}`+(f.recommended&&x.kind==='both'?` (${L(x.line_ids.find(i=>i!==f.line_id)!)} already covers it)`:'');
@@ -1000,6 +1010,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** A fix goes into the rule's draft (the same proposal as every other change); keeping is an acknowledgement. */
   function fix(x:Issue,f:Fix,say=true){
     if(f.kind==='resolve'){go('schedule/issues?draft='+encodeURIComponent(f.workspace_id||''));return false;}  // Schedule › Fix list
+    if(f.kind==='change'){go(`rules/${x.catalogue_id}/${f.line_id}`);return false;}
     if(!f.ops.length){acknowledge([x]);return false;}
     const e=byId.get(x.catalogue_id);if(!e||!editable(e)){notify(`A change to ${e?.name||'this rule'} is already waiting for approval; approve or decline it first.`,'warning');return false;}
     const before=draftOf(e),d:Draft=JSON.parse(JSON.stringify(before)),same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);

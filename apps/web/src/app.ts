@@ -116,7 +116,7 @@ import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote} from './run_findings.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,type ClashHooks,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
@@ -11568,10 +11568,8 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // rota that changed during the run are said in either layout.
   // `applied`: the run is history; what the draft did after it is said beside the saved draft (savedDraft).
   const facts=runFacts(job),saved=s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
-  const mayEdit=!!now&&now.workspace.status==='draft'&&!now.workspace.archived_at&&permits(CAPABILITY.COORDINATOR);
   const retained=data&&o.panel&&absence?runIssueCard(data,absence,byId.get(absence.shift_id),close,o.strict):undefined;
-  // Its choices act on the draft: a result that no longer fits offers them only to who may edit that draft.
-  const clash=isClash(facts)&&now&&(data||mayEdit)?clashCard(facts.conflict!,{...clashHooks(now,close),...(data&&o.strict!==false||applied||!mayEdit?{}:{again:()=>{close();setUpRun(job.workspace_id);}})}):'';
+  const clash=isClash(facts)&&now?clashCard(facts.conflict!,clashHooks(now,close,!applied&&!(data&&o.strict!==false))):'';
   // Everything the review counts and lists is the run's own; the saved draft has its own place after it (savedDraft).
   const found=runFindings(job,facts,{person:id=>name('people',id),why:!clash,at:o.panel?'panel':'dialog'});
   const fixed=resultHead(facts,{changes,scoreDelta:saved?scoreDelta(s.score_before,saved):null,stale:drifted(job)||!data,optimality:o.optimality,strict:o.strict,nextIssue:retained?.words,kept,from:found.from});
@@ -11646,19 +11644,24 @@ function savedDraft(now:WorkspaceData|null,o:{applied?:number|null;/** The run h
   const score=o.score&&now.workspace.validation_current===true&&now.workspace.validation?.score?shownScore(now.workspace.validation.score):null;
   return el('section',{class:'auto-draft','aria-label':'In the saved draft'},el('div',{class:'auto-draft-head'},el('h3',{},'In the saved draft'),score!=null?el('span',{class:'muted'},`Score ${score}`):'',
     o.applied!=null&&o.applied!==now.workspace.content_revision?badge('Changed since','warn'):'',button('Open Fix list',()=>{o.close();openIssues(now.workspace.id);},'secondary small')),
-    o.kept&&permits(CAPABILITY.COORDINATOR)?issueList([{...o.kept,key:undefined}]):'');
+    o.kept&&mayEditDraft(now.workspace)?issueList([{...o.kept,key:undefined}]):'');
 }
 /** The person a run had to keep on a session while away is on it still in the draft of now: else there is nothing to do. */
 function stillKept(now:WorkspaceData|null,absence:Row|undefined):boolean{
   return !!absence&&!!now?.shifts.find(x=>x.id===absence.shift_id)?.participants.some(p=>p.person_id===absence.person_id);
 }
+/** Whether this person may change this draft: the permission the server asks for every change a run's review offers
+ *  (planning.draft: workspace.rule_adjust, job.create, job.continue, generation.apply), on a draft still open. */
+const mayEditDraft=(w:Row)=>w.status==='draft'&&!w.archived_at&&may('planning.draft');
 /** The clash card's choices (D1, D16, R4): relax the non-safety cap for this rota inline, ask a credentialer to make
- *  people eligible, open the rules. Nothing changes without the coordinator's press; a relax re-reads the rota. */
-function clashHooks(data:WorkspaceData,close:()=>void){
+ *  people eligible, open the rules. Nothing changes without the coordinator's press; a relax re-reads the rota. Who may
+ *  not change the draft gets none of them (mayEdit), only the ways to the pages they may open. `changed`: the draft is
+ *  another than the run read. */
+function clashHooks(data:WorkspaceData,close:()=>void,changed=false):ClashHooks{
   const go=(run:()=>unknown)=>()=>{close();return run();};
-  return {ruleName:(id:string)=>String(find('policies',id)?.name||''),person:(id:string)=>name('people',id),
-    openRule:(id:string,opts?:RuleSourceTarget)=>go(()=>openRuleSource(id,opts).catch(reportError))(),
-    eligibility:()=>go(()=>{openFiltered('people',{status:['Active']});navigate('people');})(),
+  return {mayEdit:mayEditDraft(data.workspace),changed,again:go(()=>setUpRun(data.workspace.id)),ruleName:(id:string)=>String(find('policies',id)?.name||''),person:(id:string)=>name('people',id),
+    ...(allowed('rules')?{openRule:(id:string,opts?:RuleSourceTarget)=>go(()=>openRuleSource(id,opts).catch(reportError))()}:{}),
+    ...(allowed('people')?{eligibility:()=>go(()=>{openFiltered('people',{status:['Active']});navigate('people');})()}:{}),
     clinic:(id:string)=>name('services',id),
     // The existing exception flow, on the day of the cause's first session (or its first day).
     exception:(d:Row)=>{const person=String(d.person_id||(d.person_ids||[])[0]||''),first=data.shifts.find(x=>(d.session_ids||[]).includes(x.id));
@@ -11711,7 +11714,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   if(receipt)body.append(receipt);
   if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation),details);return;}
   const reviewable=!sequenceStepResult(result)&&!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
-  if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,{...clashHooks(rota,close),...(stale?{again:()=>{close();setUpRun(rota.workspace.id);}}:{})}):'');}
+  if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close,!!stale)):'');}
   else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',result.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
   else if(sequenceStepResult(result)&&r.validation)body.append(linkedStepOutcome(result));
   else if(reviewable)body.append(proposalSummary(stale?null:rota,result,{editable,now:rota,strict:!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint),optimality:candidateOptimality(result,!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint)),panel:false,close}));

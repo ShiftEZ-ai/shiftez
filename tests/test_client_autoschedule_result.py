@@ -9,11 +9,13 @@ its words), never from Must fix 0 alone; and a run without a score of its own ne
 # - changes by cause: "Other changes" comes last, with word counts (SW-04, ).
 # - proof words: their own line after the numbers, not inside the outcome box ( anchors the box text).
 import json
+import re
 import subprocess
 
 import pytest
 
 from packages.contracts.rule_catalogue import FIX_LIST_WORDS
+from packages.contracts.schemas import PERMISSIONS
 from packages.domain.rota_summary import generation_fix_lists
 from .test_client_app_fragments import cut
 from .test_client_autoschedule_live import GLOBALS, FAKE_DOM
@@ -326,16 +328,16 @@ def test_the_saved_drafts_place_is_only_for_a_draft_and_never_says_a_score_that_
 def test_who_may_read_the_drafts_fix_list_has_the_way_there_and_only_a_coordinator_the_fixes(client_modules):
     """What the run had to keep is shown with its fixes only to who may edit the draft, and only while it is still so there."""
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
-    source = ''.join(cut(app, rf'\n(function {name}\(.*?\n\}})') + ';' for name in ('savedDraft', 'stillKept'))
+    source = cut(app, r'\n(const mayEditDraft = [^\n]*;)') + ''.join(cut(app, rf'\n(function {name}\(.*?\n\}})') + ';' for name in ('savedDraft', 'stillKept'))
     roles = ['coordinator', 'approver', 'programme_lead', 'auditor', 'staff', 'admin', 'credentialer']
     draft = {'workspace': {'id': 'w1', 'status': 'draft'}, 'shifts': [{'id': 's1', 'participants': [{'person_id': 'p1'}]}]}
-    got = run(client_modules, "const {el,badge,button}=await import(new URL('dom.js',a.modules).href);let role='';const permits=(...c)=>c.includes(role),"
+    got = run(client_modules, "const {el,badge,button}=await import(new URL('dom.js',a.modules).href);let role='';const permits=(...c)=>c.includes(role),may=p=>a.grants[p].includes(role),"
               "CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead',AUDITOR:'auditor'},"
               "shownScore=x=>x.score,issueList=()=>el('p',{},'Pick someone else'),openIssues=()=>{};" + source
               + ";const said=a.roles.map(x=>{role=x;const n=savedDraft(a.draft,{close(){},kept:{}});return n&&n.textContent;});"
               "const kept=(shift_id,person_id,now=a.draft)=>stillKept(now,{shift_id,person_id});"
               "console.log(JSON.stringify({said,kept:[kept('s1','p1'),kept('s1','p2'),kept('s2','p1'),kept('s1','p1',null),stillKept(a.draft,undefined)]}));",
-              {'roles': roles, 'draft': draft, 'modules': client_modules.as_uri() + '/'})
+              {'roles': roles, 'draft': draft, 'grants': {'planning.draft': PERMISSIONS['planning.draft']}, 'modules': client_modules.as_uri() + '/'})
     reads = 'In the saved draftOpen Fix list'
     assert dict(zip(roles, got['said'])) == {'coordinator': reads + 'Pick someone else', 'approver': reads, 'programme_lead': reads,
                                              'auditor': reads, 'staff': '', 'admin': '', 'credentialer': ''}
@@ -695,6 +697,65 @@ def test_a_capacity_cause_without_a_total_names_its_requirements_not_the_engine_
     """, {'proven': True, 'causes': [cause]})
     assert got == named
     assert 'staffing total' not in got
+
+
+CAP = {'kind': 'propose_cap_change', 'rule_id': 'cap', 'line': 2, 'person_ids': ['p1'], 'starts_on': '2026-10-05', 'ends_on': '2026-10-06'}
+CLASHES = {'proven': True, 'strict_status': 'INFEASIBLE', 'causes': [
+    {'message': 'Night cover and Weekly cap cannot both be met', 'evidence': {'complete': False}, 'service_ids': ['c1'],
+     'requirements': [{'kind': 'policy', 'rule_id': 'cover', 'name': 'Night cover', 'safety': True}, {'kind': 'policy', 'rule_id': 'cap', 'name': 'Weekly cap'}],
+     'decisions': [CAP, {**CAP, 'kind': 'person_exception'}, {'kind': 'leave_open'}, {'kind': 'review_eligibility', 'person_ids': ['p1', 'p2']},
+                   {'kind': 'open_rule', 'rule_id': 'cover', 'line': 0}, {'kind': 'open_rule', 'rule_id': 'cap', 'line': 2}]},
+    *({'message': f'More cause {n}', 'evidence': {'complete': False}, 'requirements': [{'kind': 'policy', 'rule_id': 'cap', 'name': 'Weekly cap'}],
+       'decisions': [first, {'kind': 'open_rule', 'rule_id': 'cap'}]}
+      for n, first in enumerate([CAP, {**CAP, 'kind': 'person_exception'}, {'kind': 'leave_open'}]))]}
+
+
+def call(source, start):
+    """The whole call that begins at `start`: up to its closing bracket."""
+    at, depth = source.index(start) + len(start), 1
+    for end in range(at, len(source)):
+        depth += {'(': 1, ')': -1}.get(source[end], 0)
+        if not depth:
+            return source[source.index(start):end + 1], source[end + 1:]
+
+
+def test_only_who_may_change_the_draft_gets_a_control_that_changes_it_on_the_clash_card(client_modules):
+    """The card's three callers in app.ts (a proposal's review, the results window, the panel of a run without a proposal),
+    each as compiled, for the permission the server asks (planning.draft), and for the pages the person may open."""
+    rest = (client_modules / 'app.js').read_text(encoding='utf-8')
+    app, callers = rest, []
+    while 'clashCard(facts.conflict' in rest:
+        found, rest = call(rest, 'clashCard(')
+        callers.append(found)
+    assert len(callers) == 3 and all('clashHooks(' in one and 'mayEdit' not in one for one in callers)  # clashHooks alone decides
+    source = cut(app, r'\n(const mayEditDraft = [^\n]*;)') + cut(app, r'\n(function clashHooks\(.*?\n\})')
+    draft = {'workspace': {'id': 'w1', 'revision': 1, 'status': 'draft'}, 'shifts': []}
+    people = [(True, draft, True), (False, draft, True), (False, draft, False), (True, {**draft, 'workspace': {**draft['workspace'], 'status': 'approved'}}, True)]
+    got = run(client_modules, "const {el,button}=await import(new URL('dom.js',a.modules).href),clashCard=m.clashCard,facts={conflict:a.conflict};let edits=false,pages=false;"
+              "const may=p=>{if(p!=='planning.draft')throw Error(p);return edits;},allowed=()=>pages,find=(k,id)=>({name:'Rule '+id}),name=(k,id)=>k+' '+id,"
+              "openRuleSource=async()=>{},openFiltered=()=>{},navigate=()=>{},setUpRun=()=>{},refresh=async()=>{},reportError=()=>{},fillRest=()=>{},latest={},close=()=>{},"
+              "exceptionButton=()=>button('Allow an exception…',()=>{});" + source
+              + ";const read=n=>({text:n.textContent,controls:n.all().filter(x=>['button','input','textarea','select'].includes(x.tag)&&!('help' in x.dataset)).map(x=>x.tag==='button'?x.textContent:x.tag),"
+              "headings:n.all().filter(x=>x.tag==='h3').map(x=>x.textContent),empty:n.all().filter(x=>['ul','section','li'].includes(x.tag)&&!x.textContent).length});"
+              "console.log(JSON.stringify(a.people.map(([e,data,p])=>{edits=e;pages=p;const now=data,rota=data,applied=false,o={strict:false},stale='x',act=true;return ["
+              + ','.join(f'read({one})' for one in callers) + "];})));",
+              {'conflict': CLASHES, 'people': people, 'modules': client_modules.as_uri() + '/'})
+    changing = {'Relax for this rota', 'Allow for this rota…', 'Allow an exception…', 'Leave as open place', 'Run again', 'input', 'textarea', 'select'}
+    editor, reader, closed_off, approved = got
+    for card in editor:
+        assert {'Relax for this rota', 'Allow for this rota…', 'Allow an exception…', 'Open People', 'textarea'} <= set(card['controls'])
+        assert 'What you can do' in card['headings']
+    assert ['Run again' in card['controls'] for card in editor] == [True, True, False]  # where the draft is another than the run read
+    assert ['Leave as open place' in card['controls'] for card in editor] == [False, False, True]  # where a run can start
+    for card in [*reader, *closed_off, *approved]:  # no right, no pages either, or a rota that is no draft any more
+        assert not changing & set(card['controls']), card['controls']
+        for cause in ('Night cover and Weekly cap cannot both be met', 'More cause 0', 'More cause 1', 'More cause 2', 'is a safety rule'):
+            assert cause in card['text']
+        assert not re.search('choose|What you can do|Relax|Allow|Leave as open', card['text'], re.I)
+        assert card['headings'] == ['3 more causes'] and card['empty'] == 0
+    for card in [*reader, *approved]:
+        assert set(card['controls']) == {'Open People', 'Rule cover · line 1', 'Rule cap · line 3', 'Open rule'}
+    assert all(card['controls'] == [] for card in closed_off)  # a link only where the person may open its page
 
 
 def test_a_named_conflict_says_the_limit_of_its_proof_and_a_timed_out_one_its_unknown_cause(client_modules):

@@ -431,18 +431,22 @@ export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;s
 
 export interface RuleSourceTarget{personId?:string;lineId?:string|null;line?:number|null;sourceKind?:'policy'|'fact';revision?:number|null}
 export interface ClashHooks{
+  /** Whether this person may change THIS draft (app.ts mayEditDraft, the one place that decides). Without it the card
+   *  only reads: its causes, and the links below that the person may open; no control that changes anything. */
+  mayEdit?:boolean;
   ruleName:(id:string)=>string;person:(id:string)=>string;
-  openRule:(ruleId:string,opts?:RuleSourceTarget)=>unknown;
-  /** People who fail only on eligibility: the credentialer hand-off (People, filtered). */
-  eligibility:(personIds:string[])=>unknown;
+  /** Left out where the person may not open Rules. */
+  openRule?:(ruleId:string,opts?:RuleSourceTarget)=>unknown;
+  /** People who fail only on eligibility: the credentialer hand-off (People, filtered). Left out without People. */
+  eligibility?:(personIds:string[])=>unknown;
   /** The draft the clash belongs to, and what to do once a relax is saved (re-read the rota, footer and Fix list). */
   workspace:{id:string;revision:number};done:()=>Promise<unknown>;
   /** A clinic's name, for where a cause is. */
   clinic:(id:string)=>string;
   /** The person exception flow for one person_exception decision (null where the rule allows none). */
   exception?:(d:Row)=>HTMLElement|null;
-  /** The draft changed since the run found the clash: a new run comes first. */
-  again?:()=>unknown;
+  /** The draft changed since the run found the clash. `again`: a new run, for who may ask for one, comes first. */
+  changed?:boolean;again?:()=>unknown;
   /** Leave a cause's places open: the run that fills everything else (offered only where a run can start). */
   leaveOpen?:()=>unknown;
 }
@@ -470,15 +474,18 @@ const sourceTarget=(d:Row):RuleSourceTarget=>({
   revision:typeof d.policy_revision==='number'?d.policy_revision:typeof d.revision==='number'?d.revision:null,
 });
 /** A cause's smallest fix, as one button: an exception for one person, else this rota's cap relaxed (never a safety
- *  rule), else its places left open, else its rule opened. Null when the server offers none of them. */
+ *  rule), else its places left open, else its rule opened. Null when the server offers none of them. Who may not edit
+ *  the draft gets the rule alone. */
 function smallestFix(c:Row,h:ClashHooks):HTMLElement|null{
-  const ds=(c.decisions||[]) as Row[],safe=new Set(policies(c).filter(r=>r.safety).map(r=>r.rule_id));
+  const ds=(c.decisions||[]) as Row[],open=h.openRule&&ds.find(d=>d.kind==='open_rule');
+  const rule=open?button('Open rule',()=>h.openRule!(open.rule_id,sourceTarget(open)),'secondary small',{'aria-label':`Open ${h.ruleName(open.rule_id)}`}):null;
+  if(!h.mayEdit)return rule;
+  const safe=new Set(policies(c).filter(r=>r.safety).map(r=>r.rule_id));
   const ex=ds.find(d=>d.kind==='person_exception'&&!safe.has(d.rule_id)),allow=ex&&h.exception?.(ex);if(allow)return allow;
   const cap=ds.find(d=>d.kind==='propose_cap_change'&&!safe.has(d.rule_id));
   if(cap)return formButton('Allow for this rota…',()=>adjustForRotaDialog(cap as unknown as AdjustScope,h.workspace,h),'secondary small');
   if(h.leaveOpen&&ds.some(d=>d.kind==='leave_open'))return button('Leave as open place',()=>h.leaveOpen!(),'secondary small');
-  const open=ds.find(d=>d.kind==='open_rule');
-  return open?button('Open rule',()=>h.openRule(open.rule_id,sourceTarget(open)),'secondary small',{'aria-label':`Open ${h.ruleName(open.rule_id)}`}):null;
+  return rule;
 }
 /** What a choice of the clash card acts on, in two or three words. */
 const actsOn=(words:string)=>el('small',{class:'clash-acts'},words);
@@ -538,7 +545,8 @@ function relaxCard(caps:Row[],h:ClashHooks):HTMLElement{
 /** The clash card (A3 under R4): the rules that cannot all hold side by side, the server's arithmetic when it proved
  *  it, then what you can do: relax the non-safety cap for this rota (D16), make more people eligible (only when people
  *  fail on eligibility alone), or open the two rules. A safety rule in the clash is said once: its places cannot be
- *  submitted open (D3). Only choices the server offers; never a relax for a safety kind (D7). */
+ *  submitted open (D3). Only choices the server offers; never a relax for a safety kind (D7). Who may not edit the draft
+ *  reads the same causes with the way to the rules and people, and no choice (ClashHooks.mayEdit). */
 export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
   const cause:Row|undefined=(conflict.causes||[])[0],rules=policies(cause);
   if(!cause||!conflict.proven)return el('section',{class:'auto-clash','aria-label':'Clash'},el('p',{class:'clash-math'},String(conflict.message||'')));
@@ -553,35 +561,35 @@ export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
   // An established total says its sessions and caps; otherwise the cause's own sentence names the requirements that
   // cannot be met (where and when is the line above). The evidence's note on a total not established is never shown.
   const math=[ev.complete&&ev.required_places!=null&&ev.maximum_possible!=null?`${plural(Number(ev.required_places),'place')} needed, ${ev.maximum_possible} possible.`:'',String((ev.complete&&ev.message)||cause.message||'')].filter(Boolean).join(' ');
-  const safe=rules.filter(r=>r.safety),decided=(cause.decisions||[]) as Row[],decisions:HTMLElement[]=[];
+  const safe=rules.filter(r=>r.safety),decided=(cause.decisions||[]) as Row[],decisions:HTMLElement[]=[],edit=!!h.mayEdit;
   const row=(title:string,sub:string,act:HTMLElement,acts='')=>el('li',{},el('span',{},el('strong',{},title),acts?actsOn(acts):'',sub?el('small',{},sub):''),act);
   // One relax card per non-safety line (its people are the server's cap decisions for that line).
   const lines=new Map<string,Row[]>();
-  for(const d of decided)if(d.kind==='propose_cap_change'&&!safe.some(r=>r.rule_id===d.rule_id)){const k=`${d.rule_id}|${d.line_id??d.line}`;lines.set(k,[...(lines.get(k)||[]),d]);}
+  if(edit)for(const d of decided)if(d.kind==='propose_cap_change'&&!safe.some(r=>r.rule_id===d.rule_id)){const k=`${d.rule_id}|${d.line_id??d.line}`;lines.set(k,[...(lines.get(k)||[]),d]);}
   for(const caps of lines.values())decisions.push(relaxCard(caps,h));
   // The server's review_eligibility decision: the people in the clash, for a credentialer to check who may work it.
   const elig=decided.find(d=>d.kind==='review_eligibility'),who=(elig?.person_ids||[]) as string[];
-  if(who.length)decisions.push(row('Review who is eligible',`${plural(who.length,'person','people')} in this clash · a credentialer decides`,
-    button('Open People',()=>h.eligibility(who),'secondary small')));
+  if(who.length&&h.eligibility)decisions.push(row(edit?'Review who is eligible':'People',`${plural(who.length,'person','people')} in this clash · a credentialer decides`,
+    button('Open People',()=>h.eligibility!(who),'secondary small')));
   // One person's exception (the existing exception flow) and leaving the places open, where the server offers them.
-  for(const d of decided)if(d.kind==='person_exception'&&!safe.some(r=>r.rule_id===d.rule_id)){const allow=h.exception?.(d);
+  if(edit)for(const d of decided)if(d.kind==='person_exception'&&!safe.some(r=>r.rule_id===d.rule_id)){const allow=h.exception?.(d);
     if(allow)decisions.push(row('Allow an exception',[h.person(String(d.person_id||(d.person_ids||[])[0]||'')),span(d.starts_on,d.ends_on)].filter(Boolean).join(' · '),allow,'For the next run'));}
-  if(h.leaveOpen&&decided.some(d=>d.kind==='leave_open'))decisions.push(row('Leave as open place','Everything else is filled; these places stay open for you',
+  if(edit&&h.leaveOpen&&decided.some(d=>d.kind==='leave_open'))decisions.push(row('Leave as open place','Everything else is filled; these places stay open for you',
     button('Leave as open place',()=>h.leaveOpen!(),'secondary small'),'For the next run'));
-  const open=decided.filter(d=>d.kind==='open_rule');
-  if(open.length)decisions.push(row(open.length===2?'Open the two rules':'Open the rules','A permanent change goes through approval',
+  const open=h.openRule?decided.filter(d=>d.kind==='open_rule'):[];
+  if(open.length)decisions.push(row(!edit?'Rules':open.length===2?'Open the two rules':'Open the rules','A permanent change goes through approval',
     el('span',{class:'actions'},...open.map(d=>{const rname=h.ruleName(d.rule_id),slot=slotWords(d.slot);
       const label=open.length>1?[rname||'Rule',d.line!=null?`line ${d.line+1}`:'',slot,d.source_kind==='fact'?'Person fact':d.policy_revision!=null?`rev ${d.policy_revision}`:''].filter(Boolean).join(' · '):'Open';
-      return button(label,()=>h.openRule(d.rule_id,sourceTarget(d)),'secondary small',{'aria-label':`Open ${rname||'rule'}${d.line!=null?' line '+(d.line+1):''}${slot?' '+slot:''}`});}))));
+      return button(label,()=>h.openRule!(d.rule_id,sourceTarget(d)),'secondary small',{'aria-label':`Open ${rname||'rule'}${d.line!=null?' line '+(d.line+1):''}${slot?' '+slot:''}`});}))));
   // Every further cause: what it is, where and when, and its smallest fix. Never show incomplete total-not-established jargon.
   const others=((conflict.causes||[]) as Row[]).slice(1).map(c=>{const at=where(c,h);
     const noteText=String(c.message||(c.evidence?.complete&&c.evidence?.message)||'These requirements cannot all be met together.');
     return el('li',{},el('span',{},el('strong',{},noteText),at?el('small',{},at):''),smallestFix(c,h)||'');});
   const at=where(cause,h);
   // The limit of the proof, in the server's words: these requirements are enough to conflict, not shown to be the only cause.
-  return el('section',{class:'auto-clash','aria-label':'Clash'},h.again?outcome('neutral','The draft changed · this clash may be gone',button('Run again',()=>h.again!(),'secondary small')):'',pair,at?el('p',{class:'clash-where muted'},at):'',math?el('p',{class:'clash-math'},math):'',
+  return el('section',{class:'auto-clash','aria-label':'Clash'},h.changed?outcome('neutral','The draft changed · this clash may be gone',edit&&h.again?button('Run again',()=>h.again!(),'secondary small'):''):'',pair,at?el('p',{class:'clash-where muted'},at):'',math?el('p',{class:'clash-math'},math):'',
     conflict.boundary?el('p',{class:'clash-bound muted'},String(conflict.boundary)):'',
-    decisions.length?el('h3',{},'What you can do'):'',decisions.length?el('ul',{class:'decisions'},...decisions):'',
+    decisions.length&&edit?el('h3',{},'What you can do'):'',decisions.length?el('ul',{class:'decisions',...(edit?{}:{'aria-label':'Rules and people'})},...decisions):'',
     ...safe.map(r=>el('p',{class:'clash-safety muted'},icon('shield'),`${r.name||h.ruleName(r.rule_id)} is a safety rule, so these places can’t be submitted open.`)),
     others.length?el('h3',{},`${plural(others.length,'more cause')}`):'',others.length?el('ul',{class:'decisions clash-causes'},...others):'');
 }

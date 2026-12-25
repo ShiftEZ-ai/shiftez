@@ -78,7 +78,7 @@ const DENSITY:readonly [Density,string][]=[['compact','Small'],['cosy','Normal']
 const BENCH:Record<ScheduleView['bench']['on'],string>={always:'Always',auto:'When fixing',off:'Off'};
 /** What a layout's items are, for what they can say (schedule_item.ts ITEM_DRAWS). */
 export const surfaceOf=(v:ScheduleView):ItemSurface=>v.layout==='people'||v.cells==='codes'?'chip':v.layout==='month'?'pill':v.layout==='hours'?'bar':v.layout==='list'||v.layout==='coverage'?'agenda':'card';
-const PROP_ICONS:Record<PropKey,WbIcon>={label:'user',time:'clock',lead:'crown',overtime:'clock-plus',supervisor:'network',open:'plus',rule:'info',code:'type',location:'map-pin',duty:'tag',service:'hospital',hours:'hourglass',places:'percent',tags:'hash',people:'users',leave:'palmtree'};
+const PROP_ICONS:Record<PropKey,WbIcon>={label:'user',time:'clock',lead:'crown',overtime:'clock-plus',supervisor:'network',open:'plus',rule:'info',code:'type',location:'map-pin',duty:'tag',service:'service',hours:'hourglass',places:'percent',tags:'hash',people:'users',leave:'palmtree'};
 const SORT_WAYS:Record<string,[string,string]>={time:['Early','Late'],trouble:['First','Last'],filled:['Low','High'],duties:['Few','Many'],hours:['Few','Many'],lines:['Few','Many'],reach:['Few','Many'],attention:['Few','Many'],rank:['Own order','Reversed']};
 const moveTo=<T>(list:readonly T[],keys:readonly string[],key:(x:T)=>string)=>keys.map(k=>list.find(x=>key(x)===k)!).filter(Boolean);
 

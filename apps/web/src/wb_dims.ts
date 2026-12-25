@@ -16,7 +16,7 @@ import type {ScheduleView,SortField,WbDim,WbStatus} from './wb_view.js';
 
 /** `key` is what a view saves; `person` is read from the person on the duty, as on that day. */
 export type WbDimension={key:WbDim;label:string;many:string;icon:WbIcon;person:boolean;/** The value nothing has. */empty:string};
-const ICONS:Record<string,WbIcon>={type:'tag',service:'hospital',location:'map-pin',time:'clock',person:'user',rank:'award',programme:'graduation-cap',tag:'hash'};
+const ICONS:Record<string,WbIcon>={type:'tag',service:'service',location:'map-pin',time:'clock',person:'user',rank:'award',programme:'graduation-cap',tag:'hash'};
 const cap=(s:string)=>s[0].toUpperCase()+s.slice(1);
 export const WB_DIMS:readonly WbDimension[]=[
   ...DIMENSIONS.map(d=>({key:d.key as WbDim,label:d.label,many:cap(d.many),icon:ICONS[d.key],person:d.person,empty:d.empty})),

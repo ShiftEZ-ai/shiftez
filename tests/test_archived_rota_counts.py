@@ -1,7 +1,7 @@
 """An archived published rota goes on counting as far as it was worked (issue 4840): its duties up to and including the
 day it was archived count for rest, hours, limits and fairness of later rotas. Its later days are withdrawn and count
 nowhere, as does a rota archived before its first day (issue 2146). The tests' today is Saturday 3 October, 09:00."""
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -96,19 +96,24 @@ def test_the_day_of_the_archive_is_the_departments_day(rest, moment, counts):
     # The clocks go back on 25 October: that day begins at 22:00 UTC, the next one at 23:00.
     ('Europe/Berlin', '2026-10-25T22:59:00+00:00', '2026-10-25T23:00:00+00:00')])
 def test_at_midnight_another_day_counts_in_the_departments_own_time_zone(rotas, zone, last_minute, midnight):
-    from apps.api.services.schedule import worked_publications
     h = rotas
-    published = h.publish(rota(h, 'Long rota', '10-04', '11-02', (5, '08:00', '12:00')))
+    first = aware(last_minute).astimezone(ZoneInfo(zone)).date()
+    w = h.workspace('Long rota', '2026-10-04', '2026-11-02')
+    for d in (first, first + timedelta(days=1)):  # at noon of the department's day
+        noon = datetime.combine(d, time(12), ZoneInfo(zone)).astimezone(ZoneInfo('Etc/GMT-2'))
+        w = h.shift(w, noon.isoformat(), (noon + timedelta(hours=1)).isoformat())['workspace']
+    long = h.publish(w)['workspace']
+    archive(h, long)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
-        workspace, ends = db.get(m.Workspace, published['workspace']['id']), []
-        for moment in (last_minute, midnight):
-            workspace.archived_at = aware(moment)
-            db.flush()
-            [counted] = worked_publications(db, [h.seed['department_id']], light=True)
-            ends.append(counted.effective_until)
-    local = aware(last_minute).astimezone(ZoneInfo(zone)).date()
-    assert ends == [local + timedelta(days=1), local + timedelta(days=2)]
+    later = h.workspace('Later rota', '2026-11-02', '2026-11-09')
+
+    def read():
+        return sorted(aware(s['start']).astimezone(ZoneInfo(zone)).date() for s in h.snapshot(later)['shifts'])
+    archived_at(h, long, last_minute)
+    assert read() == [first]
+    archived_at(h, long, midnight)
+    assert read() == [first, first + timedelta(days=1)]
 
 
 @pytest.mark.parametrize('worked, counts', [(3, True), (4, False)])

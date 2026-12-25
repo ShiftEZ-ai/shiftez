@@ -7,6 +7,7 @@ from sqlalchemy import event, func, select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import rota_adjustments, swaps
+from apps.worker import main as worker
 from .clock_support import freeze_clock
 from .governance_support import identity, transition
 from .test_agreed_swap_continuation import (agreed_by_an_earlier_release, done_notices, ended_notices, expiry, newest, notices,
@@ -394,7 +395,8 @@ def test_a_swap_prepared_without_the_limits_meets_them_when_another_change_is_pu
         row = agreed(h, publication, MONDAY, taker, None, "give")
         prepared = transition(h, row, "prepare", "coordinator")["workspace"]
         until(h, prepared, "approve")
-    audience_ready(h)
+        earlier.setattr(worker, "watch_agreed_swaps", lambda _engine: 0)  # its worker knew nothing of this
+        audience_ready(h)
     if swap == "expired before":
         later = expiry(h, row["id"]) + timedelta(hours=1)
         freeze_clock(monkeypatch, lambda: later)
@@ -439,7 +441,8 @@ def test_a_running_swap_prepared_without_the_limits_gets_a_change_that_can_be_ap
         row = agreed(h, publication, MONDAY, "staff_three", None, "give")
         prepared = transition(h, row, "prepare", "coordinator")["workspace"]
         until(h, prepared, "approve")
-    audience_ready(h)
+        earlier.setattr(worker, "watch_agreed_swaps", lambda _engine: 0)  # its worker knew nothing of this
+        audience_ready(h)
     told = {role: len(notices(h, role)) for role in ("staff", "staff_three", "approver")}
     assert watched(h) == 1
     audience_ready(h)

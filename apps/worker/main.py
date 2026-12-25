@@ -222,16 +222,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             from apps.api.services.swaps import AUDIENCE_FAILED_MESSAGE, AUDIENCE_FAILED_TITLE
             return AUDIENCE_FAILED_TITLE, AUDIENCE_FAILED_MESSAGE
         if event.payload['notice'] == 'ended':
-            from apps.api.services.swaps import ALREADY_DONE
+            from apps.api.services.swaps import ALREADY_DONE, can_offer
             row = db.get(m.SwapRequest, event.payload['swap_id'])
             zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
             own = identity.person_id is not None and identity.person_id in event.payload['person_ids']
             done = event.payload['reason'] == ALREADY_DONE
             return (f"{'Your' if own else 'A'} {'give-away' if row.kind == 'give' else 'swap'} {'is already done' if done else 'ended'}",
-                    notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
-                        f" {event.payload['reason']} The published rota counts{'' if event.payload.get('moved') else ', nothing was swapped'}. "
-                        'Open Schedule for the current duties.'
-                        + (' The duty can be offered again.' if event.payload.get('duty_start') and not event.payload.get('moved') else '')))
+                    notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']], ended_words(event)
+                        + (' The duty can be offered again.' if own and can_offer(db, row, identity.person_id) else '')))
         if event.payload['notice'] in {'approval_due', 'still_waits'}:
             row = db.get(m.SwapRequest, event.payload['swap_id'])
             zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
@@ -240,11 +238,11 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                         notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
                             ' Both people agreed and nothing has changed since. It can be approved until the first duty begins. '
                             'Until then either person can withdraw it in Requests.'))
-            return (f"{'Give-away' if row.kind == 'give' else 'Swap'} still waits for "
-                    f"{'approval' if event.payload['for_approver'] else 'a coordinator'}",
+            step = db.info['swap_steps'][event.id]
+            return (f"{'Give-away' if row.kind == 'give' else 'Swap'} still waits for {'approval' if step == 'approve' else 'a coordinator'}",
                     notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
-                        ' Both people agreed. If it is not approved and published before the first duty begins, it ends '
-                        'and the published rota counts. Open Requests to decide.'))
+                        ' Both people agreed. If it is not published before the first duty begins, it ends and the published rota '
+                        'counts. ' + SWAP_STEP_WORDS[step]))
         if event.payload['notice'] == 'ended_earlier':
             zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
             duties = [('', duty_text(duty, zone)) for duty in event.payload['duties'][:3]]
@@ -337,6 +335,21 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
     return f"Weekly unavailability to approve for {_name(db, event.payload.get('person_id'))}", "Open Requests to approve or decline it."
 
 
+SWAP_STEP_WORDS = {
+    'approve': 'Open Requests to decide.', 'prepare': 'Prepare its rota change in Requests.',
+    'send': 'Its rota change is a draft. Send it for approval.', 'publish': 'It is approved. Publish it.',
+    'nobody': 'Nobody can approve it: whoever may has worked on it or is one of the two. Ask for another approver or decline it.'}
+
+
+def ended_words(event):
+    """The end of a swap as it reads when it is sent: a worker that comes back late speaks of a duty that has begun."""
+    said, moved = event.payload['reason'], event.payload.get('moved')
+    start = event.payload.get('duty_start')
+    if start is not None and aware(start) <= m.now() and not moved:
+        return f' It ended before its first duty began. {said} Nothing was swapped, the published rota counted.'
+    return f" {said} The published rota counts{'' if moved else ', nothing was swapped'}. Open Schedule for the current duties."
+
+
 def notification_summary(prefix, parts, suffix):
     """Reserve labels and action within the existing inbox storage contract; full lists stay structured."""
     room = m.Notification.__table__.c.message.type.length - len(prefix + suffix) - sum(len(label) + 2 for label, _ in parts)
@@ -423,15 +436,12 @@ def recipients_of(db, event, publication, roles, identities=None):
         return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by,
                                     person_changes=person_changes, event=event).identities
     elif event.kind == "swap" and event.payload.get("notice") == "approval_due":
-        # The one who has the next step, never one of the two people.
-        row = db.get(m.SwapRequest, event.payload["swap_id"])
-        steps = ({"approver", *(["programme_lead"] if event.payload["review_route"] else [])}
-                 if event.payload["for_approver"] else {"coordinator"})
-        if identities is None:
-            identities = {i.id: i for i in db.scalars(select(m.Identity).where(m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
-        return {iid for iid, identity in identities.items()
-                if roles[iid] & steps and (identity.person_id is None
-                                           or identity.person_id not in {row.proposer_person_id, row.recipient_person_id})}
+        # The one who has the next step now, by the rule of that step.
+        # Asked for one sign-in only (a push), it is still worked out for all: "nobody can" is about everybody.
+        from apps.api.services.swaps import whose_step
+        step, able = whose_step(db, db.get(m.SwapRequest, event.payload["swap_id"]))
+        db.info.setdefault('swap_steps', {})[event.id] = step
+        return able if identities is None else able & identities.keys()
     elif event.kind == "swap" and event.payload.get("notice") == "ended_earlier":
         # Only this person: planners were not waiting for it.
         if identities is None:
@@ -586,14 +596,16 @@ def dispatch_due(engine):
 
 
 def swap_notice_outdated(db, event):
-    """The end of a swap is no news once its duty has begun, and a reminder none once the swap has moved on."""
+    """A swap that can no longer be offered again or approved in time asks for nothing, and one that has moved on, or whose
+    change is made anew first, for nothing yet. That a swap ended is said however late it is (ended_words)."""
     notice, start = event.payload.get('notice'), event.payload.get('duty_start')
-    if notice not in {'ended', 'ended_earlier', 'approval_due', 'still_waits'} or start is None:
+    if notice not in {'ended_earlier', 'approval_due', 'still_waits'} or start is None:
         return False
     if aware(start) <= m.now():
         return True
-    from apps.api.services.swaps import AGREED_STATES, effective_status
-    return notice not in {'ended', 'ended_earlier'} and effective_status(db, db.get(m.SwapRequest, event.payload['swap_id'])) not in AGREED_STATES
+    from apps.api.services.swaps import AGREED_STATES, cannot_be_approved, effective_status
+    row = db.get(m.SwapRequest, event.payload['swap_id']) if notice != 'ended_earlier' else None
+    return row is not None and (effective_status(db, row) not in AGREED_STATES or notice == 'approval_due' and cannot_be_approved(db, row))
 
 
 def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):

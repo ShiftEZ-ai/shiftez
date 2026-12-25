@@ -846,38 +846,59 @@ def bucket_count(key, field, paths):
 
 def matched_paths(tree, holds, key=None):
     """Positive branches that match; exclusions constrain the tree but never appear as reached records."""
+    return path_reader(tree, holds)(key)
+
+
+def path_reader(tree, holds):
+    """`matched_paths` of one tree for one person or session, for any count bucket. The tree is judged once and each bucket
+    only looks itself up: "for each of 500 clinics" asks for 500 of them."""
     check_count_bucket_budget(tree)
-    out = []
-    constrained = has_each(tree)
-    if key == () and not constrained:
-        key = None  # An aggregate path needs only the ordinary condition match.
-    elif key is not None and key not in bucket_keys(tree, holds):
-        return out
-    def visit(node, path, required):
-        if 'conditions' in node:
-            if not evaluate(node, holds) or constrained and not _buckets(node, holds, path, True):
-                return
-            for n, child in enumerate(node['conditions']):
-                child_path = f'{path}.{n}' if path else str(n)
-                child_key = None
-                if required is not None:
-                    if node.get('count') == 'each':
-                        if not required or required[0] != (path + ':group', str(n)):
+    constrained, memo = has_each(tree), {}
+
+    def once(question, node, path, answer):
+        if (question, path) not in memo:  # a path names one node of the tree
+            memo[question, path] = answer(node, path)
+        return memo[question, path]
+
+    def holding(node, path):
+        return once('holds', node, path, lambda node, _: evaluate(node, holds) if 'conditions' in node else _line_values(node, holds)[0])
+
+    def keys(node, path):
+        return once('keys', node, path, lambda node, path: {key for key, _ in _buckets(node, holds, path, constrained)})
+
+    def read(key=None):
+        out = []
+        if key == () and not constrained:
+            key = None  # An aggregate path needs only the ordinary condition match.
+        elif key is not None and key not in once('buckets', tree, '', lambda *_: set(bucket_keys(tree, holds))):
+            return out
+
+        def visit(node, path, required):
+            if 'conditions' in node:
+                if not holding(node, path) or constrained and not keys(node, path):
+                    return
+                for n, child in enumerate(node['conditions']):
+                    child_path = f'{path}.{n}' if path else str(n)
+                    child_key = None
+                    if required is not None:
+                        if node.get('count') == 'each':
+                            if not required or required[0] != (path + ':group', str(n)):
+                                continue
+                            child_key = required[1:]
+                        elif node.get('match', 'all') == 'any':
+                            child_key = required
+                        else:
+                            child_key = tuple(atom for atom in required if atom[0].split(':')[0] == child_path
+                                              or atom[0].startswith(child_path + '.'))
+                        if child_key not in keys(child, child_path):
                             continue
-                        child_key = required[1:]
-                    elif node.get('match', 'all') == 'any':
-                        child_key = required
-                    else:
-                        child_key = tuple(atom for atom in required if atom[0].split(':')[0] == child_path
-                                          or atom[0].startswith(child_path + '.'))
-                    if not any(child_key == possible for possible, _ in _buckets(child, holds, child_path, constrained)):
-                        continue
-                visit(child, child_path, child_key)
-        elif node.get('op', 'any') not in {'none', 'is_not', 'not_contains', 'empty'} and _line_values(node, holds)[0]:
-            out.append(path)
-    if tree:
-        visit(tree, '', key)
-    return out
+                    visit(child, child_path, child_key)
+            elif node.get('op', 'any') not in {'none', 'is_not', 'not_contains', 'empty'} and holding(node, path):
+                out.append(path)
+        if tree:
+            visit(tree, '', key)
+        return out
+    return read
 
 
 def counting_key(value):
@@ -1897,7 +1918,7 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
     # Unknown duty/dynamic fields count as met. False therefore proves that this static person selection
     # cannot match any duty, including the negative selections generated when another line replaces it.
     if requirements and not evaluate({'conditions': requirements},
-                                    lambda field, values=(): {person_id} if field == 'person_ids' else None):
+                                    lambda field, values=(): {person_id} if field == 'person_ids' and person_id is not None else None):
         return False
     view = {**data, '_bucket_keys_cache': None}  # virtual duties must not retain an unbounded identity cache
     setup = session_scope(scope)

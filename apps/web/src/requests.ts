@@ -894,17 +894,17 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
   const who=fullName(r.person_id,r.person_name)||'They';
   if(r.source==='scheduling_fact'&&decidable(r)){
     const family=FACT_FAMILY[r.kind],said=[when(r,zone),detail(r,zone)].filter(Boolean).join(' · ');
-    buttons.push(button('Approve',async()=>{const {fact}=await get<{fact:Row}>(`/api/requests/all?id=${encodeURIComponent(r.id)}`);
+    buttons.push(formButton('Approve',async()=>{const {fact}=await get<{fact:Row}>(`/api/requests/all?id=${encodeURIComponent(r.id)}`);
       await ruleReview({...fact,name:title(r)},true,true,ctx.refresh,(kind,id)=>labelOf(ctx.catalogues[kind]?.find(x=>x.id===id)),zone,false,[],title(r),said,ctx,family);},'primary small'),
-      button('Decline',()=>confirmAction(`Decline ${title(r).toLowerCase()}`,`${fullName(r.person_id,r.person_name)||r.calendar_entry_name||''} · ${said}. Nothing changes; the proposal stays in the history.`,
+      formButton('Decline',()=>confirmAction(`Decline ${title(r).toLowerCase()}`,`${fullName(r.person_id,r.person_name)||r.calendar_entry_name||''} · ${said}. Nothing changes; the proposal stays in the history.`,
         async reason=>{await command(`${family}.decline`,{reason},r.id,r.revision);notify('Declined.');void ctx.refresh();},'Decline'),'ghost small'));
   }else if(decidable(r)){
     // A decision's dialog closes once it is saved; the list reloads behind it (LIVE-57), never under a "Saving…" dialog.
     const self=ownDecision(ctx,r),cover=publishedCover(r);
     const words=r.source==='pattern'?'counts as unavailable at these times in every rota check':isOvertime(r)?'may be offered overtime on these days, within the department’s limits':impactWords(r)||'is told';
-    buttons.push(button('Approve',()=>confirmAction(`Approve ${kindTitle(r).toLowerCase()}`,`${who} · ${when(r,zone)}. ${words[0].toUpperCase()+words.slice(1)}.${cover?' '+cover:''}${r.source==='request'&&draftDuties(r)?' On rotas being planned, each overlapping duty shows as a conflict to replace.':''}`,
+    buttons.push(formButton('Approve',()=>confirmAction(`Approve ${kindTitle(r).toLowerCase()}`,`${who} · ${when(r,zone)}. ${words[0].toUpperCase()+words.slice(1)}.${cover?' '+cover:''}${r.source==='request'&&draftDuties(r)?' On rotas being planned, each overlapping duty shows as a conflict to replace.':''}`,
       reason=>approveWithBalance(r.id,confirmations=>decide(r,true,reason,confirmations.get(r.id)),()=>{notify(r.source==='pattern'?'Weekly availability approved.':`Approved · ${who} is told.`);void ctx.refresh();}),'Approve',self?selfApprovedBadge():undefined,!self,false,'Reason',true),'primary small'),
-      button('Decline',()=>confirmAction(`Decline ${kindTitle(r).toLowerCase()}`,'Say why, so they can plan around it.',async reason=>{await decide(r,false,reason);notify(r.source==='pattern'?'Weekly availability declined.':`Declined · ${who} is told.`);void ctx.refresh();},'Decline',self?selfApprovedBadge():undefined),'ghost small'));
+      formButton('Decline',()=>confirmAction(`Decline ${kindTitle(r).toLowerCase()}`,'Say why, so they can plan around it.',async reason=>{await decide(r,false,reason);notify(r.source==='pattern'?'Weekly availability declined.':`Declined · ${who} is told.`);void ctx.refresh();},'Decline',self?selfApprovedBadge():undefined),'ghost small'));
   }
   // An approved (or later retired) calendar protection is managed (Retire, Undo, Restore) in its own panel, reached from its
   // request in the Decided history: an approver needs no Programmes access for it (JC-01). The panel offers only what this role may do.
@@ -919,7 +919,7 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
   }
   // Their own "Can't make it" waiting for cover: Withdraw is one press on the row (the coordinator is told), with Undo.
   if(r.source==='request'&&r.stage==='waiting'&&r.created_by===ctx.me.identity_id&&REQUEST_FORM_KINDS.some(kind=>kind.value===r.kind))
-    buttons.push(button('Change request',()=>formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes'),'ghost small'));
+    buttons.push(formButton('Change request',()=>formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes'),'ghost small'));
   if(isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh(),contextual?zone:undefined));
   else if(r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
       &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r))){

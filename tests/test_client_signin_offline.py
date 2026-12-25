@@ -292,7 +292,7 @@ let offline = false;
 let remembered = null;
 let booted = 0;
 let signinChoice = '';
-const takeSigninError = () => '';
+const takeSigninError = () => '', takePasswordSet = () => false;
 const setTableAccount = () => {{}};
 const forgetSession = () => {{}};
 const documentTitle = () => {{}};

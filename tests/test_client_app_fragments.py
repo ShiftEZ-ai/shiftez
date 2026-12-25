@@ -53,7 +53,7 @@ def test_audit_feed_renders_rule_names_and_versions(client_modules):
     feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
@@ -92,7 +92,7 @@ const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
 """ + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
-  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,formButton=button;
   let latestRun,staleNote;
 """ + panel + r"""
   return actions;
@@ -320,7 +320,7 @@ def test_queued_job_already_drawn_during_load_needs_no_second_redraw(client_modu
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     queue = cut(source, r'\n\s*(const loadQueuedJob = async .*?)\n\s*function runScope\(')
     resume = cut(source, r'\n\s*(const resumeControls = .*?)\n\s*const load = async \(firstRead,')
-    twice = cut(source, r'\n\s*(const twice = button\(.*?;)\n\s*if \(reviewable\)')
+    twice = cut(source, r'\n\s*(const twice = formButton\(.*?;)\n\s*if \(reviewable\)')
     got = node(r"""
 const w={id:'draft'},workspaceId=w.id,view='schedule',serial=1,session=1,sessionKey=()=>session,schedSubPage=()=>false;
 const latest={id:'prior'},job={id:'queued',revision:1},events=[],settings={},st=()=>settings,cpSat=true,drawStep=()=>{};
@@ -330,7 +330,7 @@ const renderPage=async()=>events.push('redraw');
 const load=async()=>{events.push('load');lastSchedulingBody={id:w.id,serial:renderSerial,revisions:new Map([[job.id,job.revision]])};};
 const stillShown=id=>events.push(['still shown',id]);
 const defaults={search_minutes:5},maxMinutes=30,doubled=10,reviewable=false,duration=String;
-const button=(_,press)=>press,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
+const button=(_,press)=>press,formButton=button,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
 const timeField=()=>({value:()=>7,input:{reportValidity:()=>true,addEventListener:()=>{}}});
 // No other check request of the draft on its way, and no check of it going (app.ts claimCheckRequest,
 // checkObserved): the background check is asked for, and its job followed (followCheckJob).
@@ -1068,6 +1068,7 @@ def test_audit_words_account_and_invitation_sentences_are_grammatical(client_mod
     audit_words = cut(source, r'\n(function auditWords\(action, n = 1, e\) \{.*?\n\})\n')
     got = node(
         f"const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        + f"const {{aOrAn}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         + r"""
 const singularOf=()=>'record',kindLabel=()=>'',find=()=>undefined,plural=(n,one,many)=>`${n} ${n===1?one:many}`;
 """ + audit_noun + "\n" + audit_verb + "\n" + audit_words + r"""
@@ -2031,6 +2032,7 @@ const fixListFor = async (id, data, force) => {
   return {summary: {must: 1, could: 0}, causes: []};
 };
 const reportError = () => calls.push('reportError');
+const sessionChanged = () => false;
 const couldntLoad = s => s;
 const redraw = () => calls.push('redraw');
 const focusIn = () => () => {};
@@ -2082,7 +2084,8 @@ console.log(JSON.stringify({first: calls.slice(0, beforeStale), afterStale, afte
         'dockPanel',
     ], got
     assert got['afterStale'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
-    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
+    # The draw still current says that its rota could not be read (#4676); the overtaken one said nothing.
+    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True], 'reportError'], got
 
 
 def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_modules):
@@ -2888,7 +2891,7 @@ def test_audit_log_kind_chips_use_shared_badge_palette_only(client_modules):
     recent = cut(home_js, r'\n(function recentChanges\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{el,isolate,badge,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{aOrAn,el,isolate,badge,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;
@@ -3163,7 +3166,7 @@ def test_linked_hold_explains_the_saved_round_in_both_views(client_modules):
     module = json.dumps((client_modules / 'autoschedule_result.js').as_uri())
     got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityMessage}}=await import({module});"
                + linked + r"""
-const name=()=> 'Room A', button=label=>label, solverReceipt=()=>null;
+const name=()=> 'Room A', button=label=>label, formButton=button, solverReceipt=()=>null;
 function views(quality){
   const r={validation:{valid:true},allocation_quality:[]},result={status:'succeeded',sequence_bound:true,result:r,
     reconciliation:{status:'allocation_quality_held',allocation_quality:[quality]}};

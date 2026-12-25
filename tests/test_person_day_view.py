@@ -7,7 +7,7 @@ from itertools import product
 import pytest
 
 from packages.domain.validation import evaluate
-from .test_one_reach_answer import among, limit, number, tree
+from .test_one_reach_answer import WEEK, among, limit, number, tree
 from .test_rule_catalogue_api import approve, line, propose
 
 SUNDAY, MONDAY = date(2026, 10, 4), date(2026, 10, 5)
@@ -112,3 +112,15 @@ def test_a_private_draft_shows_neither_its_sessions_nor_its_nights(h):
     owner, other = (view(h, person, date(2026, 10, 22), role) for role in ('coordinator', 'approver'))
     assert len(owner['sessions']) == 1 and fridays['id'] in states(owner)
     assert other['sessions'] == [] and fridays['id'] not in states(other)
+
+
+def test_an_advice_from_a_day_never_takes_a_mandatory_limit_away(h):
+    """Everyone at most 2 (mandatory, all dates), a rank 3 as advice from a day, a person 4 without a strength: the 2 holds before and after."""
+    a = h.seed['people'][0]
+    everyone = line(numbers={'max': number(2)}, **WEEK)
+    ranked = line(numbers={'max': number(3, 'high')}, who=tree(among('category_ids', h.seed['category'])), starts_on='2026-10-05', **WEEK)
+    blank = line(numbers={'max': {'value': 4, 'level': None}}, who=tree(among('person_ids', a)), **WEEK)
+    approve(h, propose(h, 'workload_limit', [everyone, ranked, blank], catalogue_version=2, acknowledged=[row['id'] for row in (everyone, ranked, blank)])['record'])
+    for day in (date(2026, 10, 4), date(2026, 10, 5), date(2026, 10, 12)):
+        [row] = [row for row in view(h, a, day)['lines'] if row['line_id'] == everyone['id']]
+        assert (row['state'], row['severity']) == ('holds', 'mandatory'), day

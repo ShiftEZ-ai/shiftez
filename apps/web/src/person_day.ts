@@ -157,7 +157,7 @@ function needEl(n:DayNeed|null,o:DayOptions):HTMLElement|string{
 function sessionsEl(sessions:DayNeed[],o:DayOptions):HTMLElement|null{
   if(!sessions.some(n=>n.lines.length))return null;
   const {types,rows,others}=dayNeeds(sessions,o.name),wrong=sessions.filter(n=>n.impossible).length,lines=new Set(sessions.flatMap(n=>n.lines.map(l=>l.line_id||l.policy_id))).size;
-  const clinics=(names:string[])=>names.length>3?`${names[0]} +${names.length-1}`:names.join(', ');
+  const clinics=(names:string[])=>names.length>3?`${names.length} clinics`:names.join(', ');
   return el('details',{class:'pd-sessions'},el('summary',{},el('span',{},'People in each session'),wrong?badge(`${wrong} cannot be met`,'err'):'',el('small',{class:'muted'},plural(lines,'line'))),
     rows.length?el('table',{},el('thead',{},el('tr',{},el('th',{},el('span',{class:'sr-only'},'Clinic')),...types.map(t=>el('th',{scope:'col'},o.name('assignment_types',t))))),
       el('tbody',{},...rows.map(r=>el('tr',{},el('th',{scope:'row',...(r.clinics.length>3?{'data-tip':r.clinics.join(', ')}:{})},clinics(r.clinics)),...r.cells.map(c=>el('td',{},needEl(c,o))))))):'',

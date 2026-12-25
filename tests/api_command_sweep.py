@@ -44,7 +44,7 @@ EXPECTED = {
     **dict.fromkeys(('absence_report.settings', 'catalogue.create', 'catalogue.create:people', 'event_types.import_defaults',
                      'email.microsoft.connect', 'email.microsoft.disconnect',
                      'policy.create', 'rule.propose', 'rule.unacknowledge', 'review_route.create',
-                     'staff_import.preview', 'table_view.create', 'workspace.create', 'workspace.archive_due'), ELSEWHERE),
+                     'staff_import.preview', 'table_view.create', 'table_view.set_tabs', 'workspace.create', 'workspace.archive_due'), ELSEWHERE),
     # They carry a stamp of this department's rules, which no other department's rules match.
     **dict.fromkeys(('rule.catalogue.check',), {'own_scope': dict.fromkeys(('organisation', 'sibling'), (409, 'STALE_INPUTS'))}),
     'rule.migrate_to_catalogue': {'own_scope': {'organisation': (409, 'STALE_INPUTS'), 'sibling': (409, 'NOTHING_TO_MOVE')}},

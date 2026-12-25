@@ -67,25 +67,35 @@ def exception_actions(db, actor, exceptions, policies, *, identities=None):
     # Keep these rows alive so the canonical person_key resolver uses the identity map, not one query per exception.
     _identities = exception_identity_rows(db, actor, exceptions) if identities is None else identities
     policies_by_id = {p['id']: p for p in policies}
+    today = _local_today(db, actor.department_id).isoformat()
+
+    def open_row(row):
+        return row['status'] == 'proposed' or approver and row['status'] == 'ended' or row['status'] == 'approved' and row['ends_on'] > today
+
     # Retired versions are not in the operational policies list (21e096a0d): absent counts as retired.
-    retired = {r['policy_id'] for r in exceptions if r['status'] in {'proposed', 'ended'}
+    retired = {r['policy_id'] for r in exceptions if open_row(r)
                and (policies_by_id.get(r['policy_id']) or {'status': 'retired'})['status'] == 'retired'}
-    if approver and retired:
+    if retired:
         policies_by_id.update(effective_sources(db, actor, list(db.scalars(select(m.Policy).where(
             m.Policy.department_id == actor.department_id, m.Policy.id.in_(retired))))))
 
-    def can_approve(row, status='proposed'):
+    def rule_holds(row):
+        """The rule is still the version the exception was asked for, and allows one."""
         policy = policies_by_id.get(row['policy_id']) or {}
         definition = policy.get('definition') or {}
-        return bool(approver and row['status'] == status and policy.get('status') == 'active'
-                    and policy.get('revision') == row['policy_revision'] and definition.get('exception_allowed')
-                    and not s.safety_rule(definition)
+        return bool(policy.get('status') == 'active' and policy.get('revision') == row['policy_revision']
+                    and definition.get('exception_allowed') and not s.safety_rule(definition))
+
+    def can_approve(row, status='proposed'):
+        return bool(approver and row['status'] == status and rule_holds(row)
                     and (waived or independence.subject_independent(db, actor, (row['person_id'],), row['created_by'])))
 
     def proposer(row):
         return coordinator and independence.person_key(db, row['created_by']) == independence.person_key(db, actor.identity_id)
 
+    # `stale`: waiting or approved for a rule that has changed since, so it can no longer be approved or no longer applies.
     return [{**row, 'can_approve': can_approve(row),
+             'stale': row['status'] in {'proposed', 'approved'} and open_row(row) and not rule_holds(row),
              'can_end': bool(approver and row['status'] in {'approved', 'proposed'}
                              or row['status'] == 'proposed' and proposer(row)),
              'can_undo': bool(row.get('approved_by') and can_approve(row, 'ended')

@@ -252,3 +252,15 @@ def best_of_every_stage(model, tiers):
             break
         model.add(loss == round(solver.objective_value))
     return found
+
+
+def test_work_before_the_rule_starts_keeps_the_switch(h):
+    """Duties the rule does not count share a window with duties it does: only the switch tells the two apart."""
+    data, rows = daily(h, {'kind': 'max_duties', 'maximum': 3})
+    data['policies'][0]['starts_on'] = '2026-10-08'
+    model, choices, _ = compiled(add_workload_limits, data, rows)
+    selected = (1,) * 4 + (0,) * 8  # four duties, all before the rule starts
+    assert allowed_by_validator(data, rows, selected)
+    allowed = rosters(model, choices)[1]
+    assert selected in allowed
+    assert (1,) * 5 + (0,) * 7 not in allowed

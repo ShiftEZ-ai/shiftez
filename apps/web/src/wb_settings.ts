@@ -42,7 +42,8 @@ export function filterWords(store:ViewStore<any>,fields:ConditionField[]):string
 /** The weekdays a view leaves out, and the hours it is cut to, in words. */
 export const daysHidden=(v:ScheduleView)=>v.weekdays?weekOrder().filter(d=>!v.weekdays!.includes(d)).map(d=>WEEKDAYS[d].slice(0,3)).join(', '):'';
 export const QUICK_RULES:readonly {key:RulesView['quick'][number];name:string;icon:WbIcon}[]=[{key:'safety',name:'Safety',icon:'lock'},{key:'advisory',name:'Advisory and targets',icon:'target'},{key:'waiting',name:'Waiting for approval',icon:'hourglass'},{key:'recent',name:'Recently changed',icon:'history'}];
-const SORT_NAMES:Record<string,string>={time:'Time',service:'Service',type:'Duty type',location:'Location',trouble:'Needs fixing',filled:'Places filled',name:'Name',rank:'Rank',duties:'Duties',hours:'Hours',code:'Short code',reach:'People reached',lines:'Lines',attention:'To settle',own:'Own order'};
+const SORT_NAMES:Record<string,string>={time:'Time',service:'Service',type:'Duty type',location:'Location',trouble:'Needs fixing',filled:'Places filled',name:'Name',rank:'Rank',duties:'Duties',hours:'Hours',code:'Short code',reach:'People reached',lines:'Lines',attention:'To settle',own:'Own order',
+  where:'Lines by where',measure:'Lines by measure',period:'Lines by period',numbers:'Lines by numbers',days:'Lines by days',valid:'Lines by valid'};
 export const sortName=(key:string)=>SORT_NAMES[key]||key;
 
 /** Saves what is on screen as a new view, under a name the person gives. */

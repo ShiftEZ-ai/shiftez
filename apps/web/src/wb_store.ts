@@ -60,7 +60,10 @@ export class ViewStore<V extends WbView=WbView>{
     if(this.meta.locked&&!o.showing&&canonical({...next,search,searchOptions})!==canonical(this.#view)){notify(`“${this.meta.name}” is locked. Unlock it from its tab to change it.`,'warning');return false;}
     const was=this.dirty;this.#set(next);this.#keep();this.#say('view');if(this.dirty!==was)this.#say('tabs');return true;
   }
-  open(id:string){if(!this.#tab(id)||id===this.#open)return;
+  open(id:string){
+    // A built-in view saved as one's own is that one from then on: links to it open what replaced it.
+    if(!this.#tab(id))id=this.#tabs.find(t=>this.#kept.extras[t.meta.id]?.replaces===id)?.meta.id||id;
+    if(!this.#tab(id)||id===this.#open)return;
     // Chosen again: shown as it is now, whoever changed it (keepShown).
     this.#ghost=null;this.#rows=takeView(this.#rows,id);this.#build();this.#open=this.#kept.open=id;this.#view=this.#shown(id);this.#keep();this.#say('tabs');this.#say('view');}
   /** Back to the view as it was saved. */

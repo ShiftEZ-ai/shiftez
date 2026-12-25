@@ -30,24 +30,30 @@ def covered_words(lines, behind):
     return f"Covered by {' and '.join(f'line {k + 1}' for k in dict.fromkeys(k for k, _, _ in said))}: {numbers} {ending}"
 
 
-def settled(data, first, last):
-    """The people whose groups are the same on every day of [first, last): no dated row of theirs begins or ends inside."""
-    from .validation import PERSON_ROWS
-    first, last, moving = str(first)[:10], str(last)[:10], set()
-    for name in (*PERSON_ROWS, 'tag_members'):
-        for row in data.get(name) or ():
-            if row.get('person_id') and any(first < str(row[edge])[:10] < last for edge in ('starts_on', 'ends_on') if row.get(edge)):
-                moving.add(row['person_id'])
-    return set(data['people']) - moving
+def settled(data, a, b):
+    """The people whose groups are the same at every moment of [a, b): nothing they hold begins or ends inside, and no rank,
+    programme, rotation type or cohort they hold does either."""
+    from .conditions import change_points
+    from .validation import index_person_rows
+    data = {**data, '_person_rows': index_person_rows(data)}
+    return {person for person in data['people'] if len(change_points(data, person, a, b)) == 1}
+
+
+def last_change(data, a, b):
+    """The last moment in [a, b) at which anybody's groups change as planned today; `a` when nothing does."""
+    from .conditions import change_points
+    from .validation import index_person_rows
+    data = {**data, '_person_rows': index_person_rows(data)}
+    return max((change_points(data, person, a, b)[-1] for person in data['people']), default=a)
 
 
 def without_effect(policy, would, parents=None, same_groups=None):
     """{line: {number: the lines that always come before it}} for each covered line. `would`: the people each line reaches on
-    some day of its dates (line id -> set); `same_groups`: those whose groups do not change in that time (`settled`; None:
-    everybody, as on one single day); `parents`: each place's place above it, as a line at a site holds in its rooms. A number
-    of one person may be behind another line than that of the next; a need or a limit of a whole session is behind one line.
-    An exception, a line that takes a number from a broader one, is never covered. Two lines that say the same of the same people
-    are never both covered."""
+    some day of its dates (line id -> set), or a function giving them and `same_groups`, asked only when two lines could cover;
+    `same_groups`: those whose groups do not change in that time (`settled`; None: everybody, as on one single day); `parents`:
+    each place's place above it, as a line at a site holds in its rooms. A number of one person may be behind another line than
+    that of the next; a need or a limit of a whole session is behind one line. An exception, a line that takes a number from a
+    broader one, is never covered. Two lines that say the same of the same people are never both covered."""
     rule = policy['definition']['rule']
     lines, entry = rule.get('lines') or [], _entry(rule)
     setters = {key: [n for n, line in enumerate(lines) if (line.get('numbers') or {}).get(key, {}).get('value') is not None] for key in ('min', 'max')}
@@ -70,19 +76,25 @@ def without_effect(policy, would, parents=None, same_groups=None):
                     alike[key, kind, measures[n, key][2], place].append((lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), n))
     for found in alike.values():
         found.sort()
-    reached = [would.get(line['id']) or set() for line in lines]
+
+    def reached(n):
+        nonlocal would, same_groups
+        if callable(would):
+            would, same_groups = would()
+        return would.get(lines[n]['id']) or set()
 
     def held(k, key):
         """The people line k surely decides this number for on each of its days: nobody a more specific line ever takes."""
         if (k, key) not in theirs:
-            theirs[k, key] = reached[k].difference(*(reached[w] for w in winners.get((k, key), ())))
+            theirs[k, key] = reached(k).difference(*(reached(w) for w in winners.get((k, key), ())))
         return theirs[k, key]
 
     def decided(n, key):
         """The people line n may decide this number for on some day: only who is taken from it on all of them is aside. Beside a
         blank strength a more specific line may take the number on one day and not on the next."""
-        taken = set().union(*(reached[w] for w in winners.get((n, key), ()) if None not in (strength_of(lines[n]['numbers'][key]), strength_of(lines[w]['numbers'][key])) and whos[w].groups and spans[w][0] <= spans[n][0] and spans[w][1] >= spans[n][1] and dated(w, n)))
-        return reached[n] - (taken if same_groups is None else taken & same_groups)
+        mine = reached(n)  # first: it also asks who is settled
+        taken = set().union(*(reached(w) for w in winners.get((n, key), ()) if None not in (strength_of(lines[n]['numbers'][key]), strength_of(lines[w]['numbers'][key])) and whos[w].groups and spans[w][0] <= spans[n][0] and spans[w][1] >= spans[n][1] and dated(w, n)))
+        return mine - (taken if same_groups is None else taken & same_groups)
 
     def dated(k, n):
         """Whether line k is tied to no calendar entry, or to the same as line n: else it holds only on that entry's days."""
@@ -106,12 +118,15 @@ def without_effect(policy, would, parents=None, same_groups=None):
 
     def before(n, key):
         kind, _, body = measures[n, key]
-        own, everyone, usable = lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), decided(n, key), []
+        own, everyone, usable = lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), None, []
         # A wider line names all clinics of this one, or none.
         for amount, k in merge(*(alike.get((key, kind, body, place), ()) for place in dict.fromkeys((None, wheres[n].clinics[0])))):
             if amount > own:
                 break
-            if k == n or not around(n, k, key) or not (both := everyone & held(k, key)):
+            if k == n or not around(n, k, key):
+                continue
+            everyone = decided(n, key) if everyone is None else everyone
+            if not (both := everyone & held(k, key)):
                 continue
             mutual = amount == own and around(k, n, key)
             if both == everyone and always(n, k, everyone) and not (mutual and everyone == held(k, key)):

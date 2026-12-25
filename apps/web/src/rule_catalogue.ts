@@ -838,12 +838,11 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
     const warnings=actionableWarnings();
-    const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall'),over=count('already_ended');
-    const split=new Set(warnings.filter(w=>w.kind==='split_order').map(w=>w.line_id)).size;
-    const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
+    const count=(kind:string)=>warnedLines(warnings,k=>k===kind),both=warnings.filter(w=>w.kind==='both').length;  // pairs
+    const weaker=count('weaker'),inherits=count('inherits'),short=count('pool_shortfall'),over=count('already_ended'),split=count('split_order'),idle=warnedLines(warnings,k=>k.startsWith('companion_'));
     // About the rule, not a line. Of a stored one it is said above, or its cause is.
     const above=(effect:string)=>dateNotices.some(n=>n.effect===effect||(n.effect==='ran_out'||damagedRule(n))&&!changes());
-    const bare=count('no_number')>0&&!above('no_number');
+    const bare=warnings.some(w=>w.kind==='no_number')&&!above('no_number');
     const advice=warnings.find(w=>w.kind==='advice_only'&&!above('advice_only')||w.kind==='number_ceases');
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
@@ -2496,6 +2495,8 @@ export const issueMark=(kind:string):{text:string;tone:'warn'|'err'|'neutral'}=>
   :kind==='no_effect'?{text:'⚠ '+TERMS.covered,tone:'warn'}
   :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
     tone:kind==='weaker'?'warn':'err'};
+/** How many lines the warnings of a kind are about. A line weaker than two broader ones has two warnings and is one line. */
+export const warnedLines=(warnings:readonly Row[],of:(kind:string)=>boolean):number=>new Set(warnings.filter(w=>of(String(w.kind))).map(w=>w.line_id)).size;
 /** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
 export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');
 /** The check's warnings by kind, as a line's issue title. */

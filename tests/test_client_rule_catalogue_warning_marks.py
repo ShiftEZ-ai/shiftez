@@ -44,3 +44,9 @@ def test_a_split_placement_order_is_a_warning_in_the_servers_words(client_module
                               'm.checkWords(i.entry,()=>[{id:"a",numbers:{}}],names).warn(i.w)]',
               {'w': warning, 'entry': ENTRY})
     assert out == [{'text': '⚠ Split order', 'tone': 'warn'}, '', warning['message']]
+
+
+def test_a_line_weaker_than_two_broader_ones_is_counted_once(client_modules):
+    warnings = [{'kind': 'weaker', 'line_id': line, 'other_id': other} for line, other in (('a', 'c'), ('a', 'd'), ('b', 'c'))]
+    warnings.append({'kind': 'both', 'line_id': 'e', 'other_id': 'c'})
+    assert run(client_modules, '[m.warnedLines(i,k=>k==="weaker"),m.warnedLines(i,k=>k==="inherits")]', warnings) == [2, 0]

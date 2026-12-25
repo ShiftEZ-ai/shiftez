@@ -206,7 +206,7 @@ def test_schedule_xlsx_exports_covered_usual_absence_and_unfilled_place(h):
     ws = h.lifecycle(h.detail(unfilled['workspace'])['workspace'], 'validate')['workspace']
 
     book = workbook_rows(download(h, 'coordinator', draft_source(ws), format='xlsx', grouping=None).content)
-    assert list(book) == ['By day', 'By person', 'By service']
+    assert list(book) == ['Schedule']
     for sheet_rows in book.values():
         covered_rows = [r for r in sheet_rows if r['Session ID'] == covered_shift['id']]
         unfilled_rows = [r for r in sheet_rows if r['Session ID'] == unfilled['shift_id']]

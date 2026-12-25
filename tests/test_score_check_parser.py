@@ -47,7 +47,7 @@ def workbook(sheets, *, shared=(), date1904=False, target=None):
     parts['xl/_rels/workbook.xml.rels'] = ET.tostring(relationships)
     parts['xl/styles.xml'] = (f'<styleSheet xmlns="{ns}"><fills><fill><patternFill patternType="none"/></fill>'
         '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><cellXfs>'
-        '<xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="20"/><xf numFmtId="0" fillId="1"/>'
+        '<xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="20"/><xf numFmtId="0" fillId="1"/><xf numFmtId="22"/>'
         '</cellXfs></styleSheet>').encode()
     if shared:
         root = ET.Element('sst', xmlns=ns)
@@ -186,6 +186,22 @@ def test_xlsx_shared_strings_dates_times_and_formula_cached_value():
     assert len(result['assignments']) == 1
     assert result['assignments'][0]['start'] == '12:00'
     assert result['unparsed'][0]['cell_ref'] == 'Residents!C3'
+
+
+def test_a_date_and_time_cell_keeps_its_time_and_still_is_its_day():
+    """An exported schedule read back: each start and end has its clock time; a date column written with times is still dates."""
+    from packages.domain.schedule_export import presence_rows, schedule_xlsx
+    shift = {'id': 's', 'start': '2026-12-21T17:00:00Z', 'end': '2026-12-22T05:00:00Z', 'type_snapshot': {'name': 'Night', 'definition': {}},
+             'location_id': 'l', 'service_ids': [], 'participants': [{'id': 'a', 'person_id': 'p', 'start': '2026-12-21T17:00:00Z', 'end': '2026-12-22T05:00:00Z'}]}
+    prepared = parser.prepare_score_check_file(schedule_xlsx(list(presence_rows([shift], {'p': 'Alex'}, {'l': 'Room'}, {}, 'Asia/Riyadh'))), 'rota.xlsx')
+    assert [prepared.cell_values[f'Schedule!{ref}2'] for ref in 'AFG'] == ['2026-12-21', '2026-12-21 20:00', '2026-12-22 08:00']
+    assert '2026-12-21 20:00' in prepared.text
+    stamped = lambda value: {'s': 4, 'value': value}
+    data = workbook({'Rota': {'A1': 'Person', 'B1': 'Date', 'C1': 'Code', 'A2': 'Alex', 'B2': stamped(46327.3333333), 'C2': 'AM', 'A3': 'Bea', 'B3': stamped(46328), 'C3': 'AM',
+                              'A4': 'Cy', 'B4': stamped(46329.99999), 'C4': 'AM'}})
+    prepared = parser.prepare_score_check_file(data, 'rota.xlsx')
+    assert [prepared.cell_values[f'Rota!B{n}'] for n in (2, 3, 4)] == ['2026-11-01 08:00', '2026-11-02 00:00', '2026-11-04 00:00']
+    assert [a['date'] for a in parser.parse_score_check_file(prepared)['assignments']] == ['2026-11-01', '2026-11-02', '2026-11-04']
 
 
 def test_xlsx_1904_epoch_and_multi_sheet_file_summary():

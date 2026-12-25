@@ -155,8 +155,8 @@ def test_a_long_level_opens_on_a_page_and_says_what_is_left(client_modules):
 def test_groups_and_evidence_tables_page_without_silent_truncation_and_keep_merged_counts(client_modules):
     rows = causes(40, group={'key': 'plan_duties', 'label': 'Plan'}) + [
         {**c, 'id': 'later-' + c['id'], 'group': {'key': 'review_rule', 'label': 'Review'}} for c in causes(30)]
-    ev_rows = [{'person_name': f'Clinician {n}', 'rule_name': 'Minimum cover', 'detail': {'required': 2, 'scheduled': 1}}
-               for n in range(60)] + [
+    ev_rows = [{'person_name': f'Clinician {n}', 'rule_name': 'Minimum cover', 'detail': {'required': 2, 'scheduled': 1},
+                'explanation': f'Reason {n % 5}'} for n in range(60)] + [
         {'person_name': 'Clinician 0', 'rule_name': 'Minimum cover', 'detail': {'required': 2, 'scheduled': 1}}]
     ev_cause = causes(1, evidence=ev_rows)[0]
     got = fix_page(client_modules, """
@@ -167,18 +167,22 @@ def test_groups_and_evidence_tables_page_without_silent_truncation_and_keep_merg
       // Evidence table: 60 distinct rows + 1 merged duplicate ('×2'), opens on 50, Show all 60 reveals all 60 & focuses row 50.
       const li=f.fixRow(i.evCause,{});
       press(li,'Show evidence',0);
+      const said=()=>li.querySelectorAll('p').map(p=>p.textContent).filter(t=>t.startsWith('Reason')),saidFirst=said();
+      press(li,'Show all 5 explanations',0);const saidAll=said();const saidAt=document.activeElement.textContent;
       const tbody=li.querySelector('tbody'),evBefore=tbody.children.length,evTailBefore=tail(li);
       const firstRowText=tbody.children[0].textContent;
       press(li,'Show all 60',0);
       const evAfter=tbody.children.length,evTailAfter=tail(li),focusedTag=document.activeElement.tagName,
         focusedText=document.activeElement.textContent,focusedTab=document.activeElement.getAttribute('tabindex');
-      console.log(JSON.stringify({rows:ids(n).length,heads:heads(),before,after:fewHeads(),
+      console.log(JSON.stringify({rows:ids(n).length,heads:heads(),before,after:fewHeads(),saidFirst,saidAll,saidAt,
         evBefore,evTailBefore,firstRowText,evAfter,evTailAfter,focusedTag,focusedText,focusedTab}));""",
                    {'rows': rows, 'evCause': ev_cause})
     assert (got['rows'], got['heads']) == (50, ['Plan', 'Review'])
     assert got['before'] == ['Plan'] and got['after'] == ['Plan', 'Review']
     assert got['evBefore'] == 50 and got['evTailBefore'] == ['50 of 60', 'Show all 60']
     assert '×2' in got['firstRowText']
+    assert got['saidFirst'] == ['Reason 0', 'Reason 1', 'Reason 2'] and got['saidAll'] == [f'Reason {n}' for n in range(5)]
+    assert got['saidAt'] == 'Reason 3'
     assert got['evAfter'] == 60 and got['evTailAfter'] is None
     assert got['focusedTag'] == 'TR' and 'Clinician 50' in got['focusedText'] and got['focusedTab'] == '-1'
 

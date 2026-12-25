@@ -217,7 +217,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     let row=personRows.get(id);
     if(!row){
       const p=data.people[id];
-      row=p?asRow(p):{id,revision:0,display_name:id};
+      row=p?asRow(p):{id,revision:0,display_name:fullNameOf(undefined)};
       personRows.set(id,row);
     }
     return row;
@@ -227,8 +227,10 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     for(const a of s.proposed_additions||[])printedRows.set(a.person_id,rowFor(a.person_id));
   }
   const labelFor=paperLabels(printedRows.values(),data.label);
-  const shownName=(id:string)=>labelFor(rowFor(id));
-  const fullName=(id:string)=>data.people[id]?.display_name||id;
+  // Someone on a draft whose record is gone has the screen's words for one, two of them told apart, and never an id.
+  const gone=[...printedRows.keys()].filter(id=>!data.people[id]).sort(),noRecord=(id:string)=>fullNameOf(undefined)+(gone.length>1&&gone.includes(id)?` (${gone.indexOf(id)+1})`:'');
+  const shownName=(id:string)=>data.people[id]?labelFor(rowFor(id)):noRecord(id);
+  const fullName=(id:string)=>data.people[id]?.display_name||noRecord(id);
 
   // Legend stamping helpers (every mark drawn registers itself for per-page filtering).
   const stampWeekend=<T extends Element>(n:T)=>key.mark(n,'weekend','lg-weekend','Weekend',LEGEND_ORDER.day);

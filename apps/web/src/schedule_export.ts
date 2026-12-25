@@ -1678,7 +1678,7 @@ export function exportDialog(host:ExportHost){
       out.push(el('div',{class:'export-pair'},pick('Group by','group_by',[{value:'none',label:'No groups'},...groups]),
         l.kind==='grid'&&isTimeAxis(l.rows)?'':pick('Sort by','sort',sorts.map(([value,label])=>({value,label:value==='name'&&l.rows!=='person'?'Name A–Z':label})))));
       if(l.kind!=='bars'&&l.cells!=='counts')out.push(pick('Colour by','colour_by',Object.entries(PRINT_COLOUR_LABELS).map(([value,label])=>({value,label}))));
-      const data=exportFormat==='csv',fields=fieldsOf(l,data),keys=fields.map(f=>f.key),isOn=(k:FieldKey)=>fields.find(f=>f.key===k)!.on;
+      const data=exportFormat==='csv',fields=fieldsOf(l,data).filter(f=>f.key!=='places'||L!.coverage),keys=fields.map(f=>f.key),isOn=(k:FieldKey)=>fields.find(f=>f.key===k)!.on;
       if(fields.length){
         const save=(next:{key:FieldKey;on:boolean}[],focus:string,chosen:FieldKey)=>set({properties:chosenFields(l,next,chosen,data)},focus);
         const rowsBox=el('div',{class:'vs-sec export-fields'});

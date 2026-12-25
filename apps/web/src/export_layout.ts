@@ -6,7 +6,7 @@ import {collator,plural,toLocal,WEEKDAYS} from './dom.js';
 import {bucketsOf,byValue} from './schedule_axes.js';
 import {staffingTally} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
-import {paperLabels,shortCode} from './person_label.js';
+import {fullNameOf,paperLabels,shortCode} from './person_label.js';
 import {PLANNER_TIME_AXES,PRINT_CALENDAR_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_DIMENSIONS,PRINT_SORT_LABELS,PRINT_TEAM_KEYS,VIEW_PROPERTIES,VIEW_PROPERTY_DEFINITIONS,
   type PersonLabel,type PrintLayout,type ViewProperty} from './generated.js';
 import type {PrintData,PrintParticipant,PrintSession} from './schedule_print.js';
@@ -196,15 +196,17 @@ type Value={key:string;name:string;hue?:string;code?:string;order?:string;pseudo
  *  left out and counted with those the layout leaves out. */
 export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutModel{
   const zone=data.timezone,l=layout,inRange=new Set(data.days),sessions=data.sessions.filter(s=>inRange.has(s.day)).sort((a,b)=>a.start.localeCompare(b.start)||collator.compare(a.type_name,b.type_name)||collator.compare(a.location_name,b.location_name)||a.id.localeCompare(b.id));
-  const offered=fieldsOf(l),fields=offered.filter(f=>f.on).map(f=>f.key),has=(k:FieldKey)=>fields.includes(k),grid=l.kind==='grid';
+  // A reader without coverage has no places to say: a shared layout's field for them is left out, not drawn empty.
+  const offered=fieldsOf(l).filter(f=>f.key!=='places'||data.tallies),fields=offered.filter(f=>f.on).map(f=>f.key),has=(k:FieldKey)=>fields.includes(k),grid=l.kind==='grid';
   const axes=[l.rows,grid?l.columns:'',l.group_by],byPerson=l.kind==='bars'||axes.some(isPersonDim),personItems=l.rows==='person'||grid&&l.columns==='person';
   const showOpen=offered.some(f=>f.key==='open')?has('open'):true;
 
-  // Names: the view's label or the layout's own, told apart where two people would read the same.
-  const row=(id:string):Row=>{const p=data.people[id];return {id,revision:0,display_name:p?.display_name||id,short_code:p?.short_code||'',pager:p?.pager||'',staff_number:p?.staff_number||''};};
+  // Names: the view's label or the layout's own, told apart where two people would read the same. Someone on a draft
+  // whose record is gone has the screen's words for one, whatever the label, and never an id.
+  const row=(id:string):Row=>{const p=data.people[id];return {id,revision:0,display_name:fullNameOf(p as Row|undefined),short_code:p?.short_code||'',pager:p?.pager||'',staff_number:p?.staff_number||''};};
   const rows=new Map<string,Row>();for(const s of sessions)for(const p of [...s.participants,...(s.proposed_additions||[])])if(!rows.has(p.person_id))rows.set(p.person_id,row(p.person_id));
   const label=paperLabels(rows.values(),l.label||data.label),names=new Map<string,string>(),same=new Map<string,string[]>();
-  for(const [id,r] of rows){const n=label(r)||r.display_name!;names.set(id,n);same.set(n,[...(same.get(n)||[]),id]);}
+  for(const [id,r] of rows){const n=data.people[id]&&label(r)||r.display_name!;names.set(id,n);same.set(n,[...(same.get(n)||[]),id]);}
   for(const [n,ids] of same)if(ids.length>1){const codes=ids.map(id=>shortCode(rows.get(id))),plain=new Set(codes).size===ids.length&&codes.every(c=>c&&c!=='—');
     [...ids].sort().forEach((id,i)=>names.set(id,`${n} (${plain?codes[ids.indexOf(id)]:i+1})`));}
 
@@ -212,7 +214,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
     const marks:Person['marks']=[];
     if(!s.context){if(p.team_lead&&has('lead'))marks.push('lead');if(p.overtime&&has('overtime'))marks.push('ot');if(p.external)marks.push('ext');
       if(has('supervisor')&&p.participation==='supervisor')marks.push('sup');if(has('supervisor')&&p.participation==='trainee')marks.push('tr');}
-    return {id:p.person_id,name:names.get(p.person_id)||p.person_id,full:data.people[p.person_id]?.display_name||p.person_id,marks,tags:has('tags')?(data.people[p.person_id]?.tags||[]).map(t=>({name:t.name,colour:t.colour})):[],depth,state};};
+    return {id:p.person_id,name:names.get(p.person_id)!,full:data.people[p.person_id]?.display_name||names.get(p.person_id)!,marks,tags:has('tags')?(data.people[p.person_id]?.tags||[]).map(t=>({name:t.name,colour:t.colour})):[],depth,state};};
   const people=(s:PrintSession,only:PrintParticipant[]|null):Person[]=>{
     const list=only||s.participants,out=has('supervisor')?teamGroups(list).flatMap(team=>team.map(e=>person(s,e.p,team.length>1?Math.min(1,e.depth):0))):list.map(p=>person(s,p));
     return [...out,...(only?[]:(s.proposed_additions||[]).map(a=>person(s,{id:'',person_id:a.person_id,start:s.start,end:s.end},0,'proposed')))];};
@@ -285,7 +287,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
     if(k==='time')return [{key:s.time,name:s.time,order:s.time}];
     if(k==='time_of_day')return [{key:s.part?.key||'-',name:s.part?.name||'No time',order:s.part?.start||'~',hue:s.hues?.time_of_day,code:s.part?.key}];
     if(!p)return [pseudo(u.state)];
-    if(k==='person')return [{key:p.person_id,name:names.get(p.person_id)||p.person_id,code:data.people[p.person_id]?.short_code}];
+    if(k==='person')return [{key:p.person_id,name:names.get(p.person_id)!,code:data.people[p.person_id]?.short_code}];
     const held=(p.dims?.[k as 'rank']||[]).filter(Boolean);
     // One row a person, so someone in two teams is under both names at once rather than under the first alone.
     if(l.kind==='bars'&&held.length>1){const all=[...held].sort(collator.compare);return [{key:JSON.stringify(all),name:all.join(' + ')}];}

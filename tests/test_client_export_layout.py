@@ -593,6 +593,34 @@ def test_two_people_with_one_name_are_told_apart_and_codes_are_named_in_the_key(
     assert [r[0] for r in short['rows'][1:]] == ['S16', 'S17'] and short['key'].count('Alex Kim') == 2
 
 
+@pytest.mark.parametrize('key', LAYOUTS)
+def test_someone_whose_record_is_gone_is_named_as_on_the_screen_never_by_an_id(client_modules, key):
+    """A draft keeps a person who was ended or deactivated since. The page, the web page and the data say what the screen
+    says, two of them told apart, under every kind of label, as someone assigned, supervised by or proposed."""
+    who = people(19)
+    on = ['p018', {'person_id': 'gone-1', 'participation': 'supervisor', 'team_lead': True}, {'person_id': 'gone-2', 'participation': 'trainee', 'supervisor_person_id': 'gone-1'}]
+    data = schedule([session(1, '2026-12-07', on), session(2, '2026-12-08', ['p018'], proposed_additions=[{'person_id': 'gone-2'}])], who, days('2026-12-07', 7))
+    for parts in (None, ['full'], ['short'], ['code'], ['full', 'level']):
+        out = draw(client_modules, data, key, **({'label': {'parts': parts, 'honorific': 'none'}} if parts else {}))
+        assert 'gone-' not in json.dumps(out), parts
+        for name in ('Unavailable record (1)', 'Unavailable record (2)'):
+            assert name in out['text'] and name in out['html'] and name in json.dumps(out['rows']), (parts, name)
+    one = draw(client_modules, schedule([session(1, '2026-12-07', ['gone-1'])], who, ['2026-12-07']), key)
+    assert 'Unavailable record' in one['text'] and 'Unavailable record (' not in one['html'] and 'gone-' not in json.dumps(one)
+
+
+@pytest.mark.parametrize('key', ['services', 'people', 'bars', 'list'])
+def test_a_reader_without_coverage_has_no_empty_column_for_places_filled(client_modules, key):
+    """A shared layout may have the field on: for staff it is left out of the page, the web page and the data."""
+    shown = [{'key': k, 'on': True} for k in ('time', 'places')]
+    data = department(24, length=7)
+    seen, without = (draw(client_modules, {**data, 'tallies': tallies}, key, properties=shown) for tallies in (True, False))
+    assert re.search(r'places|Places filled', json.dumps(seen))
+    assert not re.search(r'Places filled|\\d/\\d places', json.dumps(without))
+    if key == 'list':
+        assert 'Places filled' in seen['rows'][0] and len(without['rows'][0]) == len(seen['rows'][0]) - 1
+
+
 def test_supervision_away_and_published_duties_keep_their_words(client_modules):
     who = people(20)
     on = [{'person_id': 'p018', 'participation': 'supervisor', 'team_lead': True}, {'person_id': 'p019', 'participation': 'trainee', 'supervisor_person_id': 'p018', 'absent': True}]

@@ -183,6 +183,24 @@ def test_each_person_of_one_list_is_read_for_themselves():
     assert broad_scope(both, own('next', (7, None), Q)) == ([Q], [uid('both')])
 
 
+def test_a_gap_after_a_shared_line_belongs_to_the_person_who_has_it():
+    """One line for two people ends on day 9. The first has a day without an own line after it, the second does not."""
+    both = line('both', {'max': 60, 'min': 0}, (None, 9), named(P, Q))
+    policy = rule(line('all', {'max': 4, 'min': 0}), both, own('late', (10, None), P), own('next', (9, None), Q))
+    copy = next(c for c in active_rules([policy]) if c['template_line']['id'] == uid('all') and c['definition']['rule']['comparison'] == 'maximum')
+    left_out = {c['field']: c['values'] for c in copy['definition']['scope']['conditions']['conditions']}
+    assert left_out['person_ids'] == [Q] and len(left_out[OUTRANKED]) == 2  # the shared line and the first person's next one
+    data = rota(policy, INSIDE, people=2)
+    first = evaluate(data)['quota_report']['rows']
+    assert told(data) == [(7, 4)]
+    assert [r['actual'] for r in first if r['line_id'] == uid('all') and r['starts_on'] == on(7) and r['comparison'] == 'maximum'
+            and r['person_id'] == P] == [8]
+    for shift in data['shifts']:  # the same duties, all of the second person
+        shift['participants'] = [{**place, 'person_id': Q} for place in shift['participants']]
+    assert told(data, person=Q) == []
+    assert not [r for r in evaluate(data)['quota_report']['rows'] if r['person_id'] == Q and r['line_id'] == uid('all')]
+
+
 def test_nobody_else_gets_another_answer():
     everyone, theirs = line('all', {'max': 40, 'min': 20}), line('own', {'max': 60, 'min': 0}, (7, 14), named(P))
 

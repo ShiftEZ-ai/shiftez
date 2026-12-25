@@ -1027,6 +1027,11 @@ def absolute_values(line):
     return literals(operand)
 
 
+def reads_count_buckets(tree):
+    return bool(tree) and any(reads_count_buckets(c) if 'conditions' in c else c['field'] == COUNT_BUCKET
+                              for c in tree.get('conditions') or ())
+
+
 def has_dated_person_lines(tree):
     return bool(tree) and any(has_dated_person_lines(c) if 'conditions' in c else
                               any(has_dated_person_lines(_bucket_descriptor(v)[0]) for v in absolute_values(c) or []) if c['field'] == COUNT_BUCKET else

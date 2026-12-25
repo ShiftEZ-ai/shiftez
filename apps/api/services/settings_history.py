@@ -10,7 +10,7 @@ Where the value before was not kept, the row says the setting changed and gives 
 from heapq import merge
 from types import SimpleNamespace
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import func, or_, select, tuple_, union_all
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -162,11 +162,66 @@ def _spot(model):
     return model.created_at, place, model.id
 
 
+def _by_revision(db, model, actor, cursor, *, kinds=(), object_id=None, shared=False):
+    """(its spot, row, the row saved before it) newest first, for saves numbered by one counter: this department's, or
+    with `shared` any of its organisation's. Read down the table's unique key (department, kind, object, revision), a
+    window of BATCH revisions at a time, so a page costs the same however long the history is."""
+    number = model.object_revision if model is m.DefinitionHistory else model.revision
+    department = m.Department
+    home = department.organisation_id == actor.organisation_id if shared else department.id == actor.department_id
+    scopes = [(model.kind == kind, model.object_id == object_id) for kind in kinds] or [()]
+    here = (_here(model, actor) if shared else model.department_id == actor.department_id,
+            *((model.kind.in_(kinds), model.object_id == object_id) if kinds else ()))
+
+    def newest(below):
+        """The last revision before `below`: one entry of the key for each kind and department."""
+        tops = union_all(*(select(select(number).where(model.department_id == department.id, *scope,
+                                                       *(() if below is None else (number < below,)))
+                                  .order_by(number.desc()).limit(1).correlate(department).scalar_subquery().label('top')).where(home)
+                           for scope in scopes)).subquery()
+        return select(func.max(tops.c.top))
+
+    def start():
+        if cursor is None:
+            return None
+        spot, row = cursor
+        if isinstance(row, model) and (not kinds or row.kind in kinds and row.object_id == object_id):
+            return spot[1]
+        # The cursor is a save kept elsewhere. Revisions and times rise together (each save holds the record's lock), so
+        # the place in this counter is found by halving: few one-row reads, however far back.
+        low, high, middle = 0, None, None
+        while high is None or low < high:
+            at = db.execute(select(*_spot(model)).where(*here, number == newest(middle and middle + 1).scalar_subquery())).first()
+            if at is None:
+                if middle is None:
+                    return 1
+                low = middle
+            elif tuple(at) < spot:
+                if middle is None:
+                    return None
+                low = middle
+            else:
+                high = at[1] - 1
+            middle = (low + (high or 0) + 1) // 2
+        return low + 1
+
+    held, below = None, start()
+    while (below is None or below > 1) and (top := db.scalar(newest(below))) is not None:
+        below = top - BATCH + 1
+        for row in db.scalars(select(model).where(*here, number <= top, number >= below).order_by(number.desc())).all():
+            if held is not None:
+                yield *held, row
+            held = (row.created_at, getattr(row, number.key), row.id), row
+    if held is not None:
+        yield *held, None
+
+
 def _older_first_pairs(db, model, clauses, cursor):
     """(its spot, row, the row saved before it) newest first, read in batches; nothing is before the first kept one."""
+    after = cursor and cursor[0]
     spot = _spot(model)
     query = select(model, spot[1]).where(*clauses).order_by(*(column.desc() for column in spot))
-    held, after = None, cursor
+    held = None
     while True:
         rows = db.execute((query.where(tuple_(*spot) < after) if after else query).limit(BATCH)).all()
         for row, place in rows:
@@ -244,8 +299,7 @@ def _department(db, actor, sections, cursor):
         return versions[model].at(row.created_at), versions[model].latest
 
     # Every kind shares the department's counter, so the save before may be of another kind: all are read.
-    for spot, row, older in _older_first_pairs(db, h, (h.department_id == actor.department_id, h.object_id == actor.department_id,
-                                                       h.kind.in_(DEPARTMENT_KINDS)), cursor):
+    for spot, row, older in _by_revision(db, h, actor, cursor, kinds=tuple(DEPARTMENT_KINDS), object_id=actor.department_id):
         if row.kind not in kinds:
             yield spot, None
             continue
@@ -282,9 +336,8 @@ def _elsewhere(actor, row):
 def _organisation(db, actor, sections, cursor):
     if 'department' not in sections or not can_edit_organisation_settings(db, actor):
         return
-    h = m.DefinitionHistory
-    for spot, row, older in _older_first_pairs(db, h, (_here(h, actor), h.kind == 'organisation_settings',
-                                                       h.object_id == actor.organisation_id), cursor):
+    for spot, row, older in _by_revision(db, m.DefinitionHistory, actor, cursor, kinds=('organisation_settings',),
+                                         object_id=actor.organisation_id, shared=True):
         if older is None or older.object_revision != row.object_revision - 1:
             # The save before was not kept: what this one changed is not known.
             changes = _changed('department', 'organisation')
@@ -295,7 +348,7 @@ def _organisation(db, actor, sections, cursor):
 
 
 def _versions(db, actor, model, cursor, build):
-    for spot, row, older in _older_first_pairs(db, model, (model.department_id == actor.department_id,), cursor):
+    for spot, row, older in _by_revision(db, model, actor, cursor):
         yield spot, build(row, older)
 
 
@@ -335,10 +388,10 @@ def _planning(db, actor, sections, cursor):
 def _branding(db, actor, sections, cursor):
     if 'branding' not in sections:
         return
-    h, live = m.DefinitionHistory, db.get(m.ApplicationBranding, 'application')
+    live = db.get(m.ApplicationBranding, 'application')
     # Each snapshot keeps the values before it too, so another organisation's save in between is never needed or named.
-    for spot, row, _ in _older_first_pairs(db, h, (_here(h, actor), h.kind == 'application_branding',
-                                                   h.object_id == 'application'), cursor):
+    for spot, row, _ in _by_revision(db, m.DefinitionHistory, actor, cursor, kinds=('application_branding',),
+                                     object_id='application', shared=True):
         after, before = row.snapshot.get('data') or {}, row.snapshot.get('previous')
         if before is None:
             yield spot, None
@@ -363,24 +416,32 @@ def _audited(db, actor, cursor, actions, targets, build, *, shared=False):
 def _sign_in(db, actor, sections, cursor):
     if 'sign_in' not in sections:
         return
+    live = db.scalar(select(m.AuthConfiguration.revision))
 
     def build(row):
         detail = row.detail or {}
         fields = [key for key in s.AuthSettings.model_fields if key in (detail.get('changed_fields') or [])]
         return _entry(row, _changed('sign_in', *fields, *(['client_secret'] if detail.get('client_secret_changed') else [])),
-                      department=_elsewhere(actor, row))
+                      department=_elsewhere(actor, row), undo={
+                          'kind': 'auth.config.undo', 'latest': True, 'expected_revision': live, 'payload': {}, 'target_id': None}
+                      if live is not None and detail.get('revision') == live else None)  # its own Undo: the latest save only
     yield from _audited(db, actor, cursor, SIGN_IN_ACTIONS, lambda target: target == 'environment', build, shared=True)
 
 
 def _ai_provider(db, actor, sections, cursor):
     if 'ai_provider' not in sections:
         return
-    names = dict(db.execute(select(m.AiProviderProfile.id, m.AiProviderProfile.name).where(
-        m.AiProviderProfile.department_id == actor.department_id)).all())
+    model = m.AiProviderProfile
+    names = {row.id: row for row in db.execute(select(model.id, model.name, model.revision, model.archived_at).where(
+        model.department_id == actor.department_id))}
 
     def build(row):
         about = names.get(row.target_id)
-        return _entry(row, [{**change, **({'about': about} if about else {})} for change in _changed('ai_provider', AI_FIELDS[row.action])])
+        # A deleted provider can come back, from the delete that archived it (an older one was restored since).
+        gone = about and row.action == 'ai_provider.delete' and about.archived_at and about.archived_at <= row.created_at
+        return _entry(row, [{**change, **({'about': about.name} if about else {})} for change in _changed('ai_provider', AI_FIELDS[row.action])],
+                      undo={'kind': 'ai_provider.restore', 'latest': True, 'expected_revision': about.revision, 'payload': {},
+                            'target_id': about.id} if gone else None)
     yield from _audited(db, actor, cursor, tuple(AI_FIELDS),
                         lambda target: or_(target.in_([*names, actor.department_id]), target.is_(None)), build)
 
@@ -420,7 +481,7 @@ def _name_references(db, actor, entries):
 
 
 def _after(db, actor, cursor):
-    """The spot a cursor names: a row of this department, or a shared setting's row of its organisation. Anything else is
+    """The spot a cursor names, and its row: a row of this department, or a shared setting's row of its organisation. Anything else is
     no place at all."""
     if cursor is None:
         return None
@@ -431,7 +492,7 @@ def _after(db, actor, cursor):
             continue
         shared = getattr(row, 'kind', getattr(row, 'action', None)) in SHARED_KINDS
         if row.department_id == actor.department_id or shared and db.scalar(select(model.id).where(model.id == cursor, _here(model, actor))):
-            return row.created_at, place, row.id
+            return (row.created_at, place, row.id), row
     require(False, 'INVALID_CURSOR', 'Open the history again')
 
 

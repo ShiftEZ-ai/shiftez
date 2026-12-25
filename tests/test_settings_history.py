@@ -256,6 +256,38 @@ def test_sign_in_names_what_changed_and_never_a_value_or_the_secret(h):
         assert value not in json.dumps(page.json()['entries'][0]['changes'])
 
 
+def test_sign_in_goes_back_from_its_latest_save_only(h):
+    client, address = h.client(s.INSTALLATION_ADMIN_ROLE), '/api/admin/auth-config'
+    for revision, days in enumerate((45, 60)):
+        assert client.put(address, json={'expected_revision': revision, 'confirmed': True, 'reason': REASON, 'remember_me_days': days}).status_code == 200
+    listed = client.get(PATH, params={'section': 'sign_in'}).json()['entries']
+    assert [entry.get('undo') for entry in listed] == [
+        {'kind': 'auth.config.undo', 'target_id': None, 'expected_revision': 2, 'payload': {}, 'latest': True}, None]
+    # The page's own Undo, as the history sends it; one that is out of date is refused.
+    back = {'expected_revision': listed[0]['undo']['expected_revision'], 'confirmed': True, 'reason': 'Synthetic undo'}
+    assert client.post(address + '/undo', json=back).json()['remember_me_days'] == 45
+    assert client.post(address + '/undo', json=back).status_code == 409
+
+
+def test_a_deleted_provider_comes_back_from_its_last_delete_only(h):
+    from .test_score_check_ai import profile
+    from .api_command_cases import scoring
+    scoring(h)
+    row, reason = profile(h, enabled=True), {'reason': REASON}
+    revision = row['revision']
+
+    def undos():
+        return [entry.get('undo') for entry in entries(h, 'operator', 'ai_provider') if 'provider_deleted' in said(entry)]
+    for deletes in (1, 2):
+        h.command('operator', 'ai_provider.delete', reason, row['id'], revision)
+        latest, *older = undos()
+        assert latest == {'kind': 'ai_provider.restore', 'target_id': row['id'], 'expected_revision': revision + 1, 'payload': {}, 'latest': True}
+        assert older == [None] * (deletes - 1)
+        restored = redo(h, 'operator', latest)['profile']
+        revision = restored['revision']
+        assert not restored['enabled'] and undos() == [None] * deletes
+
+
 def test_ai_provider_and_github_say_changed_and_never_a_key(h, monkeypatch):
     from .test_github_integrations import KEY, REPO, TOKEN
     from .test_score_check_ai import profile
@@ -583,3 +615,90 @@ def test_an_organisation_of_thousands_of_departments_asks_no_more_of_the_databas
     # One read more names the page's departments, one more checks the cursor's row; no query carries a list of departments.
     assert len(many) <= len(few) + 1 and len(further) <= len(few) + 3, (len(few), len(many), len(further))
     assert max(bound for _, bound in many + further) <= 20
+
+
+HISTORY_TABLES = ('definition_history', 'notification_policy_versions', 'planning_settings_versions')
+
+
+def history_rows_read(engine, ask):
+    """(the answer, rows PostgreSQL read from each history table, the scans that read them), from its own plans."""
+    from sqlalchemy import event
+    read, scans = dict.fromkeys(HISTORY_TABLES, 0), []
+
+    def walk(node):
+        table = node.get('Relation Name')
+        if table in read:
+            rows = sum(node.get(key, 0) for key in ('Actual Rows', 'Rows Removed by Filter', 'Rows Removed by Index Recheck'))
+            read[table] += rows * node['Actual Loops']
+            scans.append((table, node['Node Type'], node.get('Index Name'), rows * node['Actual Loops']))
+        for child in node.get('Plans', []):
+            walk(child)
+
+    def listen(connection, _cursor, statement, parameters, _context, _many):
+        if statement.startswith('SELECT') and any(table in statement for table in HISTORY_TABLES):
+            with connection.connection.cursor() as cursor:
+                cursor.execute('EXPLAIN (ANALYZE, FORMAT JSON) ' + statement, parameters)
+                walk(cursor.fetchone()[0][0]['Plan'])
+    event.listen(engine, 'before_cursor_execute', listen)
+    try:
+        return ask(), read, scans
+    finally:
+        event.remove(engine, 'before_cursor_execute', listen)
+
+
+@pytest.mark.postgres
+def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg):  # noqa: F811
+    """By rows read, never by time, as the production role: the first page, one in the middle, one near the start, and one
+    that goes on from a save another table keeps."""
+    from sqlalchemy import text
+    h, engine = runtime, pg.app.state.engine
+    grant_branding_editor(pg)
+    with transaction(engine, write=True) as db:
+        siblings = [m.Department(organisation_id=h.seed['organisation_id'], name=f'Synthetic sibling {n}') for n in range(3)]
+        db.add_all(siblings)
+        db.flush()
+        homes = [h.seed['department_id'], *(row.id for row in siblings)]
+    shared = {'d': homes[0], 'o': h.seed['organisation_id'], 'a': h.seed['identities']['admin'], 'r': REASON, 'homes': homes,
+              'kinds': [*settings_history.DEPARTMENT_KINDS], 'policy': json.dumps(s.NotificationPolicy().model_dump(mode='json'))}
+    # One save a minute, turning through the kinds, and for the shared settings through the departments.
+    said_by = ("timestamptz '2020-01-01' + n * interval '1 minute', CAST(:a AS text), CAST(:r AS text) "
+               'FROM generate_series(CAST(:first AS int), CAST(:last AS int)) n')
+    anywhere = '(CAST(:homes AS text[]))[n % 4 + 1]'
+    logged = (
+        ('CAST(:d AS text)', '(CAST(:kinds AS text[]))[n % 5 + 1]', 'CAST(:d AS text)',
+         "'swap_open_offer_cap', n, 'session_max_hours', n, 'bulk_settings', json_build_object('bulk_direct_max', n), "
+         "'display_settings', json_build_object('names_default', n::text)"),
+        (anywhere, "'organisation_settings'", 'CAST(:o AS text)', "'name', n::text"),
+        (anywhere, "'application_branding'", "'application'",
+         "'data', json_build_object('app_name', n::text), 'previous', json_build_object('app_name', (n - 1)::text)"))
+    versions = (('notification_policy_versions', 'CAST(:policy AS json)', 'effective_from, ', 'now(), '),
+                ('planning_settings_versions', "CAST('{}' AS json)", '', ''))
+    found, first = {}, 100
+    for last in (1_000, 50_000):
+        values = {**shared, 'first': first, 'last': last}
+        with transaction(engine, write=True) as db:
+            for home, kind, target, snapshot in logged:
+                db.execute(text('INSERT INTO definition_history (id, revision, department_id, kind, object_id, object_revision, '
+                                'snapshot, created_at, actor_id, reason) SELECT gen_random_uuid()::text, 1, '
+                                f'{home}, {kind}, {target}, n, json_build_object({snapshot}), {said_by}'), values)
+            for table, definition, column, value in versions:
+                db.execute(text(f'INSERT INTO {table} (id, revision, department_id, definition, {column}created_at, actor_id, reason) '
+                                f'SELECT gen_random_uuid()::text, n, CAST(:d AS text), {definition}, {value}{said_by}'), values)
+        with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as db:
+            for table in HISTORY_TABLES:
+                db.execute(text('ANALYZE ' + table))
+            at = dict(db.execute(text('SELECT object_revision, id FROM definition_history WHERE object_id = :d'), shared).all())
+            elsewhere = db.scalar(text('SELECT id FROM notification_policy_versions WHERE revision = :n'), {'n': last // 2})
+        for place, cursor in (('first', None), ('middle', at[last // 2]), ('start', at[110]), ('elsewhere', elsewhere)):
+            page, read, scans = history_rows_read(h.app.state.engine, lambda: h.get('admin', PATH + '?limit=30' + (f'&cursor={cursor}' if cursor else '')))
+            assert page['entries'], place
+            found[place, last] = read, scans
+        first = last + 1
+    for place in ('first', 'middle', 'start', 'elsewhere'):
+        (short, _), (long, scans) = found[place, 1_000], found[place, 50_000]
+        # Fifty times the saves: the newest page reads the same rows, one far back a few one-row looks more to find its place.
+        assert all(long[table] <= short[table] + (0 if place == 'first' else 100) for table in HISTORY_TABLES), (place, short, long)
+        assert sum(long.values()) <= 600, (place, long)
+        assert max(rows for *_, rows in scans) <= settings_history.BATCH, (place, scans)
+        assert {index for table, _, index, _ in scans if table == 'definition_history'} == {
+            'uq_definition_history_department_object_revision'}, (place, scans)

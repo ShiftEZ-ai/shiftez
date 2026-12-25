@@ -6,7 +6,7 @@
 import {alive,announce,avatar,button,confirmAction,departmentTimeZone,duration,el,emptyLine,formatDay,formatTime,departmentToday,iconButton,notify,plural,readFailed,segmented,toLocal,weekdayNames,withIcon} from './dom.js';
 import {skeleton} from './loading.js';
 import {addDays} from './planner_logic.js';
-import {command,get,onSessionReset,sessionChanged} from './api.js';
+import {command,get,onSessionReset,request,sessionChanged} from './api.js';
 import {dockPanel} from './side_panel.js';
 import {GENERATION_TIME_FIELDS,PWA_NOTIFICATION_EVENTS,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,type SettingChange,type SettingsHistory,type SettingsHistoryEntry,type SettingsUndo} from './generated.js';
 import {kindLabel} from './config_kinds.js';
@@ -99,7 +99,13 @@ const TOGETHER:Record<string,string>={
   'notification.policy.undo':'All notification settings go back together.',
   'planning.settings.rollback':'Rota Coordinators and private draft limits go back together.',
   'branding.undo':'Every department shows the name and logos from before this change.',
+  'auth.config.undo':'The settings before it come back, with the client secret they had.',
+  'ai_provider.restore':'The provider comes back turned off, with its key.',
 };
+/** Sign-in is saved outside the command bus, so its Undo is its own address. */
+const goBack=(u:SettingsUndo,reason:string)=>u.kind==='auth.config.undo'
+  ?request<Row>('/api/admin/auth-config/undo',{method:'POST',body:JSON.stringify({expected_revision:u.expected_revision,confirmed:true,reason})})
+  :command<Row>(u.kind,{...u.payload,reason},u.target_id||undefined,u.expected_revision);
 /** Pages whose settings every department shares: a save from another one names it. */
 const SHARED=['branding','sign_in'];
 
@@ -155,8 +161,8 @@ export function settingsHistory(kind:string){
         // Asked at the press: the page beside this list can be edited while it is open.
         if(hosts.get(kind)?.dirty?.()){notify('Save or discard your changes first.','info');return;}
         confirmAction(title,TOGETHER[u.kind]||'',async reason=>{
-          const result=await command<Row>(u.kind,{...u.payload,reason},u.target_id||undefined,u.expected_revision);
-          notify(u.latest?'Change undone.':'Earlier settings restored.');await hosts.get(kind)?.done(result);if(alive(box))void page(true);},label);},{class:'bare'});};
+          const result=await goBack(u,reason);
+          notify(u.latest?'Change undone.':'Earlier settings restored.');await hosts.get(kind)?.done(result);if(alive(box))void page(true);},label,undefined,false,u.kind==='auth.config.undo');},{class:'bare'});};
     const add=(e:SettingsHistoryEntry)=>{const at=toLocal(e.at,departmentTimeZone()).slice(0,10);
       if(at!==day){day=at;group=el('ul',{class:'sh-group'});list.append(el('h3',{class:'sh-day'},dayWords(at)),group);}
       group!.append(saveRow(e,all,undoOf(e.undo)));count++;};

@@ -4,7 +4,10 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, wait_held  # noqa: F401
+from apps.api.db import transaction
+
+from .test_browser import browser, live_server, navigate, reads_settled, sign_in, wait_held  # noqa: F401
+from .test_browser_operator_role_coverage import unread_item
 from .test_browser_published_changes import published
 
 pytestmark = pytest.mark.browser
@@ -64,5 +67,56 @@ def test_a_live_check_that_changes_nothing_draws_nothing_again(browser, live_ser
         page.wait_for_function('() => window.draws >= 2')
         expect(view).to_be_visible()
         assert page.evaluate(draws) == 2
+    finally:
+        context.close()
+
+
+def test_marking_a_notice_read_in_the_inbox_reads_and_draws_nothing_else(browser, live_server, h):
+    """Mark as read sends its command and nothing more: the reply says what the card, the counts and the bell now show.
+    The other cards stay, the focus goes to the next one, and the last unread notice still leads to the whole list."""
+    with transaction(h.app.state.engine, write=True) as db:
+        for title in ('First speed item', 'Second speed item'):
+            unread_item(db, h, h.seed['identities']['staff'], title)
+    unread = h.get('staff', '/api/notifications')['unread_total']
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    try:
+        navigate(page, 'inbox')
+        first = page.get_by_role('button', name='Mark as read: First speed item', exact=True)
+        expect(first).to_be_visible()
+        expect(page.locator('.topbar .bell')).to_have_attribute('aria-label', f'Inbox · {unread} unread')
+        reads_settled(page)
+        page.evaluate("document.querySelector('#main').dataset.kept = '1'")
+        sent = []
+        page.on('request', lambda r: sent.append(r.url) if '/api/' in r.url and '/api/pulse' not in r.url else None)
+        first.click()
+        expect(page.get_by_text('First speed item', exact=True)).to_have_count(0)
+        expect(page.locator('.topbar .bell')).to_have_attribute('aria-label', f'Inbox · {unread - 1} unread')
+        expect(page.locator('#main[data-kept] .note-main').first).to_be_focused()
+        assert [url.split('/api/')[1] for url in sent] == ['commands']
+        for _ in range(unread - 1):
+            left = page.locator('#main .note-ack').count()
+            page.locator('#main .note-ack').first.click()
+            expect(page.locator('#main .note-ack')).to_have_count(left - 1)
+        expect(page.get_by_text('First speed item', exact=True)).to_be_visible()  # nothing unread: the whole list
+    finally:
+        context.close()
+
+
+def test_the_inbox_measures_its_messages_without_writing_what_they_already_say(browser, live_server, h):
+    """Whether a message is cut is read for every notification; "More" is written only on one that is, never on the rest:
+    each write made the browser style the page again."""
+    with transaction(h.app.state.engine, write=True) as db:
+        for number in range(12):
+            unread_item(db, h, h.seed['identities']['staff'], f'Speed item {number}')
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    try:
+        page.evaluate("""() => {window.writes = 0; new MutationObserver(all => {
+          window.writes += all.filter(r => r.target.classList.contains('note-more')).length;
+        }).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['hidden']});}""")
+        navigate(page, 'inbox')
+        expect(page.locator('#main .note-item')).not_to_have_count(0)
+        assert page.locator('#main .note-item').count() >= 12
+        reads_settled(page)
+        assert page.evaluate('window.writes') == 0
     finally:
         context.close()

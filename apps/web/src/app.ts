@@ -13364,17 +13364,18 @@ const noteTitle=(n:Row)=>n.kind==='rule'?ruleNoticeOf(n).text:String(n.title);
 /** A duty reminder's stored text names no time; its current start comes only from the live Inbox link. */
 const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
   ?`Your published duty starts ${departmentDateTime(String(n.link.duty_start))}.`:String(n.message||'');
-function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
+function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
   const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
   // A message is whole where it must be acknowledged, and on a phone; elsewhere a cut one says so and opens in place.
   const words=el('span',{class:'note-msg'},noteMessage(n)),more=el('button',{type:'button',class:'link-button small note-more',hidden:true,'aria-expanded':'false','aria-label':'More: '+title},'More');
   const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
     el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),words),
-    owed?button('I acknowledge',async()=>{await acknowledge(n);after();},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
-      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack',once:true}));
+    owed?button('I acknowledge',async()=>{after(await acknowledge(n));},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
+      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{after(await ackNote(n));},{class:'bare note-ack',once:true}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
   item.append(more);
-  observeSize(words,()=>{if(!item.classList.contains('open'))more.hidden=words.scrollHeight<=words.clientHeight+1;});
+  // Written only when it changes: writing it again made the browser style the page once for each notification.
+  observeSize(words,()=>{const whole=words.scrollHeight<=words.clientHeight+1;if(!item.classList.contains('open')&&more.hidden!==whole)more.hidden=whole;});
   more.addEventListener('click',()=>{const open=item.classList.toggle('open');more.setAttribute('aria-expanded',String(open));more.textContent=open?'Show less':'More';more.setAttribute('aria-label',`${more.textContent}: ${title}`);});
   // maintenance: a published change says which of your own duties went and came (the message is only a short summary).
   const dc=n.duty_changes as {removed?:Row[];added?:Row[]}|undefined,line=(x:Row,word:string)=>el('li',{},el('span',{class:'muted'},word+' '),
@@ -13459,7 +13460,7 @@ async function inboxPage(target:HTMLElement){
   inboxDefaulted=me!.identity_id;
   // `totals`: the server's counts for the latest read (maintenance); `messages`: every page read so far.
   const messages:Row[]=[...page.notifications];let totals=page;
-  inboxSnapshot=inboxSig(page.notifications);
+  let first:Row[]=page.notifications;inboxSnapshot=inboxSig(first);
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
     unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
@@ -13486,7 +13487,7 @@ async function inboxPage(target:HTMLElement){
     const run=inboxRead(path).then(r=>{if(reading===mine)reading=0;
       if(!r||path!==inboxPath()||!target.isConnected)return;
       loadedPath=path;messages.splice(0,messages.length,...r.notifications);totals=r;
-      rememberTotals(unreadOnly,r,q);inboxSnapshot=inboxSig(r.notifications);sayMore();table.refresh(true);},
+      rememberTotals(unreadOnly,r,q);first=r.notifications;inboxSnapshot=inboxSig(first);sayMore();table.refresh(true);},
       e=>{if(reading===mine)reading=0;if(requestedPath===path)requestedPath=loadedPath;sayMore();
         if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('notifications')+' ');return false;})
       .finally(()=>{if(inflight===run)inflight=null;});
@@ -13496,7 +13497,8 @@ async function inboxPage(target:HTMLElement){
     const key=unreadOnly+':'+q;if(countCache.has(key))return countCache.get(key);
     if(!pendingCounts.has(key)){pendingCounts.add(key);
       void background<NotificationList>(inboxPath(0,unreadOnly,1)).then(r=>{pendingCounts.delete(key);
-        if(!target.isConnected)return;countCache.set(key,r.total??r.notifications.length);
+        // Kept also while the page is still being built: dropped, it was asked for again at the next press.
+        countCache.set(key,r.total??r.notifications.length);
         if(!q&&typeof r.unread_total==='number')countCache.set('true:',r.unread_total);table.refreshToolbar();},
         ()=>{pendingCounts.delete(key);});}
     return undefined;};
@@ -13508,11 +13510,24 @@ async function inboxPage(target:HTMLElement){
     // The server's counts for both views (without capping either at one page of rows).
     views:()=>[{label:'All notifications',filters:{} as Record<string,string[]>,count:viewCount(false)},{label:'Unread',filters:{read:['Unread']},count:viewCount(true)}],
     columns:[
-      {key:'note',label:'Notification',text:n=>`${n.title} ${n.message}`,cell:n=>noteItem(n,()=>void refresh(),'div')},
+      {key:'note',label:'Notification',text:n=>`${n.title} ${n.message}`,cell:n=>noteItem(n,saved=>marked(n,saved),'div')},
       {key:'day',label:'Day',hidden:true,ordered:true,facet:day,sort:n=>String(n.created_at),cell:()=>null},
       {key:'kind',label:'Kind',hidden:true,facet:n=>noteKindOf(n)[2],cell:()=>null},
       {key:'read',label:'Read',hidden:true,facet:n=>noteRead(n)?'Read':'Unread',options:['Unread','Read'],cell:()=>null},
     ]});
+  // One marked read here changes its card and the counts, and the reply holds both: nothing is read or drawn again. When it
+  // moved more than that one (a reminder of the same announcement), or was the last unread, the page is drawn from a new read.
+  function marked(n:Row,saved:Row){
+    const row=saved.notification as Row|undefined,at=messages.findIndex(x=>x.id===n.id),left=saved.unread_total;
+    if(!row||at<0||reading||loadingMore||!left||Number(totals.unread_total)-left!==(noteRead(n)?0:1)){void refresh();return;}
+    const unreadOnly=inboxUnreadOnly(),gone=unreadOnly&&!noteRead(n),changed=(list:Row[])=>list.flatMap(x=>x.id!==n.id?[x]:gone?[]:[row]);
+    first=changed(first);inboxSnapshot=inboxSig(first);messages.splice(0,messages.length,...changed(messages));
+    totals={...totals,unread_total:left,total:totals.total===undefined?undefined:totals.total-(gone?1:0)};
+    for(const key of [...countCache.keys()])if(key.startsWith('true:'))countCache.delete(key);
+    rememberTotals(unreadOnly,totals);showUnread(left);sayMore();table.refresh();
+    if(!document.activeElement||document.activeElement===document.body){
+      const items=target.querySelectorAll<HTMLElement>('.note-main');items[Math.min(at,items.length-1)]?.focus({preventScroll:true});}
+  }
   target.append(el('section',{class:'panel inbox-panel'},table.root,more));
   // Opened on Unread or a saved view changed the server query: read again for what is shown.
   if(page&&inboxPath()!==loadedPath)void reload();

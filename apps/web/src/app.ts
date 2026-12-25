@@ -117,7 +117,7 @@ import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,COVER_ALERT_LEAD_TIMES,NOTIC
 import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
-import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
+import {openRulesWords,allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
@@ -9391,9 +9391,9 @@ function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
       // Rules that ask the same thing for the same reason read as one row with a count (a department can have hundreds).
       const same=new Map<string,{names:string[];r:Row}>();
       for(const r of result.rules){const k=String(JSON.stringify([r.applies,ruleSentence(r.rule),r.why]));const g=same.get(k);if(g)g.names.push(String(r.name));else same.set(k,{names:[String(r.name)],r});}
-      const applying=result.rules.filter(r=>r.applies).length,left=result.incomplete;
+      const applying=result.rules.filter(r=>r.applies).length,open=openRulesWords(result.incomplete.map(r=>String(r.name)));
       // Never a line silently missing: rules with too many kinds of session to try are named above what was found.
-      const partial=left.length?el('p',{class:'notice warning',role:'note'},el('strong',{},`${plural(left.length,'rule')} could not be worked out for this day: `),left.map(r=>String(r.name)).join(', ')):'';
+      const partial=open?el('p',{class:'notice warning',role:'note'},open):'';
       // One row per rule (P-06): its name and sentence, the numbers, a badge only when a more specific line replaces it.
       out.replaceChildren(partial,...(result.rules.length?[el('p',{class:'muted'},`${plural(applying,'rule applies','rules apply')}${result.rules.length>applying?` · ${result.rules.length-applying} replaced`:''}.`),
         el('ul',{class:'ph-rows which-rule-rows'},...[...same.values()].map(({names,r})=>profileRow(el('span',{},el('strong',{},names[0]+(names.length>1?' '+moreWords(names.length-1):'')),' · ',ruleSentence(r.rule)),

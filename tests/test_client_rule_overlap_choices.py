@@ -361,7 +361,7 @@ def test_overlap_side_by_side_css_uses_tokens_and_responsive_stacking():
 
 
 def test_only_copies_are_removed_several_at_once_and_a_line_without_effect_says_when_it_counts_again(client_modules):
-    """A line that applies to no one, or has no effect, was judged beside the others: it is removed alone, never with them."""
+    """A line that applies to no one, or is covered, was judged beside the others: it is removed alone, never with them."""
     got = _run_node(client_modules, r"""
         const tpl = gen.RULE_CATALOGUE_V2.find(e => e.id === 'workload_limit');
         const lineA = {

@@ -730,7 +730,7 @@ const RULE_MARKS={numbers:[()=>numbersEl([{text:'2 – 5 → 4'}]),'min – max 
   proposed:[()=>badge('Proposed','info','lg-mark',{icon:'clock'}),'a line waiting for approval'],starts_later:[()=>el('span',{class:'muted'},'Starts later'),'not in force yet'],ended:[()=>el('span',{class:'muted'},'Ended'),'no longer in force'],
   no_one:[()=>badge('No one','warn','lg-mark'),'reaches no active person today'],gives_way:[()=>badge('Gives way','warn','lg-mark'),'a more specific line wins for some people'],overlaps:[()=>badge('Overlaps','warn','lg-mark'),'another line covers the same people'],
   overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','warn','lg-mark'),'two lines apply to the same people'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('Weaker','warn','lg-mark'),'weaker than another line'],
-  pool_shortfall:[()=>badge('Cannot be met','err','lg-mark'),'asks for more than there can be'],no_effect:[()=>badge('No effect','warn','lg-mark'),'another line already holds'],
+  pool_shortfall:[()=>badge('Cannot be met','err','lg-mark'),'asks for more than there can be'],no_effect:[()=>badge(TERMS.covered,'warn','lg-mark'),'a tighter line is always reached first'],
   safety:[()=>el('span',{class:'rk-lockmark lg-mark','aria-hidden':'true'},icon('lock')),'protects safety: can only be made stricter'],waiting:[()=>badge(WAITING,'info','lg-mark',{icon:'clock'}),'read only until approved or declined'],attention:[()=>badge('Needs attention',statusTone('attention'),'lg-mark',{icon:'alert'}),'open the issues to fix'],must_fix:[()=>badge('Must fix','err','lg-mark'),'blocks the rule until fixed'],consolidate:[()=>badge('Consolidate','warn','lg-mark'),'could be merged with other lines'],off:[()=>el('span',{class:'lg-off lg-mark','aria-hidden':'true'}),'Off: not in force'],
   instead:[()=>badge('replaces','neutral'),'the line above, for its people'],also:[()=>el('span',{class:'rt-rel rt-also'},'also applies'),'with the line above'],applies:[()=>badge('applies','ok'),'what holds here'],replaced:[()=>el('span',{class:'rt-rel rt-also'},'replaced'),'a more specific line applies']} satisfies Record<string,[()=>HTMLElement,string]>;
 export type RuleMarkKey=keyof typeof RULE_MARKS;
@@ -2486,13 +2486,13 @@ export const issueMark=(kind:string):{text:string;tone:'warn'|'err'}=>kind.start
   :kind==='split_order'?{text:'⚠ Split order',tone:'warn'}
   :kind==='already_ended'?{text:'⚠ Already ended',tone:'warn'}
   :kind==='pool_shortfall'||kind==='impossible'?{text:'⚠ Cannot be met',tone:'err'}
-  :kind==='no_effect'?{text:'⚠ No effect',tone:'warn'}
+  :kind==='no_effect'?{text:'⚠ '+TERMS.covered,tone:'warn'}
   :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
     tone:kind==='weaker'||kind==='both'?'warn':'err'};
 /** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
 export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');
 /** The check's warnings by kind, as a line's issue title. */
-const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',impossible:'Cannot be met',no_effect:'No effect',
+const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',impossible:'Cannot be met',no_effect:TERMS.covered,
   split_order:'Placement order split across rules',already_ended:'Already ended',
   companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */

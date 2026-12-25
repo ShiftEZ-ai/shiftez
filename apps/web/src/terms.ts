@@ -36,6 +36,8 @@ const safetyProtection = 'Rota adjustments may only tighten protection. Reducing
 export const VARIES = 'varies';
 
 export const TERMS = {
+  // A line a tighter must always comes before (packages/domain/rule_no_effect.py, whose sentence is shown as it is).
+  covered: 'Covered',
   leaveIncomplete: 'Leave may be incomplete for these days',
   /** A rule's strength in words, wherever an outline or a colour shows it. */
   mustHold: 'must hold', onlyPreferred: 'only preferred',

@@ -105,7 +105,7 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   counting_ends:{label:'Counting ends early',tone:'warn',level:'could',about:'a counting period ends before the line stops applying'},
   nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
   impossible:{label:'Cannot be met',tone:'err',level:'must',about:'lines in force ask for more than others allow'},
-  no_effect:{label:'No effect',tone:'warn',level:'could',about:'other lines already hold wherever it does'},
+  no_effect:{label:TERMS.covered,tone:'warn',level:'could',about:'a tighter line is always reached first'},
   blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
 const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};

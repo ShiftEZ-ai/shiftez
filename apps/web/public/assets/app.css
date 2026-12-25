@@ -981,6 +981,17 @@ button.health-pill:hover{filter:brightness(.97)}
 .popover .menu-list.sched-tools{max-height:none;overflow:visible}
 /* The draft switcher: wide enough that every rota's dates and status show whole (DESIGN: dates are never cut) */
 .picker:has([data-drafts]):not(.sheet){min-width:min(460px,calc(100vw - 24px))}
+/* Its rows: the name over its dates, then whose it is and its state. The row under the pointer or the arrow keys is boxed
+   in the accent (3:1, kept in forced colours); the draft open now has the tick and the heavier name, never the box. */
+.picker[aria-label=Drafts] .picker-row{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:0 var(--space-2)}
+.picker[aria-label=Drafts] .picker-row.active{background:var(--accent-soft);outline:2px solid var(--accent);outline-offset:-2px}
+.picker[aria-label=Drafts] .picker-row.active .badge.ok{background:var(--surface)}  /* its own tint is the row's */
+.picker[aria-label=Drafts] .picker-row.chosen .picker-label{font-weight:650}
+.picker[aria-label=Drafts] .picker-hint{grid-area:2/2;margin:0;padding:0;max-width:none;white-space:normal}
+.picker[aria-label=Drafts] .picker-row.active .picker-hint{color:var(--ink-2)}
+.picker[aria-label=Drafts] .picker-meta{grid-area:1/3/span 2;margin:0;padding:0}
+.draft-marks,.draft-whose{display:inline-flex;align-items:center;gap:var(--space-2)}
+.draft-whose{gap:var(--space-1)}.draft-whose .icon{width:14px;height:14px}
 /* A step or view change waiting for its data: the old view stays, dimmed once the wait passes 300 ms */
 .schedule-view[aria-busy="true"]{opacity:.55;transition:opacity .15s ease .3s}
 .schedule-view[data-reading] .iss-mark{filter:grayscale(1)}  /* D59: the last check's marks, kept (grey) until the whole rota is in */
@@ -4719,6 +4730,7 @@ button.sd-rota{cursor:pointer}button.sd-rota:hover{background:var(--hover)}
 .sd-bar.key{position:static;display:inline-block;height:8px;width:22px;min-width:0;padding:0;border-radius:var(--r-full);background:var(--duty)}.sd-bar.key.draft{background:var(--duty-bg);border:1.5px dashed var(--duty)}.sd-bar.key.cancelled{background:var(--control-line)}
 /* Layers inside the View popover. */
 .sd-layer{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-1) var(--space-2);border-radius:var(--r-sm);font-size:var(--text-sm)}
+label.sd-layer:hover{background:var(--accent-soft);outline:2px solid var(--accent);outline-offset:-2px}  /* as a row of the Drafts list */
 .sd-layer .issue-text{flex:1;min-width:0}
 .sd-layer input{accent-color:var(--accent);margin:0}
 .sd-layer .check,.sd-layer label{margin:0}

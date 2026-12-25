@@ -335,6 +335,74 @@ def test_override_audit_names_blocker_without_private_reason(h):
             event.detail['assignment_override_blockers']
 
 
+def one_duty_in_a_row(h, person_id):
+    h.policy({'kind': 'max_consecutive_days', 'maximum': 1}, {'person_id': person_id}, exception=True)
+    return 'CONSECUTIVE_DAYS'
+
+
+@pytest.mark.parametrize('kinds', [('approved_leave', 'zero_limit'), ('rotation', 'zero_quota'),
+                                   ('protected_time', 'exception'), ('exception', 'zero_quota'),
+                                   ('approved_leave', 'rotation', 'zero_hours')], ids='+'.join)
+def test_override_audit_names_every_rule_the_panel_showed(h, kinds):
+    """#4664: leave, an away rotation or an excepted rule no longer hides the other broken rules from the record."""
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace(), '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[person])['workspace']
+    workspace = h.shift(workspace, START, END, people=[])['workspace']
+    target = next(row for row in h.detail(workspace)['shifts'] if not row['participants'])
+    codes = {one_duty_in_a_row(h, person) if kind == 'exception' else absence(h, kind) for kind in kinds}
+    options = h.client('coordinator').post('/api/planner/fill-options', json={
+        'workspace_id': workspace['id'], 'shift_id': target['id'], 'expected_revision': workspace['revision']}).json()
+    shown = next(row for row in options['candidates'] if row['person_id'] == person)
+    assert shown['override_allowed'] is True
+    assert {f['code'] for f in shown['findings'] if f['severity'] == 'error'} == codes
+    h.command('coordinator', 'shift.update', payload(h, workspace, target, override_reason=REASON), revision=workspace['revision'])
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'shift.update').order_by(
+            m.AuditEvent.created_at.desc(), m.AuditEvent.id.desc())).first()
+        recorded = event.detail['assignment_override_blockers']
+    assert {row['code'] for row in recorded} == codes
+    assert len(recorded) == len({json.dumps(row, sort_keys=True) for row in recorded})
+    # Codes and record ids only, as before: never a rule's or a leave's own words, dates or reason.
+    for row in recorded:
+        assert row['person_id'] == person
+        assert row.keys() - {'code', 'person_id'} == {{'UNAVAILABLE': 'availability_id', 'EXTERNAL_ROTATION': 'rotation_id'}
+                                                      .get(row['code'], 'rule_id')}
+
+
+def test_override_audit_leaves_out_a_rule_that_is_not_broken(h):
+    person, other = h.seed['people'][:2]
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    availability(h, person, 'approved_leave')
+    one_duty_in_a_row(h, person)
+    h.policy({'kind': 'max_hours', 'hours': 1, 'window': 'week'}, {'person_id': other})
+    target = h.detail(workspace)['shifts'][0]
+    h.command('coordinator', 'shift.update', payload(h, workspace, target, override_reason=REASON), revision=workspace['revision'])
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'shift.update').order_by(
+            m.AuditEvent.created_at.desc(), m.AuditEvent.id.desc())).first()
+        assert [row['code'] for row in event.detail['assignment_override_blockers']] == ['UNAVAILABLE']
+
+
+def test_a_change_of_several_sessions_breaks_no_rule_on_a_reason_and_records_none(h):
+    """A reason sent with a bulk edit admits nobody: the conflict stays an error, so there is no decision to record."""
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace(), START, END, people=[])['workspace']
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    absence(h, 'approved_leave')
+    absence(h, 'zero_limit')
+    shifts = h.detail(workspace)['shifts']
+    saved = h.command('coordinator', 'bulk.apply', {'reason': 'Staff both sessions', 'items': [
+        {'item_kind': 'shift.update', 'target_id': workspace['id'], 'expected_revision': workspace['revision'],
+         'payload': payload(h, workspace, row, start=row['start'], end=row['end'], people=[person], override_reason=REASON)}
+        for row in shifts]})
+    assert saved['counts']['changed'] == 2
+    detail = h.detail(workspace)
+    assert [p['override_reason'] for row in detail['shifts'] for p in row['participants']] == [None, None]
+    assert {'UNAVAILABLE', 'MAX_DUTIES'} <= {f['code'] for f in detail['workspace']['validation']['findings'] if f['severity'] == 'error'}
+    with transaction(h.app.state.engine) as db:
+        assert not any('assignment_override_blockers' in (event.detail or {}) for event in db.scalars(select(m.AuditEvent)))
+
+
 def test_moving_existing_assignment_into_leave_requires_reason(h):
     workspace = h.shift(h.workspace(), start='2026-10-05T08:00:00+02:00',
                         end='2026-10-05T12:00:00+02:00')['workspace']

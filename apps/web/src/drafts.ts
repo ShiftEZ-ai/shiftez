@@ -62,9 +62,10 @@ export function designateDraft(w:Row,done:()=>unknown){
     'Make it the rota',el('p',{class:'span-2'},'Every scheduling group edits its own people in it. Other drafts stay as they are.'));
 }
 let coordinators:Promise<string[]>|null=null;
-/** The configured Rota Coordinators (planning settings), read once per page load; the reply's one type is the contract's. */
+/** The configured Rota Coordinators (planning settings), read once per page load; the reply's one type is the contract's.
+ *  A failed read rejects and is asked again next time: it never answers "none". */
 export const rotaCoordinators=()=>coordinators||=get<PlanningSettingsRead>('/api/planning-settings')
-  .then(r=>r.definition.coordinator_identity_ids).catch(e=>{coordinators=null;if(sessionChanged(e))throw e;return [];});
+  .then(r=>r.definition.coordinator_identity_ids).catch(e=>{coordinators=null;throw e;});
 window.addEventListener('rota-saved',e=>{if(String((e as CustomEvent).detail?.kind||'').startsWith('planning.settings'))coordinators=null;});
 
 // ---- maintenance · Merge into rota (P2-BE `workspace.merge.preview` / `.apply`) ----

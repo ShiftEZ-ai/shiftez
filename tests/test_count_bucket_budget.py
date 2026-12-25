@@ -213,3 +213,39 @@ def test_maximum_bucket_line_at_department_scale(maximum_department_bucket_expan
 def test_maximum_bucket_line_at_department_scale_cpu_budget(maximum_department_bucket_expansion):
     _, elapsed, _ = maximum_department_bucket_expansion
     assert elapsed < 2
+
+
+@pytest.mark.parametrize('asked_for', ['a rule being edited', 'a loaded rota'])
+@pytest.mark.parametrize('number', [None, 1], ids=['no number', 'a number'])
+def test_a_line_for_each_of_many_clinics_asks_about_each_of_them_once(monkeypatch, asked_for, number):
+    """Whom and where such a line reaches: one copy for each clinic, but the whole line is judged once for a person, a session
+    or a place. Four times the clinics are four times the questions, not sixteen times."""
+    from datetime import datetime, timezone
+    from packages.contracts.schemas import PolicyDefinition
+    from packages.domain.rule_map import reach
+    from tests.rota_strategies import CLINIC, DEPARTMENT, snapshot, uid
+
+    def asked(clinics):
+        data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-14', 'people': 3, 'duties': [[0, 'day'], [1, 'night']], 'rules': [], 'leave': [],
+                         'cover': {'day': [0, None], 'night': [0, None]}, 'placed': [[0, 0]]})
+        ids = [CLINIC, *(uid(f'clinic {n}') for n in range(1, clinics))]
+        data['services'] = {sid: {**data['services'][CLINIC], 'id': sid} for sid in ids}
+        if asked_for == 'a rule being edited':
+            del data['workspace'], data['shifts']
+        lines = [{'id': uid('each'), 'where': tree(condition('service_ids', ids, count='each')), 'numbers': {'max': {'value': number, 'level': 'mandatory'}}},
+                 {'id': uid('all'), 'numbers': {'max': {'value': 9, 'level': 'mandatory'}}}]
+        rule = {'kind': 'catalogue', 'id': 'people_per_session', 'catalogue_version': 2, 'lines': lines}
+        policy = {'id': uid('rule'), 'name': 'Synthetic', 'kind': 'catalogue', 'department_id': DEPARTMENT, 'status': 'active', 'active': True, 'revision': 1,
+                  'starts_on': '2020-01-01', 'ends_on': None, 'definition': PolicyDefinition.model_validate({'rule': rule}).model_dump(mode='json')}
+        data['policies'], calls = [policy], []
+        with monkeypatch.context() as patched:
+            for name in ('_possible', '_buckets', '_line_values'):
+                real = getattr(conditions, name)
+                patched.setattr(conditions, name, lambda *a, real=real, **k: calls.append(1) or real(*a, **k))
+            found = reach(data, [policy], datetime(2027, 6, 14, tzinfo=timezone.utc), datetime(2027, 6, 19, tzinfo=timezone.utc), details=True)
+        rows = [row for row in found['details'][policy['id']]['lines'] if row['line_id'] == uid('each')]
+        assert len(rows) == clinics and all(len(row['people']) == 3 for row in rows)
+        assert sum(len(row['clinics']) for row in rows) == (clinics if asked_for == 'a rule being edited' else 1)
+        return len(calls)
+    few, more, many = (asked(clinics) for clinics in (50, 100, 200))
+    assert more <= 2.2 * few and many <= 2.2 * more, (few, more, many)

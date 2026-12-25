@@ -11,6 +11,7 @@ import {teamView,rankOn} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
+import {appliesWords} from './rule_view.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {sessionPlace} from './schedule_item.js';
 import {hoursNow} from './person_hours.js';
@@ -40,7 +41,7 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
     const mine=++serial;box.replaceChildren(skeleton('lines','Loading…'));
     try{
       const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
-      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card`),
+      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card?partial=true`),
         admin||own?get<{contact_types:ContactType[]}>('/api/contact-types').then(r=>r.contact_types):Promise.resolve([] as ContactType[])]);
       if(mine!==serial||generation!==sessionKey()||!box.isConnected)return;
       box.replaceChildren(...draw(ctx,p,card,types,hooks));
@@ -111,8 +112,8 @@ function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLEle
   const away=((card.availability?.availability||[]) as Row[]).filter(r=>Date.parse(String(r.end))>Date.now()).slice(0,2);
   if(away.length)facts.push(['Leave',el('span',{class:'pc-lines'},...away.map(r=>{const last=new Date(Date.parse(String(r.end))-1).toISOString();
     return el('span',{},`${formatDate(String(r.start),zone)} – ${formatDate(last,zone)}${r.label?' · '+r.label:''}`);}))]);
-  if(card.rules){const n=card.rules.length,words=`${n} appl${n===1?'ies':'y'}`;
-    facts.push(['Rules',n&&hooks.tab?button(words,()=>hooks.tab!('rules'),'',{class:'link-button'}):words]);}
+  if(card.rules){const n=card.rules.length,left=card.rules_incomplete||0,words=appliesWords(n,left);
+    facts.push(['Rules',(n||left)&&hooks.tab?button(words,()=>hooks.tab!('rules'),'',{class:'link-button'}):words]);}
   const links=[card.actions.includes('schedule.open')?button('Open in Schedule',()=>ctx.navigate(`schedule/week/${next?toLocal(next.start,zone).slice(0,10):today}?person=${encodeURIComponent(p.id)}`),'',{class:'link-button'}):null,
     card.actions.includes('availability.record')&&hooks.leave?button('Add leave',hooks.leave,'',{class:'link-button'}):null].filter(Boolean) as HTMLElement[];
   if(!facts.length&&!links.length)return null;

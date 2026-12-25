@@ -250,7 +250,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     let reason:AbsenceCategory=recorded!==undefined?recordedReason(recorded):REASONS[0];
     const seg=segmented('Reason',REASONS.map(r=>[r,absenceCategoryWord(r)]),reason,r=>{reason=r as AbsenceCategory;},{labelledBy:'pc-why'});
     const search=panelSearch('Find a person','Person or code',undefined,'wk-search');
-    const list=el('div',{class:'wk-cands','aria-live':'polite'},working('Checking who can take this place…'));
+    const list=el('div',{class:'wk-cands'},working('Checking who can take this place…'));
     // An absence already recorded (approved leave or Can't make it) is not asked again: its reason is said.
     show(el('div',{class:'pc-step'},leaving?recorded!==undefined?el('p',{class:'muted'},`Away · ${recorded||reason}`):el('div',{class:'field'},el('span',{class:'field-label',id:'pc-why'},'Reason'),seg):'',search,list));
     search.focus({preventScroll:true});
@@ -485,7 +485,7 @@ export function openChanges(pub:string,hooks:PublishedHooks){
         const fix=must.length&&s&&(c.kind==='absence'||c.kind==='move')?button('Find someone',()=>{fillFirst=String(s.id);hooks.open(s);},'secondary small'):'';
         return el('li',{},el('span',{class:'role-chip duty-slate home-kind'},el('span',{class:'chip-text'},KIND[c.kind]||c.kind)),
           needText(what,where),closes?badge('Nobody left','warn'):'',state,fix,
-          c.status==='draft'?iconButton(`Undo this change: ${what}`,'undo',async()=>{after(await undoChange(pub,c.id,set()));draw();},{class:'bare'}):el('span',{class:'pc-undo-gap','aria-hidden':'true'}));};
+          c.status==='draft'?iconButton(`Undo this change: ${what}`,'undo',async()=>{after(await undoChange(pub,c.id,set()));draw();},{class:'bare',once:true}):el('span',{class:'pc-undo-gap','aria-hidden':'true'}));};
       const blocked=fixes.length?(places?'Fill the open place to send':`Fix ${plural(fixes.length,'change')} with a must fix to send`):sending?.blocked?`Fix ${plural(sending.findings.length||1,'finding')} to send`:'';
       const why=el('span',{class:'muted',id:'pc-list-why'},!navigator.onLine?'Offline. Send when the connection is back.':blocked);
       const send=withIcon(button(`Send ${plural(unsent.length,'change')} for approval`,async()=>{await sendChanges(pub,{urgency:'routine',reason:`Changes to ${month||'the published rota'}`},hooks);draw();

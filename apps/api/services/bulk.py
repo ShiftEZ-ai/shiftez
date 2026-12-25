@@ -1126,11 +1126,26 @@ def _compact_session_evidence(value):
     return value
 
 
+def _context_first(groups):
+    """The batch's rotas, each after the context draft its check reads. A rota has at most one context draft."""
+    ordered, seen = [], set()
+    for group in groups.values():
+        chain = []
+        while group is not None and group['workspace'].id not in seen:
+            seen.add(group['workspace'].id)
+            chain.append(group)
+            group = groups.get(group['workspace'].context_draft_id)
+        ordered.extend(reversed(chain))
+    return ordered
+
+
 def _finish_session_creation(db, actor, groups):
     from . import planning
     from apps.api.serialization import compact_reply
+    # A check reads its context draft's sessions: every rota's new rows are written before the first check.
     for group in groups.values():
         planning.flush_shift_batch(db, group)
+    for group in _context_first(groups):
         workspace = group['workspace']
         # changed supplies the last revision increment and the one ChangeSet/Undo for the whole draft.
         workspace.revision -= 1

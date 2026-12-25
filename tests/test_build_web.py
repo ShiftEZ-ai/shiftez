@@ -58,6 +58,15 @@ def test_build_web_fails_on_a_new_import_cycle_before_preloading(tmp_path):
     assert not (tmp_path / "apps/web/dist/preloaded").exists()
 
 
+def test_the_compiled_client_carries_no_comments_but_the_icons_attribution(client_modules):
+    """Comments were a quarter of the compressed client; every build (local, CI, image) reads this one file.
+    tsc keeps a "/*!" comment only at the top of a module and with an empty line after it."""
+    settings = json.loads((ROOT / "apps/web/tsconfig.json").read_text(encoding="utf-8"))
+    assert settings["compilerOptions"]["removeComments"] is True
+    first = (client_modules / "wb_icons.js").read_text(encoding="utf-8").splitlines()[0]
+    assert first.startswith("/*!") and "Lucide (LICENSE-lucide)" in first
+
+
 def test_build_web_refuses_unknown_options(tmp_path):
     result = subprocess.run([sys.executable, str(ROOT / "scripts/build_web.py"), "--no-such-option"],
                             cwd=tmp_path, capture_output=True, text=True, timeout=60)

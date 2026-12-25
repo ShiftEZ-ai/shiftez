@@ -1,4 +1,4 @@
-import {el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
@@ -320,8 +320,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function palette(){
     if(!view.palette)return el('div',{class:'rb-palette closed'},iconButton('Show the rotations palette','chevronRight',()=>{view.palette=true;keep();redraw();}),el('span',{'aria-hidden':'true'},'Rotations'));
     const chip=(drop:Drop,extra:Node|null=null)=>el('button',{type:'button',class:`rb-chip${drop.hue?' duty-'+drop.hue:''}`,'data-drop':JSON.stringify(drop),'aria-roledescription':'draggable',
-      'aria-label':`${drop.label}, ${lengthWords_(drop.length)}: drag onto a row, or press Enter to place it on the row last focused`},
-      icon('grip'),drop.kind==='type'?el('span',{class:'tl-dot'}):null,el('span',{class:'rb-chip-name'},drop.label),el('span',{class:'rb-chip-len'},lengthWords_(drop.length)),extra);
+      'aria-label':shownName([drop.label,lengthWords_(drop.length)],'drag onto a row, or press Enter to place it on the row last focused')},
+      icon('grip'),drop.kind==='type'?el('span',{class:'tl-dot'}):null,el('span',{class:'rb-chip-name'},drop.label),' ',el('span',{class:'rb-chip-len'},lengthWords_(drop.length)),extra);
     const types=Object.entries(board.choices.rotation_types).map(([id,label])=>chip({kind:'type',id,label,length:lengthOf(id),hue:hueOfType(id)}));
     const plans=templates().map(t=>{const blocks=(t.blocks||[]) as RotationBlock[],stripe=el('span',{class:'rb-stripe','aria-hidden':'true'},...blocks.map(b=>{
         const i=el('i',{class:'duty-'+hueOfType(b.rotation_type_id||b.service_id||'')});i.style.setProperty('--n',String(b.unit==='months'?b.length*4.345:b.length));return i;}));

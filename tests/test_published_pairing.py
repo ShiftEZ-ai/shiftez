@@ -67,9 +67,13 @@ def test_published_pairing_survives_changes(h, kind):
             assert 'SUPERVISION_PAIRING' in {f['code'] for f in result['validation']['findings']}
         else:
             assert result['validation']['valid']
+    elif kind == 'replace_trainee':
+        # Whoever comes is a supervisor by their own skills: neither the trainee's role nor their supervisor goes to them.
+        assert {p['person_id']: (p['participation'], p['supervisor_person_id']) for p in first['participants']} == {
+            supervisor['person_id']: ('supervisor', None), replacement['person_id']: ('supervisor', None)}
+        assert result['validation']['valid']
     else:
-        expected = supervisor['person_id'] if kind == 'replace_trainee' else replacement['person_id']
-        assert assignment(first, 'trainee')['supervisor_person_id'] == expected
+        assert assignment(first, 'trainee')['supervisor_person_id'] == replacement['person_id']
         assert result['validation']['valid']
         if kind == 'swap_supervisors':
             second = next(sh for sh in rows if sh['start'] == target['start'])

@@ -75,16 +75,6 @@ def _evidence_hash(evidence):
     return hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-def _add_evidence(db, manifest, evidence):
-    """Insert the manifest's rows in one batch, without an ORM object for each row of a department-sized draft.
-
-    render_nulls keeps it one: without it, every change in which optional values are empty starts another INSERT."""
-    db.flush()  # the rows refer to the manifest
-    if evidence:
-        db.execute(insert(m.WorkspaceBaselineDependency).execution_options(render_nulls=True), [
-            {"department_id": manifest.department_id, "manifest_id": manifest.id, **item} for item in evidence])
-
-
 def capture_manifest(db, baseline, payload, included_sources):
     """Persist immutable row evidence using the shared snapshot-input registry."""
     from apps.api.workspace_baselines import SOURCE_KEYS
@@ -139,7 +129,18 @@ def capture_manifest(db, baseline, payload, included_sources):
         baseline_id=baseline.id, schema_version=MANIFEST_FORMAT, dependency_count=len(evidence),
         source_counts=counts, manifest_hash=_evidence_hash(evidence), completeness="complete")
     db.add(manifest)
-    _add_evidence(db, manifest, evidence)
+    # The manifest row supplies the foreign-key identity. Flush only that row,
+    # then insert dependency evidence as one Core executemany batch instead of
+    # constructing and flushing one ORM object per captured source row. This
+    # preserves the immutable evidence shape while avoiding substantial
+    # Python instrumentation overhead on department-sized drafts.
+    # render_nulls keeps rows with and without an empty column in that one batch.
+    db.flush()
+    if evidence:
+        db.execute(insert(m.WorkspaceBaselineDependency).execution_options(render_nulls=True), [
+            {"department_id": baseline.department_id, "manifest_id": manifest.id, **item}
+            for item in evidence
+        ])
     return manifest
 
 
@@ -164,7 +165,12 @@ def copy_manifest(db, source, copy):
         schema_version=earlier.schema_version, dependency_count=earlier.dependency_count,
         source_counts=deepcopy(earlier.source_counts), manifest_hash=earlier.manifest_hash, completeness=earlier.completeness)
     db.add(manifest)
-    _add_evidence(db, manifest, evidence)
+    db.flush()
+    if evidence:
+        db.execute(insert(m.WorkspaceBaselineDependency).execution_options(render_nulls=True), [
+            {"department_id": copy.department_id, "manifest_id": manifest.id, **item}
+            for item in evidence
+        ])
     return manifest
 
 

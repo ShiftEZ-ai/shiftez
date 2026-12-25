@@ -176,6 +176,12 @@ def test_each_person_arranges_their_own_tabs_and_keeps_their_default(h):
     h.command('coordinator', 'table_view.set_tabs', {'table_key': 'rule-tree', 'tabs': {'order': ['week']}})
     assert h.get('coordinator', '/api/table-views?table=rule-tree')['defaults']['personal_set'] is False
     h.command('staff', 'table_view.set_tabs', {'table_key': 'planner', 'tabs': {**tabs, 'order': ['Not an id!']}}, status=422)
+    # A colleague's own view, or no view at all, gets the same answer: the name is kept for the sender alone and shows nothing.
+    hidden = h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Theirs', 'definition': {'planner': {'mode': 'week'}}})['view']
+    for name in (hidden['id'], 'no-such-view'):
+        reply = h.command('staff', 'table_view.set_tabs', {'table_key': 'planner', 'tabs': {'order': [name]}})
+        assert reply['defaults']['tabs'] == {**kept, 'order': [name]} and 'Theirs' not in str(reply)
+        assert [view['id'] for view in h.get('staff', '/api/table-views?table=planner')['views']] == [mine['id']]
 
 
 def test_arranging_tabs_leaves_the_undo_of_a_default_standing(h):

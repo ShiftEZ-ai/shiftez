@@ -1559,7 +1559,7 @@ function bootScreen(...content:HTMLElement[]){
   const shell=el('main',{id:'main',class:'boot starting',tabindex:-1,'aria-busy':'true'},brandLogo(),...content);
   setTimeout(()=>shell.classList.remove('starting'),SHOW_AFTER);return shell;
 }
-async function signOut(tellTabs=true){
+async function signOut(tellTabs=true,why=''){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
   // Each name on its own: a refusal of one still tells the tabs that read the other (a restored tab still asks the server).
@@ -1570,8 +1570,8 @@ async function signOut(tellTabs=true){
   root.replaceChildren(shell);shell.focus();documentTitle('Signing out');
   const result=logout();if(tellTabs)for(const channel of sessionChannels)channel.postMessage('signing-out');
   const answer=await result;
-  if(answer.ended){await showLogin();if(answer.endSession)location.assign(answer.endSession);return;}
-  const again=button('Try again',()=>void signOut(),'primary');
+  if(answer.ended){await showLogin(why);if(answer.endSession)location.assign(answer.endSession);return;}
+  const again=button('Try again',()=>void signOut(true,why),'primary');
   shell.removeAttribute('aria-busy');shell.classList.add('boot-failed');documentTitle('Not signed out');
   shell.replaceChildren(brandLogo(),el('h1',{},'Couldn’t sign you out'),el('p',{role:'alert'},'You may still be signed in on this device.'),el('div',{class:'actions'},again));
   again.focus();
@@ -14234,8 +14234,7 @@ window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).deta
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(!me||signingOutNow())return;
   // However a support session ends, nothing of that organisation stays on the page.
-  if(me.support){clearOfflineDuties();root.replaceChildren(bootScreen());writeAddress('/');
-    const ending=logout();forgetSession();void ending.then(()=>showLogin(SIGNED_OUT.SUPPORT_ENDED));return;}
+  if(me.support){void signOut(true,SIGNED_OUT.SUPPORT_ENDED);return;}
   void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'||code==='FORBIDDEN'?'':recoveryAccountKey(me));});
 // In-page skip links move focus to their target landmark/section; they are not route addresses (N-02, WCAG 2.4.1).
 document.addEventListener('click',e=>{const a=(e.target as Element|null)?.closest?.('a.skip-link');if(!a)return;e.preventDefault();focusSkipTarget(a);});

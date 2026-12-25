@@ -81,12 +81,12 @@ def test_no_answer_in_time_is_not_a_sign_out_and_a_retry_sends_again(client_modu
 def test_every_sign_out_control_takes_the_one_path_and_it_forgets_first():
     src = APP.read_text(encoding='utf-8')
     assert src.count('logout()') == 1, 'app.ts calls logout() only from signOut'
-    body = re.search(r'async function signOut\(tellTabs=true\)\{(.*?)\n\}\n', src, re.S).group(1)
+    body = re.search(r"async function signOut\(tellTabs=true,why=''\)\{(.*?)\n\}\n", src, re.S).group(1)
     wait = body.index('logout()')
     for forget in ('forgetSession()', 'signedOut()', 'clearOfflineDuties()', 'clearPrefs()', 'forgetPhoneContinue()', 'clearTableViews()',
                    'forgetRecent()', 'forgetPanelWidths()', 'forgetDeviceMemory()', 'writeAddress(', 'root.replaceChildren('):
         assert -1 < body.index(forget) < wait, f'{forget} runs before the server is asked'
-    assert body.index('if(answer.ended){await showLogin()') > wait  # sign-in only after the server's word
+    assert body.index('if(answer.ended){await showLogin(why)') > wait  # sign-in only after the server's word
     for control in re.findall(r"'Sign out'[^\n]{0,120}", src):
         assert 'signOut()' in control, control
     # Every channel name in use (storage_names.ts), so tabs on the previous bundle sign out with this one and this one with them.

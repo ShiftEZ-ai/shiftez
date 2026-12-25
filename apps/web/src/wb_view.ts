@@ -6,7 +6,7 @@ import {normalSearch} from './search.js';
 import {DIMENSIONS,isDim,isTime,type Dim,type TimeAxis} from './schedule_dimensions.js';
 import {RANGE_NAMES,type SchedRange} from './schedule.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,PLANNER_PERSON_DISPLAY_DEFAULT,type Conditions,type PersonLabel,type PlannerTotal,type PlannerViewSettings,type SearchOptions,type TableViewDefinition,type ViewProperty} from './generated.js';
-import type {WbIcon} from './wb_icons.js';
+import {isWbIcon,type WbIcon} from './wb_icons.js';
 
 export const HUES=['teal','sky','violet','amber','slate','indigo','pink','green','brown','magenta'] as const;
 /** A tint a view may give a value: the class duty-<hue>. Coral is left out, because it means a problem. */
@@ -173,7 +173,13 @@ function writeRules(v:RulesView):Partial<TableViewDefinition>{
 const read=(page:'schedule'|'rules',d:Partial<TableViewDefinition>):WbView=>page==='schedule'?readSchedule(d):readRules(d);
 /** The options today's page can change: when it did, what `extra` said of them no longer holds. */
 const SHARED:Record<'schedule'|'rules',string[]>={schedule:['layout','range','days','rows','columns','group','then','cells','status','statusMatch','sort','flipped','open','colour','size','filter','groupDir','thenDir','axes','teamRows'],rules:['group','sort','mode','filter']};
-const basisOf=(page:'schedule'|'rules',v:WbView)=>canonical(SHARED[page].map(k=>(v as unknown as Record<string,unknown>)[k]));
+/** A short digest (cyrb53, not for security): the view as today's fields said it when `extra` was written. */
+const digest=(text:string)=>{let a=0xdeadbeef,b=0x41c6ce57;for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677);}
+  a=Math.imul(a^(a>>>16),2246822507)^Math.imul(b^(b>>>13),3266489909);b=Math.imul(b^(b>>>16),2246822507)^Math.imul(a^(a>>>13),3266489909);
+  return (4294967296*(2097151&b)+(a>>>0)).toString(16);};
+const basisOf=(page:'schedule'|'rules',v:WbView)=>digest(canonical(SHARED[page].map(k=>(v as unknown as Record<string,unknown>)[k])));
+/** Options today's fields hold whole, so nothing more is kept of them. */
+const HELD=new Set(['search','searchOptions','filter','personDisplay','props','label','colourTags','weekdays','weekStart','window','staffing','totals','columnsShown']);
 /** A saved view as an open one. */
 export function fromSaved(page:'schedule',d:Partial<TableViewDefinition>,extra?:WbExtra):ScheduleView;
 export function fromSaved(page:'rules',d:Partial<TableViewDefinition>,extra?:WbExtra):RulesView;
@@ -187,9 +193,19 @@ export function fromSaved(page:'schedule'|'rules',d:Partial<TableViewDefinition>
 export function toSaved(page:'schedule'|'rules',view:WbView):{definition:Partial<TableViewDefinition>;extra:Pick<WbExtra,'basis'|'view'>}{
   const definition=page==='schedule'?writeSchedule(view as ScheduleView):writeRules(view as RulesView);
   const back=read(page,definition) as unknown as Record<string,unknown>,more:Record<string,unknown>={};
-  for(const [k,v] of Object.entries(view))if(canonical(v)!==canonical(back[k]))more[k]=structuredClone(v);
+  for(const [k,v] of Object.entries(view))if(!HELD.has(k)&&canonical(v)!==canonical(back[k]))more[k]=structuredClone(v);
+  // A colour rule that says nothing yet is not saved.
+  if(more.colourRules)more.colourRules=(more.colourRules as ColourRule[]).filter(r=>r.when.conditions.length);
   return {definition,extra:{basis:basisOf(page,back as unknown as WbView),view:more}};
 }
+/** `extra` in the saved definition, and read from it: what is not set is null there. */
+export const withExtra=(page:'schedule'|'rules',definition:Partial<TableViewDefinition>,x:WbExtra):Partial<TableViewDefinition>=>({...definition,
+  look:{locked:!!x.locked,...(x.icon?{icon:x.icon}:{}),...(x.replaces?{replaces:x.replaces}:{}),...(x.basis?{basis:x.basis}:{}),...(x.view&&Object.keys(x.view).length?{[page]:x.view}:{})} as TableViewDefinition['look']});
+export function extraOf(page:'schedule'|'rules',d:Partial<TableViewDefinition>):WbExtra{const l=d.look;if(!l)return {};
+  const set=(o:unknown)=>Object.fromEntries(Object.entries(o||{}).filter(([,v])=>v!==null&&v!==undefined)),view:Record<string,unknown>=set(l[page]);
+  if(view.axes)view.axes=set(view.axes);
+  if(view.palette)view.palette=Object.fromEntries(Object.entries(set(view.palette)).map(([d,of])=>[d,Object.fromEntries(Object.entries(of as object).map(([k,v])=>[k,set(v)]))]));
+  return {view,locked:!!l.locked,...(l.icon&&isWbIcon(l.icon)?{icon:l.icon}:{}),...(l.replaces?{replaces:l.replaces}:{}),...(l.basis?{basis:l.basis}:{})};}
 
 // ---- the views that come with the product
 export type BuiltIn<V>={id:string;name:string;icon:WbIcon;/** Needs draft planning. */planner?:boolean;view:V};

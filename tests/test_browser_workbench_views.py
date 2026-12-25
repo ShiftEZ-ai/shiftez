@@ -78,12 +78,16 @@ def test_a_view_is_changed_saved_shared_locked_and_deleted(browser, live_server)
         share.click()
         expect(share).to_have_attribute('aria-checked', 'true')
         menu.get_by_role('button', name='Lock', exact=True).click()
+        expect(tab(page, 'My board')).to_have_accessible_name(re.compile('locked'))
         assert page.evaluate("views.store.change(v => {v.group = 'none';})") is False
         assert page.evaluate("views.store.change(v => {v.search = 'x';})") is True  # looking is not a change
         page.evaluate('views.store.discard()')
 
-        # A second visit reads it from the server: name, layout, grouping, sort and who sees it.
+        # Another browser of the same person reads it from the server: name, lock, layout, grouping, sort and who sees it.
+        page.evaluate("localStorage.clear(); (async () => {const m = await import(new URL('table_view.js', document.querySelector('script[src*=\"app.js\"]').src).href); m.keepPageState('wb-schedule', {});})()")
         page.evaluate(MOUNT, ['schedule', True])
+        page.get_by_role('button', name='All views').click()  # there is no room for its tab until it is open
+        page.get_by_role('menuitemradio', name='My board').click()
         assert page.evaluate('(({view, meta}) => [meta.name, meta.scope, meta.locked, view.layout, view.group, view.sort])(views.store)') == \
             ['My board', 'department', True, 'list', 'type', [{'key': 'location', 'dir': 'asc'}]]
         tab(page, 'My board').click()
@@ -114,6 +118,124 @@ def test_every_settings_page_opens_and_keeps_the_keyboard(browser, live_server, 
         if role == 'staff':
             page.evaluate("views.open('main')")
             expect(page.get_by_role('radio', name='Coverage')).to_have_count(0)
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_a_built_in_view_saved_over_is_undone_and_the_tabs_follow_the_person(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("views.store.change(v => {v.head.wish = false; v.colourRules = [{hue: 'violet', when: {match: 'all', conditions: [{field: 'weekday', values: ['5']}]}}];})")
+        with page.expect_response(lambda r: '"table_view.set_tabs"' in (r.request.post_data or '')):
+            page.evaluate("(async () => {views.store.hide('list', true); await views.store.save();})()")
+        assert page.evaluate('views.store.meta.builtin') is False
+        page.evaluate("import(new URL('table_view.js', document.querySelector('script[src*=\"app.js\"]').src).href).then(m => m.keepPageState('wb-schedule', {}))")
+        page.evaluate(MOUNT, ['schedule', True])
+        assert page.evaluate('views.store.view.head.wish') is False and page.evaluate('views.store.view.colourRules.length') == 1
+        expect(tab(page, 'Week')).to_have_count(1)
+        expect(tab(page, 'List')).to_have_count(0)
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_undo_brings_a_built_in_view_back_to_its_place(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        second = page.evaluate('views.store.tabs[1].id')
+        names = page.evaluate('views.store.tabs.map(t => t.name)')
+        save = f"(async () => {{views.store.open('{second}'); views.store.change(v => {{v.size.density = 'roomy';}}); await views.store.save();}})()"
+        with page.expect_response(lambda r: 'set_tabs' in (r.request.post_data or '')):  # the tabs' own save, after the view's
+            page.evaluate(f"views.store.move('{second}', views.store.tabs[2].id)")
+            page.evaluate(save)
+        page.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.locator(f'.wb-tab[data-tab="{second}"]')).to_have_attribute('aria-selected', 'true')
+        # The same with another view open: nothing on screen moves, and the tab is back where it was.
+        page.evaluate(save)
+        page.evaluate('views.store.open(views.store.tabs[0].id)')
+        with page.expect_response(lambda r: f'"{second}"' in (r.request.post_data or '') and 'set_tabs' in r.request.post_data):
+            page.get_by_role('button', name='Undo', exact=True).click()
+        assert page.evaluate('views.store.meta.id') == page.evaluate('views.store.tabs[0].id')
+        assert page.evaluate('views.store.tabs.map(t => t.name)') == names
+        assert page.evaluate(f"views.store.tabs.findIndex(t => t.id === '{second}')") == 1
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('saved_before', [False, True])
+def test_another_tab_opened_during_a_save_changes_nothing_in_it(browser, live_server, saved_before):
+    context, page = mounted(browser, live_server)
+    try:
+        if saved_before:
+            page.evaluate("(async () => {views.store.change(v => {v.head.away = false;}); await views.store.save();})()")
+        page.evaluate("(async () => {views.store.change(v => {v.head.wish = false;}); const saving = views.store.save(); "
+                      "views.store.open(views.store.tabs.find(t => t.name === 'Month').id); await saving;})()")
+        assert page.evaluate('[views.store.meta.name, views.store.dirty]') == ['Month', False]
+        page.evaluate("views.store.open(views.store.tabs.find(t => t.name === 'Week').id)")
+        assert page.evaluate('[views.store.view.layout, views.store.view.head.wish, views.store.dirty, views.store.meta.builtin]') == ['grid', False, False, False]
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_a_save_that_cannot_ask_first_saves_nothing_and_loses_nothing(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("views.store.change(v => {v.head.wish = false;})")
+        page.route('**/api/table-views?*', lambda r: r.abort())
+        assert page.evaluate("views.store.save().then(() => 'saved', () => 'refused')") == 'refused'
+        page.unroute('**/api/table-views?*')
+        assert page.evaluate('[views.store.dirty, views.store.meta.builtin]') == [True, True]
+        page.evaluate('views.store.refresh(true)')
+        # Changed again while it is being saved as a new view: the later change stays with the view it was made in.
+        page.evaluate("(async () => {const saving = views.store.saveAs('Mine'); views.store.change(v => {v.head.away = false;}); await saving;})()")
+        assert page.evaluate('[views.store.meta.name, views.store.view.head.wish, views.store.view.head.away]') == ['Mine', False, True]
+        page.evaluate("views.store.open('week')")
+        assert page.evaluate('[views.store.view.head.away, views.store.dirty]') == [False, True]
+    finally:
+        context.close()
+
+
+def test_a_built_in_view_renamed_in_two_windows_is_one_view(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        other = context.new_page()
+        other.goto(page.url)
+        reads_settled(other)
+        other.evaluate(MOUNT, ['schedule', True])
+        made = other.evaluate("(async () => {views.store.change(v => {v.size.density = 'roomy';}); await views.store.save(); return views.store.meta.id;})()")
+        # Another tab is opened before the server answers: it keeps its own name.
+        page.evaluate("(async () => {const naming = views.store.rename('Our week'); views.store.open(views.store.tabs.find(t => t.name === 'Month').id); await naming;})()")
+        assert page.evaluate("views.store.tabs.filter(t => ['Week', 'Our week'].includes(t.name)).map(t => [t.id, t.name])") == [[made, 'Our week']]
+        assert page.evaluate('views.store.meta.name') == 'Month'
+    finally:
+        context.close()
+
+
+def test_a_built_in_view_saved_in_two_windows_is_one_view(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("views.store.change(v => {v.head.wish = false;})")
+        # Another window saves it first, unheard here.
+        other = context.new_page()
+        other.goto(page.url)
+        reads_settled(other)
+        other.evaluate(MOUNT, ['schedule', True])
+        made = other.evaluate("(async () => {views.store.change(v => {v.size.density = 'roomy';}); await views.store.save(); return views.store.meta.id;})()")
+        # It is not replaced unasked: the changes made here stay, unsaved, on the one view there is now.
+        page.evaluate('views.store.save()')
+        assert page.evaluate('[views.store.meta.id, views.store.view.size.density, views.store.view.head.wish, views.store.dirty]') == [made, 'cosy', False, True]
+        page.evaluate('views.store.save()')
+        assert page.evaluate("views.store.tabs.filter(t => t.name === 'Week').map(t => t.id)") == [made]
+        assert page.evaluate('[views.store.meta.id, views.store.view.head.wish, views.store.dirty]') == [made, False, False]
+        # A link to the built-in view opens the one in its place.
+        page.evaluate("views.store.open(views.store.tabs.at(-1).id); views.store.open('week')")
+        assert page.evaluate('views.store.meta.id') == made
+        # Shared, it stands beside the built-in view, which everyone keeps.
+        page.evaluate('views.store.share(true)')
+        expect(tab(page, 'Week')).to_have_count(2)
         assert page.errors == []
     finally:
         context.close()

@@ -3506,11 +3506,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @contextmanager
     def duty_reader():
         """Read the duties, their current attendance and their revision stamps in one snapshot."""
-        postgres = engine.dialect.name == 'postgresql'
-        reader = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
-        with transaction(reader) as db:
-            if not postgres:
-                db.execute(text('BEGIN'))
+        with transaction(engine, snapshot=True) as db:
             yield db
 
     @app.get("/api/publications/{publication_id}")

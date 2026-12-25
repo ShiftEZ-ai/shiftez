@@ -2105,10 +2105,13 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             lead = ((first.get('message') or 'A mandatory rule limit applies').rstrip('.') + '. ')
         else:
             lead = blocker_text(first['code']) + ' ' if first else ''
-        require(reasoned and len(needs_reason) == 1, 'PERSON_UNAVAILABLE',
-                lead + override_refusal, 422, details)
+        if not reasoned and 'reason_ask' in known:
+            # The caller answers once it knows whether a reason could admit them (admit_assignment_change).
+            known['reason_ask'] = {'message': lead + override_refusal, 'details': details}
+        else:
+            require(reasoned, 'PERSON_UNAVAILABLE', lead + override_refusal, 422, details)
         blockers = []
-        for finding in known.get('override_findings', []):
+        for finding in known.get('override_findings', []) if reasoned else ():
             if finding.get('person_id') not in needs_reason:
                 continue
             blocker = {'code': finding['code'], 'person_id': finding['person_id']}
@@ -2121,7 +2124,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             elif finding.get('rule_id'):
                 blocker['rule_id'] = finding['rule_id']
             blockers.append(blocker)
-        for person_id in sorted(needs_reason):
+        for person_id in sorted(needs_reason) if reasoned else ():
             blockers += [rule for rule in rules_broken_by_placement(db, workspace, person_id, known) if rule not in blockers]
         db.info.setdefault('_assignment_override_blockers', []).extend(blockers)
     if existing:
@@ -2988,7 +2991,11 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
 
 def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_inputs=None,
                             override_reason=None, message=None, staffing_gaps_only=False, evaluated=None,
-                            edit_sources=None, saved_shift_id=None, draft_assignment_save=False):
+                            edit_sources=None, saved_shift_id=None, draft_assignment_save=False, reason_ask=None):
+    # `reason_ask`: the edit needs a reason and has none. The check a reasoned save must pass says which answer is true:
+    # ask for the reason, or name what no reason can allow. Either way the edit is refused.
+    if reason_ask:
+        override_reason = 'Would a reason admit this?'
     if code is None and actor is None:
         # Keep the pure comparison helper's historical four-argument form for domain tests.
         db, actor, workspace, before, code = None, None, actor, workspace, before
@@ -3008,7 +3015,9 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     from packages.domain.input_manifest import shift_input
     preparation = db.info.get('_planning_preparation') if db is not None else None
     verdict = edit_sources.pop('verdict', None) if edit_sources else None
-    if verdict is not None and edit_sources['prepared'].holds:
+    # A verdict that left limits for later cannot say what no reason admits.
+    if verdict is not None and edit_sources['prepared'].holds and not (
+            reason_ask and '_assignment_settle_scope' in verdict.computed[1]):
         computed = verdict.computed  # evaluated before the writer lock, from this same snapshot
         data = {**data, '_pending_scope': verdict.pending}
     elif evaluated is not None:
@@ -3019,7 +3028,7 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
                      'scope': {k: sorted(v) if isinstance(v, set) else v for k, v in admission.scope.items()},
                      'draft_assignment_save': draft_assignment_save},
             input_token=data['fingerprint'] if preparation else None,
-            defer=bool(preparation and preparation['kind'] == 'shift.update'))
+            defer=bool(preparation and preparation['kind'] == 'shift.update' and not reason_ask))
 
     def enforce(comparison, checked):
         findings = comparison['new_or_worse_findings']
@@ -3032,6 +3041,11 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
                             if (f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) not in known_findings)
         findings = admission.blocking_findings(findings)
         require(comparison['comparison_complete'], 'CHECK_INCOMPLETE', 'The edit could not be checked completely', 422)
+        if reason_ask:
+            if findings:
+                require(False, code, never_allowed_text(data, findings, reason_ask['details']['people']), 422, {
+                    **reason_ask['details'], 'findings': refusal_details(findings)['findings'] + reason_ask['details']['findings']})
+            require(False, 'PERSON_UNAVAILABLE', reason_ask['message'], 422, reason_ask['details'])
         refusal_code = ('PERSON_UNAVAILABLE' if code == 'EDIT_INVALID' and findings
                         and all(assignment_reason_allowed(data, finding) for finding in findings) else code)
         # Move and swap have no reason field: keep their own message there.
@@ -3217,6 +3231,8 @@ def save_shift(db, actor, command, update=False):
     # must pass the current reason decision before the scoped admission comparison runs.
     # Bulk writes still enforce non-overridable PERSON_INACTIVE blockers while keeping leave conflicts visible.
     override_check = refusal
+    if 'bulk' not in db.info:
+        inputs['reason_ask'] = None
     override_blockers = BULK_PLACEMENT_BLOCKERS if 'bulk' in db.info else MANUAL_PLACEMENT_BLOCKERS
     row = write_shift(db, actor, workspace, value, existing, inputs=inputs,
                       override_refusal=override_check, override_blockers=override_blockers,
@@ -3244,10 +3260,19 @@ def save_shift(db, actor, command, update=False):
     if (assignment_reply and named) or preparing_update:
         _retain_edited_shift(db, workspace, before, row)
     admission = None
+    if (reason_ask := inputs.get('reason_ask')) and not update:
+        # As the fill panel would find them: the new session, saved without the people who need a reason.
+        left_out = set(reason_ask['details']['people'])
+        created = shift_record(db, row)
+        saved = {**created, 'participants': [p for p in created['participants'] if p['person_id'] not in left_out]}
+        # In schedule order, as the check reads them: which of its two sessions a clash is reported on follows the order.
+        shifts = sorted([*before['shifts'], saved], key=_schedule_order)
+        admit_assignment_change(db, actor, workspace, {**before, 'shifts': shifts}, 'EDIT_INVALID',
+                                shared_inputs=inputs.get('shared_inputs'), saved_shift_id=row.id, reason_ask=reason_ask)
     if 'bulk' not in db.info and update:
         admission = admit_assignment_change(db, actor, workspace, before, 'EDIT_INVALID',
             shared_inputs=inputs.get('shared_inputs'), override_reason=value.override_reason, message=refusal,
-            edit_sources=edit_sources, saved_shift_id=row.id,
+            edit_sources=edit_sources, saved_shift_id=row.id, reason_ask=reason_ask,
             draft_assignment_save=bool(assignment_reply and not db.info.get('_planner_preview')))
     reason = value.override_reason.strip() if value.override_reason is not None else None
     result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
@@ -3539,6 +3564,22 @@ def replace_participants(db, shift_ids, replacements):
                 row.supervisor_person_id = value['supervisor_person_id']
                 row.revision += 1
             row.person_id = value['person_id']
+
+
+def never_allowed_text(data, findings, people):
+    """What no reason can allow, by the rule's name where a rule says it."""
+    from .staffing import BLOCKER_TEXT
+    names = {key: policy['name'] for policy in data['policies'] if policy.get('name')
+             for key in (policy.get('id'), policy.get('_source_policy_id')) if key}
+    first = next((f for f in findings if f.get('severity') == 'error'), findings[0])
+    # The fill panel's short words where it has them; its words for a limit speak of a limit of 0 only.
+    short = {**BLOCKER_TEXT, 'NOT_ELIGIBLE': 'Not eligible for this duty.'}.get(first['code'])
+    message = first.get('message') if first['code'] in ZERO_LIMIT_FINDING_CODES else short or first.get('message')
+    said, name = str(message or '').rstrip('.'), names.get(first.get('rule_id'))
+    return ' '.join(filter(None, [
+        said and said != name and said + '.',
+        f'No reason can allow breaking “{name}”.' if name else 'No reason can allow this.',
+        'Choose someone else.' if first.get('person_id') in people else '']))
 
 
 def refusal_details(findings):

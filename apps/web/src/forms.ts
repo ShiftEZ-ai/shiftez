@@ -1423,10 +1423,11 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       if(started!==proposal||!form.isConnected)throw new Error('The session changed. Check the participants again.');
       return {kind:shift?'shift.update':'shift.create',expected_revision:reads.revision(),
         payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};
-    },true,undefined,people=>{
-        // Save without the people the server named; the first is then one step from the fill panel's reasoned assign.
+    },true,undefined,(people,byReason)=>{
+        // Save without the people the server named; the first is then one step from the fill panel's reasoned assign, if a
+        // reason can admit them at all.
         for(const r of rows.filter(r=>people.includes(r.person())))r.remove();
-        assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
+        assignNext=byReason?people[0]:'';form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
         :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
         :'Check supervisors again, then choose an eligible supervisor or clear the link.',

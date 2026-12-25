@@ -145,10 +145,10 @@ const NOT_SENT='Your sign-in was renewed before this change was sent, so nothing
  * becomes applicable. A failed mutation retains api.ts's exact retry receipt.
  */
 /** `focus`: the sessions this change touches, whose checks lead a refusal (H-03). `without`: the form takes these people
- *  out and saves (the session editor, after PERSON_UNAVAILABLE). `live`: true checks by itself after each change; 'quiet' does
+ *  out and saves (the session editor, after a refusal that names them); `byReason`: a reason could still admit them elsewhere. `live`: true checks by itself after each change; 'quiet' does
  *  too and offers its button only while no check is on screen; `CheckFirst` checks as it opens (the form refuses to save
  *  without, by `checkShown`). */
-export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live:boolean|'quiet'|CheckFirst=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
+export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live:boolean|'quiet'|CheckFirst=false,focus:()=>string[]=()=>[],without?:(people:string[],byReason:boolean)=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
   supervisorProblem?:(seats:MatchesSeat)=>string|undefined,endedSupervisor?:()=>(()=>string)|undefined){
   refreshAfterDraftSave(form,ctx);settlesItself.add(form);
   const first=live==='first',auto=live===true||live==='quiet';
@@ -450,10 +450,10 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   const leftOut=(from:unknown):HTMLElement[]=>{const rows=(from as {left_out?:LeftOut[]}|undefined)?.left_out;return rows?.length?[leftOutList(ctx,rows)]:[];};
   const leftOutOf=(error:unknown)=>error instanceof ApiError?leftOut(error.details):[];
   const refusalNote=(error:unknown)=>note(leftOutOf(error).length?'No sessions can be added.':(error as Error).message,'error',error);
-  // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
-  // this form has no reason, so it offers to save without them.
-  const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];
-    return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(personById(id))))}`,()=>without!(ids),'secondary small')]:[];};
+  // RUL-E04: a refusal names who to leave out (details.people, in the server's order). PERSON_UNAVAILABLE: only the fill
+  // panel's reason can admit them, and this form has none. EDIT_INVALID: no reason can.
+  const saveWithout=(error:unknown)=>{const code=without&&error instanceof ApiError?error.code:'',ids=['PERSON_UNAVAILABLE','EDIT_INVALID'].includes(code)?(((error as ApiError).details as {people?:string[]}|undefined)?.people||[]):[];
+    return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(personById(id))))}`,()=>without!(ids,code==='PERSON_UNAVAILABLE'),'secondary small')]:[];};
   const invalidate=()=>{
     if(reopen)return;
     epoch++;refused='';

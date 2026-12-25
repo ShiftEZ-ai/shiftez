@@ -1123,10 +1123,7 @@ const tethers=new WeakMap<HTMLElement,{arrow:HTMLElement;anchor:HTMLElement;mark
  *  is-pointed: a ring, for hover cards) and a small arrow on the panel's edge points at it, on whichever side the panel
  *  opened (below, above, left or right). Call again after re-placing; untether() when the panel closes. */
 export function tether(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
-  let t=tethers.get(panel);
-  if(!t){t={arrow:el('span',{class:'pop-arrow','aria-hidden':'true'}),anchor,mark};tethers.set(panel,t);}
-  if(t.anchor!==anchor)t.anchor.classList.remove(t.mark);
-  t.anchor=anchor;anchor.classList.add(mark);
+  const t=tie(panel,anchor,mark);
   // The panel's laid-out box: its opening animation (a small shift and scale about the centre) is taken back out.
   const cs=getComputedStyle(panel),r=panel.getBoundingClientRect(),m=cs.transform&&cs.transform!=='none'?new DOMMatrix(cs.transform):null;
   const w=panel.offsetWidth,h=panel.offsetHeight,left=r.left+r.width/2-(m?.e||0)-w/2,top=r.top+r.height/2-(m?.f||0)-h/2,right=left+w,bottom=top+h;
@@ -1143,6 +1140,16 @@ export function tether(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
   // A panel in the top layer (a native popover) needs its arrow there too, shown after it so it paints on top.
   if(panel.matches(':popover-open')&&!arrow.matches(':popover-open')){arrow.setAttribute('popover','manual');(arrow as HTMLElement&{showPopover:()=>void}).showPopover();}
 }
+/** The tie itself, before anything is measured: the mark, and the arrow put in beside its panel. Together they style the page
+ *  once; put in after the panel was measured, the arrow styled it a second time. */
+export function tie(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
+  let t=tethers.get(panel);
+  if(!t){t={arrow:el('span',{class:'pop-arrow','aria-hidden':'true'}),anchor,mark};tethers.set(panel,t);if(panel.isConnected)panel.after(t.arrow);}
+  if(t.anchor!==anchor)t.anchor.classList.remove(t.mark);
+  t.anchor=anchor;anchor.classList.add(mark);return t;
+}
+/** The arrow alone, for a panel about to leave the page (untether() then takes the mark off its anchor). */
+export function dropArrow(panel:HTMLElement){tethers.get(panel)?.arrow.remove();}
 export function untether(panel:HTMLElement){const t=tethers.get(panel);if(!t)return;t.anchor.classList.remove(t.mark);t.arrow.remove();tethers.delete(panel);}
 /** How a panel sits against what opened it (placeNear). `placement`: below (default), below-end (right edges aligned),
  *  above-start (above while it fits), center (centred under or over it: hover help) or beside (right, else left, else
@@ -1248,7 +1255,9 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   const track=()=>{if(done)return;if(!alive()){dispose();return;}
     if(dirty||box(target().getBoundingClientRect())!==at)place();follow=requestAnimationFrame(track);};
   function dispose(){if(done)return;done=true;ungrow();cancelAnimationFrame(follow);removeEventListener('resize',place);if(mark)untether(panel);}
-  place();ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
+  if(mark&&target().isConnected&&!panel.classList.contains('sheet'))tie(panel,target(),mark);
+  place();if(mark&&!at)untether(panel);  // nothing to point at yet
+  ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
   return {place,dispose};
 }
 /** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
@@ -1374,8 +1383,10 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
     }
     const had = panel.contains(document.activeElement), to = state.anchor;
     if (state.key && pendingAdopt?.key === state.key) pendingAdopt = null;
-    childMenu?.close(false); g.dispose(); placer?.dispose();
-    untether(panel); panel.remove(); to.setAttribute('aria-expanded','false'); openPopover = null;
+    childMenu?.close(false);
+    // First: the browser styles the page at once when what holds the focus goes, with whatever was changed before that.
+    // The arrow before its panel: an element after a leaving popover makes the browser style the whole page.
+    dropArrow(panel); panel.remove(); g.dispose(); placer?.dispose(); untether(panel); to.setAttribute('aria-expanded','false'); openPopover = null;
     closeOrphanPicker();
     document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true);
     // Its button may have been redrawn meanwhile (or is a moment later): the focus goes to its replacement, as for a dialog.
@@ -1767,7 +1778,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   childMenu?.close(false);
   const panel=el('div',{class:'popover menu-list',role:'menu','aria-label':label});
   if(o.cls)panel.classList.add(...o.cls.split(' ').filter(Boolean));
-  const close=(back:boolean)=>{if(childMenu?.node!==panel)return;childMenu=null;placer.dispose();panel.remove();anchor.setAttribute('aria-expanded','false');if(back)anchor.focus();};
+  const close=(back:boolean)=>{if(childMenu?.node!==panel)return;childMenu=null;dropArrow(panel);panel.remove();placer.dispose();anchor.setAttribute('aria-expanded','false');if(back)anchor.focus();};
   panel.append(...list(()=>close(false)));
   panel.addEventListener('keydown',e=>{if(e.key==='Tab'){e.preventDefault();close(true);}});
   (parent.parentElement||document.body).append(panel);anchor.setAttribute('aria-expanded','true');
@@ -2225,8 +2236,8 @@ function placeTray(tray:HTMLElement){
   trayWatch=new MutationObserver(()=>{if(!host.isConnected||!(host as HTMLDialogElement).open)placeTray(tray);});
   trayWatch.observe(host.parentElement,{childList:true});trayWatch.observe(host,{attributes:true,attributeFilter:['open']});
 }
-/** A closing dialog hands its toasts and the live regions (announce) to whatever is underneath (call after close(),
- *  before remove(); every path that closes or removes a modal calls it). */
+/** A closing dialog hands its toasts and the live regions (announce) to whatever is underneath (call once it is closed or
+ *  out of the page; every path that closes or removes a modal calls it). */
 export function releaseToasts(dialog:HTMLElement){const tray=dialog.querySelector<HTMLElement>('#toast-tray');if(tray)placeTray(tray);
   for(const live of liveRegions.values())if(live.parentElement===dialog)topModal().append(live);}
 /** Keep the thrown message plain. Only the toast needs the name boundaries. */
@@ -3456,7 +3467,7 @@ export function showDialog(title: string, description: string, build: (body:HTML
   dialogOpeners.set(dialog,opener);
   const closing:(()=>void)[]=[];let closed=false;
   // Its toasts (and their Undo) move to whatever is underneath before the dialog goes.
-  const close=()=>{if(closed)return;closed=true;g.dispose();if(dialog.open)dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(opener);for(const run of closing)run();};
+  const close=()=>{if(closed)return;closed=true;g.dispose();takeAway(dialog);returnFocus(opener);for(const run of closing)run();};
   closers.set(dialog,close);
   const g=guard(dialog,close);guards.set(dialog,g);
   const body=el('div',{class:'dialog-body'});
@@ -3477,6 +3488,9 @@ export function showDialog(title: string, description: string, build: (body:HTML
   dialog.showModal();focusFirst(dialog,body);
   return {dialog,body,close,tryClose:g.tryClose,tryCloseThen:g.tryCloseThen};
 }
+/** Takes a modal off the page. Out first, then closed: a modal makes everything under it inert, and closing it in place
+ *  styled the whole page once to give the focus back and once more to take the dialog out. The caller returns the focus. */
+export function takeAway(dialog:HTMLDialogElement){dialog.remove();releaseToasts(dialog);if(dialog.open)dialog.close();}
 /** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */
 export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
@@ -3655,9 +3669,12 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   }
   // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
-  const watch=new MutationObserver(()=>{if(!lost())return;const t=pick();if(!t)return;watch.disconnect();focusBack(t);});
+  // Whether what holds the focus is still shown takes a layout: asked once a frame, not after every change to the page.
+  let frame=0;const look=()=>{frame=0;if(!lost())return;const t=pick();if(!t)return;stop();focusBack(t);};
+  const watch=new MutationObserver(()=>{const a=document.activeElement;
+    if(!a?.isConnected||a===document.body||a===region?.deref()||typeof requestAnimationFrame!=='function')look();else if(!frame)frame=requestAnimationFrame(look);});
   watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});
-  const stop=()=>{watch.disconnect();document.removeEventListener('focusin',moved);};
+  const stop=()=>{watch.disconnect();if(frame)cancelAnimationFrame(frame);document.removeEventListener('focusin',moved);};
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
   document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
 }

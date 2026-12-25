@@ -55,7 +55,7 @@ def test_a_name_shows_the_main_facts_once_rested_on_and_escape_closes_them(brows
         context.close()
 
 
-def test_staff_never_see_a_colleagues_tags_on_hover(browser, live_server, h):
+def test_staff_see_a_colleagues_card_facts_on_hover(browser, live_server, h):
     facts(h)
     context, page = sign_in(browser, live_server, 'staff')
     try:

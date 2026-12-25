@@ -1,8 +1,8 @@
 /** Who a person is, in chips: the one small card every person name shows on hover or keyboard focus, and the same chips
  *  for the Schedule's name card and the person card. The lists this reader holds answer at once; today's duty and leave
  *  (and rank and programme for a reader without lists) come from GET /api/people/{id}/card, asked only once the pointer
- *  rests on a name, kept until something changes. What a reader may see is the server's; what the card sends but no
- *  screen showed this reader before (a colleague's tags or rotation, for staff) stays out of the drawing. */
+ *  rests on a name, kept until something changes. What a reader may see is the server's.
+ *  The card draws what this reader's lists and person card already show. */
 import {bidi,el,icon,departmentToday,formatDate,formatDutySpan,refreshHoverCard,openCardTarget,type IconName} from './dom.js';
 import {get,keptRead,keptAnswers,onSessionReset,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';

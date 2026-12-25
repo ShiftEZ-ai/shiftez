@@ -222,7 +222,7 @@ def change(db, actor, value, settings, *, action="update"):
         identity = db.get(m.Identity, identity_id)
         require(identity is not None, "AUTH_BINDING_INVALID",
                 "Institutional bindings must name an existing sign-in in this department", 422)
-        managed(db, actor, identity.id, need_account=False)
+        managed(db, actor, identity.id, need_account=False, organisation_wide=False)
         # Undo restores the exact snapshot; restoring a link never restores its owner's access.
         if action != "undo" and identity_id in bindings:
             require(current_roles(db, identity_id, actor.department_id), "AUTH_BINDING_INVALID",

@@ -477,10 +477,12 @@ and a desktop window narrowed below it gets the same rule at once.
   says "Couldn’t sign you out. You may still be signed in on this device." with Try again, the data still hidden.
 - Configuration (admin) is grouped by what someone is trying to do, never by where a setting is stored: the Setup guide,
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
-  Messages & alerts, Department, Access & connections. The area of the section on screen is open; the others fold to
+  Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
   all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
+  organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
   Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
   search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings

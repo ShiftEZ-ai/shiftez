@@ -1438,16 +1438,23 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
         budget = data.get('_quota_subject_context_budget')
         if budget is None:
             budget = timelines.setdefault('scope_context_budget', [SCOPE_CONTEXT_BUDGET])
-        levels = []
+        # A line speaks only on its own weekdays and hours: a part of the window without any says nothing of its strength.
+        # Where the whole window has none, the parts are read as they are: a must never vanishes.
+        clocks = {k: mine['definition']['scope'][k] for k in ('weekdays', 'start_time', 'end_time') if k in mine['definition']['scope']}
+        timed, levels, silent = not _val().every_day_all_day(clocks), [], []
         for lo, hi in zip(points, points[1:] + [b]):
             for start, end, duty in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=budget):
                 if (valid_dates(mine, start, end, zone)
                     and scope_matches_throughout(data, mine['definition']['scope'], person, duty, start, end)):
                     level = at(start, end, duty)
+                    if timed and not _val().scope_intervals(data, clocks, person, start, end):
+                        silent.append(level)
+                        continue
                     levels.append(level)
                     if level == LEVELS[-1]:  # One exact mandatory witness already establishes the strongest level.
                         cache[cache_key] = level
                         return wanted == level
+        levels = levels or silent
     elif week is not None:
         points = sorted(set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone))
         levels = [at(lo, hi) for lo, hi in zip(points, points[1:] + [week[1]]) if valid_dates(mine, lo, hi, zone)

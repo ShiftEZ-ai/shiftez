@@ -2,6 +2,7 @@
 
 The judge below is written from the meaning alone. It uses no function of rule_lines or conditions:
 in one counting window a blank strength is one strength, the strongest it takes on any day of the window on which it applies.
+A line for some weekdays applies on those days only: what holds above it on the others says nothing of its strength.
 "No limit" is no number to keep: it frees only the days on which it is a must itself."""
 import copy
 import random
@@ -14,7 +15,7 @@ from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
 from packages.domain.validation import evaluate
-from tests.rota_strategies import DEPARTMENT, RANK, snapshot, uid
+from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, snapshot, uid
 
 pytestmark = pytest.mark.unit
 
@@ -34,29 +35,32 @@ WEEKS = [(0, 7), (7, 14), (14, 21), (21, 28)]
 KINDS = {
     'a quota each calendar week': ('block_quota', {**BLOCK, 'window_alignment': 'calendar_week'}, WEEKS),
     'a quota each seven days': ('block_quota', {**BLOCK, 'window_alignment': 'fixed', 'window_days': 7}, WEEKS),
+    'a quota each fourteen days': ('block_quota', {**BLOCK, 'window_alignment': 'fixed', 'window_days': 14}, [(0, 14), (14, 28)]),
+    'a quota repeated each week': ('block_quota', {**BLOCK, 'ends_on': None, 'repeat': True, 'window_alignment': 'calendar_week'}, WEEKS),
     'a quota each calendar month': ('block_quota', {**BLOCK, 'window_alignment': 'calendar_month'}, [(0, 17), (17, 28)]),
     'a quota of the whole block': ('block_quota', BLOCK, [(0, 28)]),
     'a limit a week': ('max_duties', {'window': 'week'}, WEEKS),
 }
+LONG = {kind for kind, (_, _, windows) in KINDS.items() if windows != WEEKS}
 
 
-def rule(kind, lines, hours=False):
-    """`lines`: (tier, value, strength, first day, end day). No value is "No limit"."""
+def rule(kind, lines, hours=False, weekdays=range(7), clock=('00:00', '24:00')):
+    """`lines`: (tier, value, strength, first day, end day). No value is "No limit". Weekdays and hours are those of every line."""
     name, settings, _ = KINDS[kind]
     settings = {**copy.deepcopy(settings), **({'metric': 'scheduled_hours'} if hours and name == 'block_quota' else {})}
     name = 'max_hours' if hours and name == 'max_duties' else name
     rows = [{'id': uid(f'dated-{n}'), 'who': WHO[tier], 'settings': {name: settings}, 'starts_on': on(a), 'ends_on': on(b),
-             'numbers': {'max': {'value': value if value is None else value * (8 if hours else 1), 'level': strength}}} for n, (tier, value, strength, a, b) in enumerate(lines)]
+             'weekdays': list(weekdays), 'start_time': clock[0], 'end_time': clock[1], 'numbers': {'max': {'value': value if value is None else value * (8 if hours else 1), 'level': strength}}} for n, (tier, value, strength, a, b) in enumerate(lines)]
     definition = PolicyDefinition.model_validate({'rule': {'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2, 'on': True, 'settings': {}, 'lines': rows}},
                                                  context={'historical': True}).model_dump(mode='json')
     return {'id': uid('dated-rule'), 'name': 'dated', 'kind': 'catalogue', 'department_id': DEPARTMENT, 'status': 'active', 'active': True,
             'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition}
 
 
-def world(days, placed=True, rank_from=None):
-    """One person, one eight-hour duty on each of these days. `rank_from`: the day they get the rank (none: they have it)."""
-    data = snapshot({'zone': 'Etc/UTC', 'first': str(FIRST), 'people': 1, 'duties': [[d, 'day'] for d in days], 'rules': [], 'leave': [],
-                     'cover': {'day': [0, None]}, 'placed': [[n, 0] for n in range(len(days))] if placed else []})
+def world(days, placed=True, rank_from=None, duty='day'):
+    """One person, one duty on each of these days (`duty`: eight hours by day or twelve by night). `rank_from`: the day they get the rank (none: they have it)."""
+    data = snapshot({'zone': 'Etc/UTC', 'first': str(FIRST), 'people': 1, 'duties': [[d, duty] for d in days], 'rules': [], 'leave': [],
+                     'cover': {duty: [0, None]}, 'placed': [[n, 0] for n in range(len(days))] if placed else []})
     data['workspace']['ends_on'] = on(DAYS)
     data['quota_context'] = {'start': '2027-05-01T00:00:00+00:00', 'end': '2027-09-01T00:00:00+00:00', 'complete': True}
     for definition in (*(row['definition'] for row in data['types'].values()), *(shift['type_snapshot']['definition'] for shift in data['shifts'])):
@@ -72,7 +76,7 @@ def errors(data, policy):
     return {f['detail']['line'] for f in evaluate({**copy.deepcopy(data), 'policies': [policy]})['findings'] if f['rule_id'] == policy['id'] and f['severity'] == 'error'}
 
 
-def judged(kind, lines, days, rank_from=None):
+def judged(kind, lines, days, rank_from=None, weekdays=range(7)):
     """The lines whose must these days break."""
     name, _, windows = KINDS[kind]
 
@@ -80,7 +84,7 @@ def judged(kind, lines, days, rank_from=None):
         return lines[n][0] != 2 or rank_from is None or d >= rank_from
 
     def applies(n, d):
-        return (lines[n][3] or 0) <= d < (DAYS if lines[n][4] is None else lines[n][4]) and names(n, d)
+        return d % 7 in weekdays and (lines[n][3] or 0) <= d < (DAYS if lines[n][4] is None else lines[n][4]) and names(n, d)
 
     def strength(n, d):
         tier, _, own, _, _ = lines[n]
@@ -107,7 +111,7 @@ def judged(kind, lines, days, rank_from=None):
 
             def theirs(d, n=n):  # a narrower must that applies that day takes the day over
                 return any(applies(w, d) and lines[w][0] > lines[n][0] and (lines[w][1] is not None or strength(w, d) == MUST) for w in must)
-            mine = [d for d in days if first <= d < end and not theirs(d)]
+            mine = [d for d in days if first <= d < end and d % 7 in weekdays and not theirs(d)]
             if name == 'max_duties':  # a limit counts its people's work of the whole week in which it applies to some
                 mine = [d for d in mine if names(n, d)] if any(applies(n, d) for d in mine) else []
             else:
@@ -172,8 +176,7 @@ DATED = [(1, 2, MUST, None, None), (2, 3, ADVICE, 7, None), (3, 4, BLANK, None, 
 @pytest.mark.parametrize('kind', KINDS)
 def test_advice_from_a_date_on_never_takes_the_must_away(kind, hours):
     """Everyone 2 (must), the rank 3 (advice) from the second Monday, one person 4 (blank): five duties in the week before, and after."""
-    whole = kind == 'a quota of the whole block' or kind == 'a quota each calendar month'
-    for days, holds in ((range(0, 5), 4), (range(7, 12), 4 if whole else 2)):
+    for days, holds in ((range(0, 5), 4), (range(7, 12), 4 if kind in LONG else 2)):
         policy, empty = rule(kind, DATED, hours), world(list(days), placed=False)
         assert errors(world(list(days)), policy), days
         for engine in (cp_sat, greedy):
@@ -194,7 +197,7 @@ def test_a_week_in_which_the_strength_changes_has_one_strength(kind, engine):
 
 @pytest.mark.parametrize('kind', KINDS)
 def test_no_duties_as_a_must_holds_beside_advice_from_a_date_on(kind):
-    if kind in ('a quota of the whole block', 'a quota each calendar month'):
+    if kind in LONG:
         return  # one window holds both sides of the date: the person's own number is the must
     lines = [(1, 0, MUST, None, None), (2, 3, ADVICE, 7, None), (3, 4, BLANK, None, None)]
     assert errors(world([8]), rule(kind, lines)) == {0}
@@ -259,6 +262,114 @@ def test_a_must_of_one_week_counts_no_work_of_another(kind):
     assert errors(world([0, 1, 2, 3]), policy) == {2} and errors(world([7, 8, 9, 10, 11, 12]), policy) == {0}
     for engine in (cp_sat, greedy):
         assert len(engine({**world(days, placed=False), 'policies': [policy]}, 5, deterministic=True)['additions']) == len(days)
+
+
+WEEKEND = (4, 5, 6)  # Friday to Sunday
+FROM_WEDNESDAY = [(1, 2, MUST, None, None), (2, 3, ADVICE, 9, None), (3, 4, BLANK, None, None)]  # the second week's Wednesday
+
+
+@pytest.mark.parametrize('kind', KINDS)
+@pytest.mark.parametrize('seed', range(3))
+def test_lines_for_some_weekdays_break_exactly_what_the_meaning_breaks(kind, seed):
+    """A rule whose lines count on some weekdays only, drawn as above, by the check and both schedulers."""
+    rng, hit = random.Random(f'weekdays{kind}{seed}'), 0
+    for n in range(40):
+        weekdays = rng.choice((WEEKEND, (5, 6), (0, 1, 2, 3, 4), (2,), (0, 6)))
+        lines, _, rank_from = drawn(rng, kind)
+        days = sorted({d for d in range(DAYS) if rng.random() < (.8 if d % 7 in weekdays else .2)})
+        expected = judged(kind, lines, days, rank_from, weekdays)
+        policy = rule(kind, lines, weekdays=weekdays)
+        assert agree(errors(world(days, rank_from=rank_from), policy), expected, lines), (lines, weekdays, days, rank_from, expected)
+        hit += bool(expected)
+        if n < 4:
+            empty = world(days, placed=False, rank_from=rank_from)
+            for engine in (cp_sat, greedy):
+                result = engine({**copy.deepcopy(empty), 'policies': [policy]}, 5, deterministic=True)
+                chosen = {row['shift_id'] for row in result.get('additions', ())}
+                placed = [d for d, shift in zip(days, empty['shifts']) if shift['id'] in chosen]
+                assert not judged(kind, lines, placed, rank_from, weekdays), (engine.__module__, lines, weekdays, days, placed)
+    assert hit > 5
+
+
+@pytest.mark.parametrize('where', [None, 'each clinic'])
+@pytest.mark.parametrize('duty,clock', [('day', ('00:00', '24:00')), ('night', ('20:00', '24:00'))], ids=['day', 'evening'])
+@pytest.mark.parametrize('kind', KINDS)
+def test_the_days_a_line_does_not_count_say_nothing_of_its_strength(kind, duty, clock, where):
+    """All lines count Friday to Sunday. The rank's advice begins on the Wednesday before, so that weekend the person's 4 is advice and
+    everyone's 2 holds. Monday and Tuesday, which the line does not count, stand under the must and change nothing."""
+    policy = rule(kind, FROM_WEDNESDAY, weekdays=WEEKEND, clock=clock)
+    if where:
+        for line in policy['definition']['rule']['lines']:
+            line['where'] = {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': [CLINIC], 'count': 'each'}]}
+    # A longer window also holds the first weekend, before the date: there the person's 4 is the must of the whole window.
+    for days, found, holds in (((11, 12, 13), set(), 3), ((4, 5, 6, 11, 12, 13), {2}, 4)) if kind in LONG else (((11, 12, 13), {0}, 2), ((4, 5, 6, 11, 12, 13), {0}, 5)):
+        assert errors(world(days, duty=duty), policy) == found, days
+        for engine in (cp_sat, greedy):
+            result = engine({**world(days, placed=False, duty=duty), 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True)
+            assert len(result['additions']) == holds, (engine.__module__, days, result['status'], len(result['additions']))
+
+
+@pytest.mark.parametrize('kind', sorted(set(KINDS) - LONG))
+def test_hours_past_midnight_reach_into_the_next_day(kind):
+    """From 22:00 to 06:00. Friday to Sunday, the early Monday still counts to the Sunday before: that day stands under the must, so
+    the person's 4 is the must of the week. Thursday to Saturday no counted hour lies before the Wednesday: everyone's 2 holds."""
+    policy = rule(kind, FROM_WEDNESDAY, weekdays=WEEKEND, clock=('22:00', '06:00'))
+    assert errors(world([11, 12, 13], duty='night'), policy) == set()
+    policy = rule(kind, FROM_WEDNESDAY, weekdays=(3, 4, 5), clock=('22:00', '06:00'))
+    assert errors(world([10, 11, 12], duty='night'), policy) == {0}
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_advice_of_no_duties_does_not_become_a_must_through_days_it_does_not_count(kind):
+    """The mirror: the person's 0 is advice that weekend. Two duties break nothing, a third breaks everyone's 2."""
+    lines = [*FROM_WEDNESDAY[:2], (3, 0, BLANK, None, None)]
+    policy = rule(kind, lines, weekdays=WEEKEND)
+    assert errors(world([11, 12]), policy) == ({2} if kind in LONG else set())
+    assert errors(world([11, 12, 13]), policy) == ({2} if kind in LONG else {0})
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_a_strength_that_changes_within_the_weekdays_is_one_must(kind):
+    """The rank's advice begins on the Saturday: the Friday before it is a day of the line and makes the person's 4 the must."""
+    lines = [FROM_WEDNESDAY[0], (2, 3, ADVICE, 12, None), FROM_WEDNESDAY[2]]
+    assert errors(world([11, 12, 13]), rule(kind, lines, weekdays=WEEKEND)) == set()
+    assert errors(world([11, 12, 13]), rule(kind, [*lines[:2], (3, 2, BLANK, None, None)], weekdays=WEEKEND)) == {2}
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_a_night_that_only_ends_on_a_day_of_the_line_is_counted_under_the_same_strength(kind):
+    """The Thursday night reaches into Friday and counts. It is held by the strength of the weekend, not by one of its own."""
+    policy = rule(kind, FROM_WEDNESDAY, weekdays=WEEKEND)
+    assert errors(world([10, 11, 12], duty='night'), policy) == (set() if kind in LONG else {0})
+    assert errors(world([10, 11], duty='night'), policy) == set()
+
+
+def on_dates(kind, lines, days, listed, side='max'):
+    """The rule and the rota when all lines also count only on the dates of one date set."""
+    dates, data, policy = uid('dates'), world(days), rule(kind, lines, weekdays=WEEKEND)
+    data['date_sets'] = {dates: {'id': dates, 'name': 'Synthetic dates', 'department_id': None, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None, 'revision': 1,
+                                 'entries': [{'id': uid(f'entry-{d}'), 'name': f'Synthetic {d}', 'first_day': on(d), 'last_day': on(d)} for d in listed]}}
+    for line in policy['definition']['rule']['lines']:
+        line['where'] = {'match': 'all', 'conditions': [{'field': 'date_set_ids', 'op': 'any', 'values': [dates]}]}
+        line['numbers'] = {side: line['numbers']['max']}
+    return data, policy
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_a_listed_date_on_a_weekday_the_line_does_not_count_says_nothing(kind):
+    """The dates are the Monday and Tuesday before the rank's advice begins, and the weekend after: only the weekend is counted."""
+    data, policy = on_dates(kind, FROM_WEDNESDAY, [11, 12, 13], [7, 8, 11, 12, 13])
+    assert errors(data, policy) == {0}
+    for engine in (cp_sat, greedy):
+        empty = {**world([11, 12, 13], placed=False), 'date_sets': data['date_sets']}
+        assert len(engine({**empty, 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True)['additions']) == 2
+
+
+@pytest.mark.parametrize('kind', [kind for kind in KINDS if kind != 'a limit a week'])
+def test_a_must_minimum_does_not_vanish_where_no_day_is_counted(kind):
+    """The dates are Mondays, the line counts Friday to Sunday: nobody can reach the minimum, and the check still says so."""
+    for strength in (MUST, BLANK):
+        assert errors(*on_dates(kind, [(1, 1, strength, None, None)], [20], [7, 14], side='min')) == {0}
 
 
 UNWINDOWED = {

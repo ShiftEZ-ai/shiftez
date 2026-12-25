@@ -535,7 +535,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  select-all, so "Rule on" cannot switch on rules with no lines). */
   const lineLeaves=(rows:Shown[])=>rows.flatMap(shownLeaves).filter(k=>k.startsWith('l:'));
   /** The list's head: select every line shown, and open or close every rule (no column headings). */
-  function header(rows:Shown[]){
+  function header(every:Shown[]){
+    const rows=groupsOf(every).flatMap(g=>g.rows);  // without the groups a view hides
     const keys=lineLeaves(rows),allOpen=rows.length>0&&rows.every(isOpen);
     const toggleAll=el('button',{type:'button',class:'icon-button bare rt-toggle','data-key':'toggle-all','aria-label':'All rules','aria-expanded':String(allOpen),'data-tip':allOpen?'Collapse all':'Expand all'},icon(allOpen?'chevronDown':'chevronRight'));
     toggleAll.addEventListener('click',()=>setOpen(rows.map(x=>x.e.id),!allOpen));
@@ -1046,7 +1047,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** Redraw the table; a box, toggle or button that had keyboard focus hands it to the same control in the new table
    *  (by its key, else its name), so ticking with Space or opening a rule with Enter does not drop focus to the page. */
   function draw(){
-    save();if(bench&&!bench.listed()){selectionShown();return;}
+    save();if(bench&&!bench.listed()){if(s.mode==='rules')visible=leavesOf(groupsOf(shown()));selectionShown();return;}
     // Selection, expansion and wrapping keep the place being read; a different result set starts at its first row.
     const scope=JSON.stringify([s.mode,s.q,s.filters,s.conditions,s.group,s.sort,s.then_sort]),keepPosition=scope===treePosition?.scope,layout=s.mode==='rules'?'rules':'issues';
     // Native scroll events already keep the horizontal position for a new result set. Reading the old viewport here

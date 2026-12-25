@@ -343,6 +343,33 @@ def test_rules_are_ticked_in_the_side_list_and_one_undo_takes_a_change_to_all_of
         context.close()
 
 
+def test_select_all_leaves_out_the_rules_of_a_hidden_group(browser, live_server, h):
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        view(page, 'Table')
+        every = page.get_by_label('Select all lines shown', exact=True)
+        every.check(force=True)
+        bar = page.locator('.selection-bar')
+        expect(bar).to_contain_text('3 rules · 7 lines')
+        every.uncheck(force=True)
+        page.get_by_role('button', name=re.compile('^Group')).first.click()
+        page.locator('.wb-panel').get_by_role('button', name=re.compile('^Hide (?!all)')).first.click()
+        page.keyboard.press('Escape')
+        expect(page.get_by_text('1 group hidden')).to_be_visible()
+        every.check(force=True)
+        expect(bar).to_be_visible()
+        expect(bar).not_to_contain_text('3 rules')
+        expect(bar).not_to_contain_text('hidden')
+        # Shown again, the group comes back without a tick.
+        page.get_by_text('1 group hidden').click()
+        expect(every).to_have_js_property('indeterminate', True)
+        assert errors == []
+    finally:
+        context.close()
+
+
 def test_a_line_says_when_it_ends_and_a_sort_by_lines_holds_in_the_open_rule(browser, live_server, h):
     flag(h, legacy=False)
     day = dt.date.fromisoformat(TEST_NOW[:10])

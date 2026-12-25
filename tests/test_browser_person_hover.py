@@ -19,6 +19,14 @@ def facts(h):
     return trainee
 
 
+def reads_whole(page, name, full):
+    """Pointing at a name says it in full, however much of it its column shows."""
+    name.hover()
+    expect(page.locator('.hovercard.who-card .who-name')).to_have_text(full)
+    page.mouse.move(1, 1)
+    expect(page.locator('.hovercard')).to_have_count(0)
+
+
 def test_a_name_shows_the_main_facts_once_rested_on_and_escape_closes_them(browser, live_server, h):
     trainee = facts(h)
     context, page = sign_in(browser, live_server, 'coordinator')

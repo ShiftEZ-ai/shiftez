@@ -13,11 +13,11 @@ export const iconTile=(name:WbIcon,hue='')=>el('span',{class:'wg-tile'+(hue?' du
 
 /** Sessions with a problem a closed group's day names before "+N". */
 const NAMED=2;
-/** A group's day: a quiet number, or, while the group is closed, its sessions with a problem by name; each one opens.
+/** A group's day: a quiet number ("3/4 short", "5/4 over"; one that is just filled needs no word), or, while the group is closed, its sessions with a problem by name; each one opens.
  *  `marks`: by icon alone, for a narrow day. */
 export function summaryNodes(o:SummaryCell,marks=false):HTMLElement[]{
   const bad=o.shut?o.sessions.filter(o.trouble):[];
-  if(!bad.length)return [el('span',{class:'wg-sum '+o.state,'data-tip':o.note,'aria-label':`${o.have} of ${o.need}, ${o.note}`,role:'img'},`${o.have}/${o.need}${o.state==='short'?' short':''}`)];
+  if(!bad.length)return [el('span',{class:'wg-sum '+o.state,'data-tip':o.note,'aria-label':`${o.have} of ${o.need}, ${o.note}`,role:'img'},`${o.have}/${o.need}${o.state==='ok'?'':' '+o.state}`)];
   const pill=(s:Row)=>{const name=String(s.type_snapshot?.name||''),b=el('button',{type:'button',class:'wg-bad','data-shift':s.id,'aria-label':`${name}, ${o.words(s)}: to fix. Open the session`,'data-tip':`${name} · ${o.words(s)}`},
       wbIcon(hourIcon(o.hour(s)),12),marks?null:el('span',{class:'truncate'},name));
     b.addEventListener('click',()=>o.open(s));return b;};

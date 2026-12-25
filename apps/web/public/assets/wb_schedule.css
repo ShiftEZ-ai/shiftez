@@ -20,6 +20,7 @@
 .wb-schedule .wk-sum b{font-family:inherit;font-weight:500}
 .wb-schedule .wg-sum{color:var(--muted)}
 .wb-schedule .wg-sum.short{color:var(--warn-text);font-weight:600}
+.wb-schedule .wg-sum.over{color:var(--info-text)}
 .wb-schedule .wk-group .gt-count{border:0;padding:0;background:none;font-weight:500;color:var(--muted)}
 /* A session to fix, named on its closed group. */
 .wg-bad{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:100%;min-height:var(--pill-h);padding:0 var(--space-1-5);border:1px solid var(--err);border-radius:var(--pill-r);background:var(--err-soft);color:var(--err-text);font:inherit;font-size:var(--pill-fs);font-weight:600;cursor:pointer}
@@ -144,6 +145,15 @@ button.wg-name:hover{background:var(--hover)}
 .wg-pn{flex:1;min-width:0;display:grid;font-size:var(--text-sm)}
 .wg-pn strong{font-weight:600}
 .wg-pn small{font-size:var(--text-2xs);color:var(--muted)}
+.wg-pn .wg-short{color:var(--warn-text);font-weight:600}
+/* A second line with "+N more" beside it keeps the button whole and cuts the words. */
+.wg-sub{display:flex;align-items:center;gap:var(--space-1);min-width:0}
+.wg-sub>small{min-width:0}
+.wg-sub>.pill-more{margin-block:calc(-1 * var(--space-1));padding:0 var(--space-1);border-color:transparent;color:var(--warn-text)}
+/* What the last save here did, until the next one. */
+.wg-done{flex:none;display:flex;align-items:center;gap:var(--space-2);min-height:32px;padding:0 var(--space-1) var(--space-1);font-size:var(--text-sm);color:var(--ink-2)}
+.wg-done>.wb-icon{flex:none;color:var(--ok-text)}
+.wg-done>span{min-width:0}
 .wg-ph.stopped strong{color:var(--ink-2);font-weight:500}
 .wg-ph.stopped small{color:var(--err-text)}
 .wg-load>.pg-bar{width:100%;min-width:var(--space-8);margin-block-start:var(--space-0-5)}.wg-load.over{color:var(--warn-text)}
@@ -169,6 +179,7 @@ button.wg-name:hover{background:var(--hover)}
 .wg-pg{position:sticky;top:0;z-index:2;padding:var(--space-1) var(--space-3);background:var(--subtle);border-bottom:1px solid var(--line-soft);font-size:var(--text-xs)}
 .wg-pg strong{position:sticky;inset-inline-start:var(--space-3);font-weight:600}
 .wg-pg small{color:var(--muted);font-weight:500}
+.wg-pg .icon-button{margin-block:calc(-1 * var(--space-1));vertical-align:middle}
 .wg-wait{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3);color:var(--muted);font-size:var(--text-sm)}
 /* People by supervision team: trainees sit under their supervisor; a rotation is named where it starts and each week. */
 .wb-schedule .pg-under>.pg-name{padding-inline-start:calc(var(--space-3) + var(--space-4))}

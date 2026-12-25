@@ -2124,7 +2124,7 @@ async function removeFromPanel(hooks:WeekHooks,w:Row,shift:Row,assignment:string
   panelSaved(hooks,state,saved,removed&&state.tab!=='why'?{workspace:w.id,kind:'fill',shift:shift.id}:state);
 }
 /** What a save's reply says of the whole rota: nothing when it checked only the edit (the complete check follows). */
-const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
+export const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
 interface PanelInfo{when:string;place:string;cover:Cover|undefined;rulesFor:(s:Row)=>Promise<Row>;close:()=>void;/** Asks about a typed reason first, then goes on. */leave:Leave;/** × and Esc. */closeAsked:()=>void;open:(p:Omit<Panel,'workspace'>)=>void;range:Row[];
   /** Moves the schedule's ring to what the panel now explains, without drawing anything again (SI-40). */highlight:()=>void}
 function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks:WeekHooks,info:PanelInfo){
@@ -2369,23 +2369,30 @@ export const reasonRefusal=(code:string):'retry'|'final'|null=>['PERSON_UNAVAILA
  *  Coordinator's: shown, never offered as a change the server then refuses. */
 const heldFixed=(hooks:WeekHooks,p:Row)=>!!hooks.fixedHeld&&!!p.fixed;
 const FIXED_HELD='Fixed assignment. Only the Rota Coordinator changes it on this rota.';
+/** A candidate's break before the session; one under 11 hours is marked, though no rule blocks it. */
+export const restFact=(c:Row)=>c.rest_before_hours==null?'No earlier duty':c.rest_before_hours>=48?`Off ${Math.round(c.rest_before_hours/24)} days before`:`Rested ${Math.round(c.rest_before_hours)} h`;
+export const shortRest=(c:Row)=>c.rest_before_hours!=null&&c.rest_before_hours<11;
+export const SHORT_REST='Short break before this session. No rule blocks it, but check it is reasonable.';
+/** Their hours with this session, as the server counted them. */
+export const hourFacts=(c:Row):string[]=>[`${c.week_hours} h this week`,`${c.rota_hours} h this rota`];
+export const NOT_ALONE='Does not close the gap alone';
 /** The new Schedule's people panel (wb_bench.ts): the same ask, save and refusals as the session panel, for one place. */
 export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
   const key=`${w.id}:${w.revision}:${shift.id}:${replace}:`;
   const held=asks.held('bench',key,()=>({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision,...(replace?{replace_assignment_id:replace}:{})}));
   return {held,forget:()=>asks.forget(key),
-    /** True once saved; a refusal is said, and the rota read again when it moved on. */
-    assign:async(candidate:Row,result:Row):Promise<boolean>=>{
+    /** What the save says once saved; null after a refusal, which is said, and the rota read again when it moved on. */
+    assign:async(candidate:Row,result:Row):Promise<Saved|null>=>{
       const state=replace&&panel?.workspace===w.id&&panel.shift===shift.id&&panel.assignment===replace?panel:null;
       try{const saved=await assignCandidate(w,shift,candidate,result,'',replace?`${nameOf(candidate)} replaces ${leaver}`:`${nameOf(candidate)} added to ${shift.type_snapshot.name}`);
         asks.forget(key);
         // The one replaced was open beside the grid: whoever took the place is now, or the session until that is read.
         const now=((hooks.live?.().shifts||[]) as Row[]).find(s=>s.id===shift.id)?.participants.find((p:Row)=>p.person_id===candidate.person_id);
-        panelSaved(hooks,state,saved,state&&{workspace:w.id,shift:shift.id,...(now?{kind:'person',assignment:now.id}:{kind:'session'})});return true;}
+        panelSaved(hooks,state,saved,state&&{workspace:w.id,shift:shift.id,...(now?{kind:'person',assignment:now.id}:{kind:'session'})});return saved;}
       catch(error){asks.forget(key);
         if(error instanceof ReconcileRefusal){notify(error.message,'warning');void hooks.refresh().catch(reportError);}
         else notify((error as Error).message,'error',undefined,error);
-        return false;}}};
+        return null;}}};
 }
 /** Who can take a place (the draft fill panel, and Replace or Add on a published session): the server's candidates in its
  *  order, searchable, with their facts. The first who passes every rule is the one primary Assign; each Assign is named
@@ -2419,8 +2426,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     counted=[`${ok.length} can ${o.replace?'take over':'work this session'}`,...(warn.length?[`${warn.length} with a warning`]:[]),...(blocked.length&&!o.brief?[`${blocked.length} not available`]:[])].join(', ');
     const resolvesText=(c:Row)=>!issue||result.issue_gone?'':c.resolves===true?'Resolves '+issue.title:c.resolves===false?'Does not resolve '+issue.title+' alone':'';
     const resolves=(c:Row)=>resolvesText(c)?el('li',{class:c.resolves===true?'':'warn'},resolvesText(c)):null;
-    const facts=(c:Row)=>[c.rest_before_hours!=null?(c.rest_before_hours>=48?`Off ${Math.round(c.rest_before_hours/24)} days before`:`Rested ${Math.round(c.rest_before_hours)} h`):'No earlier duty',`${c.week_hours} h this week`,`${c.rota_hours} h this rota`,...(c.can_lead?['Can lead']:[])];
-    const shortRest=(c:Row)=>c.rest_before_hours!=null&&c.rest_before_hours<11;
+    const facts=(c:Row)=>[restFact(c),...hourFacts(c),...(c.can_lead?['Can lead']:[])];
     const others=(c:Row)=>c.status==='warn'?reasonLines(c).length-1+reasonsCut(c):0;
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
@@ -2430,7 +2436,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
-        reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
+        reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?SHORT_REST:undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},NOT_ALONE)):
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...warningLines(c,nameOf(c),({finding:f,text})=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?text:f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+text))),
         choose?supervisorPick(c,plan!):'');
     };

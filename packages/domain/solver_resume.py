@@ -6,9 +6,12 @@ import contextlib
 import gc
 import gzip
 import io
+import os
+import tempfile
 import threading
 
 from ortools import __version__ as solver_version
+from ortools.sat import cp_model_pb2
 from ortools.sat.python import cp_model
 
 from .solver_rules import COMPILER_VERSION, compatibility_issues
@@ -130,7 +133,7 @@ def decompress_state(state, *, check=None):
         check()
     if not checkpoint or ('key' in checkpoint and checkpoint['key'] != restored.get('key')):
         return restored
-    immutable = {'model', 'prepared', 'key'}
+    immutable = {'model', 'model_sha256', 'model_variables', 'model_constraints', 'prepared', 'key'}
     if 'key' not in checkpoint:
         immutable.update({'strict_conflict', 'provisional', 'confirmed'})
     merged = {**restored, **{name: value for name, value in checkpoint.items() if name not in immutable}}
@@ -325,13 +328,42 @@ def _plain(value):
 
 
 def pack_field(value):
-    """Encode one top-level preparation field; a JSON-only field is one string that restore parses afresh."""
-    if type(value) in JSON_SCALAR_TYPES:
+    """Encode one top-level preparation field; JSON-only and typed pair maps avoid per-node wrappers."""
+    kind = type(value)
+    if kind in JSON_SCALAR_TYPES:
         return value
     try:
         return {'json': json.dumps(_plain(value), ensure_ascii=False, separators=(',', ':'))}
     except _NotPlain:
-        return pack(value)
+        pass
+    if kind is dict and value:
+        first_key = next(iter(value))
+        if type(first_key) is tuple:
+            klen = len(first_key)
+            if klen == 2 and all(type(k) is tuple and len(k) == 2 and type(k[0]) is str and type(k[1]) is str
+                                 for k in value):
+                if all(isinstance(v, cp_model.IntVar) for v in value.values()):
+                    return {'pair_vars': json.dumps(
+                        [[k[0], k[1], v.index] for k, v in value.items()],
+                        ensure_ascii=False, separators=(',', ':'))}
+                try:
+                    return {'pair_json': json.dumps(
+                        [[k[0], k[1], v if type(v) in JSON_SCALAR_TYPES else _plain(v)] for k, v in value.items()],
+                        ensure_ascii=False, separators=(',', ':'))}
+                except _NotPlain:
+                    pass
+            elif klen == 3 and all(type(k) is tuple and len(k) == 3 and type(k[0]) is str and type(k[1]) is str
+                                   and type(k[2]) is str for k in value):
+                if all(isinstance(v, cp_model.IntVar) for v in value.values()):
+                    return {'triple_vars': json.dumps(
+                        [[k[0], k[1], k[2], v.index] for k, v in value.items()],
+                        ensure_ascii=False, separators=(',', ':'))}
+    elif kind is set and value:
+        if all(type(k) is tuple and len(k) == 2 and type(k[0]) is str and type(k[1]) is str for k in value):
+            return {'pair_set': json.dumps(
+                [[k[0], k[1]] for k in value],
+                ensure_ascii=False, separators=(',', ':'))}
+    return pack(value)
 
 
 def unpack(value, model, *, check=None):
@@ -367,6 +399,27 @@ def _unpack(value, model, variables, check, strings):
         if type(value['json']) is not str:
             raise ValueError('Invalid prepared-model data')
         return json.loads(value['json'])
+    if 'pair_vars' in value:
+        if type(value['pair_vars']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return {(strings.setdefault(a, a), strings.setdefault(b, b)): _variable(idx, model, variables, check)
+                for a, b, idx in json.loads(value['pair_vars'])}
+    if 'triple_vars' in value:
+        if type(value['triple_vars']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return {(strings.setdefault(a, a), strings.setdefault(b, b), strings.setdefault(c, c)):
+                _variable(idx, model, variables, check)
+                for a, b, c, idx in json.loads(value['triple_vars'])}
+    if 'pair_json' in value:
+        if type(value['pair_json']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return {(strings.setdefault(a, a), strings.setdefault(b, b)): item
+                for a, b, item in json.loads(value['pair_json'])}
+    if 'pair_set' in value:
+        if type(value['pair_set']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return {(strings.setdefault(a, a), strings.setdefault(b, b))
+                for a, b in json.loads(value['pair_set'])}
     if 'mapping' in value:
         mapping = value['mapping']
         if isinstance(mapping, dict):
@@ -381,6 +434,89 @@ def _unpack(value, model, variables, check, strings):
     raise ValueError('Invalid prepared-model data')
 
 
+_PB_PREFIX = 'pb:'
+_SHM_DIR = '/dev/shm' if os.path.isdir('/dev/shm') and os.access('/dev/shm', os.W_OK) else None
+
+
+def _serialize_model(model):
+    """Serialize CpModelProto as base64 binary protobuf with digest and shape metadata.
+
+    Returns ``(payload, meta)`` where ``meta`` is ``{'model_sha256', 'model_variables', 'model_constraints'}``
+    for binary payloads, or ``None`` when falling back to legacy protobuf text format.
+    """
+    path = None
+    try:
+        fd, path = tempfile.mkstemp(suffix='.pb', dir=_SHM_DIR)
+        os.close(fd)
+        if not model.export_to_file(path):
+            return str(model.proto), None
+        with open(path, 'rb') as fh:
+            raw = fh.read()
+        if not raw:
+            return str(model.proto), None
+        return _PB_PREFIX + base64.b64encode(raw).decode('ascii'), {
+            'model_sha256': hashlib.sha256(raw).hexdigest(),
+            'model_variables': len(model.proto.variables),
+            'model_constraints': len(model.proto.constraints),
+        }
+    except OSError:
+        return str(model.proto), None
+    finally:
+        if path is not None:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def _deserialize_model(payload, state=None):
+    """Restore CpModel from binary protobuf ('pb:<b64>') or legacy protobuf text format.
+
+    Returns ``None`` when a binary ``pb:`` checkpoint fails integrity, unknown-field, or
+    shape checks so callers fall back cleanly to fresh preparation. Legacy text-format
+    checkpoints keep raising ``ValueError`` on malformed input.
+    """
+    model = cp_model.CpModel()
+    if isinstance(payload, str) and payload.startswith(_PB_PREFIX):
+        if not isinstance(state, dict):
+            return None
+        expected_digest = state.get('model_sha256')
+        expected_vars = state.get('model_variables')
+        expected_cons = state.get('model_constraints')
+        if (type(expected_digest) is not str or len(expected_digest) != 64
+                or type(expected_vars) is not int or expected_vars < 0
+                or type(expected_cons) is not int or expected_cons < 0):
+            return None
+        try:
+            raw = base64.b64decode(payload[len(_PB_PREFIX):], validate=True)
+        except Exception:
+            return None
+        if not raw or hashlib.sha256(raw).hexdigest() != expected_digest:
+            return None
+        pb = cp_model_pb2.CpModelProto()
+        try:
+            parsed_len = pb.ParseFromString(raw)
+        except Exception:
+            return None
+        if parsed_len != len(raw):
+            return None
+        # Reject any top-level or nested unknown protobuf fields (e.g. foreign/damaged bytes).
+        size_before = pb.ByteSize()
+        pb.DiscardUnknownFields()
+        if size_before == 0 or pb.ByteSize() != size_before:
+            return None
+        if len(pb.variables) != expected_vars or len(pb.constraints) != expected_cons:
+            return None
+        if not model.proto.parse_text_format(str(pb)):
+            return None
+        if len(model.proto.variables) != expected_vars or len(model.proto.constraints) != expected_cons:
+            return None
+        return model
+    if not isinstance(payload, str) or not model.proto.parse_text_format(payload):
+        raise ValueError('Invalid prepared CP-SAT model')
+    return model
+
+
 @paused_cycle_collection()
 def prepared_state(key, prepared):
     model = prepared['model']
@@ -390,7 +526,11 @@ def prepared_state(key, prepared):
                               if not name.startswith('_') or name in SEMANTIC_PREPARATION_KEYS}}
     else:
         packed = pack(fields)
-    return {'key': key, 'model': str(model.proto), 'prepared': packed, 'hint': [], 'has_solution': False}
+    encoded_model, model_meta = _serialize_model(model)
+    state = {'key': key, 'model': encoded_model, 'prepared': packed, 'hint': [], 'has_solution': False}
+    if model_meta is not None:
+        state.update(model_meta)
+    return state
 
 
 @paused_cycle_collection()
@@ -399,9 +539,9 @@ def restore(state, key, *, check=None):
         check()
     if not key or not state or state.get('key') != key or not state.get('model'):
         return None
-    model = cp_model.CpModel()
-    if not model.proto.parse_text_format(state['model']):
-        raise ValueError('Invalid prepared CP-SAT model')
+    model = _deserialize_model(state['model'], state)
+    if model is None:
+        return None
     if check is not None:
         check()
     if model.validate():

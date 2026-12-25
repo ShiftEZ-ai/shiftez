@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from .cp_sat_score import _linear_sum
 from .solver_provenance import policy_name
 from .supervision_levelling import spread_gap
 
@@ -31,7 +32,8 @@ def _signatures(model, opportunities, check):
         if width == 1:
             return
         for pid, signature in packed.items():
-            value = sum(terms.get(pid, ()))
+            pid_terms = terms.get(pid)
+            value = _linear_sum(pid_terms) if pid_terms else 0
             if not isinstance(value, int):
                 key = model.new_int_var(0, width - 1, 'weekly_spread_key')
                 model.add(key == value)
@@ -98,7 +100,10 @@ def _pairs(supervisors, peer_sets):
 
 
 def _load(model, terms):
-    total = sum(terms)
+    terms = list(terms)
+    if not terms:
+        return 0, 0
+    total = _linear_sum(terms)
     if isinstance(total, int):
         return total, total
     maximum = sum(term if isinstance(term, int) else term.domain.max() for term in terms)

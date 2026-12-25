@@ -1,5 +1,6 @@
 """Source-linked candidate exclusions; never an overall feasibility proof."""
 
+from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
@@ -30,25 +31,38 @@ def direct_coverage_shortages(data, evidence, editable):
     checked_at = clock_now().isoformat()
     rule_names = {p['id']: p['name'] for p in data['policies']}
     capabilities = data.get('_duty_capabilities') or data.get('capabilities', {})
+    zone = data['organisation']['timezone']
+    has_population = data.get('planning_population') is not None or data.get('generation_scope') is not None
+    boundary_set = set()
+    for row in (*data['grants'], *capabilities.values()):
+        for field in ('starts_on', 'ends_on'):
+            if row.get(field):
+                boundary_set.add(local_midnight(date.fromisoformat(row[field]), zone))
+    all_boundaries = sorted(boundary_set)
+    focus_ids = data['focus_ids']
+    people = data['people']
+    grants_by_person_cap = None
     for shift in data['shifts']:
         if check is not None:
             check()
-        if inactive(shift) or shift['id'] not in data['focus_ids']:
-            continue
         sid = shift['id']
+        if inactive(shift) or sid not in focus_ids:
+            continue
         start, end = aware(shift['start']), aware(shift['end'])
         existing = {p['person_id'] for p in shift['participants']}
+        is_editable = sid in editable
         candidates = []
-        for pid in data['people']:
+        for pid in people:
             if check is not None:
                 check()
             row = indexed.get((sid, pid))
             if row is None:
                 row = candidate_evidence(data, pid, shift)
-            reasons = placement_exclusions(row, retained=pid in existing)
-            if pid not in existing and not population_allows(data, shift, pid):
+            in_existing = pid in existing
+            reasons = placement_exclusions(row, retained=in_existing)
+            if has_population and not in_existing and not population_allows(data, shift, pid):
                 reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION', 'shift_id': sid})
-            if sid not in editable and pid not in existing:
+            if not is_editable and not in_existing:
                 reasons.append({'code': 'DUTY_NOT_EDITABLE', 'shift_id': sid})
             candidates.append({'person_id': pid, 'exclusions': reasons})
         definition = effective_type_definition(data, shift)
@@ -63,6 +77,7 @@ def direct_coverage_shortages(data, evidence, editable):
                 candidate['exclusions'].append({'code': 'SUPERVISION_UNAVAILABLE',
                     'capability_id': supervision['capability_id'],
                     'assignment_type_id': shift['assignment_type_id'], 'type_revision': shift['type_revision']})
+            available = []
         # Optional type floors cannot prove infeasibility: the model may leave this session empty.
         if is_open_extra_cover(definition):
             continue
@@ -75,20 +90,38 @@ def direct_coverage_shortages(data, evidence, editable):
             # Grants and capabilities can change at local midnight during overnight
             # duties. Check each authority interval instead of intersecting people
             # across the whole duty and falsely declaring a shortage.
-            boundaries = {a, b}
-            for row in [*data['grants'], *capabilities.values()]:
-                for field in ('starts_on', 'ends_on'):
-                    if row.get(field):
-                        point = local_midnight(date.fromisoformat(row[field]), data['organisation']['timezone'])
-                        if a < point < b:
-                            boundaries.add(point)
-            points = sorted(boundaries)
-            for clause_index, clause in enumerate(requirement['capabilities']):
-                checks.extend((lo, hi, clause['minimum'], clause['capability_id'],
-                    f'definition.requirements.{position}.capabilities.{clause_index}.minimum')
-                    for lo, hi in zip(points, points[1:]))
+            if requirement['capabilities']:
+                lo_i = bisect_right(all_boundaries, a)
+                hi_i = bisect_left(all_boundaries, b)
+                points = [a, *all_boundaries[lo_i:hi_i], b]
+                for clause_index, clause in enumerate(requirement['capabilities']):
+                    checks.extend((lo, hi, clause['minimum'], clause['capability_id'],
+                        f'definition.requirements.{position}.capabilities.{clause_index}.minimum')
+                        for lo, hi in zip(points, points[1:]))
             for lo, hi, minimum, capability, path in checks:
+                if check is not None:
+                    check()
+                if capability is None:
+                    if len(available) >= minimum:
+                        continue
+                else:
+                    eligible_count = 0
+                    for candidate in available:
+                        if check is not None:
+                            check()
+                        if capability in capabilities_for(data, candidate['person_id'], shift, lo, hi):
+                            eligible_count += 1
+                            if eligible_count >= minimum:
+                                break
+                    if eligible_count >= minimum:
+                        if check is not None:
+                            check()
+                        continue
                 considered = []
+                if capability and grants_by_person_cap is None:
+                    grants_by_person_cap = {}
+                    for grant in data['grants']:
+                        grants_by_person_cap.setdefault((grant['person_id'], grant['capability_id']), []).append(grant['id'])
                 for candidate in candidates:
                     if check is not None:
                         check()
@@ -96,8 +129,7 @@ def direct_coverage_shortages(data, evidence, editable):
                     pid = candidate['person_id']
                     if capability and capability not in capabilities_for(data, pid, shift, lo, hi):
                         reasons.append({'code': 'CAPABILITY_NOT_GRANTED', 'capability_id': capability,
-                            'existing_record_ids': [g['id'] for g in data['grants']
-                                if g['person_id'] == pid and g['capability_id'] == capability]})
+                            'existing_record_ids': list(grants_by_person_cap.get((pid, capability), ()))})
                     considered.append({'person_id': pid, 'exclusions': reasons})
                 eligible = [p['person_id'] for p in considered if not p['exclusions']]
                 if len(eligible) >= minimum:

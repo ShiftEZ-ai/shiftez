@@ -253,7 +253,7 @@ def test_format_19_checkpoint_restores_the_same_preparation(compressed):
     legacy = {'key': 'key', 'model': str(model.proto), 'prepared': solver_resume.pack(fields),
               'hint': [], 'has_solution': False}
     current = solver_resume.prepared_state('key', prepared)
-    assert current['model'] == legacy['model']
+    assert current['model'].startswith('pb:')
     if compressed:
         legacy, current = (solver_resume.decompress_state(solver_resume.compress_state(state)) for state in (legacy, current))
     old, new = solver_resume.restore(legacy, 'key'), solver_resume.restore(current, 'key')

@@ -6,12 +6,12 @@ Readers only: nothing here mutates its arguments.
 """
 
 from datetime import timedelta
-from zoneinfo import ZoneInfo
+from functools import lru_cache
 
 from packages.contracts.schemas import WEEKEND_DAYS_DEFAULT, WEEKEND_START_DEFAULT
 
 from .participation import presence_intervals
-from .time import aware
+from .time import aware, zone_info
 
 ONE = timedelta(days=1)
 
@@ -22,21 +22,41 @@ def weekend_of(day, rule):
     return day - timedelta(days=offset) if offset < rule.get('weekend_days', WEEKEND_DAYS_DEFAULT) else None
 
 
-def presence_days(intervals, zone):
-    """Local days touched by half-open intervals of presence, in order."""
-    zone = ZoneInfo(zone)
+@lru_cache(maxsize=8192)
+def _presence_days_cached(intervals, zone):
+    tz = zone_info(zone)
     days = set()
     for lo, hi in intervals:
-        day, last = lo.astimezone(zone).date(), (hi - timedelta(microseconds=1)).astimezone(zone).date()
+        day, last = lo.astimezone(tz).date(), (hi - timedelta(microseconds=1)).astimezone(tz).date()
         while day <= last:
             days.add(day)
             day += ONE
-    return sorted(days)
+    return tuple(sorted(days))
+
+
+def presence_days(intervals, zone):
+    """Local days touched by half-open intervals of presence, in order."""
+    return list(_presence_days_cached(tuple(intervals), zone))
+
+
+@lru_cache(maxsize=8192)
+def _presence_weekends_cached(intervals, zone, weekend_start, weekend_days):
+    days = _presence_days_cached(intervals, zone)
+    out = set()
+    for day in days:
+        offset = (day.weekday() - weekend_start) % 7
+        if offset < weekend_days:
+            out.add(day - timedelta(days=offset))
+    return frozenset(out)
 
 
 def presence_weekends(intervals, zone, rule):
     """Weekend starts touched by half-open intervals of local presence."""
-    return {first for day in presence_days(intervals, zone) if (first := weekend_of(day, rule)) is not None}
+    return set(_presence_weekends_cached(
+        tuple(intervals), zone,
+        rule.get('weekend_start', WEEKEND_START_DEFAULT),
+        rule.get('weekend_days', WEEKEND_DAYS_DEFAULT),
+    ))
 
 
 def participant_presence(participant):

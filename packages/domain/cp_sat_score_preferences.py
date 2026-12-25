@@ -8,7 +8,7 @@ from math import gcd
 from .conditions import counting_views
 from .allocation_score import allocation_score_items
 from .cp_sat_patterns import add_patterns
-from .cp_sat_score import SCORE_SCALE, ScoreModel, ScorePrecisionError, fractional_scale
+from .cp_sat_score import SCORE_SCALE, ScoreModel, ScorePrecisionError, _linear_sum, _weighted_sum, fractional_scale
 from .patterns import SHAPE_KINDS, day_of, wish_days, wish_shape
 from .score import rule_copy_key
 from .time import aware
@@ -77,7 +77,7 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
             duty = on_type[pid, duty_type, day]
             missed.append({'prefer_off': on, 'prefer_on': 1 - on,
                            'prefer_shift_type': on - duty, 'avoid_shift_type': duty}[kind])
-        own[pid].append((weight, q.ratio(sum(missed), len(period)), 1))
+        own[pid].append((weight, q.ratio(_linear_sum(missed), len(period)), 1))
 
     breached = {}
     if shape_policies:
@@ -125,17 +125,17 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
             if sum(weight * max(1, *(abs(bound) for bound in q.bounds(item[column])))
                    for weight, item in zip(weights, items)) >= 2**62:
                 raise ScorePrecisionError('Score quantity exceeds supported integer precision')
-        denominator = q.var(sum(weight * active for weight, (_, _, active) in zip(weights, items)))
-        numerator = q.var(sum(weight * loss for weight, (_, loss, _) in zip(weights, items)))
+        denominator = q.var(_weighted_sum((weight, active) for weight, (_, _, active) in zip(weights, items)))
+        numerator = q.var(_weighted_sum((weight, loss) for weight, (_, loss, _) in zip(weights, items)))
         losses.append(q.divide(numerator, denominator))
         present.append(q.positive(denominator))
     personal = q.any(present)
-    mean = q.divide(sum(losses), sum(present))
+    mean = q.divide(_linear_sum(losses), _linear_sum(present))
     loss = q.preferences_loss(mean, q.maximum(losses)) if losses else 0
     if place_items:
         medium = strengths['medium']
-        total = medium * personal + sum(weight * active for weight, _, active in place_items)
-        loss = q.divide(medium * loss + sum(weight * cost for weight, cost, _ in place_items), total)
+        total = medium * personal + _weighted_sum((weight, active) for weight, _, active in place_items)
+        loss = q.divide(medium * loss + _weighted_sum((weight, cost) for weight, cost, _ in place_items), total)
         personal = q.positive(total)
     any_assignment = q.any(choice for (sid, _), choice in choices.items() if sid in focus)
     return loss, q.minimum([any_assignment, personal], 1)

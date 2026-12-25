@@ -401,4 +401,5 @@ CACHES = {
     "domain/rule_damage:_judged": scoped("policies"),
     **_names("domain/time", "_parsed local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
     **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
+    **_names("domain/weekends", "_presence_days_cached _presence_weekends_cached", platform("Calendar arithmetic")),
 }

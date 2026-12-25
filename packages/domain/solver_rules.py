@@ -45,7 +45,9 @@ from .rule_serialization import stored_definition
 # 74: settle each duty's places and links before ranked fair turns choose who fills them, closed sessions counting as work included.
 # 75: the same model and schedules; a worker of an earlier build must not take up a run whose evidence rows were stored ahead (#4257).
 # 90: read rule hours and quota periods at a clock change (#4561); main counts from 90, the release branch from 77.
-COMPILER_VERSION = 'cp-sat-90'
+# 92: hours quotas compile to smaller equivalent models and checkpoints store them in binary; a worker of either side must
+#     not take up the other's saved model (#4134; 91 is taken by unmerged work).
+COMPILER_VERSION = 'cp-sat-92'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

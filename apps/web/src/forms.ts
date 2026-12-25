@@ -179,7 +179,10 @@ export const placesOf=(type:Row|undefined)=>Math.max(0,...((type?.definition?.re
 const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('div',{class:'form-section-head'},el('h3',{},title),description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
 
 function customFieldsBuilder(initial:CustomField[]=[]){
-  const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField}[]=[];
+  const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField;is:()=>Pick<CustomField,'key'|'kind'>}[]=[];
+  /** What was typed, as the kind of value the field it is compared with holds; the server refuses what does not fit. */
+  const typed=(key:string,words:string):string|boolean|number=>{const kind=rows.map(r=>r.is()).find(f=>f.key===key)?.kind,word=words.trim();
+    return kind==='number'&&word!==''&&!Number.isNaN(Number(word))?Number(word):kind==='boolean'&&['true','false'].includes(word)?word==='true':words;};
   function add(value?:CustomField){
     const key=field('Field key','text',value?.key||'',{required:true,pattern:'[a-z][a-z0-9_]{0,39}',placeholder:'review_reference'});
     const label=field('Field label','text',value?.label||'',{required:true,maxlength:160});
@@ -194,11 +197,11 @@ function customFieldsBuilder(initial:CustomField[]=[]){
     const node=el('div',{class:'nested-card'},el('div',{class:'mini-grid'},key.wrap,label.wrap,kind.wrap,visibility.wrap,minimum.wrap,maximum.wrap),choices.wrap,help.wrap,el('div',{class:'check-grid'},required.wrap,exported.wrap),el('div',{role:'group','aria-label':'Conditional requirement'},el('p',{class:'dt-pop-label'},'Conditional requirement'),el('div',{class:'mini-grid'},condition.wrap,equals.wrap)));
     function update(){const numeric=kind.input.value==='number';minimum.input.disabled=!numeric;maximum.input.disabled=!numeric;choices.input.disabled=!['choice','multi_choice'].includes(kind.input.value);}
     kind.input.addEventListener('change',update);update();
-    const row={node,read:():CustomField=>{
+    const row={node,is:()=>({key:key.input.value,kind:kind.input.value as CustomField['kind']}),read:():CustomField=>{
       const result:CustomField={key:key.input.value,label:label.input.value,kind:kind.input.value as CustomField['kind'],required:required.input.checked,export:exported.input.checked,visibility:visibility.input.value as 'staff'|'planners',help_text:help.input.value,
         options:['choice','multi_choice'].includes(kind.input.value)?choices.input.value.split('\n').map(v=>v.trim()).filter(Boolean):[],
         minimum:kind.input.value==='number'?optionalNumber(minimum.input):null,maximum:kind.input.value==='number'?optionalNumber(maximum.input):null};
-      if(condition.input.value){let value:string|boolean|number=equals.input.value;if(value==='true'||value==='false')value=value==='true';else if(value.trim()!==''&&!Number.isNaN(Number(value)))value=Number(value);result.required_when={field:condition.input.value,equals:value};}
+      if(condition.input.value)result.required_when={field:condition.input.value,equals:typed(condition.input.value,equals.input.value)};
       return result;
     }};
     rows.push(row);node.append(button('Remove field',()=>{rows.splice(rows.indexOf(row),1);node.remove();},'ghost'));body.append(node);

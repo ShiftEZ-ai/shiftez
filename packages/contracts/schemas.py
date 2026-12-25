@@ -11645,6 +11645,11 @@ class PersonContactInput(Schema):
     reason: Reason
 
 
+class ContactDialPart(Schema):
+    value: str
+    dial_target: str | None = None
+
+
 class VisibleContact(Schema):
     id: ID | None = None
     revision: int | None = None
@@ -11655,6 +11660,8 @@ class VisibleContact(Schema):
     sort_order: int
     value: str
     dial_target: str | None = None
+    dial_parts: list[ContactDialPart] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Several extensions in one value, each with its own target; absent otherwise.')
     can_edit: bool
     legacy_field: str | None = None
 

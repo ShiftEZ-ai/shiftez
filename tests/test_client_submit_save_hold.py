@@ -1141,3 +1141,37 @@ await orHeld(new Promise(()=>{}));got.already=listening.size;
 setBehind(part,false);console.log(JSON.stringify(got));process.exit(0);
 """)
     assert got == {'ended': 0, 'failed': 'Refused', 'afterFailure': 0, 'meanwhile': 1, 'told': 0, 'already': 0}
+
+
+@pytest.mark.parametrize('body', [
+    "{items:[{target_id:'p1'},{target_id:'p2'}],item_kind:'catalogue.update',common:{catalogue:'people'}}",
+    "{items:[{item_kind:'rule.propose',target_id:'p1',payload:{}}]}",
+])
+def test_an_unconfirmed_bulk_edit_of_records_holds_every_rota_and_names_none(client_modules, body):
+    """As the same edit sent for one record: a person's or a rule's id is never read as a rota's."""
+    got = run_api(client_modules, r'''
+globalThis.fetch=async()=>{throw new TypeError('connection dropped')};
+virtualClock=true;
+const result=await api.command('bulk.apply',''' + body + r''').catch(e=>e.code);
+virtualClock=false;
+console.log(JSON.stringify({result,ids:api.unconfirmedRotaIds(),a:api.stepSaveBlock('A')?.kind}));
+''')
+    assert got == {'result': 'SAVE_UNCONFIRMED', 'ids': [], 'a': 'unconfirmed'}
+
+
+@pytest.mark.parametrize('leaves', ['after', 'during'])
+def test_the_next_person_is_not_warned_about_an_edit_of_the_person_before(client_modules, leaves):
+    """Signed out after the edit ended unknown, or while it was still on its way."""
+    got = run_api(client_modules, f"const during={json.dumps(leaves == 'during')};" + r'''
+let lose,sent;const onItsWay=new Promise(r=>{sent=r;});
+globalThis.fetch=()=>during?new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();}):Promise.reject(new TypeError('connection dropped'));
+virtualClock=!during;
+const edit=api.command('shift.update',{workspace_id:'A',shift_id:'s1'},undefined,4).catch(e=>e.code);
+if(during)await onItsWay;else await edit;
+const before=api.mayLackOwnSave('A',4);
+api.clearSessionState();
+if(during){lose();await edit;}
+virtualClock=false;
+console.log(JSON.stringify({before,after:api.mayLackOwnSave('A',4)}));
+''')
+    assert got == {'before': leaves == 'after', 'after': False}

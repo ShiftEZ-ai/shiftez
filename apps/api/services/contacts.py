@@ -1,4 +1,5 @@
 """Department contact configuration, audited values and the single contact disclosure policy."""
+import re
 from datetime import date
 from typing import Annotated
 from urllib.parse import quote
@@ -53,6 +54,54 @@ def can_edit(actor, typ, person_id):
         actor.person_id == person_id and typ.edited_by == 'person_and_admins')
 
 
+def two_numbers(text):
+    """Whether what is written may be more than one number: read as one, it would dial a wrong one.
+
+    A line break, a tab, a hyphen beside a space, "--" or ".." parts two. "4321-4325" is a range: groups of one length
+    that begin alike, the second larger. "202-205-0123" is not: with three digits the number goes on after them.
+    """
+    if any(re.search(r'[\t\r\n\v\f\x85\u2028\u2029]|\s-|-\s|--|\.\.', gap)
+           for gap in re.findall(r'(?<=[0-9])[^0-9]+(?=[0-9])', text)):
+        return True
+    return any(len(a) == len(b) and a[:2] == b[:2] and a < b and (len(a) > 3 or not goes_on)
+               for a, b, goes_on in re.findall(r'(?<![0-9])(?=([0-9]+)-([0-9]+)([\s().-]*[0-9])?)', text))
+
+
+# "+44" or "0044" before a bracket, but not Italy, San Marino and the Vatican, whose numbers keep their 0.
+COUNTRY = r'\s*(?:\+|00)[\s.-]*(?!39|37[89])[1-9][0-9]{0,2}[\s.-]*'
+
+
+def phone_number(value):
+    """A written phone number as what is dialled and its extension, or None when it cannot be read for certain.
+
+    "+44 (0)20 …": the 0 in brackets is dialled only without the country code. In Italian numbers it belongs to
+    the number, so there it says nothing certain; nor does the longer bracket of "+44 (020) …". More than 13 digits
+    without a country code are no one number.
+    """
+    number, extension = re.fullmatch(
+        r'(.*?)(?:[\s,;(]*(?:extension|extn|ext|x)[\s.:]*([0-9]{1,15})\)?)?\s*', value, re.I | re.S).groups()
+    if two_numbers(number):
+        return None
+    number = re.sub(rf'^({COUNTRY})\(\s*0\s*\)', r'\1', number)
+    if re.search(r'[0-9].*\(\s*0\s*\)', number, re.S) or re.match(COUNTRY + r'\(\s*0', number):
+        return None
+    number = re.sub(r'[\s().-]', '', number)
+    return (number, extension) if re.fullmatch(r'\+[1-9][0-9]{1,14}|00[1-9][0-9]{1,14}|[0-9]{1,13}', number) else None
+
+
+def joined(typ, line, extension):
+    return line + (',' if typ.dial.get('join') == 'pause' else ';') + extension
+
+
+def dial_parts(typ, value):
+    """Several extensions in one value ("4321 / 8765"), each with its own target: never one long number.
+
+    A hyphen parts two only between spaces: "43-21" is one extension and "4321-4325" may be a range, so neither is read.
+    """
+    parts = [part for part in re.split(r'\s*[,;/]\s*|\s+-\s+', value.strip()) if part] if typ.kind == 'extension' else []
+    return [{'value': part, 'dial_target': dial_target(typ, part)} for part in parts] if len(parts) > 1 else None
+
+
 def dial_target(typ, value):
     action = s.CONTACT_KIND_ACTIONS.get(typ.kind)
     if action is None or typ.action_off or not value:
@@ -64,17 +113,16 @@ def dial_target(typ, value):
             return None
         return 'mailto:' + quote(value, safe='@.+-_')
     # Dial targets never interpret service codes, URI parameters or injected headers.
-    import re
     if typ.kind == 'phone':
-        number = re.sub(r'[\s().-]', '', value)
-        return 'tel:' + number if re.fullmatch(r'\+?[0-9]+', number) else None
+        read = phone_number(value)
+        return read and 'tel:' + (joined(typ, *read) if read[1] else read[0])
     line = typ.dial.get('line', '')
     if re.fullmatch(r'[0-9]{1,15}', value):
         if not line:
             return 'tel:' + value
         if not re.fullmatch(r'\+[1-9][0-9]{1,14}', line):
             return None
-        return 'tel:' + line + (',' if typ.dial.get('join') == 'pause' else ';') + value
+        return 'tel:' + joined(typ, line, value)
     return None
 
 
@@ -129,9 +177,11 @@ def visible_contacts(db, actor, people, *, include_empty=False):
                 continue
             if row and row.visibility_override and typ.person_may_change and not permits(actor, row.visibility_override, pid):
                 continue
+            parts = dial_parts(typ, value)
             result[pid].append({'id': row.id if row else None, 'revision': row.revision if row else None,
                 'contact_type_id': typ.id, 'name': typ.name, 'kind': typ.kind, 'icon': typ.icon,
                 'sort_order': typ.sort_order, 'value': value, 'dial_target': dial_target(typ, value),
+                **({'dial_parts': parts} if parts else {}),
                 'can_edit': can_edit(actor, typ, pid), 'legacy_field': typ.legacy_field})
     return result
 

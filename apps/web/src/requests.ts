@@ -630,7 +630,7 @@ function overtimeFields(ctx:Context,form:HTMLElement,chosen:string,allowed?:Elig
     }
     const missing=asked.filter(d=>!result.data.offers.some(o=>o.starts_on===d));
     if(missing.length){
-      status.append(note(`${person_id===ctx.me.person_id?'You':fullNameOf(ctx.catalogues.people?.find(p=>p.id===person_id))} can’t be offered overtime on ${missing.slice(0,3).map(d=>formatDate(d)).join(', ')}${missing.length>3?` and ${missing.length-3} more days`:''}: no overtime rule covers ${missing.length>1?'these days':'that day'}.`,'warning'));
+      status.append(note(`${person_id===ctx.me.person_id?'You':fullNameOf(ctx.catalogues.people?.find(p=>p.id===person_id))} can’t be offered overtime on ${missing.slice(0,3).map(d=>formatDate(d)).join(', ')}${missing.length>3?` and ${plural(missing.length-3,'more day')}`:''}: no overtime rule covers ${missing.length>1?'these days':'that day'}.`,'warning'));
       return false;
     }
     status.textContent='Overtime rules cover the selected dates.';
@@ -869,7 +869,7 @@ function bulkDecide(ctx:Context,rows:Row[]):BulkAction[]{
       confirmAction(`Approve ${plural(open.length,'request')}`,'Each person is told.',
         reason=>approveWithBalance(undefined,confirmations=>holdUndo(()=>command<{records:Row[]}>('request.decide_many',{
           items:open.map(r=>({id:r.id,expected_revision:r.revision,source:r.source,balance_confirmation:confirmations.get(r.id)})),decision:'approve',reason})),
-          async reply=>{done();notify(`${reply.records.length} requests approved.`);await ctx.refresh();}),'Approve all',undefined,true,false,'Reason',true);}}));
+          async reply=>{done();notify(`${plural(reply.records.length,'request')} approved.`);await ctx.refresh();}),'Approve all',undefined,true,false,'Reason',true);}}));
 }
 /** Decline several: the required reason, what it does to the schedule, and the armed confirm; a dialog on a desktop and
  *  a bottom sheet on a phone. */
@@ -878,12 +878,12 @@ function declineMany(ctx:Context,open:Row[],done:()=>void){
     const reason=area('Reason','',3);reason.input.required=true;reason.input.minLength=3;
     const places=open.reduce((n,r)=>n+(Number(r.impact_count)||0),0),affected=open.filter(affects).length;
     const impact=el('div',{class:'bulk-sheet-impact',role:'status'},icon(affected?'alert':'check'),
-      affected?`${plural(affected,'request')} touch the schedule${places?` · ${plural(places,'place')}`:''}. Declining keeps those duties as they are.`:'No duty is affected.');
+      affected?`${plural(affected,'request touches','requests touch')} the schedule${places?` · ${plural(places,'place')}`:''}. Declining keeps those duties as they are.`:'No duty is affected.');
     // One decision in flight: the button says Saving… and cannot send it twice.
     const go=armed(button(`Decline ${open.length}`,async()=>{if(!reason.input.reportValidity())return;
       go.disabled=true;go.replaceChildren('Saving…');
       try{await holdUndo(async()=>{const reply=await command<{records:Row[]}>('request.decide_many',{items:open.map(r=>({id:r.id,expected_revision:r.revision,source:r.source})),decision:'reject',reason:reason.input.value});
-        close();done();notify(`${reply.records.length} requests declined.`);await ctx.refresh();});}
+        close();done();notify(`${plural(reply.records.length,'request')} declined.`);await ctx.refresh();});}
       finally{if(go.isConnected){go.disabled=false;go.replaceChildren(`Decline ${open.length}`);}}},'danger'),`Confirm decline ${open.length}?`);
     body.append(reason.wrap,impact,el('div',{class:'form-footer'},button('Cancel',tryClose,'secondary'),go));reason.input.focus();});
   if(phoneQuery.matches)dialog.classList.add('bulk-sheet');

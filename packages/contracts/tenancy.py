@@ -355,7 +355,7 @@ CACHES = {
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
              scoped("departments")),
     "web/src/dom:ruleCache": scoped("departments"),
-    **_names("web/src/person_label", "codeCache levelCache narrowCache", scoped("departments")),
+    **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
     "web/src/kept_answers:answersCache": scoped("workspaces"),
     "web/src/planner_people:rotationCache": scoped("departments"),
     "web/src/planner_week:ruleCache": scoped("workspaces"),

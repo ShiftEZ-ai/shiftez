@@ -1048,7 +1048,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     const sameSession=generation===sessionGeneration;
     // Mark unconfirmed BEFORE removing token / decrementing ownInFlight / firing rota-save-settled so Submit never unlocks.
     if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,{key,sentAt,confirm:found});
-    if(mayBeSaved(caught))noteMaybeSaved(kind,payload,rotas,expected_revision);
+    // Not after a sign-out, which has removed the token: the next person has no part in it.
+    if(mayBeSaved(caught)&&(sameSession||!!token&&pendingSaves.has(token)))noteMaybeSaved(kind,payload,rotas,expected_revision);
     if(sameSession){
       if(checking&&own)confirming--;
       inFlight=Math.max(0,inFlight-1);

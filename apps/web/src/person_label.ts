@@ -21,18 +21,24 @@ export function shortCode(person:Row|undefined):string{
   const people=source.rows('people');if(codeCache?.people!==people)codeCache={people,codes:uniqueCodes(people as {id:string}[])};
   return codeCache.codes.get(person.id)||String(person.short_code||'')||autoCode(fullNameOf(person))||'—';
 }
-/** A person's current rank, for the Level part of a label (read once per catalogue load). */
-let levelCache:{rows:Row[];levels:Map<string,string>}|null=null;
-function levelNow(id:string){
-  const list=source.rows('memberships');
-  if(levelCache?.rows!==list){const today=departmentToday(),ranks=new Map(source.rows('categories').map(c=>[c.id,labelOf(c)]));
-    levelCache={rows:list,levels:new Map(list.filter(m=>(!m.starts_on||m.starts_on<=today)&&(!m.ends_on||m.ends_on>today)).map(m=>[m.person_id,ranks.get(m.category_id)||'']))};}
-  return levelCache.levels.get(id)||'';
+/** A person's current ranks or programmes by name, for a label's parts (read once per catalogue load). */
+const NOW={memberships:['categories','category_id'],programme_memberships:['programmes','programme_id']} as const;
+type Now=keyof typeof NOW;
+const nowCache=new Map<Now,{rows:Row[];named:Row[];by:Map<string,string[]>}>();
+function namesNow(kind:Now,id:string):string[]{
+  const [names,key]=NOW[kind],rows=source.rows(kind),named=source.rows(names);let hit=nowCache.get(kind);
+  if(hit?.rows!==rows||hit.named!==named){
+    const today=departmentToday(),said=new Map(named.map(r=>[r.id,labelOf(r)])),by=new Map<string,string[]>();
+    for(const m of rows)if((!m.starts_on||m.starts_on<=today)&&(!m.ends_on||m.ends_on>today)&&said.has(m[key]))
+      by.set(m.person_id,[...new Set([...(by.get(m.person_id)||[]),said.get(m[key])!])]);
+    nowCache.set(kind,hit={rows,named,by});}
+  return hit.by.get(id)||[];
 }
 /** Forget the worked-out codes, ranks and narrow labels (a new session, or the department's name rules changed). */
-export const forgetNames=()=>{codeCache=null;levelCache=null;narrowCache=null;};
-/** The facts a label part reads: the person's current rank and their unique code. */
-export function labelFacts(person:Row|undefined):Facts{return {level:person?levelNow(person.id):'',code:person?shortCode(person):''};}
+export const forgetNames=()=>{codeCache=null;nowCache.clear();narrowCache=null;};
+/** The facts a label part reads: the person's current rank, their unique code and their current programmes. */
+export function labelFacts(person:Row|undefined):Facts{return person?{level:namesNow('memberships',person.id).at(-1)||'',code:shortCode(person),
+  programme:namesNow('programme_memberships',person.id).join(', ')}:{level:'',code:'',programme:''};}
 /** Every person name opens the one person hub (app.ts registers it); without it, People opens on them. */
 let opener:((personId:string,label:string)=>void)|null=null;
 export const onPersonOpen=(open:(personId:string,label:string)=>void)=>{opener=open;};
@@ -76,7 +82,7 @@ export function personRef(
 /** Each part's name and each separator's text, from the contract (LABEL_PART_DEFINITIONS, LABEL_SEPARATORS; D75). */
 export const LABEL_NAMES=Object.fromEntries(Object.entries(LABEL_PART_DEFINITIONS).map(([k,d])=>[k,d.label])) as Record<LabelPart,string>;
 export const SEPARATORS=Object.fromEntries(Object.entries(LABEL_SEPARATORS).map(([k,d])=>[k,[d.text,d.label]])) as Record<PersonLabel['separator']&string,[string,string]>;
-/** What a part shows for this person: facts the caller knows (their current rank, their unique code) fill the rest.
+/** What a part shows for this person: facts the caller knows (their current rank and programmes, their unique code) fill the rest.
  *  `expand` widens the short part where it clashes in a view (`distinctNames`): 1 says the given and family name, 2 the full name. */
 export function labelPart(person:Row|undefined,part:LabelPart,honorific:PersonLabel['honorific'],facts:Facts=source.facts(person),expand=0):string{
   const n=nameWords(fullNameOf(person)),title=honorific==='none'||!n.title?'':n.title+' ';

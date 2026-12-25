@@ -13,6 +13,7 @@ from packages.contracts.schemas import GenerationOptions
 from packages.domain import cp_sat
 from packages.domain.solver_control import SolverControl
 from packages.domain.solver_resume import prepared_state, resume_key
+from tests.test_duty_staffing_approval import decide
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
@@ -48,8 +49,10 @@ class Clinic:
 
     def change(self, duty, **settings):
         fields = s.CATALOGUE_SCHEMAS['assignment_types'].model_fields
-        return self.h.configure('assignment_types', {**{key: duty[key] for key in fields if key in duty},
-                                                     'definition': self.definition(**settings)}, duty['id'], duty['revision'])['record']
+        reply = self.h.configure('assignment_types', {**{key: duty[key] for key in fields if key in duty},
+                                                      'definition': self.definition(**settings)}, duty['id'], duty['revision'])
+        if proposal := reply.get('staffing_proposal'):  # a lower minimum waits for a second person
+            decide(self.h, proposal)
 
     def rota(self, name, *duties, people=None):
         rota = self.h.workspace(name)
@@ -103,8 +106,7 @@ def test_auto_schedule_runs_in_a_draft_whose_duty_type_was_changed(store, engine
         if after != before:
             clinic.change(duties[name], **after)
     changed = {name for name, rota in older.items() if store.snapshot(rota).get('_draft_type_safety')}
-    # A lowered minimum adds nothing: the draft keeps its own.
-    assert changed == CHANGES.keys() - {'nothing', 'minimum lowered'} and len(store.snapshot(both)['_draft_type_safety']) == 2
+    assert changed == CHANGES.keys() - {'nothing'} and len(store.snapshot(both)['_draft_type_safety']) == 2
     result = {name: clinic.scheduled(rota) for name, rota in older.items()}
     new = {name: clinic.scheduled(clinic.rota('New rota, ' + name, clinic.duty('New ' + name, **holds)))
            for name, (_, _, holds) in CHANGES.items()}
@@ -186,6 +188,6 @@ def test_every_part_of_such_a_draft_is_stored_as_it_is(h):
         db.get(m.Service, h.seed['services'][0]).active = False
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     data = h.snapshot(rota)
-    assert len(data['_draft_type_safety']) == 3
+    assert len(data['_draft_type_safety']) == 4
     assert sorted(set(unstorable(data))) == []
     assert json.loads(json.dumps(data)) == data

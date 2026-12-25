@@ -416,7 +416,7 @@ def test_a_message_above_the_page_leaves_the_columns_the_rest_of_the_window(brow
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         page.route('**/api/rules-explained**', lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Synthetic'}}))
-        navigate(page, 'rules/workload_limit?look=new')
+        page.evaluate("location.hash = 'rules/workload_limit?look=new'")
         expect(page.get_by_text('The list is grouped by family.')).to_be_visible()
         heading, columns = (page.locator(x).bounding_box() for x in ('.wr-head h2', '.wr-cols'))
         assert columns['height'] > 500

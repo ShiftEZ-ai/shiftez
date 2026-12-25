@@ -182,7 +182,8 @@ def test_beside_a_minimum_or_a_target_the_maximum_counts_calendar_days_and_the_p
     assert {hours for _, _, hours in found(data, beside({**other, 'max': 7}, version))} == {8}
     told = lambda row: [x for x in attention([row], {uid('line'): {uid('p0')}}, date(2027, 1, 12)) if x['kind'] == 'calendar_day']
     [issue] = told(policy)
-    assert (issue['facts'], [f['kind'] for f in issue['fixes']]) == ({'max': 8, 'metric': 'scheduled_hours'}, ['acknowledge'])
+    assert (issue['facts'], [f['kind'] for f in issue['fixes']]) == ({'max': 8, 'metric': 'scheduled_hours'}, ['own_line', 'acknowledge'])
+    assert issue['fixes'][0]['ops'] == [{'line_id': uid('line'), 'split': True}] and not any(f['recommended'] for f in issue['fixes'])
     # Nothing to tell of a maximum alone, a longer period or advice.
     advice = copy.deepcopy(policy)
     advice['definition']['rule']['lines'][0]['numbers']['max']['level'] = 'high'

@@ -2545,7 +2545,8 @@ def counting_attention(policy):
 
 
 def _fix(kind, recommended=False, ops=(), **more):
-    """One way to settle an issue: `ops` change lines ({line_id, remove} or {line_id, numbers / ends_on}); none = keep."""
+    """One way to settle an issue: `ops` change lines ({line_id, remove}, {line_id, split}: its maximum on a line of its own,
+    or {line_id, numbers / ends_on}); none = keep."""
     return {'kind': kind, 'recommended': recommended, 'ops': list(ops), **more}
 
 
@@ -2631,7 +2632,8 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
             block, most = _settings(rule, line).get('block_quota', {}), (line.get('numbers') or {}).get('max') or {}
             if (active[n] and most.get('value') and most.get('level', 'mandatory') in (None, 'mandatory') and _kinds(rule, line) == ['block_quota']
                     and block.get('window_days') == 1 and block.get('window_alignment', 'rolling') == 'rolling' and block.get('metric') in ('duties', 'scheduled_hours')):
-                out.append(issue('calendar_day', [n], {'max': most['value'], 'metric': block['metric']}, fixes=[_fix('acknowledge')]))
+                out.append(issue('calendar_day', [n], {'max': most['value'], 'metric': block['metric']}, fixes=[
+                    _fix('own_line', False, [{'line_id': ids[n], 'split': True}], line_id=ids[n]), _fix('acknowledge')]))
             end = end and date.fromisoformat(str(end))
             soon_over = end and today < end and (end - today).days - 1 <= soon
             if n in running_out or soon_over and not (one_block(rule, line) and _continued(lines, n, today)):

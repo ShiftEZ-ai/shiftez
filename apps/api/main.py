@@ -2004,18 +2004,18 @@ def create_app(settings: Settings | None = None, engine=None):
             return read(db, actor_for(request, db), body)
 
     @app.get('/api/people/{person_id}/card', response_model=s.PersonCard, response_model_exclude_none=True)
-    def person_card(request: Request, person_id: str, response: Response, upcoming: int = Query(3, ge=0, le=50)):
+    def person_card(request: Request, person_id: str, response: Response, upcoming: int = Query(3, ge=0, le=50), partial: bool = False):
         from .services.conditional_reads import conditional_response
         from .services.person_card import card_etag, read
         from .services.person_record import require_person
         with transaction(engine) as db:
             actor = actor_for(request, db)
             person = require_person(db, actor, person_id, s.ROLE_NAMES)
-            headers = conditional_response(request, card_etag(db, actor, person, upcoming))
+            headers = conditional_response(request, card_etag(db, actor, person, upcoming, partial=partial))
             if isinstance(headers, Response):
                 return headers
             response.headers.update(headers)
-            return read(db, actor, person_id, upcoming, person=person)
+            return read(db, actor, person_id, upcoming, person=person, partial=partial)
 
     @app.get('/api/contact-types')
     def contact_types(request: Request):
@@ -4176,13 +4176,14 @@ def create_app(settings: Settings | None = None, engine=None):
                                                       workspace_id, starts_on, ends_on))
 
     @app.get("/api/policies/applies")
-    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None):
-        """Which rule applies to a person on a day, the number they get, and why."""
+    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False):
+        """Which rule applies to a person on a day, the number they get, and why. `partial`: rather a part, with the rules
+        that could not be worked out by name, than a refusal."""
         from .services import independence
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            return rules_for_person(db, actor, person_id, day or independence.today(db, actor.department_id))
+            return rules_for_person(db, actor, person_id, day or independence.today(db, actor.department_id), partial=partial)
 
     @app.get("/api/policies/reach")
     def policy_reach_count(request: Request, day: s.date | None = None, workspace_id: str | None = None,

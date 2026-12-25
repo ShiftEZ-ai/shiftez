@@ -104,3 +104,18 @@ def test_a_date_that_breaks_the_limit_says_which_and_why(new_york):
     assert shown['invalid_duration_dates'] == ['2027-11-06']
     assert shown['invalid_duration_reasons'] == {'2027-11-06': 'This session lasts 14 hours, because the clocks go back during it. '
                                                                'The duty type Night allows 12 (Configuration › Duty types).'}
+
+
+def test_a_recurring_session_that_is_too_long_is_left_out_with_its_limit(h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_series_reconciliation import template
+    typ = h.configure('assignment_types', {'name': 'Short duty', 'starts_on': '2020-01-01', 'definition': {'maximum_duration_minutes': 240}})['record']
+    long, good = template(h, days=(0,), assignment_type_id=typ['id']), template(h, days=(2,))
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.AssignmentType, typ['id'])
+        row.definition = {**row.definition, 'maximum_duration_minutes': 180}
+    w = h.workspace()
+    saved = h.command('coordinator', 'series.expand', {'workspace_id': w['id'], 'series_ids': [long['id'], good['id']]}, revision=w['revision'])
+    assert saved['created_count'] == 1 and [(row['name'], row['message']) for row in saved['left_out']] == [
+        (long['name'], 'This session lasts 4 hours. The duty type Short duty allows 3 (Configuration › Duty types).')]

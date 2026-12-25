@@ -136,7 +136,7 @@ def test_the_same_copy_by_another_planner_is_not_made_a_second_time_unseen(plann
     answered(mine)
     assert stored(h, w) == once, 'copied a second time without a second press'
     expect(dialog.get_by_text(COPIED)).to_be_in_viewport()
-    expect(dialog.get_by_role('columnheader', name='Changed fields', exact=True)).to_be_visible()  # what would be added
+    expect(dialog.locator('.fx-session').filter(has_text='New session')).to_be_visible()  # what would be added
     assert sent == [w['revision']]
     shot(mine, 'copy-notice', full_page=False)
     save.click()  # the planner's own decision
@@ -176,9 +176,9 @@ def test_another_planners_change_to_a_recurring_session_is_not_replaced_unseen(p
     answered(mine)
     assert stored(h, w) == theirs, 'replaced without a second press'
     expect(dialog.get_by_text(UPDATED)).to_be_in_viewport()
-    row = dialog.get_by_role('row').filter(has_text='15 Oct')
-    expect(row.get_by_role('cell').nth(1)).to_contain_text('10:00')  # before: what the other planner chose
-    expect(row.get_by_role('cell').nth(2)).to_contain_text('08:00')
+    row = dialog.locator('.fx-session').filter(has_text='15 Oct')
+    expect(row.locator('.fx-what')).to_contain_text(re.compile(r'was .*15 Oct · 10:00'))  # what the other planner chose
+    expect(row.locator('.fx-spot')).to_contain_text('08:00')
     assert sent == [w['revision']]
     shot(mine, 'update-notice', full_page=False)
     save.click()  # the planner's own decision

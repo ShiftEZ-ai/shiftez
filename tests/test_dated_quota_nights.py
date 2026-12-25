@@ -240,3 +240,67 @@ def test_the_night_before_a_line_begins_never_raises_the_share_of_everyone(what)
         empty = {**rota([], placed=False), 'policies': [copy.deepcopy(policy)]}
         chosen = {row['shift_id'] for row in engine(empty, 5, deterministic=True).get('additions') or ()}
         assert sum(shift['id'] in chosen for shift in empty['shifts'][:3]) == 1, engine.__module__
+
+
+@pytest.mark.parametrize('hours', ['every line', 'the narrower line'])
+@pytest.mark.parametrize('what', ['own line', *HELD])
+def test_a_line_for_some_hours_never_takes_a_night_from_everyone(what, hours):
+    """Everyone may do no duty; a narrower line for the hours until noon allows 5 and ends on day 9. The night of day 8 is
+    in its hours only after midnight, when it is over: it stays everyone's."""
+    kind = 'a quota of the whole block'
+    data = lambda placed=True: world([8], duty='night', placed=placed) if what == 'own line' else holding(what, None, 9, [8], placed=placed)
+    policy = rule(kind, [(1, 0, MUST, None, None), (3, 5, MUST, None, 9)]) if what == 'own line' else held_rule(what, 0, 5, kind)
+    for line in policy['definition']['rule']['lines'][hours == 'the narrower line':]:
+        line.update(start_time='00:00', end_time='12:00')
+    assert told(data(), policy) == {(0, 1): 1}
+    for engine in ENGINES:
+        assert not engine({**data(placed=False), 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True).get('additions'), engine.__module__
+
+
+def shared(everyone, *narrower, basis='countable_session_days'):
+    policy = rule('a quota each calendar week', [(1, everyone, MUST, None, None), *((3, 9, MUST, a, b) for a, b in narrower)])
+    for line in policy['definition']['rule']['lines']:
+        line['settings']['block_quota'].update(proration_bounds='maximum', rounding='nearest', proration_basis=basis)
+    return policy
+
+
+def test_the_night_before_a_line_begins_is_not_held_against_a_share_of_no_days():
+    """The first session is the night before the person's own line begins, so no day of the week is everyone's: their share
+    has no part of it, and one night cannot be too many. With one day of their own the share is there again."""
+    days = [9, 10, 11, 12, 13]
+
+    def rota(worked, days=days, placed=True):
+        data = world(days, duty='night', placed=placed)
+        for day, shift in zip(days, data['shifts']):
+            shift['participants'] = [place for place in shift['participants'] if day in worked]
+            if day != 9:
+                shift['start'], shift['end'] = f'{on(day)}T08:00:00+00:00', f'{on(day)}T16:00:00+00:00'
+                shift['participants'] = [{**place, 'start': shift['start'], 'end': shift['end']} for place in shift['participants']]
+        return data
+
+    assert told(rota([9]), shared(5, (10, None))) == {}
+    assert told(rota([7, 9], [7, *days]), shared(5, (10, None))) == {(1, 2): 1}
+    for engine in ENGINES:
+        assert len(engine({**rota([], placed=False), 'policies': [shared(5, (10, None))]}, 5, deterministic=True).get('additions') or ()) == 5, engine.__module__
+
+
+def test_a_duty_on_a_day_without_a_share_still_counts():
+    """Everyone's only days are a Friday and a Saturday, on which the department is closed: 0 of 5 working days. A duty by
+    day on the Friday is one too many."""
+    policy = shared(5, (None, 11), (13, None), basis='department_days')
+    assert told(world([11]), policy) == {(0, 1): 1}
+    assert told(world([10]), policy) == {}
+
+
+@pytest.mark.parametrize('what', HELD)
+def test_a_night_over_a_change_does_not_prove_a_share_of_no_days(what):
+    """A block of six weeks of which four are planned. The person leaves the group at the midnight inside the only night, so
+    no planned day shows the group's share. That stays open, and the message says who, which limit and what helps."""
+    policy = held_rule(what, 5, 5, 'a quota of the whole block')
+    for line in policy['definition']['rule']['lines']:
+        line['settings']['block_quota'].update(ends_on=on(DAYS + 14), proration_bounds='maximum', rounding='nearest', proration_basis='countable_session_days')
+    result = evaluate({**holding(what, None, 9, [8]), 'policies': [policy]})
+    [finding] = [f for f in result['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED' and f['detail']['line'] == 1]
+    assert finding['severity'] == 'error' and not result['quota_report']['complete']
+    name = holding(what, None, 9, [8])['people'][P]['display_name']
+    assert f'the share of “dated” for {name} cannot be worked out. Plan the missing duties' in finding['message']

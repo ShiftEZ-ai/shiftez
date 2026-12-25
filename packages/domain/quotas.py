@@ -592,8 +592,8 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     from .validation import effective_type_definition, every_day_all_day, person_rows, qualified, supervision_scope
 
     rule = policy['definition']['rule']
-    full = {**dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum'),
-            '_day_of_share': True}
+    policy = {**policy, '_throughout': True}  # every day, and the proof that there is none
+    full = dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum')
     session_scope = session_prefill_scope(full['definition']['scope'])
     selector = {**full, 'definition': {**full['definition'], 'scope': session_scope}}
     day_policy = full['definition']['rule']
@@ -1226,10 +1226,13 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     # milder counts only when it holds for the whole duty. So a maximum counts the duty for what the person is at its start,
     # and a minimum or a target gives credit for a rank, group or skill only if it lasts through the duty. Nobody stops
     # being part of "everyone" at midnight: their minimum has the credit unless a narrower line has the duty at its start.
+    # Whatever holds for the whole duty counts against a maximum too: a line for some hours, over before a night reaches
+    # them, does not take that night from everyone.
     # This decides which duties count against a limit, never how large a limit given as a share is: a day of a share, for
-    # every bound and every line, is one on which everything holds for the whole duty.
-    at_start = NOTHING if policy.get('_day_of_share') else PERSON if rule.get('comparison') == 'maximum' else LINES
-    if not scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=at_start):
+    # every bound and every line, is one on which everything holds for the whole duty (`_throughout`).
+    at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
+    readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
+    if not any(scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading) for reading in readings):
         return None
     try:
         presence = presence_intervals(p)
@@ -1638,8 +1641,16 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     'eligible_days': err_ctx.get('eligible_days'),
                     'reason': error.reason if isinstance(error, ProrationUnresolvedError) else 'proration_error',
                 }
-                unresolved('QUOTA_PRORATION_UNRESOLVED', str(error), policy, pid, a=a, b=b, extra=detail)
+                help_text = (f'. So the share of “{policy["name"]}” for {person_name} cannot be worked out. Plan the missing duties in these '
+                             'dates, or choose other “Days counted for partial periods” in the rule.' if isinstance(error, ProrationUnresolvedError) else '')
+                unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid, a=a, b=b, extra=detail)
                 continue
+            counted = policy
+            if comparison == 'maximum' and proration and proration.get('status') == 'zero':
+                # A line with no day of the period has no part in it: only a duty that is its own throughout is too many.
+                counted = {**policy, '_throughout': True}
+                intervals, credits, duties, invalid, session_units, weekends, contributing = _contributions(
+                    data, counted, pid, by_person[pid], members, a, b)
             if not invalid and draft_assignment_save and defer_draft_assignment_rule(policy['definition'], quota_amount=amount):
                 # Scope, proration and malformed-presence refusals still belong to admission.
                 deferred_rows += 1
@@ -1652,7 +1663,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     proration.pop('workload_mode', None)
                 current = data['workspace']['id']
                 outside = [(shift, p) for shift, p in by_person[pid] if shift.get('workspace_id', current) != current]
-                fixed = _contributions(data, policy, pid, outside, members, a, b)
+                fixed = _contributions(data, counted, pid, outside, members, a, b)
                 commitments = round(_measured(metric, fixed[2], fixed[5], fixed[4], fixed[1], fixed[0]), 4)
                 proration.update(commitments=commitments, remaining=round(max(0, amount - actual), 4))
             delta = actual - amount
@@ -1687,7 +1698,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         'worst_row': {key: row.get(key) for key in
                                       ('person_id', 'starts_on', 'ends_on', 'comparison', 'count_bucket')}}
             if include_evaluation_policy:
-                row['_evaluation_policy'] = policy
+                row['_evaluation_policy'] = counted
             report["rows"].append(row)
             row['display'] = f"{row['actual']:g} of {amount:g}"
             if proration and proration.get('status') is not None:
@@ -1739,7 +1750,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                                                   if not (has_override_reason(p_row)
                                                           and (s_row.get('id'), pid) not in overlap_pairs)]
                             if len(unoverridden_pairs) < len(by_person[pid]):
-                                base_contrib = _contributions(data, policy, pid, unoverridden_pairs, members, a, b)
+                                base_contrib = _contributions(data, counted, pid, unoverridden_pairs, members, a, b)
                                 base_actual = _measured(metric, base_contrib[2], base_contrib[5],
                                                         base_contrib[4], base_contrib[1], base_contrib[0])
                                 overridden = base_actual <= amount + 1e-9

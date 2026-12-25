@@ -56,16 +56,17 @@ def person_versions(db, person_id, versions):
     return [{**row, 'snapshot': emptied(row['snapshot'], name)} for row in versions] if name else versions
 
 
-def return_note(db, note):
-    """Why a rota was returned. An author who left since is named as they are now."""
-    if not note or not note.get('by_name') or not note.get('by'):
-        return note
-    P, I = m.Person, m.Identity
-    organisation = select(P.organisation_id).join(I, I.person_id == P.id).where(I.id == note['by']).scalar_subquery()
+def return_notes(db, notes):
+    """Why each of these rotas or changes of one organisation was returned, or None. One query names all authors who left
+    since as they are now."""
+    P, I, authors = m.Person, m.Identity, {note['by'] for note in notes if note and note.get('by_name') and note.get('by')}
+    if not authors:
+        return notes
+    organisation = select(P.organisation_id).join(I, I.person_id == P.id).where(I.id.in_(authors)).limit(1).scalar_subquery()
     with db.no_autoflush:
-        name = db.scalar(select(P.display_name).join(I, I.person_id == P.id).where(
-            I.id == note['by'], P.id.in_(erased_people(organisation))))
-    return {**note, 'by_name': name} if name else note
+        names = dict(db.execute(select(I.id, P.display_name).join(P, I.person_id == P.id).where(
+            I.id.in_(authors), P.id.in_(erased_people(organisation)))).all())
+    return [{**note, 'by_name': names[note['by']]} if note and note.get('by_name') and note.get('by') in names else note for note in notes]
 
 
 def _name(recorded):
@@ -90,7 +91,7 @@ def _field(key, name, item):
 
 def _of_something_else(field):
     what, _, last = field.rpartition('_')
-    return last in NAMES and what.rpartition('_')[2] not in OF_PEOPLE
+    return field == 'tags' or last in NAMES and what.rpartition('_')[2] not in OF_PEOPLE
 
 
 def _names_of_others(value, names, key=''):
@@ -116,7 +117,9 @@ def with_current_labels(db, value, people, *, gone=None):
     if not gone:
         return value
     names = {pid: _name(row) for pid, row in people.items()}
-    others = '|'.join(re.escape(name) for name in sorted(_names_of_others(value, {names[pid] for pid in gone} - {''}), key=len, reverse=True))
+    former = {names[pid] for pid in gone} - {''}
+    longer = {name for name in {*names.values()} - former if any(one in name for one in former)}  # a colleague's, with one of these in it
+    others = '|'.join(re.escape(name) for name in sorted(_names_of_others(value, former) | longer, key=len, reverse=True))
 
     def words_of(ids):
         pids = {pid for pid in ids if names[pid]}
@@ -125,7 +128,7 @@ def with_current_labels(db, value, people, *, gone=None):
         for pid in sorted(pids):
             if pid in gone and names[pid] not in kept:
                 shown_as[names[pid]] = gone[pid] if names[pid] not in shown_as else former_staff_label()  # two of one name
-        # A sentence can say the name of a clinic as well: that one is found first, and stays.
+        # A sentence can say the name of a clinic or of a colleague as well: that one is found first, and stays.
         return [(re.compile(rf'(?<!\w)(?:({others})|{re.escape(name)})(?!\w)' if others else rf'(?<!\w)()?{re.escape(name)}(?!\w)'), text)
                 for name, text in sorted(shown_as.items(), key=lambda pair: (-len(pair[0]), pair[0]))]
 
@@ -176,8 +179,9 @@ def _without_earlier_names(db, organisation_id, answer, gone):
             H.kind == 'people', H.object_id.in_(gone)).order_by(H.object_id, H.object_revision)):
         if name and name != gone[pid]:
             names[pid][name] = True
+    names = {pid: sorted(had, key=len, reverse=True) for pid, had in names.items()}  # one can be a part of another
     for turn in range(max(1, *map(len, names.values()))):
-        now = {pid: [*had][turn] if turn < len(had) else gone[pid] for pid, had in names.items()}
+        now = {pid: had[turn] if turn < len(had) else gone[pid] for pid, had in names.items()}
         answer = with_current_labels(db, answer, {**people, **now}, gone=gone)
     return answer
 

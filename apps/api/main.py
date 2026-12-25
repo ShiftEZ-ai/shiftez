@@ -2637,7 +2637,10 @@ def create_app(settings: Settings | None = None, engine=None):
             names = rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
             from .services.duty_relative import rota_notices
             rule_notices = rota_notices(db, actor.department_id, rows)
-            return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot")), "name": names[r.id],
+            from .services.former_staff import return_notes
+            notes = dict(zip(row_ids, return_notes(db, [r.return_note for r in rows])))
+            return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot"), replaced=("return_note",)),
+                                    "name": names[r.id], "return_note": notes[r.id],
                                     **({'rule_notices': rule_notices[r.id]} if rule_notices[r.id] else {}),
                                     "has_baseline": draft_flags.get(r.id, (False, False))[1],
                                     "allowed_actions": allowed_actions(db, actor, r, historical=r.id in historical_ids,

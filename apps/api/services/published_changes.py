@@ -622,7 +622,9 @@ def public_changes(row, validation=None, *, db=None, actor=None):
     scope_errors = ([f for f in validation.get('change_findings', []) if global_quota_error(f)]
                     if quota_report.get('context_complete') is False else [])
     rows = []
-    for change in row.changes if row else []:
+    changes = row.changes if row else []
+    notes = [change.get('return_note') for change in changes]
+    for change, returned in zip(changes, former_staff.return_notes(db, notes) if db is not None else notes):
         change = _disclosed_change(change, db, actor) if db is not None else change
         sessions = []
         aliases = change.get('submitted_session_ids', {})
@@ -668,8 +670,6 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                 'starts_on': aware(start).astimezone(zone).date().isoformat() if start else context.get('workspace', {}).get('starts_on'),
                 'ends_on': aware(end).astimezone(zone).date().isoformat() if end else context.get('workspace', {}).get('ends_on'),
                 'level': 'must' if f['severity'] == 'error' else 'could', 'rule_name': source.get('name') or f.get('message')})
-        returned = change.get('return_note')
-        returned = former_staff.return_note(db, returned) if db is not None else returned
         status = change.get('status', 'draft')
         editable = status == 'draft' or status in {'submitted', 'approved'} and bool(returned)
         rows.append({key: val for key, val in change.items() if key not in {'before', 'after', 'availability_ids', 'absences', 'submitted_session_ids', 'return_note'}} |

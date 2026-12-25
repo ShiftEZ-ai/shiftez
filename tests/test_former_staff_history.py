@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -16,6 +16,7 @@ from apps.api.services import former_staff
 from apps.api.services.audit_log import former_staff_label
 from .governance_support import identity
 from .test_former_staff_label import leave, person
+from .test_published_changes import change
 
 EARLIER, LATER = 'Synthetic Quillon', 'Synthetic Quillfeather'
 DETAILS = {'given_name': 'Synthetic Givenword', 'family_name': 'Synthetic Familyword', 'title': 'Synthetic Jobword',
@@ -87,6 +88,11 @@ def test_a_kept_reply_and_its_undo_hold_no_removed_details(h):
     assert [row['title'] for row in reply['previous_values']] == ['', 'Synthetic Kept title']
     undo = {item['target_id']: item['payload']['value'] for item in reply['undo']['payload']['items']}
     assert undo.keys() == {gone, stays} and undo[stays]['title'] == 'Synthetic Kept title' and undo[gone]['title'] == ''
+    # Undo is for the whole change, so it is refused: the colleague keeps what they have now, and nothing comes back.
+    h.command('coordinator', reply['undo']['kind'], reply['undo']['payload'], status=409)
+    with transaction(h.app.state.engine) as db:
+        assert [(db.get(m.Person, ident).display_name, db.get(m.Person, ident).title) for ident in (gone, stays)] == [
+            (label, ''), ('Synthetic Colleague', 'Synthetic new title')]
     assert stored(h, m.CommandReceipt, R.key == key) == before and EARLIER in before
 
 
@@ -117,6 +123,26 @@ def test_kept_replies_of_every_shape_lose_only_the_persons_own_details(h):
                                            **{key: [] if isinstance(value, list) else '' for key, value in DETAILS.items()}}
     assert shown['items'][1] == kept['items'][1] and shown['record'] == kept['record'] and shown['fact'] == fact
     assert shown['undo']['payload']['items'][1] == kept['undo']['payload']['items'][1]
+
+
+def test_a_kept_reply_keeps_the_names_of_everybody_and_everything_else(h):
+    """A colleague can have the same name or a longer one, and a place, a team or a tag can be named after somebody."""
+    gone, same, longer = h.seed['people'][:3]
+    person(h, gone, display_name=EARLIER)
+    person(h, gone, display_name=EARLIER + ' Married')
+    label = leave(h, gone)
+    person(h, same, display_name=EARLIER)
+    person(h, longer, display_name=EARLIER + ' Smith')
+    kept = {'records': [{'id': gone, 'display_name': EARLIER, 'title': 'A'}, {'id': same, 'display_name': EARLIER, 'title': 'B', 'tags': ['Night']}],
+            'items': [{'person_id': gone, 'partner': {'id': same, 'display_name': EARLIER}},
+                      {'person_id': gone, 'partner': {'id': longer, 'display_name': EARLIER + ' Smith'}, 'message': f'{EARLIER} Smith relieved {EARLIER}'},
+                      {'person_id': gone, 'message': f'{EARLIER} Married is in {EARLIER} Team', 'team_name': EARLIER + ' Team',
+                       'location': {'id': 'place', 'name': EARLIER + ' Ward'}, 'tags': [EARLIER + ' Tag']}]}
+    with transaction(h.app.state.engine) as db:
+        shown = former_staff.of_reply(db, reader(h), kept)
+    assert shown == {'records': [{'id': gone, 'display_name': label, 'title': ''}, kept['records'][1]],
+                     'items': [kept['items'][0], {**kept['items'][1], 'message': f'{EARLIER} Smith relieved {label}'},
+                               {**kept['items'][2], 'message': f'{label} is in {EARLIER} Team'}]}
 
 
 def test_what_changed_since_a_run_holds_no_removed_details(h):
@@ -188,6 +214,61 @@ def test_a_returned_rota_names_a_former_reviewer_by_the_label(h):
     assert listed['return_note'] == note
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, workspace['id']).return_note['by_name'] == recorded
+
+
+def queries(h, path):
+    """The answer of one read, and how many queries it took."""
+    statements, client = [], h.client('coordinator')
+    listen = lambda *values: statements.append(values[2])  # noqa: E731
+    event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+    try:
+        reply = client.get(path)
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+    assert reply.status_code == 200, reply.text
+    return reply.json(), len(statements)
+
+
+def returned_by(h):
+    """Return notes by two reviewers who left, by a colleague and by an account of nobody, and the name each one shows now."""
+    gone, stays = h.seed['people'][1:3], h.seed['people'][0]
+    accounts = [identity(h, f'reviewer_{index}', ['approver'], person=pid) for index, pid in enumerate((None, gone[0], stays, gone[1]))]
+    labels = [leave(h, pid) for pid in gone]
+    return [({'by': account, 'by_name': f'{EARLIER} {index}', 'reason': f'{EARLIER} typed this'}, label or f'{EARLIER} {index}')
+            for index, (account, label) in enumerate(zip(accounts, (None, labels[0], None, labels[1])))]
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_returned_changes_take_no_query_each(request, backend):
+    h = request.getfixturevalue(backend)
+    workspace = h.shift(h.workspace(), people=h.seed['people'][:1])['workspace']
+    publication = h.publish(workspace)['publication_id']
+    change(h, publication, h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts'][0])
+    notes, counts = returned_by(h), {}
+    for size in (1, 20):
+        expected = [notes[index % 4] for index in range(1, size + 1)]
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.scalar(select(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == publication))
+            row.changes = [{**row.changes[0], 'id': f'change-{index}', 'return_note': note} for index, (note, _) in enumerate(expected)]
+        reply, counts[size] = queries(h, f'/api/publications/{publication}/pending-changes')
+        assert [row['returned'] for row in reply['changes']] == [{**note, 'by_name': name} for note, name in expected]
+    assert counts[1] == counts[20], counts
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_returned_rotas_take_no_query_each(request, backend):
+    h = request.getfixturevalue(backend)
+    rotas = [h.workspace(f'Synthetic rota {index}')['id'] for index in range(20)]
+    notes, counts = returned_by(h), {}
+    for size in (1, 20):
+        expected = {rota: notes[index % 4] for index, rota in enumerate(rotas[:size], 1)}
+        with transaction(h.app.state.engine, write=True) as db:
+            for rota, (note, _) in expected.items():
+                db.get(m.Workspace, rota).return_note = note
+        reply, counts[size] = queries(h, '/api/workspaces')
+        shown = {row['id']: row['return_note'] for row in reply['workspaces']}
+        assert shown == {rota: {**expected[rota][0], 'by_name': expected[rota][1]} if rota in expected else None for rota in rotas}
+    assert counts[1] == counts[20], counts
 
 
 def test_the_people_list_leaves_out_imported_names_of_a_former_person(h):

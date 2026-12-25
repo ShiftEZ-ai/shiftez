@@ -1,7 +1,7 @@
 """Atomic test-department provisioning through the governed command bus."""
 from dataclasses import replace
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from apps.api import models as m
 from apps.api.auth import require_permission
@@ -17,16 +17,30 @@ from .leave_types import seed as seed_leave_types
 from .test_classification import is_test_identity
 
 
-def require_test_deployment(settings):
+def is_test_deployment(settings):
     # DEV and STG deliberately run strict ROTA_ENV=production with ROTA_DEPLOYMENT=dev or stg; production stays refused.
-    allowed = settings.deployment in {'dev', 'stg'} or (
+    return settings.deployment in {'dev', 'stg'} or (
         settings.environment in {'development', 'test'} and settings.deployment in {'development', 'test'})
-    require(allowed, 'TEST_DEPLOYMENT_REQUIRED', 'Test departments can only be created on DEV, STG or test deployments', 403)
+
+
+def require_test_deployment(settings):
+    require(is_test_deployment(settings), 'TEST_DEPLOYMENT_REQUIRED', 'Test departments can only be created on DEV, STG or test deployments', 403)
 
 
 def require_test_administrator(db, identity):
     require(is_test_identity(identity, db), 'FIRST_ADMIN_NOT_TEST',
             'The first administrator must have a test account', 409)
+
+
+def possible_first_admins(db, actor, settings):
+    """The sign-ins `prepare` accepts as a new department's first administrator."""
+    own = person_key(db, actor.identity_id)
+    rows = db.execute(select(m.Identity.id, m.Identity.display_name)
+        .outerjoin(m.Account, m.Account.identity_id == m.Identity.id).where(
+            sign_in_identities(actor, settings), is_test_identity(m.Identity), m.Identity.disabled.is_(False),
+            or_(m.Account.id.is_(None), m.Account.accepted_at.is_not(None)))
+        .order_by(func.lower(m.Identity.display_name), m.Identity.id)).all()
+    return [{'id': row.id, 'display_name': row.display_name} for row in rows if person_key(db, row.id) != own]
 
 
 def prepare(db, actor, command, settings):

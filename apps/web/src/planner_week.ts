@@ -1407,14 +1407,16 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  (density: compact 3, comfortable 2) and "+N more", which lists the day's whole lane. Days of the next or last
    *  month fill the first and last band, greyed. */
   /** What a Month cell's "+N" hides: the trouble of the people and sessions it has not drawn. */
-  function monthRest(list:readonly Row[],cell:HTMLElement):MarkIssue[]{
+  /** The sessions of a Month cell not drawn whole: their last entry, the open places, stands behind the "+N". */
+  function cutOff(list:readonly Row[],limit:number):Set<Row>{let n=0;return new Set(list.filter(s=>(n+=chipCount(s))>limit));}
+  function monthRest(list:readonly Row[],cell:HTMLElement,cut:ReadonlySet<Row>):MarkIssue[]{
     const drawn=new Set([...cell.querySelectorAll<HTMLElement>('.pchip[data-person]')].map(c=>c.dataset.shift+':'+c.dataset.person));
     return list.flatMap(s=>{const people_=s.participants as Row[],hidden=people_.filter(p=>!drawn.has(s.id+':'+p.person_id)),at=`${s.type_snapshot.name} ${time(s)}`;
       const away=absentFrom(s,w.status,byKey.get(s.id)||[]);
       return [...hidden.flatMap(p=>{const said=personIssues(s,p,false),who=fullNameOf(people.get(p.person_id)),has=(...codes:string[])=>said.some(i=>codes.includes(i.code||'')),clash=has('TIME_OVERLAP')?undefined:clashesOf(s,p.person_id)[0];
           return [...said.map(i=>({...i,where:`${at} · ${who}`})),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),where:at,shift:String(s.id)}]:[]),
             ...(away.has(p.person_id)&&!has(...ABSENCE_CODES)?[{severity:'error' as const,words:`${who} absent`,where:at,shift:String(s.id)}]:[])];}),
-        ...(cell.querySelector(`.wk-open-row [data-shift="${s.id}"]`)||hooks.hidePlanningBadges||(people_.length&&!hidden.length)?[]:sessionIssues(s).map(f=>findingIssue(f,at)))];});
+        ...(!cut.has(s)||hooks.hidePlanningBadges?[]:sessionIssues(s).map(f=>findingIssue(f,at)))];});
   }
   function monthBands(){
     const unit=DIMENSIONS.find(d=>d.key===weekView.groupBy),idleWords=(n:number)=>unit?plural(n,unit.one,unit.many):plural(n,'group');
@@ -1450,7 +1452,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           if(total>limit){
             const more=overflowMore(total-limit,['entry','entries'],{of:`on ${formatDate(d,zone)}, ${group.name}`,action:'show all',cls:'pchip more',
               attrs:{'data-sessions':list.map(s=>s.id).join(' '),'data-group':group.name,'data-day':formatDate(d,zone),'data-label':`${group.name}, ${formatDate(d,zone)}`}});
-            cell.append(carryIssues(more,monthRest(list,cell),{title:`${group.name}, ${formatDate(d,zone)}`,key,wait:list.some(s=>stale.has(s.id))?{mark:waitMark(w,key),words:checkWords(w).toLowerCase()}:null}));
+            const cut=cutOff(list,limit),issues=monthRest(list,cell,cut),open=checks?list.reduce((n,s)=>n+(cut.has(s)&&!isClosed(s)?openPlaces(cover.get(s.id)):0),0):0;
+            cell.append(carryIssues(more,issues,{title:`${group.name}, ${formatDate(d,zone)}`,key,wait:list.some(s=>stale.has(s.id))?{mark:waitMark(w,key),words:checkWords(w).toLowerCase()}:null}));
+            if(open){more.setAttribute('aria-label',`${more.getAttribute('aria-label')||more.textContent} · ${plural(open,'open place')}`);
+              if(!issues.some(i=>i.severity==='error'))more.append(el('span',{class:'ag-open','aria-hidden':'true'},`${open} open`));}
           }
           row.append(cell);
         }

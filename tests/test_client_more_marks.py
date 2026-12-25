@@ -54,11 +54,11 @@ DRAWN = """
     try{root=dom.el('div',{});root.append(DRAW[layout](kind));}catch(e){out[layout+':'+kind]={error:String(e.stack||e).slice(0,500)};Object.assign(pw.weekView,was);continue;}
     for(const k of Object.keys(pw.weekView))if(!(k in was))delete pw.weekView[k];Object.assign(pw.weekView,was);
     const more=root.querySelectorAll('.pchip.more,.pg-more,.sg-more,.wl-rest,.tm-more,.pchip.others');
-    out[layout+':'+kind]=more.map(n=>({text:n.textContent,said:n.getAttribute('aria-label')||'',must:n.querySelectorAll('.iss-mark.error').length,clock:n.querySelectorAll('.wk-pending').length,gap:n.querySelectorAll('.wl-gap').length}));}
+    out[layout+':'+kind]=more.map(n=>({text:n.textContent,said:n.getAttribute('aria-label')||'',must:n.querySelectorAll('.iss-mark.error').length,clock:n.querySelectorAll('.wk-pending').length,gap:n.querySelectorAll('.wl-gap,.ag-open').length}));}
   return out;
 """
 # What each "+N" can hide there. A Week cell's double booking and clock are the session's own marks, which it always draws.
-CASES = {'week': ('rule', 'away'), 'weekTeam': ('rule', 'away'), 'monthBands': ('rule', 'clash', 'away', 'waiting'), 'people': ('rule', 'clash', 'waiting'), 'peopleToday': ('rule', 'clash', 'waiting'),
+CASES = {'week': ('rule', 'away'), 'weekTeam': ('rule', 'away'), 'monthBands': tuple(WORDS), 'people': ('rule', 'clash', 'waiting'), 'peopleToday': ('rule', 'clash', 'waiting'),
          'peopleSame': ('rule', 'clash', 'waiting'), 'month': tuple(WORDS), 'board': tuple(WORDS), 'matrix': tuple(WORDS), 'matrixPeople': ('rule', 'clash', 'away', 'waiting'),
          'boardTeam': ('rule', 'clash', 'away'), 'boardSearch': ('rule', 'clash', 'away')}
 
@@ -121,3 +121,14 @@ def test_the_phones_month_keeps_the_clock_of_what_it_draws_whole(client_modules)
   return root.querySelectorAll('.wk-cell').filter(n=>n.dataset.session).map(n=>({chips:n.querySelectorAll('.pchip').length,clocks:n.querySelectorAll('.wk-pending').map(c=>c.getAttribute('aria-label'))}));
 """
     assert [cell['clocks'] for cell in draw(client_modules, script)] == [['Checking: 2 sessions']]
+
+
+def test_the_phones_month_marks_the_open_place_behind_a_session_whose_people_all_show(client_modules):
+    """Two people fill the cell; the place nobody has stands behind "+1", with what the check says of it."""
+    script = SCRIPT + """
+  const said=must=>{const s=scene('open',{n:1,each:2});s.period.unit='month';if(must)s.data.workspace.validation.findings.push({code:'CAPABILITY_GAP',severity:'error',message:'Nobody with the skill',shift_id:'s0'});
+    return week(s).querySelectorAll('.pchip.more').map(n=>[n.querySelectorAll('.iss-mark.error').length,n.querySelectorAll('.ag-open').map(x=>x.textContent).join(),n.getAttribute('aria-label')]);};
+  return [said(true),said(false)];
+"""
+    [[must, words, name]], [[quiet, gap, label]] = draw(client_modules, script)
+    assert (must, words, quiet, gap) == (1, '', 0, '1 open') and '1 open place' in name and 'Must fix' in name and '1 open place' in label

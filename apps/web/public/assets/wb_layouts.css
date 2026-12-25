@@ -185,6 +185,9 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cover thead th{padding:0;vertical-align:top;background:var(--surface)}
 .wl-cover .wl-dh{padding-inline:var(--space-1-5)}
 .wl-cover .wl-dh :is(.wl-dh-top,.wl-dh-row){gap:var(--space-1)}
+/* What is to fix and the clock side by side leave no room for how full the day is: it stands under them, whole. */
+.wl-cover .wl-dh-row:has(.wl-fix):has(.wk-pending){flex-wrap:wrap}
+.wl-cover .wk-pending{width:var(--space-3-5);height:var(--space-3-5)}
 .wl-cover thead .wl-cover-total{padding:var(--space-2);color:var(--muted)}
 .wl-cover thead th:first-child{vertical-align:middle;color:var(--muted)}
 .wl-cover :is(th,td).weekend{background:var(--wkend)}
@@ -198,7 +201,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-where{display:block}
 .wl-cell{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;column-gap:var(--space-1);width:100%;min-height:var(--space-8);padding:0 var(--space-1);border:1px solid transparent;border-radius:var(--r-sm);font-variant-numeric:tabular-nums}
 .wl-cell b{font-weight:600}
-.wl-cell-word{max-width:100%;font-size:var(--text-2xs);line-height:1.2;text-align:center;overflow-wrap:break-word}
+.wl-cell-word{order:1;max-width:100%;font-size:var(--text-2xs);line-height:1.2;text-align:center;overflow-wrap:break-word}
 .wl-cover.compact .wl-cell-word{display:none}
 .wl-cell>.pchip-more{margin:0}
 .wl-cell:hover{border-color:currentColor}

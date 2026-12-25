@@ -186,12 +186,12 @@ def test_a_snapshot_without_a_session_list_has_no_issued_states(backend):
     h = backend
     issue(h, 0, shifts=[])
     with transaction(h.app.state.engine, write=True) as db:
-        for week, snapshot in ((1, {'shifts': None}), (2, {})):
+        for week, snapshot in ((1, {'shifts': None}), (2, {}), (3, {'shifts': {}})):
             add_bare(db, h, week, snapshot)
     with transaction(h.app.state.engine) as db, recorded(h) as sql:
         pubs = light(db, h)
         rows = [{'id': 'any', 'series_snapshot': {'definition': {'usual_assignees_fixed': True}}}]
-        assert len(pubs) == 3
+        assert len(pubs) == 4
         assert all(snapshots.frozen_series_states(rows, pub) == rows for pub in pubs)
     assert (len(sql.batched), len(sql.full)) == (1, 0)
 

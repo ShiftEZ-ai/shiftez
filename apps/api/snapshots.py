@@ -484,9 +484,11 @@ def _read_series_states(db, publications, ids=None):
     fields = ('id', 'series_state_frozen', *SERIES_STATE_FIELDS)
     if db.get_bind().dialect.name == 'postgresql':
         # PostgreSQL cannot look inside JSON holding an escaped NUL. One frozen entry without an id stands for such
-        # a snapshot, which Python then opens itself. CASE keeps the failing operator from running.
+        # a snapshot, which Python then opens itself. CASE keeps the failing operator from running, and leaves
+        # anything but a list (missing, null, an object) without rows, where json_array_elements would raise.
+        listed = P.snapshot['shifts']
         shifts = case((func.strpos(cast(P.snapshot, Text), '\\u0000') > 0, literal([{'series_state_frozen': True}], JSON)),
-                      else_=cast(func.nullif(cast(P.snapshot['shifts'], Text), 'null'), JSON))
+                      (func.json_typeof(listed) == 'array', listed))
         issued = func.json_array_elements(shifts).table_valued(
             column('value', JSON), with_ordinality='ordinality', joins_implicitly=True).alias('issued_shift')
         value, position = issued.c.value, issued.c.ordinality

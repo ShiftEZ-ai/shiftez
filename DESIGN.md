@@ -295,8 +295,8 @@ and a desktop window narrowed below it gets the same rule at once.
   desktop planning badges while keeping the footer status pill intact. **View settings › Layers › Everyone** shows the
   department’s published duties. An empty own-duty view offers **Show everyone** and **Next duty** when a personal duty
   is ahead.
-  A name in Where is everyone opens that person’s card on a phone too. For a reader with the department’s lists,
-  someone else’s page is there the card alone, to read: the same facts as on a desktop, no tabs, no Edit or Add.
+  A name in Where is everyone opens that person’s page on a phone too, on its card, as every other name does; its tabs
+  and actions are those the reader has on a phone from any other name.
   A colleague’s card shows today’s duties and up to three upcoming duties, using the existing contact visibility rules.
   **Open in Schedule** shows that colleague’s
   published duties, and Back returns to the previous view.

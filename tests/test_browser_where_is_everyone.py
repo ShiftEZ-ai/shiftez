@@ -457,13 +457,13 @@ def test_a_phone_opens_people_as_where_is_everyone(browser, live_server, h):
         assert len(heights) == 1, heights
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         shot(page, "390-phone")
-        # The name opens that person's card, to read: every fact, no tab and nothing that changes the record.
+        # The name opens that person's page, on the card, with the tabs this reader has from any other name.
         who.click()
         panel = page.locator(".dock-panel.person-panel")
         expect(panel.locator(".pc .loading")).to_have_count(0)
         expect(panel.locator(".pc-group h3").first).to_be_visible()
-        expect(panel.get_by_role("tab")).to_have_count(0)
-        expect(panel.get_by_role("button", name=re.compile("^(Edit|Add|End|Revoke|Authorise|Grant|Withdraw|More for)"))).to_have_count(0)
+        expect(panel.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("aria-selected", "true")
+        expect(panel.get_by_role("tab", name="Leave & requests", exact=True)).to_be_attached()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     finally:
         context.close()

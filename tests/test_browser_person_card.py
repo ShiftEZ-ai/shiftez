@@ -388,3 +388,24 @@ def test_contact_autofill_marks_only_own_contact_fields(browser, live_server, h,
         expect(own_form).to_have_count(0)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('screen', ['home', 'requests'])
+def test_a_coordinator_on_a_phone_keeps_the_requests_tab(browser, live_server, h, screen):
+    """A name on a phone opens the person's page on the card; the tabs a coordinator has there stay, from Home and Requests."""
+    from .test_browser_requests import leave, whole_list
+    leave(h)  # the staff account's own request, waiting for a decision
+    name = h.get('staff', f"/api/people/{h.seed['people'][0]}/card")['person']['display_name']
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE, phone_notice=True)
+    try:
+        navigate(page, screen)
+        if screen == 'requests':
+            whole_list(page)
+        page.locator('#main .person-link').filter(has_text=name).first.click()
+        panel = page.get_by_role('region', name=name, exact=True)
+        expect(panel.locator('.pc-group h3').first).to_be_visible()
+        panel.get_by_role('tab', name='Leave & requests', exact=True).click()
+        expect(panel.get_by_role('tabpanel')).to_contain_text(re.compile('leave', re.I))
+        no_page_overflow(page)
+    finally:
+        context.close()

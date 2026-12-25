@@ -310,6 +310,10 @@ def test_a_line_not_filled_in_yet_says_what_is_missing_and_nothing_else(client_m
     handover = sentences(client_modules, {'handover_overlap': minutes})['handover_overlap']
     assert handover.startswith('Every session: at least 20 minutes together for handover (') and handover.endswith(' not chosen yet)')
     assert 'Unavailable' not in handover and 'undefined' not in handover
+    # Half chosen: what is there is said beside what is missing.
+    half = _run_node(client_modules, SCRIPT + "console.log(JSON.stringify(say('travel_between_places',payload.line)));",
+                     {'names': NAMES, 'line': {**minutes, 'settings': {'travel_buffer': {'from_location_id': 'l-main'}}}})
+    assert half['text'] == 'Everyone: at least 20 minutes to travel (destination not chosen yet)' and half['facts'] == [['Starting place', 'Main Building']]
 
 
 def sentences(client_modules, lines):

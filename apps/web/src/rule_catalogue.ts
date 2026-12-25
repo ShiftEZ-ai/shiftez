@@ -2072,6 +2072,8 @@ function strength(level:string|null|undefined):string{
 // ---- A line as one plain sentence (the Rules list, a rule's page, the approver's before and after) ----
 /** The setting fields a kind's sentence already says; every other stored one is listed beside the sentence as its exact
  *  field and value, so nothing a line sets is left out or paraphrased. */
+/** Kinds whose sentence reads only once every place, duty and time in it is chosen. */
+const FILLED_WHOLE:readonly string[]=['handover_overlap','travel_buffer'];
 const SAID:Record<string,string[]>={team_lead_requirement:['count_scope'],handover_overlap:['service_id','from_type_id','from_start','from_days_before','to_type_id','to_start'],
   minimum_cover:['when_person_ids','when_conditions'],supervision_limit:['mode','trainee_category_ids'],spread_evenly:['holder','within'],
   supervision_continuity:['period_days','same_supervisor'],absence_closure:['allow_closure'],max_duties:['window','window_days'],max_hours:['window','window_days'],
@@ -2112,7 +2114,7 @@ export function lineStatement(ctx:Context,e:RuleCatalogueEntry,l:RuleLine,names:
   const out:string[]=[],amount=amountWords(e,l,inh,rule,applied);
   const numberKind=numeric.length?slotOf(e,numeric[0],l,rule)?.kind||'':'';
   if(numeric.length){
-    const b=body(numeric[0]),gaps=['handover_overlap','travel_buffer'].includes(numberKind)?missingNeeds(e as Entry,rule,[l]):[];
+    const b=body(numeric[0]),gaps=FILLED_WHOLE.includes(numberKind)?missingNeeds(e as Entry,rule,[l]):[];
     out.push(gaps.length?`at least ${plural(l.numbers.min?.value??0,'minute')} ${numberKind==='travel_buffer'?'to travel':'together for handover'} (${gaps.map(uncap).join(', ')} not chosen yet)`
       :numberKind==='min_rest'?`at least ${plural(b.hours,'hour')}${b.hours===1?'’s':'’'} rest between duties`
       :['handover_overlap','supervision_limit','supervision_continuity','travel_buffer'].includes(numberKind)?plain(numeric[0])
@@ -2157,7 +2159,9 @@ export function lineStatement(ctx:Context,e:RuleCatalogueEntry,l:RuleLine,names:
 const emptySetting=(x:unknown)=>x==null||x===''||Array.isArray(x)&&!x.length;
 /** Stored settings of these kinds the sentence does not say, by their Settings label and value. */
 function settingFacts(ctx:Context,e:RuleCatalogueEntry,settings:Settings|undefined,names:Namer,kinds:string[],over:Settings={},mode=''):[string,string][]{
-  const said=(kind:string,f:string)=>(SAID[kind]||[]).includes(f)||(SAID_BY_MODE[kind]?.[mode]||[]).includes(f);
+  // While a place, duty or time of these two is still to be chosen, the sentence names only what is missing: the chosen ones stand here.
+  const unfilled=missingNeeds(e as Entry,over,[{settings} as RuleLine]).length>0;
+  const said=(kind:string,f:string)=>!(unfilled&&FILLED_WHOLE.includes(kind))&&((SAID[kind]||[]).includes(f)||(SAID_BY_MODE[kind]?.[mode]||[]).includes(f));
   // A value that is the contract's default says nothing, unless it is set back from what the rule sets.
   // So does one that every number of its kind fixes here (Duties per month counts duties, by the month).
   const slots=(kind:string)=>Object.values(e.numbers).flat().filter(s=>s.kind===kind),fixed=(kind:string,f:string,x:unknown)=>slots(kind).length>0&&slots(kind).every(s=>(s.fixed as Record<string,unknown>)?.[f]===x);

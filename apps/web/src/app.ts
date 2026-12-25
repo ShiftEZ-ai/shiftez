@@ -5698,7 +5698,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(s&&changeable(s)){replaceNext(String(s.id),replaceAsk);queueMicrotask(()=>readOnly(s));}else if(!s&&!routeQuery.has('replace'))notify('That duty is not on this week of the published rota.','warning');}
   if(proposal&&proposal.workspace_id!==w?.id)proposal=null;
   if(proposal){const p=proposal;target.append(el('div',{class:'proposal-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},'Showing the auto-schedule proposal'),` · ${p.additions.length} to add · ${p.removals.length} to remove · nothing is saved until you apply it`),
-    el('div',{class:'actions'},button('Review and apply',()=>inspectSchedulingJob(p.job),'primary'),button('Dismiss',()=>{proposal=null;renderPage();},'ghost'))));}
+    el('div',{class:'actions'},formButton('Review and apply',()=>inspectSchedulingJob(p.job),'primary'),button('Dismiss',()=>{proposal=null;renderPage();},'ghost'))));}
   // An empty view's "Show all" (schedule.ts scheduleEmpty): the filters and the search go; the layers stay.
   const showAllSessions=()=>{schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;weekView.onlyOpen=false;weekView.onlyIssues=false;void redraw();};
   const showPublishedScope=(everyone:boolean)=>{
@@ -8731,7 +8731,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   // No tagline under a section's name (AGENTS §2): what a kind is for is contextual help beside it; what it changes in
   // scheduling (effectOf, e.g. calendar entries never create leave) stays visible. Empty states say both.
   const head=sectionHead(kindLabel(catalogueKind),items.length?effectOf(catalogueKind):'',creates&&items.length?formButton(create,()=>catalogueForm(ctx(),catalogueKind,undefined,createPreset),'primary'):null,
-    catalogueKind==='leave_types'&&items.length&&permits(CAPABILITY.ADMIN)?button('Leave allowances',()=>leaveAllowanceSettings(ctx()),'secondary'):null);
+    catalogueKind==='leave_types'&&items.length&&permits(CAPABILITY.ADMIN)?formButton('Leave allowances',()=>leaveAllowanceSettings(ctx()),'secondary'):null);
   const about=aboutOf(catalogueKind);
   if(items.length&&about){
     const heading=head.querySelector('h2')!,title=el('div',{class:'page-title'});
@@ -11113,7 +11113,7 @@ async function dataPage(target:HTMLElement){
       {key:'state',label:'State',facet:r=>String(r.status).replaceAll('_',' '),cell:r=>status(r.status)},
       {key:'created',label:'Created',sort:r=>String(r.created_at),cell:r=>dateUnits([formatDate(r.created_at,zone())])},
     ],
-    rowButtons:r=>[button(r.status==='preview'?'Review row mappings':'Inspect source evidence',()=>importMapping(r.id),'secondary small')]}).root));
+    rowButtons:r=>[formButton(r.status==='preview'?'Review row mappings':'Inspect source evidence',()=>importMapping(r.id),'secondary small')]}).root));
   // A choice inside the page's own tabs reads lighter (an underline), never a second tab bar of the same weight (SY-03).
   const kinds=tabs('Imports',[['staff','Staff',()=>staff],['sessions','Rota sessions',sessionTable],...(baseline.length?[['baseline','Baseline',()=>el('div',{},...baseline)] as [string,string,()=>Node]]:[])],importTab,k=>{importTab=k;});
   kinds.classList.add('tabs-inner');target.append(foot,kinds);
@@ -11612,7 +11612,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         {key:'needs',label:'Needs',num:true,sort:d=>Number(d.required||0),cell:d=>String(d.required??'—')},
         {key:'can',label:'Can work',num:true,sort:d=>Number(d.available_upper_bound??0),facet:d=>Number(d.available_upper_bound)===0?'Nobody':'Some',cell:d=>Number(d.available_upper_bound)===0?badge('Nobody','err'):String(d.available_upper_bound??'—')},
       ],
-      rowButtons:d=>d.candidate_count?[button('Who and why',()=>candidateReview(result.id,name,zone(),Number(d._key),undefined,d,reviewBinding(result)),'small')]:[]}).root);
+      rowButtons:d=>d.candidate_count?[formButton('Who and why',()=>candidateReview(result.id,name,zone(),Number(d._key),undefined,d,reviewBinding(result)),'small')]:[]}).root);
   }
   const extraDiagnostics:Row[]=otherDiagnostics(r.diagnostics);
   if(extraDiagnostics.length){
@@ -11759,7 +11759,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   if(r.optimality_boundary)details.append(el('p',{},r.optimality_boundary),
     ...(r.objective_approximations||[]).map((a:Row)=>el('p',{},`${name('policies',a.rule_id)}: ${a.searched_opportunities} of ${a.opportunities} pairing opportunities searched.`)));
   if(r.redistribution?.attempted)details.append(el('p',{},r.redistribution.improved?'Reconsidering new suggestions reduced the remaining gaps.':'Reconsidering new suggestions did not reduce the remaining gaps.'));
-  if(r.candidate_evidence_count)details.append(el('div',{class:'actions'},button('View candidates considered',()=>candidateReview(result.id,name,zone(),undefined,undefined,undefined,reviewBinding(result)),'secondary small')));
+  if(r.candidate_evidence_count)details.append(el('div',{class:'actions'},formButton('View candidates considered',()=>candidateReview(result.id,name,zone(),undefined,undefined,undefined,reviewBinding(result)),'secondary small')));
   if(r.validation)details.append(findingsBlock(r.validation));
   body.append(details);
 } );}
@@ -11784,7 +11784,7 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
     :state==='requirements_conflict'?outcome('err','The later draft cannot be scheduled with these suggestions','Choose other suggestions or change the later draft.')
     :state==='inconclusive'?outcome('neutral','No answer within the search time','The result does not establish that the later draft’s rules conflict.')
     :state==='stale'?outcome('warn','A draft changed',button('Check again',()=>void run(),'secondary small'))
-    :state==='proposal'?outcome('warn','The draft changed since this proposal was made',button('Review again',()=>{close();void inspectSchedulingJob(result);},'secondary small'))
+    :state==='proposal'?outcome('warn','The draft changed since this proposal was made',formButton('Review again',()=>{close();void inspectSchedulingJob(result);},'secondary small'))
     :state==='allocation_quality_held'?outcome('warn','The earlier draft’s Apply limit stopped this check',allocationQualityMessage(e instanceof ApiError?e.details:undefined,id=>name('locations',id)))
     :state==='superseded'?outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small'))
     :state==='busy'?outcome('neutral','Another check is running',button('Check again',()=>void run(),'secondary small'))
@@ -12206,7 +12206,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const syncValidate=()=>disabledWhy(validate,!editable?TERMS.cannotChangeRota:active?TERMS.runGoing:'');
   // Nothing to fill: Run stays disabled, and this says why with the way forward, before anyone presses it.
   const nothing=editable&&!live.some(s=>!s.locked)?el('p',{class:'auto-stale',role:'status'},icon('alert'),live.length?'Every session is locked, so there is nothing to fill. Unlock sessions on the schedule to fill them.':'This draft has no sessions yet. ',
-    ...(live.length?[]:[formButton('Add session',()=>shiftForm(ctx(),data),'link-button'),...(!sessionsHeld(data)?[' or ',button('Add recurring sessions',()=>seriesMaterialise(data),'link-button')]:[])])):'';
+    ...(live.length?[]:[formButton('Add session',()=>shiftForm(ctx(),data),'link-button'),...(!sessionsHeld(data)?[' or ',formButton('Add recurring sessions',()=>seriesMaterialise(data),'link-button')]:[])])):'';
   // The rules this run follows open beside the Schedule (Rules for this rota), not on another page that loses the run (G-05).
   // The basic scheduler weighs only mandatory rules: what it leaves out is said before the run, not only in its result (RUL-E05).
   const NOT_WEIGHED:Record<string,string>={wishes:'dated wishes',work_patterns:'work patterns',fairness_targets:'fairness targets',advisory_limits:'advisory limits'};
@@ -12759,7 +12759,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       if(!st().step)st().step=3;
       const receipt=solverReceipt(latestRead);
       if(receipt)feedback.append(receipt);
-      feedback.append(linkedStepOutcome(latestRead,button('View run details',()=>inspectSchedulingJob(latestRead),'link-button')));
+      feedback.append(linkedStepOutcome(latestRead,formButton('View run details',()=>inspectSchedulingJob(latestRead),'link-button')));
     }else if(latestRead){
       const latest=latestRead;latestRun=latest;
       const result=latest.result;
@@ -12871,7 +12871,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         Object.assign(st(),{step:1,group:null,pickGroup:true,groupKeep:undefined,scopeError:''});keptSetup(st());people?.reset(null,true);syncGroup();drawStep();people?.open();},'secondary small'):'';
       feedback.append(el('div',{class:'actions'},anotherGroup,
         current&&submissionIssue&&editable?formButton('Add session',()=>shiftForm(ctx(),data),'primary small'):'',// SW3-A-07: a rota check is read on the Fix list (its causes, as the footer counts them), not as a per-check table.
-        latest.kind==='validation'&&result?button('Open Fix list',()=>openIssues(w.id),'secondary small'):button(result?'Review latest result':'View run details',()=>inspectSchedulingJob(latest),'secondary small'),
+        latest.kind==='validation'&&result?button('Open Fix list',()=>openIssues(w.id),'secondary small'):formButton(result?'Review latest result':'View run details',()=>inspectSchedulingJob(latest),'secondary small'),
         latest.kind==='generation'&&latest.status==='succeeded'&&!stale&&!discarded&&(result?.additions?.length||result?.removals?.length)?button(proposal?.job_id===latest.id?'Hide proposal on grid':'Show proposal on grid',async()=>{
           if(proposal?.job_id===latest.id){proposal=null;}else{proposal={job_id:latest.id,workspace_id:latest.workspace_id,additions:latest.result.additions||[],removals:latest.result.removals||[],job:latest,workspace_revision:w.revision,session:sessionKey()};}
           await renderPage();
@@ -12922,7 +12922,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         undoable(full)?holdPress(button('Undo',async()=>{await sendOnce(`undo:${j.id}`,()=>command('workspace.undo',{reason:'Undo applied auto-schedule suggestions'},w.id,w.revision));await refresh();notify('Undone. The applied suggestions are off the draft.');},'secondary small',{'aria-label':`Undo ${what} of ${stamp(j.created_at)}`}),sending.get(`undo:${j.id}`),'Undoing…'):'',
         // A run still going shows where it is, not Review: Review is for a result reviewed.
         ['queued','running'].includes(j.status)?el('small',{class:'muted run-progress'},liveText)
-          :button(linked?'View run details':'Review',()=>inspectSchedulingJob(j),'ghost small',{'aria-label':`${linked?'View details for':'Review'} ${what} of ${stamp(j.created_at)}`}));})));
+          :formButton(linked?'View run details':'Review',()=>inspectSchedulingJob(j),'ghost small',{'aria-label':`${linked?'View details for':'Review'} ${what} of ${stamp(j.created_at)}`}));})));
     jobsKey=nextKey;lastSchedulingBody={id:w.id,serial,revisions:new Map(jobs.map(j=>[j.id,j.revision])),feedback:[...feedback.childNodes],history:[...history.childNodes]};
     known=true;drawn=true;drawStep();
     if(keep&&document.activeElement!==had)refocusSpot(feedback,keep);
@@ -13373,7 +13373,7 @@ function jobsWaiting(count:number,waits:Row[]):HTMLElement{
       el('dl',{class:'request-facts'},el('dt',{},'What went wrong'),el('dd',{},RECOVERY_CAUSES[j.cause as keyof typeof RECOVERY_CAUSES]),
         el('dt',{},'Since'),el('dd',{},at(j.since)),el('dt',{},'Attempt of the job'),el('dd',{},String(j.attempt)),
         el('dt',{},'Job'),el('dd',{class:'mono'},j.id),el('dt',{},'Code'),el('dd',{class:'mono'},j.code)),
-      mayReadJob(j)?button('Run details',()=>void inspectSchedulingJob(j).catch(reportError),'link-button'):''))),
+      mayReadJob(j)?formButton('Run details',()=>void inspectSchedulingJob(j).catch(reportError),'link-button'):''))),
       ...(count>waits.length?[el('li',{class:'muted'},`Oldest ${waits.length} shown`)]:[])))),{label:'Jobs waiting for recovery',placement:'below'}));
   return b;
 }
@@ -13384,7 +13384,7 @@ function jobsInState(state:string,count:number):HTMLElement{
     get<{jobs:Row[];has_more:boolean}>(`/api/jobs?status=${encodeURIComponent(state)}&limit=20`).then(r=>{list.replaceChildren(...r.jobs.map(j=>el('li',{},
         el('span',{},[jobKindWords(j),jobErrorWords(j.error_code,j.kind),
           `${formatDate(String(j.created_at),zone())} ${formatTime(String(j.created_at),zone())}`].filter(Boolean).join(' · ')),' ',
-        mayReadJob(j)?button('Run details',()=>void inspectSchedulingJob(j).catch(reportError),'link-button'):'',attemptsOf(j))),
+        mayReadJob(j)?formButton('Run details',()=>void inspectSchedulingJob(j).catch(reportError),'link-button'):'',attemptsOf(j))),
         ...(r.has_more?[el('li',{class:'muted'},`Newest ${r.jobs.length} shown`)]:[]));},
       e=>{if(!sessionChanged(e))list.replaceChildren(el('li',{},note((e as Error).message,'error',e)));});},{label:`${state} jobs`,placement:'below'}));
   return b;}

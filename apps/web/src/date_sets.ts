@@ -144,7 +144,7 @@ export function dateSetDates(ctx:Context,set:Row){
       // Actions sit under the entry they change, so the table stays three columns wide on a phone too.
       const rows=list.sort((a,b)=>a.first_day.localeCompare(b.first_day)).map(o=>{const e=entries.get(o.entry_id),h=e?.repeat==='yearly_hijri';
         const acts=can&&e&&e.repeat!=='once'?el('span',{class:'ds-acts'},formButton('Adjust this year',()=>adjust(e,o),'secondary small',{'aria-label':`Adjust ${o.name} ${o.year}`}),
-          o.adjusted?button('Back to the computed dates',()=>restore(e,o),'ghost small',{'aria-label':`Back to the computed dates for ${o.name} ${o.year}`}):null):null;
+          o.adjusted?formButton('Back to the computed dates',()=>restore(e,o),'ghost small',{'aria-label':`Back to the computed dates for ${o.name} ${o.year}`}):null):null;
         return [el('span',{class:'ds-name'},el('strong',{},o.name),el('small',{class:'muted'},(e?SHORT[e.repeat||'once']:'')+(h?` · ${o.year} AH`:'')),o.adjusted?statusBadge('preview','Adjusted'):null,acts),
           occurrenceDates(o),String(dayCount(o.first_day,o.last_day))];});
       // A set switched off has no dates in force: say so rather than an empty year.

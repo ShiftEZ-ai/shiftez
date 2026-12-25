@@ -116,7 +116,7 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
   const goals=facts.effective.filter(g=>g.definition?.rule.kind==='balance_goal'&&g.definition.rule.aim==='target'&&!facts.active.concat(facts.proposed).some(f=>f.data.goal_ref?.policy_id===g.policy_id&&(f.data.goal_ref?.line_id??null)===(g.template_line?.id??null)));
   target.append(
     profileSection('Quotas & targets',propose?el('span',{class:'row-buttons'},button('Add quota',()=>change(ctx,p,null,after),'ghost small',{'aria-label':'Add a personal quota'}),
-      ...(goals.length?[button('Add target',()=>addTarget(ctx,p,goals,after),'ghost small',{'aria-label':'Add a personal target'})]:[])):null,
+      ...(goals.length?[formButton('Add target',()=>addTarget(ctx,p,goals,after),'ghost small',{'aria-label':'Add a personal target'})]:[])):null,
       list(quotas,activeRow,'None. The department’s workload rules apply.'),
       told.length?el('ul',{class:'ph-rows','aria-label':'Department rules that also apply'},...told.map(x=>profileRow(String(x.name),String(x.applies_to),'','')))
         :named.length?el('p',{class:'muted'},`Also applies: ${named.join(', ')}.`):''),

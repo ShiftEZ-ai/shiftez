@@ -402,7 +402,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       if(own&&!change)acts.push(formButton('Request a change',()=>{close();changeDialog(r);},'primary'));
       if(board.can_plan){
         acts.push(formButton('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
-        const remove=button('Remove',()=>coverConfirmation('Remove rotation','','Remove',
+        const remove=formButton('Remove',()=>coverConfirmation('Remove rotation','','Remove',
           reason=>({kind:'rotation.remove',payload:{items:[{id:r.id,revision:r.revision}],reason}}),
           async result=>{notify(result.message,result.removed?'success':'warning');close();await ctx.refresh();}),'ghost danger');
         if(!change)acts.push(remove);

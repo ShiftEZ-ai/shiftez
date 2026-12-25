@@ -2370,7 +2370,7 @@ def _expand(policy, outrank=True, stored_goal=True):
                 if strength_of(number) is None and (inherit := sources[source_keys[n]].get('inherit', {}).get(k)):
                     kind = _slot(entry, k, rule, line, list(line['numbers']))['kind']
                     if (kind in ('max_duties', 'max_hours')
-                            and resolved_settings(kind, _settings(rule, line).get(kind, {}))['window'] == 'week'):
+                            and resolved_settings(kind, _settings(rule, line).get(kind, {})).get('window') == 'week'):
                         inherit['window'] = 'week'
     out = []
     for key in NUMBER_ORDER:

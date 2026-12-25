@@ -567,7 +567,7 @@ def _strength_copies(row, copies=None):
         except ValueError:
             pass
         else:  # the strength is read as that of "No limit", at each duty, not as the one of a number in its window
-            own = {line['id']: line['numbers'] for line in lines}
+            own = {line['id']: line.get('numbers') or {} for line in lines}
             sources = {key: {**source, 'numbers': own.get(source['id'], source['numbers'])}
                        for found in stood_in[:1] for key, source in found['_catalogue_sources'].items()}
             return [{**found, '_catalogue_sources': sources} for found in stood_in]

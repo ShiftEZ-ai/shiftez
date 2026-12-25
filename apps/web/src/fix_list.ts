@@ -1,10 +1,11 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
-import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,menu,menuItem,menuSource,opens,type MenuEntry,notify,download,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
+import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,formButton,badge,icon,plural,popover,menu,menuItem,menuSource,opens,type MenuEntry,notify,download,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
 import {get,keptRead,forgetInflight,downloadBlob,ApiError,onSessionReset,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
 import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
+import {issueKey} from './findings.js';
 import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,keepPageState,keptPageState,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
@@ -205,6 +206,8 @@ export interface FixHooks{
   assign?:(c:FixCause)=>(()=>void)|null;
   /** A mandatory session breach fixable by replacing an assigned colleague on the session. Null: keep the cause's own action. */
   replace?:(c:FixCause)=>(()=>void)|null;
+  /** A place over its limit (placeLimit): the line that names it, its session to edit, and its other ways out. */
+  place?:(c:FixCause)=>{line:string;run:(()=>void)|null;more:HTMLElement[]}|null;
   /** Set by the list that draws the rows: draw them again (a chip moved the focus). */
   redraw?:()=>void;
   /** The id of the cause in focus: its row is drawn wherever it ranks (causeRows). */
@@ -213,6 +216,14 @@ export interface FixHooks{
   rows?:{key:string;all:(()=>void)[]};
   /** Live check status and Check again action for the gate (shared by the Schedule Fix panel and the Fix list page). */
   check?:FixGateCheck|((s:FixSummary)=>FixGateCheck|null)|null;
+}
+/** A place with more sessions at a time than it holds (RESOURCE_CAPACITY). The limit is the location's own, no rule's, so
+ *  there is no rule to open: the way out is another time or place, one session fewer, or the location. The worst moment. */
+export function placeLimit(c:FixCause,findings:readonly Row[]):{resource_id:string;sessions:number;limit:number}|null{
+  const keys=new Set(c.finding_keys||[]);if(c.rule_lines?.length||!keys.size)return null;
+  const own=findings.filter(f=>f.code==='RESOURCE_CAPACITY'&&f.detail?.resource_id&&(keys.has(String(f.finding_key))||keys.has(issueKey(f))))
+    .sort((a,b)=>Number(b.detail.scheduled_sessions)-Number(a.detail.scheduled_sessions))[0];
+  return own?{resource_id:String(own.detail.resource_id),sessions:Number(own.detail.scheduled_sessions),limit:Number(own.detail.capacity)}:null;
 }
 /** A mandatory session breach whose default action only opens the rule (e.g. a safety rule such as minimum rest):
  *  returns an unlocked, open session and the affected person's assignment so the coordinator can replace them directly. */
@@ -339,7 +350,7 @@ function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   }
   if(h.show&&h.shows?.(c))parts.push(el('p',{},button('Show on schedule',()=>h.show!(c,h.all||[c]),'link-button')));
   // With Assign as the row's fix, the cause's own action (a scoped run, the rule) is one of its other fixes here.
-  const more=h.act?[...(own?[own]:[]),...h.fixes?.(c)||[]]:[];if(more.length)parts.push(el('div',{class:'actions fix-more-actions'},...more));
+  const more=h.act?[...(own?[own]:[]),...h.place?.(c)?.more||[],...h.fixes?.(c)||[]]:[];if(more.length)parts.push(el('div',{class:'actions fix-more-actions'},...more));
   const blockedAdjust=(c.fixes||[]).find(f=>f.kind==='adjust_rota'&&f.available===false&&f.unavailable_reason);
   if(blockedAdjust?.unavailable_reason)parts.push(el('p',{class:'muted'},blockedAdjust.unavailable_reason));
   const lines=c.rule_lines||[];
@@ -366,12 +377,13 @@ export function fixRow(c:FixCause,h:FixHooks,o:{primary?:boolean;extra?:Child;de
   // The level is the issue marker's meaning (must fix, could improve): one entry each in the surface's key (every mark has one).
   const mark=el('span',{class:'fix-mark '+c.level,role:'img','aria-label':LEVEL_WORDS[c.level]},c.level==='must'?icon('alert'):el('i',{}));
   h.key?.mark(mark,c.level==='must'?'issue:error':'issue:warning',issueGlyph(c.level==='must'?'error':'warning'),LEVEL_WORDS[c.level]);
-  const meta=fixLine(c);
+  const place=h.act?h.place?.(c)||null:null,meta=place?.line||fixLine(c);
   // Every safety cause says so (it changes what may be done: no waiver), at both levels and on every surface.
   const text=needText([c.sentence,c.new?badge('New','info','fix-tag'):'',c.safety?safetyTag():''],meta,{id,cls:'fix-meta',tip:meta});  // SW-22: one line; cut, the shared hover card says it all, and focus in the row unclamps it
   const focus=h.act?h.fill?.(c)||null:null,assign=h.act&&!focus?h.assign?.(c)||null:null;
-  const replace=h.act&&!focus&&!assign?h.replace?.(c)||null:null;
-  const own=h.act&&c.action?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign&&!replace?'primary':'secondary')+' small',{'aria-describedby':id}):null;
+  const replace=h.act&&!focus&&!assign&&!place?h.replace?.(c)||null:null;
+  const own=place?place.run?formButton('Edit session',place.run,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):null
+    :h.act&&c.action?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign&&!replace?'primary':'secondary')+' small',{'aria-describedby':id}):null;
   // Assign (open place) or Find a replacement (mandatory session breach) is the row's direct fix; the cause's own action then joins its other fixes (▾).
   const act=focus?null:assign?button(fixLabel(c,'assign','Assign someone'),assign,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id,'data-busy':'Applying…'})
     :replace?button('Find a replacement',replace,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):own;

@@ -374,6 +374,10 @@ and a desktop window narrowed below it gets the same rule at once.
       whole of it in its tip; a name is shown whole, wrapping, never cut. The first who fits is the one primary
       Assign; who would add a warning folds behind **Would add a warning · N** (open when nobody fits). The people who
       cannot work the session stay in the session panel.
+    - No reason is dropped without a word: up to three warnings stand in words, more open from "+2 more" (`warningLines`).
+      Where a rule can be broken, every reason stands in words before **Break rule and assign**, never in a tip. In Why,
+      **Allow once…** stands beside the one rule it admits, and a line says when that is not enough. The
+      list is not a live region: only its counts are said, once typing pauses.
     - `could_score_gain` is not drawn: score numbers stay out of rows.
 - **Rules and people for one rota**: the Planner's rules panel for the rota has two tabs, **Rules** and
   **Who's available** (Rota tools ⋯ › Check opens either). Rules: Needs attention › Changed for this rota › Checked; a

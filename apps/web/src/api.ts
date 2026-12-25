@@ -1136,7 +1136,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'closure.create':(_,x)=>({said:'Closure added',undo:back('closure.remove',{reason:'Undo'},x?.record)}),
   'closure.update':(_,x)=>({said:'Closure saved',undo:x?.previous_value?back('closure.update',x.previous_value,x.record):[]}),
   'closure.remove':(_,x)=>({said:'Closure removed',undo:x?.previous_value?[{kind:'closure.create',payload:x.previous_value}]:[]}),
-  'event.occurrence.update':(_,x)=>({said:'Event saved',undo:x?.previous_value?back('event.occurrence.update',{value:x.previous_value,reason:'Undo'},x.occurrence):[]}),
+  'event.occurrence.update':(_,x)=>({said:'Event saved',undo:x?.previous_value?back('event.occurrence.update',{value:x.previous_value,overridden:x.previous_overridden,reason:'Undo'},x.occurrence):[]}),
   'catalogue.bulk_update':(_,x)=>({said:'Saved',undo:served(x)}),
   // Scheduling groups and their settings (maintenance): versioned rows; the server returns the version-appending reverse.
   'planning_group.create':(_,x)=>({said:'Scheduling group added',undo:served(x)}),'planning_group.update':(_,x)=>({said:'Scheduling group saved',undo:served(x)}),

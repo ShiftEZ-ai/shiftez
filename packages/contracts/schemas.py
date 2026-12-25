@@ -8080,6 +8080,8 @@ class EventInput(Schema):
 class EventOccurrenceEdit(Schema):
     value: EventInput
     reason: Reason
+    # False: the date follows its event again (an Undo of its first own change).
+    overridden: bool = True
 
 
 class EventRSVP(Schema):

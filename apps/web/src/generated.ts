@@ -2274,6 +2274,7 @@ export type EventInput = {
 export type EventOccurrenceEdit = {
   "value": EventInput;
   "reason": string;
+  "overridden"?: boolean;
 };
 
 export type EventOccurrenceList = {

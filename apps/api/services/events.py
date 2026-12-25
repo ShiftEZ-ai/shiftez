@@ -401,9 +401,10 @@ def occurrence_update(db, actor, command):
     require(value.start >= m.now(), 'EVENT_HISTORY', 'An occurrence edit cannot move into recorded history', 409)
     require(not row.cancelled or value.cancelled, 'EVENT_SERIES_CANCELLED', 'Restore the event before reopening an occurrence', 409)
     previous = {k: v for k, v in occurrence.data.items() if k in s.EventInput.model_fields}
-    before_blocks = occurrence.data['type']['blocks_duties']
-    occurrence.start, occurrence.end, occurrence.data = value.start, value.end, data
-    occurrence.overridden, occurrence.cancelled = True, value.cancelled
+    was_overridden, before_blocks = occurrence.overridden, occurrence.data['type']['blocks_duties']
+    occurrence.start, occurrence.end = value.start, value.end
+    occurrence.data = {**data, 'start': value.start.isoformat(), 'end': value.end.isoformat()}  # as materialise writes them
+    occurrence.overridden, occurrence.cancelled = payload.overridden, value.cancelled
     occurrence.revision += 1
     row.revision += 1
     history(db, actor, 'event_occurrence', occurrence, payload.reason)
@@ -412,7 +413,7 @@ def occurrence_update(db, actor, command):
     db.get(m.Department, actor.department_id).events_checked_on = None
     if before_blocks or data['type']['blocks_duties']:
         bump_inputs(db, actor, availability=True)
-    return {'occurrence': record(occurrence), 'previous_value': previous}
+    return {'occurrence': record(occurrence), 'previous_value': previous, 'previous_overridden': was_overridden}
 
 
 def rsvp(db, actor, command):

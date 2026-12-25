@@ -54734,6 +54734,11 @@
         "minLength": 3,
         "title": "Reason",
         "type": "string"
+      },
+      "overridden": {
+        "default": true,
+        "title": "Overridden",
+        "type": "boolean"
       }
     },
     "required": [

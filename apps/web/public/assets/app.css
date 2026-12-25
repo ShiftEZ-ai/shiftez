@@ -735,7 +735,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
   .dp.range{grid-template-columns:1fr}
   .dp-presets{flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);border-radius:var(--r-lg) var(--r-lg) 0 0}
   .dp-months,.dp-month{width:100%}
-  .dp-day{width:100%;height:40px}
+  .dp-day{width:100%;height:44px}
 }
 [data-cue]::after{content:" (" attr(data-cue) ")";content:" (" attr(data-cue) ")" / "";color:var(--muted);font-weight:400}  /* markFields (maintenance): the cue in words, never part of the label's text or name */
 .checkbox{display:flex;align-items:flex-start;gap:var(--space-2);line-height:1.5;font-size:var(--text-sm);padding:calc(var(--space-1-5) - var(--space-px)) 0;min-height:30px;cursor:pointer}
@@ -2725,6 +2725,8 @@ button.pg-more{min-width:var(--target-min)}
 .dt-toolbar .field.date-range .date-box.range>.date-text{min-height:30px;padding:var(--space-1) var(--space-1-5)}
 .dt-toolbar .field select,.dt-toolbar .field input{height:32px;min-height:32px;padding:0 var(--space-2);font-size:var(--text-sm);width:auto}
 .dt-toolbar .field select{max-width:100%;padding-right:var(--space-7);text-overflow:ellipsis}  /* room for the arrow */
+/* A phone zooms into a field whose text is under 16 px. */
+@media (max-width:720px){.dt-search,.dt-toolbar .field :is(select,input),input[type=search],.picker-search{font-size:16px}}
 .dt-count{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);white-space:nowrap}
 .dt-filtered,.dt-unresolved{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--subtle);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .dt-filtered[hidden],.dt-unresolved[hidden]{display:none}

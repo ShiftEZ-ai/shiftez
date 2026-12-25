@@ -1042,7 +1042,11 @@ export const withIcon=(node:HTMLButtonElement,name:IconName)=>{node.prepend(icon
 export function iconButton(label: string, name: IconName, action: (event: MouseEvent) => unknown, attrs: Record<string, unknown> = {}) {
   const {class:extra,...rest}=attrs;
   const b = el('button',{type:'button','aria-label':label,'data-tip':label,...rest,class:`icon-button ${extra||''}`},icon(name));
-  b.addEventListener('click',event=>{try{const r=action(event);if(r instanceof Promise)r.catch(e=>{reportError(e);});}catch(e){reportError(e);}});
+  // Held while its work runs, so a second tap never saves twice; not disabled, so the focus stays on it.
+  let running=false;
+  b.addEventListener('click',event=>{if(running)return;try{const r=action(event);if(!(r instanceof Promise))return;
+    running=true;b.setAttribute('aria-busy','true');
+    r.catch(e=>{reportError(e);}).finally(()=>{running=false;b.removeAttribute('aria-busy');});}catch(e){reportError(e);}});
   return b;
 }
 /** Decorative beside the app's name (the link or heading it sits in names it). */
@@ -3395,7 +3399,7 @@ export function table(headings: Child[], rows: Child[][], emptyText='Nothing to 
   const body=rows.length?rows.map(row=>el('tr',{},...row.map((c,i)=>el('td',{class:numeric[i]?'num':''},c)))):[el('tr',{class:'empty-row'},el('td',{colspan:String(headings.length)},emptyText))];
   const grid=el('table',{class:'plain-table'},el('thead',{},el('tr',{},...headings.map((h,i)=>el('th',{scope:'col',class:numeric[i]?'num':''},h)))),el('tbody',{},...body));
   tableColumnMenus(grid,true,true);  // only a table that can wrap gets column menus (X-18)
-  return el('div',{class:'table-scroll',tabindex:0,'aria-label':'Scrollable data table'},grid);
+  return el('div',{class:'table-scroll',role:'region',tabindex:0,'aria-label':'Scrollable data table'},grid);
 }
 /** Each open dialog's own close, so leaving a page closes it the same way (closeDialogs). */
 const closers=new WeakMap<HTMLDialogElement,()=>void>();
@@ -3802,7 +3806,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     };
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
-      if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
+      if(!form.reportValidity()){const summary=validationSummary(form);if(summary){const said=note(summary,'error');said.removeAttribute('role');error.replaceChildren(said);}return;}  // shown here; said once, with the focus on the field (watchErrors)
       // Disabling the focused Save drops the focus to the page; a refused save gives it back (only if nothing else took it).
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();

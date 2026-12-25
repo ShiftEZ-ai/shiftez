@@ -1836,24 +1836,62 @@ def _bound_bucket_tree(tree, key, path=''):
     return {**tree, 'conditions': bound}
 
 
+def chosen_scope(scope):
+    """The scope of one choice of "Count: Each", without what only its other choices ask for."""
+    def opened(node):
+        if 'conditions' in node:
+            return {**node, 'conditions': [opened(child) for child in node['conditions']]}
+        return node if node.get('field') != COUNT_BUCKET else {'match': 'any', 'conditions': [
+            _bound_bucket_tree(*_bucket_descriptor(value)) for value in absolute_values(node) or []]}
+    return {**scope, 'conditions': opened(scope['conditions'])} if scope.get('conditions') else scope
+
+
 def quota_day_scope(scope):
     """Duty dates, clocks and skills select counted work, not departmental presence."""
     duty_fields = {'date', 'date_set_ids', 'weekdays', 'start_time', 'end_time', 'capability_ids'}
     def project(node):
         if 'conditions' not in node:
-            if node.get('field') == COUNT_BUCKET:
-                return project({'match': 'any', 'conditions': [
-                    _bound_bucket_tree(*_bucket_descriptor(value)) for value in absolute_values(node) or []]})
             return None if node.get('field') in duty_fields else node
         children = [project(child) for child in node.get('conditions', [])]
         if node.get('match', 'all') == 'any' and None in children:
             return None
         kept = [child for child in children if child is not None]
         return {**node, 'conditions': kept} if kept or not children else None
-    result = {k: v for k, v in scope.items() if k not in duty_fields}
+    result = {k: v for k, v in chosen_scope(scope).items() if k not in duty_fields}
     if result.get('conditions'):
         result['conditions'] = project(result['conditions'])
     return result
+
+
+def without_replacements(scope):
+    """The scope as its own line states it: the days on which another line replaces it are kept. The same object when none does."""
+    tree = scope.get('conditions')
+    own = _own_tree(tree) if tree else tree
+    return scope if own is tree else {**scope, 'conditions': own}
+
+
+def _own_tree(node):
+    if 'conditions' not in node:
+        if node['field'] == COUNT_BUCKET:
+            values = list(absolute_values(node) or [])
+            own = [_own_bucket(value) for value in values]
+            return node if own == values else {**{k: v for k, v in node.items() if k != 'value'}, 'values': own}
+        return None if node['field'] in {OVERRIDDEN, OUTRANKED} and node.get('op') == 'none' else node
+    if node.get('match', 'all') != 'all' or node.get('count') == 'each':
+        return node
+    kept = [child for item in node['conditions'] if (child := _own_tree(item)) is not None]
+    if len(kept) == len(node['conditions']) and all(a is b for a, b in zip(kept, node['conditions'])):
+        return node
+    return {**node, 'conditions': kept} if kept else None
+
+
+@lru_cache(maxsize=2048)
+def _own_bucket(text):
+    """"Count: Each" holds the whole tree in one selector, with its choices named by their place in the tree.
+    Replacements stand after the line's own conditions (`and_scope_conditions`), so every choice keeps its place."""
+    tree, key = json.loads(text)
+    own = _own_tree(tree)
+    return text if own is tree else json.dumps([own, key], sort_keys=True)
 
 
 def quota_target_scope(scope):

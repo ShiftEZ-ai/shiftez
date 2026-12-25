@@ -41,16 +41,18 @@ def first_day_read(db, workspace):
 
 
 def extent(db, workspace):
-    """How many duties of this published rota have begun, how many are to come, and for how many people.
+    """How many duties of this published rota have begun, how many are to come, and for how many people. `on_duty`: how
+    many people are on duty in it now; they leave the schedule without a notice, so the planner is told to tell them.
 
     A duty belongs to the people until it begins: tonight's is still to come, and whoever has it is told. One that is
     running is worked. Its day stays with the archived rota either way (`schedule.kept_until`)."""
     A, S = m.Assignment, m.Shift
     moment = m.now()
-    rows = db.execute(select(A.person_id, S.start).join(S, S.id == A.shift_id).where(
+    rows = db.execute(select(A.person_id, S.start, A.start, A.end).join(S, S.id == A.shift_id).where(
         S.workspace_id == workspace.id, S.cancelled.is_(False))).all()
-    coming = [pid for pid, start in rows if aware(start) >= moment]
-    return {'worked': len(rows) - len(coming), 'coming': len(coming), 'people': len(set(coming))}
+    coming = [pid for pid, begins, _, _ in rows if aware(begins) >= moment]
+    return {'worked': len(rows) - len(coming), 'coming': len(coming), 'people': len(set(coming)),
+            'on_duty': len({pid for pid, _, start, end in rows if aware(start) <= moment < aware(end)})}
 
 
 def final_at(workspace):

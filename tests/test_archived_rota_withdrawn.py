@@ -68,9 +68,11 @@ def test_whoever_has_a_duty_tonight_hears_of_the_archive_and_of_the_way_back(rot
     deliver(h)
     known = len(inbox(h))
     found = h.get('coordinator', f"/api/workspaces/{w['id']}/archive-effect")
-    assert (found['worked'], found['coming'], found['people']) == (1, 1, 1)
+    assert (found['worked'], found['coming'], found['people'], found['on_duty']) == (1, 1, 1, 1)
     archive(h, w)
     deliver(h)
+    with transaction(h.app.state.engine) as db:  # counted again when it was archived
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.target_id == w['id'], m.AuditEvent.action == 'workspace.archive')).detail['on_duty'] == 1
     title, message = inbox(h)[0]
     assert len(inbox(h)) == known + 1 and title == 'Your duties in October rota changed'
     assert '18:00' in message and '08:00' not in message and 'Now: No duty' in message

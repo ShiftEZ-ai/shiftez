@@ -320,7 +320,9 @@ def archive(db, actor, command):
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
 
     archive_workspace(db, actor, workspace, access, command.payload['reason'], worked=getattr(value, 'worked', True))
-    return {**({'worked': value.worked} if workspace.status == 'published' else {}),
+    from .archive_effect import extent
+    # Counted again now for the history: the dialog may have been open for a while.
+    return {**({'worked': value.worked, 'on_duty': extent(db, workspace)['on_duty']} if workspace.status == 'published' else {}),
             'workspace': {**record(workspace, exclude=('validation',)),
                           'has_baseline': _has_baseline(db, workspace),
                           'allowed_actions': allowed_actions(db, actor, workspace)}}

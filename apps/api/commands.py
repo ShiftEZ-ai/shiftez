@@ -1472,6 +1472,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {}),
                                                        **({'worked': result['worked']} if result.get('worked') is not None else {}),
+                                                       **({'on_duty': result['on_duty']} if result.get('on_duty') else {}),
                                                        **({'rule_changes': result['rule_changes']}
                                                           if result.get('rule_changes') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}

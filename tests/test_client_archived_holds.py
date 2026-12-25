@@ -63,7 +63,7 @@ def rota(**changes):
 
 
 READERS = {'rotas': [{'workspace_id': 'n', 'name': 'November rota', 'status': 'published'},
-                     {'workspace_id': 'd', 'name': 'December plan', 'status': 'draft'}], 'unread': 2, 'worked': 3, 'coming': 0, 'people': 0}
+                     {'workspace_id': 'd', 'name': 'December plan', 'status': 'draft'}], 'unread': 2, 'worked': 3, 'coming': 0, 'people': 0, 'on_duty': 0}
 TO_COME = {**READERS, 'worked': 0, 'coming': 12, 'people': 5}
 
 
@@ -89,6 +89,13 @@ def test_duties_to_come_are_withdrawn_by_name_and_number(client_modules):
     assert 'Withdraw 12 duties' in got['text'] and '12 duties still to come leave the schedule. 5 people are told.' in got['text']
     assert 'November rota · Published' in got['rotas'] and not got['asks']  # nothing was worked yet, so nothing to ask
     assert got['sent'] == [['workspace.archive', {'reason': 'Tidy up', 'worked': True}]]
+
+
+def test_people_on_duty_now_are_said_with_their_number_because_nobody_tells_them(client_modules):
+    said = 'on duty now. They disappear from the schedule and from who is on; tell them yourself.'
+    assert '2 people are ' + said in dialog(client_modules, rota(), {**TO_COME, 'worked': 2, 'on_duty': 2})['text']
+    assert '1 person is ' + said in dialog(client_modules, rota(), {**TO_COME, 'worked': 1, 'on_duty': 1})['text']
+    assert 'on duty now' not in dialog(client_modules, rota(), TO_COME)['text']
 
 
 def test_without_an_answer_no_dialog_opens_and_nothing_is_archived(client_modules):

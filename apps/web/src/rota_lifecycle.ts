@@ -67,7 +67,7 @@ export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'
   if(w.status!=='published')return confirmLifecycle(w,kind,done);
   void get<ArchiveEffect>(`/api/workspaces/${encodeURIComponent(w.id)}/archive-effect`).then(x=>confirmLifecycle(w,kind,done,x),reportError);
 }
-type ArchiveEffect={worked:number;coming:number;people:number;rotas:Row[];unread:number};
+type ArchiveEffect={worked:number;coming:number;people:number;/** People on duty in it now. */on_duty:number;rotas:Row[];unread:number};
 function confirmLifecycle(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done:()=>unknown,effect?:ArchiveEffect){
   const presented=lifecyclePresentation(w,kind),label=effect?.coming?`Withdraw ${duties(effect.coming)}`:presented.label;
   const said=effect?archiveEffect(w,effect):null;
@@ -99,6 +99,7 @@ function archiveEffect(w:Row,x:ArchiveEffect){
   draw();
   const root=el('div',{class:'span-2'},
     x.coming?el('div',{class:'notice warning',role:'note'},el('strong',{},`${duties(x.coming)} still to come ${x.coming===1?'leaves':'leave'} the schedule. ${plural(x.people,'person is','people are')} told.`)):null,
+    x.on_duty?el('div',{class:'notice warning',role:'note'},el('strong',{},`${plural(x.on_duty,'person is','people are')} on duty now. They disappear from the schedule and from who is on; tell them yourself.`)):null,
     x.worked?el('fieldset',{class:'form-section'},el('legend',{},'Until now'),yes.row,no.row):null,
     lost);
   return {root,worked:()=>!no.input.checked};

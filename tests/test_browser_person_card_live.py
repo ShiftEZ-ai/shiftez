@@ -24,13 +24,14 @@ def new_rank(h, person):
     h.command('coordinator', 'membership.create', {'person_id': person, 'starts_on': '2020-01-01', 'category_id': rank})
 
 
-def new_duty(h, person):
+def later_rota(h, person):
+    """A draft some days ahead with the person on duty, beside the published rota of today."""
     supervisor, day = h.seed['people'][0], today(h) + timedelta(days=9)
     w = h.workspace('Synthetic later rota', day.date().isoformat(), (day.date() + timedelta(days=3)).isoformat())
     a, b = (day + timedelta(hours=8)).isoformat(), (day + timedelta(hours=12)).isoformat()
     typ = next(t['id'] for t in h.get('admin', '/api/catalogues')['assignment_types'] if t['name'] == 'Fictional card clinic')
-    h.publish(h.shift(w, a, b, typ=typ, people=[{'person_id': supervisor, 'start': a, 'end': b, 'participation': 'supervisor'},
-        {'person_id': person, 'start': a, 'end': b, 'participation': 'trainee', 'supervisor_person_id': supervisor}])['workspace'])
+    return h.shift(w, a, b, typ=typ, people=[{'person_id': supervisor, 'start': a, 'end': b, 'participation': 'supervisor'},
+        {'person_id': person, 'start': a, 'end': b, 'participation': 'trainee', 'supervisor_person_id': supervisor}])['workspace']
 
 
 def away(h, person, first, days=1):
@@ -62,7 +63,7 @@ def test_a_colleagues_open_card_shows_a_new_rank_and_duty_and_the_new_day(browse
         expect(card.locator('.pc-duty')).to_contain_text('Fictional card clinic')
         expect(card).not_to_contain_text('Synthetic new rank')
         new_rank(h, trainee)
-        new_duty(h, trainee)
+        h.publish(later_rota(h, trainee))
         reconnect(page)
         expect(card.locator('.pc-who')).to_contain_text('Synthetic new rank')
         expect(card.get_by_role('heading', name='Next', exact=True)).to_be_visible()
@@ -80,9 +81,11 @@ def test_a_planners_open_card_on_the_schedule_keeps_the_place_while_it_follows(b
     trainee = fixture(h)
     for n in range(4):
         away(h, trainee, 20 + 3 * n)
+    draft = later_rota(h, trainee)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 520})
     try:
-        navigate(page, f'schedule/week/{today(h).date()}')
+        # A draft's names have the menu with View person, which opens the page over the Schedule.
+        navigate(page, f"schedule/week/{draft['starts_on']}?edit={draft['id']}")
         page.locator('#schedule-view .pchip', has_text=TRAINEE).first.click(button='right')
         page.get_by_role('menuitem', name='View person', exact=True).click()
         panel = page.get_by_role('region', name=TRAINEE, exact=True)
@@ -91,8 +94,8 @@ def test_a_planners_open_card_on_the_schedule_keeps_the_place_while_it_follows(b
         expect(leave.locator('.pc-line')).to_have_count(3)
         leave.locator('.pill-more').click()
         expect(leave.locator('.pc-line')).to_have_count(4)
-        rules = card.locator('.pc-open')
-        rules.focus()
+        held = card.get_by_role('button', name='Open in Schedule', exact=True)
+        held.focus()
         body = panel.locator('.dock-body')
         place = body.evaluate('n => n.scrollTop')
         assert place > 0
@@ -106,7 +109,7 @@ def test_a_planners_open_card_on_the_schedule_keeps_the_place_while_it_follows(b
         expect(card.locator('.pc-who')).to_contain_text('Synthetic new tag')
         expect(card.locator('.pc-who')).to_contain_text('Synthetic new rank')
         expect(leave.locator('.pc-line')).to_have_count(5)  # the list the reader opened stays open
-        expect(rules).to_be_focused()
+        expect(held).to_be_focused()
         # What stands above grew by its new lines; the place is kept, not thrown to the top.
         assert body.evaluate('n => n.scrollTop') >= place
         # The records under the card say the same as the card.

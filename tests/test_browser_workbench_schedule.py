@@ -96,6 +96,46 @@ def test_people_panel_fills_an_open_place(browser, live_server, h):
         context.close()
 
 
+def test_people_panel_offers_a_place_once_and_keeps_the_keyboard(browser, live_server, h):
+    """While a save is on its way a redrawn panel says so and offers nothing; the focus never falls back to the page."""
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    in_bench = "document.activeElement.closest('.wg-bench')!==null"
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        grid, bench = page.locator('#schedule-view.wb-schedule .wk-grid'), page.locator('.wg-bench')
+        gap = grid.locator('.pchip.gap[data-shift]').first
+        gap.focus()
+        gap.press('Enter')
+        put = bench.get_by_role('button', name=re.compile(r'^Put .* here'))
+        expect(put.first).to_be_visible(timeout=30000)
+        assert page.evaluate(in_bench)
+        everyone = bench.get_by_role('button', name='Everyone')
+        everyone.press('Enter')
+        expect(everyone).to_have_count(0)
+        assert page.evaluate(in_bench)
+        grid.locator('.pchip.gap[data-shift]').first.click()
+        expect(put.first).to_be_visible(timeout=30000)
+        expect(bench.locator('.wg-pbody')).not_to_have_attribute('aria-busy', 'true')
+        held = []
+        page.route('**/api/commands', lambda route: held.append(route))
+        put.first.click()
+        expect(put.first).to_contain_text('Saving')
+        # Folded and shown again, the panel is another one: the same save is still on its way.
+        bench.get_by_role('button', name='Hide people').click()
+        bench.get_by_role('button', name='Show people').click()
+        expect(bench.get_by_text('Saving…')).to_be_visible()
+        expect(put).to_have_count(0)
+        assert len(held) == 1
+        held[0].continue_()
+        page.unroute('**/api/commands')
+        expect(bench.get_by_text('Saving…')).to_have_count(0, timeout=30000)
+        assert page.evaluate(in_bench)
+    finally:
+        context.close()
+
+
 def test_people_panel_finds_a_person_and_names_the_replacement(browser, live_server, h):
     """Replace has a search as today's page does; the message says who replaces whom, and the details follow."""
     from .test_browser_schedule import october
@@ -189,6 +229,13 @@ def test_cover_all_shows_who_takes_each_duty_then_saves_them_together(browser, l
         cover = bench.get_by_role('button', name='Cover 2 of 2', exact=True)
         expect(cover).to_be_visible(timeout=30000)
         expect(bench.locator('.wg-put')).to_have_count(2)
+        # Drawn again, the panel keeps the plan it has instead of working it out once more.
+        asked = []
+        page.on('request', lambda r: asked.append(r.url) if 'replace-preview' in r.url else None)
+        bench.get_by_role('button', name='Hide people').click()
+        bench.get_by_role('button', name='Show people').click()
+        expect(bench.locator('.wg-put')).to_have_count(2)
+        assert not asked
         assert h.snapshot(w) == before
         cover.click()
         expect(page.locator('.toast').filter(has_text='2 duties covered')).to_be_visible(timeout=30000)

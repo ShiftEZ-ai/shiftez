@@ -74,7 +74,7 @@ def test_audit_export_csv_matches_actor_action_dates_and_permitted_history(brows
             pop.get_by_label('To date', exact=True).fill('2026-10-04')
             pop.get_by_label('To date', exact=True).blur()
         page.keyboard.press('Escape')
-        expect(page.get_by_role('button', name='Filter (4 active)', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Filter, 4 active', exact=True)).to_be_visible()
         expect(page.locator('.app-footer .footer-status')).to_have_text('1–100 changes')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         # The tooltip describes the export without changing its accessible name.

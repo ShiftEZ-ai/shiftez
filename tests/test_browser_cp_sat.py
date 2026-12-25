@@ -100,7 +100,7 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     auto_setup(panel, fields=False)
     # A run picks a preset and its own search time; scoring, advisory strengths and tuning are department settings.
     expect(panel.get_by_label('Search time', exact=True)).to_be_visible()
-    for label in ('Coverage weight', 'Default for each run', 'Stop after no improvement', 'Low strength (×)'):
+    for label in ('Coverage weight', 'Existing assignments', 'Stop after no improvement', 'Low strength (×)'):
         expect(page.get_by_label(label, exact=True)).to_have_count(0)
     expect(panel.get_by_role('button', name='Change scoring settings')).to_have_count(0)
     expect(panel).not_to_contain_text('set by an admin')  # no tagline (G-05)
@@ -935,8 +935,8 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         # A run picks a preset and its own search time; scoring, advisory strengths and wishes are department settings.
         auto_setup(panel, fields=False)
         expect(panel.get_by_role('radio', name='Department defaults')).to_be_checked()
-        for label in ('Fairness weight', 'Coverage weight', 'Wish points per person (0 = wishes off)', 'Wish points renew each',
-                      'Catch-up for declined wishes (up to ×)', 'Low strength (×)', 'Default for each run'):
+        for label in ('Fairness weight', 'Coverage weight', 'Wish points per person', 'Wish points renew each',
+                      'Catch-up for declined wishes', 'Low strength (×)', 'Existing assignments'):
             expect(panel.get_by_label(label, exact=True)).to_have_count(0)
         factory = h.get('coordinator', '/api/policies/capabilities')['generation_defaults']
         # The presets come from the contracts (one list); the last one clicked is Fairness first.

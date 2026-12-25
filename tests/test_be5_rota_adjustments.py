@@ -112,13 +112,15 @@ def _assert_projection_retains_source_strength_precedence_and_dates(number):
     measures = ('kind', 'metric', 'assignment_type_ids', 'participation', 'overtime',
                 'window_alignment', 'window_days', 'window_anchor_on', 'repeat')
     authored = active_rules([policy])[0]['definition']['rule']
-    for bounds, comparison, amount, slot in ((minimum, 'minimum', 1, 'min'), (maximum, 'maximum', 4, 'max')):
-        assert {p['definition']['rule']['amount'] for p in bounds} == ({amount, 2} if slot == number else {amount})
-        for p in bounds:
-            bound = p['definition']['rule']
-            assert (bound['kind'], bound['metric'], bound['comparison']) == ('block_quota', 'scheduled_hours', comparison)
-            assert {key: bound[key] for key in measures} == {key: authored[key] for key in measures}
-            assert (bound['starts_on'], bound['ends_on']) == (p['starts_on'], p['ends_on'])
+    assert {p['definition']['rule']['amount'] for p in minimum} == ({1, 2} if number == 'min' else {1})
+    for p in minimum:
+        bound = p['definition']['rule']
+        assert (bound['kind'], bound['metric'], bound['comparison']) == ('block_quota', 'scheduled_hours', 'minimum')
+        assert {key: bound[key] for key in measures} == {key: authored[key] for key in measures}
+        assert (bound['starts_on'], bound['ends_on']) == (p['starts_on'], p['ends_on'])
+    # Beside a minimum the maximum counts as the limit it is alone (issue 4633): the same week, its dates on the copy.
+    assert {p['definition']['rule']['hours'] for p in maximum} == ({4, 2} if number == 'max' else {4})
+    assert {(p['definition']['rule']['kind'], p['definition']['rule']['window'], p['definition']['rule']['include_overtime']) for p in maximum} == {('max_hours', 'week', True)}
     assert all(p['template_line']['id'] == binding['id'] and p['template_line']['line'] == 0 for p in copies)
     split, unchanged = (minimum, maximum) if number == 'min' else (maximum, minimum)
     assert sorted((p['starts_on'], p['ends_on']) for p in split) == [

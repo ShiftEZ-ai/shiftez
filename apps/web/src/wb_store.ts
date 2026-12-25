@@ -2,7 +2,7 @@
  *  draw again on `store.on`; where a view is kept is known here only. Views are today's saved views (table_view.*), so
  *  the server's permissions, limits, defaults, Undo and live changes are the same ones. */
 import {notify,ownDefault,phoneQuery,CAPABILITY} from './dom.js';
-import {command,onSessionReset} from './api.js';
+import {command,onSessionReset,sessionChanged} from './api.js';
 import {bulkContext} from './bulk.js';
 import {fetchViewList,keepPageState,keepShown,keptPageState,takeView,viewsNow,type SavedView} from './table_view.js';
 import type {TableViewDefaults,TableViewDefinition,ViewTabs} from './generated.js';
@@ -99,7 +99,7 @@ export class ViewStore<V extends WbView=WbView>{
     if(t.meta.builtin&&await this.#replaced(t.meta.id))return this.#update(this.#tab(this.#standing(t.meta.id))!,{name:to});
     if(t.meta.builtin)await this.#create(to,false,t.view,{icon:t.meta.icon,replaces:t.meta.id});else await this.#update(t,{name:to});}
   /** Whether a view of this person's own, saved in another window, now stands in a built-in one's place. */
-  async #replaced(id:string):Promise<boolean>{await this.refresh(true);if(this.error)throw this.error;return !this.#tab(id);}
+  async #replaced(id:string):Promise<boolean>{await this.refresh(true);const e=this.error;if(e)throw sessionChanged(e)?e:new Error(`Not saved. ${(e as Error).message}`);return !this.#tab(id);}
   setIcon(icon:WbIcon):Promise<void>{return this.#mark({icon});}
   lock(on:boolean):Promise<void>{return this.#mark({locked:on});}
   /** The tab's icon or lock: saved with a view this person may change, else kept for them alone. */

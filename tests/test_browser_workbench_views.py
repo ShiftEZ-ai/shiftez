@@ -186,6 +186,9 @@ def test_a_save_that_cannot_ask_first_saves_nothing_and_loses_nothing(browser, l
         page.evaluate("views.store.change(v => {v.head.wish = false;})")
         page.route('**/api/table-views?*', lambda r: r.abort())
         assert page.evaluate("views.store.save().then(() => 'saved', () => 'refused')") == 'refused'
+        # The button says so in a message.
+        page.get_by_role('button', name='Save', exact=True).click()
+        expect(page.get_by_role('region', name='Messages')).to_contain_text('Not saved.')
         page.unroute('**/api/table-views?*')
         assert page.evaluate('[views.store.dirty, views.store.meta.builtin]') == [True, True]
         page.evaluate('views.store.refresh(true)')

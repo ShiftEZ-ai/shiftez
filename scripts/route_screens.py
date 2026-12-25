@@ -10,6 +10,7 @@ captured does, and so does a fault that the base does not have.
 """
 import argparse
 import base64
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from html import escape
@@ -166,6 +167,13 @@ def wording(row):
     return sum(count for count, _ in said), [text for count, text in sorted(said, key=lambda one: -one[0]) if count > SENTENCE]
 
 
+def repeats(row, old):
+    """The three texts a screen shows most often, if more than twice, with what changed. A bare number is not a text."""
+    now, then = (Counter(text for text in side.get("texts", ()) if any(map(str.isalpha, text))) for side in (row, old))
+    return " | ".join(f"{text} ×{count}" + (f" ({count - then[text]:+})" if "texts" in old and count != then[text] else "")
+                      for text, count in now.most_common(3) if count > 2)
+
+
 def worded(before, after):
     """One row per screen, the most sentences first, with what changed since the base. For a person to read: it fails nothing."""
     rows = []
@@ -174,8 +182,8 @@ def worded(before, after):
             (words, long), old = wording(row), before.get(key, {})
             was = [words, len(long)] if "texts" not in old else [wording(old)[0], len(wording(old)[1])]
             rows.append((title(key), *(f"{now} ({now - then:+})" if now != then else now
-                                       for now, then in zip((words, len(long)), was)), long[0] if long else "", len(long), words))
-    return [row[:4] for row in sorted(rows, key=lambda row: (-row[4], -row[5], row[0]))]
+                                       for now, then in zip((words, len(long)), was)), long[0] if long else "", repeats(row, old), len(long), words))
+    return [row[:5] for row in sorted(rows, key=lambda row: (-row[5], -row[6], row[0]))]
 
 
 def report(base, head, images=True):
@@ -200,7 +208,7 @@ def report(base, head, images=True):
            if (key, json.dumps(finding, sort_keys=True)) not in fresh]
     parts += ["<h2>New faults</h2>", faults(new), "<h2>Faults the base has too</h2>", faults(old),
               "<h2>Words at rest</h2><p>A sentence has more than 8 words. DESIGN.md, Quiet screens, is the guide; nothing fails here.</p>",
-              table(("Screen", "Words", "Sentences", "Longest sentence"), worded(load(base)[0], after)),
+              table(("Screen", "Words", "Sentences", "Longest sentence", "Said more than twice"), worded(load(base)[0], after)),
               "<h2>Speed</h2><p>A cold open of each screen. Times depend on the machine and are only reported.</p>",
               table(("Screen", "Role", "Usable after, ms", "Requests", "Bytes"),
                     [(title(key), row["role"], row["usable_ms"], row["requests"], row["bytes"])

@@ -34,8 +34,8 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   redrawn yet keeps Rule numbers, below.
 - **A guide for sentences** (more than 8 words) at rest, never a check that fails: list 0, form 1, panel 1, dialog 2
   (what happens, what cannot be undone); an error or an empty page adds its own. The approved Rules drawings hold about
-  190 words in all. `scripts/route_screens.py` counts both against a base commit; a change that adds words says why in its
-  pull request. Exceptions: Rules › Explained, the rules pack, print, help that was opened, and what people wrote.
+  190 words in all. `scripts/route_screens.py` counts words, sentences and repeats against a base commit; a change
+  that adds words says why. Exceptions: Rules › Explained, the rules pack, print, help that was opened, and what people wrote.
 - **A Week cell**: before "+1 open · Mandatory headcount gap | Mandatory qualification gap", after "+1 open · Role gap",
   the full state in its tip and read out. **The Schedule's help**: before nine paragraphs, after a drawn sample beside each
   short line ("Grey days: not in this draft; read only").

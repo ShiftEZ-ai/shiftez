@@ -146,6 +146,7 @@ def test_a_very_long_rank_or_tag_wraps_whole_inside_the_card(browser, live_serve
                 expect(page.locator('.hovercard')).to_have_count(0)
             name.click()
             look(f'opened-{width}', page.get_by_role('region', name=TRAINEE, exact=True).locator('.pc'))
+            page.mouse.move(1, 1)  # where it was pressed, the pointer shows no card until it has moved
             page.keyboard.press('Escape')
         assert not faults, faults
     finally:

@@ -210,6 +210,7 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
     row's tip is the full name. The grid and print share this rule (person_label.ts distinctNames)."""
     from .test_browser_qa_planner import clinic, settled
     from .test_browser import pick_view
+    from .test_browser_person_hover import reads_whole
     clash, unique = 'Dr Fictional Avery Lewis', 'Dr Fictional Avery Example'
     first, second, other = ((lambda c: (c.get('record') or c)['id'])(h.configure('people', {'display_name': n})) for n in (FULL, clash, unique))
     typ = clinic(h)
@@ -226,6 +227,6 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
         name = lambda pid: page.locator(f'#schedule-view .pg-row[data-row-person="{pid}"] .pg-name strong')
         for pid, full, shown in ((first, FULL, FULL), (second, clash, clash), (other, unique, 'Dr F. Example')):
             expect(name(pid)).to_have_text(shown)
-            expect(name(pid)).to_have_attribute('title', full)
+            reads_whole(page, name(pid), full)
     finally:
         context.close()

@@ -68,10 +68,10 @@ export function runFindings(job:Row,f:RunFacts,o:{person:(id:string)=>string;why
   if(!f.after)return none;
   const result:Row=job.result||{},id=`${o.at}-${job.id||''}`,key=legend('Key'),session=sessionNames(result,f),zone=departmentTimeZone();
   // Read only: no action, no way out of the run.
-  const hooks=(side:string,own=key):FixHooks=>({key:own,rows:{key:`run|${id}|${side}`,all:[]},label:(kind,x)=>kind==='shifts'?session(x):o.person(x),
+  const hooks=(side:string,own:typeof key|null=key):FixHooks=>({key:own||undefined,rows:{key:`run|${id}|${side}`,all:[]},label:(kind,x)=>kind==='shifts'?session(x):o.person(x),
     period:e=>e.start&&e.end?spanLabel(e.start,e.end,zone):''});
   const drawn=(c:FixCause):FixCause=>({...c,where:null,detail_line:causeLine(c)});
-  const list=(side:string,causes:FixCause[],first:number,own=key)=>{const h=hooks(side,own);return causeRows(side,[{causes:causes.map(drawn)}],h,c=>fixRow(c,h),{first});};
+  const list=(side:string,causes:FixCause[],first:number,own:typeof key|null=key)=>{const h=hooks(side,own);return causeRows(side,[{causes:causes.map(drawn)}],h,c=>fixRow(c,h),{first});};
 
   const {relaxed,found}=relaxedApart(f,(result.breaks||[]) as Row[]),could=f.afterCauses.filter(c=>c.level==='could').map(drawn);
   const reason=o.why===false?'':String(f.conflict?.causes?.[0]?.message||f.conflict?.message||'');
@@ -91,9 +91,9 @@ export function runFindings(job:Row,f:RunFacts,o:{person:(id:string)=>string;why
   const before=el('section',{class:'auto-then','aria-label':'Before the run',id:`run-then-${id}`}),buttons=new Map<Measure,HTMLElement>();
   const draw=()=>{const k=asked.get(id),causes=k?then[k]:[];before.hidden=!causes.length;
     for(const [m,b] of buttons)b.setAttribute('aria-expanded',String(m===k&&causes.length>0));
-    const own=legend('Key');  // its marks are explained here, also when nothing is left to fix
+    // No key: the heading says the level its rows' marks draw.
     before.replaceChildren(...(k&&causes.length?[el('h3',{},'Before the run ',badge(count(k),k==='could'?'neutral':'err')),
-      ...list('then-'+k,causes.map(c=>({...c,id:'then:'+c.id})),5,own),own.root]:[]));};
+      ...list('then-'+k,causes.map(c=>({...c,id:'then:'+c.id})),5,null)]:[]));};
   const from=(k:Measure,words:string):Child=>{if(!then[k].length)return words;
     const b=button(words,()=>{if(asked.get(id)===k)asked.delete(id);else asked.set(id,k);draw();},'link-button',
       {'aria-label':`${words}: ${count(k)}, before the run`,'aria-controls':before.id,'aria-expanded':'false'});

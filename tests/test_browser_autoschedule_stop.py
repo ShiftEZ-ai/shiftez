@@ -379,8 +379,8 @@ def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, 
 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server, h, view, scheme):
-    """Each stage the engine searched, in its order, with the contract's name and stop words; Best proven only for a
-    proven stage; no worker count; a run that placed nothing lists no stage."""
+    """Each stage the engine searched, in its order, with the contract's name; Best proven only for a proven stage, stop
+    words for any other; no worker count; a run that placed nothing lists no stage."""
     stage = {'value': 0, 'stopped_without_improvement': False}
     w = _seed_stage_receipt(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
@@ -389,7 +389,8 @@ def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server
         expect(receipt).to_have_count(1)
         rows = receipt.locator('.stage-receipt li')
         expect(rows).to_have_count(2)
-        for i, words in enumerate((('Required cover', GENERATION_STOP_REASONS['optimal'], 'Best proven'),
+        expect(rows.first).not_to_contain_text(GENERATION_STOP_REASONS['optimal'])  # the badge says it, once
+        for i, words in enumerate((('Required cover', 'Best proven'),
                                    ('Schedule score', GENERATION_STOP_REASONS['time_limit'], 'A better one may exist'))):
             for part in words:
                 expect(rows.nth(i)).to_contain_text(part)

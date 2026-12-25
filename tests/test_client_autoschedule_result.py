@@ -473,7 +473,7 @@ def test_receipt_lists_each_stage_in_search_order_with_the_proof_the_engine_reco
                        row('later_stage', 'NOT_RUN')]})
     better = ['badge warn', 'A better one may exist']
     assert got['rows'] == [
-        ['1', 'true', 'Required cover', STOP['optimal'], 'badge ok', 'Best proven'],
+        ['1', 'true', 'Required cover', '', 'badge ok', 'Best proven'],  # proven: the badge says it, once
         ['2', 'true', 'Minimum quotas · order 3', STOP['time_limit'], *better],  # CP-SAT FEASIBLE: its time ran out
         ['3', 'true', 'Desired cover', STOP['plateau'], *better],
         ['4', 'true', 'Requested work', STOP['time_limit'], *better],
@@ -582,24 +582,24 @@ def test_valid_feasible_header_never_says_proven_best_when_model_was_optimal(cli
 
 
 def test_solver_receipt_reports_valid_optimal_as_proven_best(client_modules):
-    got = receipt(client_modules, {
+    """The status verbatim; the proof sentence once, behind its "?" (Quiet screens)."""
+    result = {
         'status': 'candidate_feasible', 'validation': {'valid': True}, 'solver_status': 'OPTIMAL',
         'search_stop': {'reason': 'optimal'},
         'generation_outcome': {'status': 'OPTIMAL', 'candidate': 'valid',
                                'strict_status': None, 'optimality_proven': True},
-    })
-    assert 'Solver status: OPTIMAL' in got
-    assert 'Stop reason: proven best for these priorities' in got
-    assert 'diagnostic model:' not in got
+    }
+    got = receipt(client_modules, result)
+    assert got.startswith('Solver status: OPTIMAL') and 'Stop reason' not in got and 'proven best' not in got
+    assert receipt_tip(client_modules, result) == 'Proven best for these priorities.'
 
 
 def test_solver_receipt_falls_back_to_model_status_without_generation_outcome(client_modules):
-    got = receipt(client_modules, {
-        'status': 'candidate_feasible', 'solver_status': 'OPTIMAL',
-        'search_stop': {'reason': 'optimal'},
-    })
-    assert 'Solver status: OPTIMAL' in got
-    assert 'Stop reason: proven best for these priorities' in got
+    result = {'status': 'candidate_feasible', 'solver_status': 'OPTIMAL', 'search_stop': {'reason': 'optimal'}}
+    assert receipt(client_modules, result).startswith('Solver status: OPTIMAL')
+    assert receipt_tip(client_modules, result) == 'Proven best for these priorities.'
+    # Any other status keeps its words in the line: nothing is moved out of sight beside a result that is not proven.
+    assert 'Stop reason: search time used up' in receipt(client_modules, {**result, 'solver_status': 'FEASIBLE', 'search_stop': {'reason': 'time_limit'}})
 
 
 def test_unchanged_run_explains_when_kept_existing_assignments_blocked_improvement(client_modules):

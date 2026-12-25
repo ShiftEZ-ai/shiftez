@@ -80,7 +80,8 @@ function stopReason(r:Row,job?:Row):string{
 
 /** The receipt always labels the status "Solver status" and badges the exact CP-SAT status verbatim
  *  (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN). When the solver's model status differs from the final proposal outcome
- *  after checks, the help button explains both; only an OPTIMAL outcome may say "proven best". */
+ *  after checks, the help button explains both; only an OPTIMAL outcome may say "proven best", and it says it there
+ *  (Quiet screens: the badge has said it). */
 export function solverReceipt(job:Row):HTMLElement|null{
   if(job.kind&&job.kind!=='generation')return null;
   const r:Row=job.result||{},model=String(r.solver_status||job.solver_status||''),status=String(r.generation_outcome?.status||model||'UNKNOWN');
@@ -91,7 +92,9 @@ export function solverReceipt(job:Row):HTMLElement|null{
     return el('p',{class:'solver-receipt',role:'status'},`Not run (precheck failed): ${n?plural(n,'rule or setup issue'):'setup needs attention'} before the solver can run`);}
   const code=stopReason(r,job);
   // An unproven 'optimal' has no contract word, so its clause is left out; an untyped code is said as stored.
-  const stop=stopWords(r,code)||(code==='optimal'?'':code);
+  const words=stopWords(r,code)||(code==='optimal'?'':code),proof=status==='OPTIMAL'&&words===GENERATION_STOP_REASONS.optimal,stop=proof?'':words;
+  const about=[model&&model!==status?`The solver's own model ended ${model}, but the final proposal after checks is ${status}${status==='OPTIMAL'?'':', so it is not proven best'}.`:'',
+    proof?words.replace(/^./,c=>c.toUpperCase())+'.':''].filter(Boolean).join(' ');
   // A stopped run's saved summary holds a capped score, never its final one.
   const saved=r.score??job.score??(r.score_completed===false?null:r.summary?.score_saved??r.summary?.score);
   const value=typeof saved==='number'?saved:saved&&typeof saved==='object'?(saved.score??saved.uncapped_score):null;
@@ -100,7 +103,7 @@ export function solverReceipt(job:Row):HTMLElement|null{
   const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score not calculated yet':changes===0?'no score: nothing placed':'';
   return el('div',{class:'solver-receipt',role:'status'},
     el('p',{},el('span',{},'Solver status: '),badge(status,STATUS_TONES[status]||'neutral'),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
-      ...(model&&model!==status?[el('span',{},' '),helpButton('About Solver status',`The solver's own model ended ${model}, but the final proposal after checks is ${status}${status==='OPTIMAL'?'':', so it is not proven best'}.`)]:[])),
+      ...(about?[el('span',{},' '),helpButton('About Solver status',about)]:[])),
     stageReceipt(r)||'');
 }
 /** Whether a generation run kept existing assignments fixed (fill_gaps mode, or group protection keep_existing). */
@@ -167,13 +170,13 @@ const FOUND=new Set<Outcome['status']>(['OPTIMAL','FEASIBLE']);
 const stageProof=(row:Row)=>row.proven_optimal===true?badge('Best proven','ok','',{icon:'check'})
   :FOUND.has(row.search_status)?badge('A better one may exist','warn','',{icon:'clock'}):'';
 /** Each priority stage in the order the engine searched it (result.objectives), with the proof it recorded (stageProof).
- *  A stage with no value had no schedule to measure (nothing was found), so it has no row. No worker count: it is an
- *  engine detail. */
+ *  A stage with no value had no schedule to measure (nothing was found), so it has no row. A proven stage's badge says
+ *  it all; any other says why it stopped. No worker count: it is an engine detail. */
 export function stageReceipt(r:Row):HTMLElement|null{
   const rows=Array.isArray(r.objectives)?(r.objectives as Row[]).filter(x=>x.value!=null):[];
   if(!rows.length)return null;
   const run=String(r.search_stop?.reason||''),last=rows.map(x=>x.search_status!=='NOT_RUN').lastIndexOf(true);
-  return el('ol',{class:'stage-receipt',role:'list'},...rows.map((row,i)=>{const stop=stageStop(row,i===last,run);
+  return el('ol',{class:'stage-receipt',role:'list'},...rows.map((row,i)=>{const stop=row.proven_optimal===true?'':stageStop(row,i===last,run);
     return el('li',{},el('span',{class:'stage-n','aria-hidden':'true'},String(i+1)),
       el('span',{class:'stage-name'},stageName(String(row.name||'')),stop?el('small',{},stop):''),
       stageProof(row));}));

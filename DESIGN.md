@@ -538,9 +538,9 @@ and a desktop window narrowed below it gets the same rule at once.
   keeps its choices, each naming what it acts on; when the draft changed since, a new run comes first. A run without a
   stored Fix list says in one line that only its result is known. A rota check never takes the card: it is the footer's working item with its Cancel.
   The run's receipt (`solverReceipt`) badges the status as CP-SAT names it (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN),
-  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
-  `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
-  worker count.
+  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`) and Best proven only
+  when the engine proved it, else why it stopped in `GENERATION_STOP_REASONS` words and A better one may exist; no
+  worker count. Beside OPTIMAL the proof sentence is behind the status's "?".
   When Apply checks a proposal again and its safe-subset check reaches its time allowance, it says the check ran out of
   time (`nothingAppliedWords`), never that none of the changes fit, and the partial line says so for those left out.
   Stop when (`stopFields` in `generation_options.ts`; the department's own are in Configuration › Auto-schedule & scoring) sits in

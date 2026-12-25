@@ -669,7 +669,6 @@ def read_person_facts(db, actor, person_id, on=None):
     if isinstance(day, str):
         day = date.fromisoformat(day)
     data, a, b = people_data(db, actor, day)
-    data.update(scheduling_inputs(db, [actor.department_id]))
     data["policies"] = [record(r) for r in db.scalars(select(m.Policy).where(
         m.Policy.department_id == actor.department_id))
         if not r.definition.get("workspace_id")]

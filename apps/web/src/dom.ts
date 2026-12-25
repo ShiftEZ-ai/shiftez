@@ -1254,8 +1254,10 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
 /** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
  *  the person's input, another view, the next draw or the client's own scroll of the planner. After fitting, a newer
  *  scroll without input becomes the kept position for that scroller. A fit samples either side of a layout measurement
- *  that temporarily changes what is visible or how much room the grid has. */
-export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
+ *  that temporarily changes what is visible or how much room the grid has. Ended, it is `noPutBack` again: a function
+ *  made where the put-back was would keep the page it was for (#4993). */
+export const noPutBack=()=>{};
+export const plannerPutBack={end:noPutBack,fit:(measure:()=>void)=>measure()};
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
 export type PlannerScrollAxes={top?:number;left?:number};

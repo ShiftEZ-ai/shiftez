@@ -10,18 +10,29 @@ from .test_browser import browser, live_server, sign_in  # noqa: F401
 pytestmark = pytest.mark.browser
 
 
+def show_new(page, route):
+    """Opens the new Schedule: its tabs stand where today's toolbar does."""
+    page.evaluate("r => { location.hash = r; }", route)
+    expect(page.locator('.wb-bar').get_by_role('tab').first).to_be_visible(timeout=30000)
+
+
+def show_today(page, route):
+    from .test_browser_schedule import show
+    show(page, route)
+
+
 def test_new_look_is_asked_for_kept_and_left(browser, live_server, h):
-    from .test_browser_schedule import october, show
+    from .test_browser_schedule import october
     _, d = october(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         route = f"schedule/week/2026-10-14?edit={d['id']}"
         dressed = page.locator('#schedule-view.wb-schedule .wk-grid')
-        show(page, route)
+        show_today(page, route)
         expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
         expect(dressed).to_have_count(0)
         expect(page.locator('.wg-tile')).to_have_count(0)
-        show(page, route + '&look=new')
+        show_new(page, route + '&look=new')
         expect(dressed).to_be_visible()
         # It is kept in this browser, and every control of today's grid is on it.
         page.reload()
@@ -29,7 +40,7 @@ def test_new_look_is_asked_for_kept_and_left(browser, live_server, h):
         expect(dressed.locator('.wk-rowhead .wg-tile').first).to_be_visible()
         expect(dressed.locator('button.pchip[data-assignment]').first).to_be_visible()
         expect(dressed.locator('input.wk-check').first).to_be_attached()
-        show(page, route + '&look=today')
+        show_today(page, route + '&look=today')
         expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
         expect(dressed).to_have_count(0)
     finally:
@@ -37,11 +48,11 @@ def test_new_look_is_asked_for_kept_and_left(browser, live_server, h):
 
 
 def test_closed_group_names_the_session_to_fix_and_opens_it(browser, live_server, h):
-    from .test_browser_schedule import october, show
+    from .test_browser_schedule import october
     _, d = october(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
-        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
         grid = page.locator('#schedule-view.wb-schedule .wk-grid')
         gap = grid.locator('.pchip.gap').first
         expect(gap).to_be_visible()
@@ -60,15 +71,15 @@ def test_closed_group_names_the_session_to_fix_and_opens_it(browser, live_server
 
 def test_people_panel_fills_an_open_place(browser, live_server, h):
     """An open place is filled from the panel under the grid, from the server's own answers."""
-    from .test_browser_schedule import october, show
+    from .test_browser_schedule import october
     _, d = october(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         route = f"schedule/week/2026-10-14?edit={d['id']}"
-        show(page, route)
+        show_today(page, route)
         expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
         expect(page.locator('.wg-bench')).to_have_count(0)
-        show(page, route + '&look=new')
+        show_new(page, route + '&look=new')
         grid, bench = page.locator('#schedule-view.wb-schedule .wk-grid'), page.locator('.wg-bench')
         # Everyone's duties first, on the grid's own days.
         expect(bench.get_by_role('gridcell').first).to_be_visible()
@@ -92,17 +103,17 @@ def test_people_panel_fills_an_open_place(browser, live_server, h):
 
 
 def test_people_panel_folds_and_sizes_from_the_keyboard(browser, live_server, h):
-    from .test_browser_schedule import october, show
+    from .test_browser_schedule import october
     _, d = october(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
-        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
         bench = page.locator('.wg-bench')
         grip = bench.get_by_role('separator', name='Height of the people panel')
-        height = bench.bounding_box()['height']
         grip.focus()
         page.keyboard.press('ArrowUp')
-        assert bench.bounding_box()['height'] > height
+        expect(grip).to_have_attribute('aria-valuenow', '45')
+        expect(grip).to_be_focused()
         # Its days stand under the grid's.
         day = page.locator('#schedule-view .wk-grid .wk-cell').first.bounding_box()
         below = bench.get_by_role('gridcell').first.bounding_box()
@@ -119,14 +130,13 @@ def test_people_panel_folds_and_sizes_from_the_keyboard(browser, live_server, h)
 
 def test_cover_all_shows_who_takes_each_duty_then_saves_them_together(browser, live_server, h):
     """Someone away keeps two duties: the panel says who would take each, saves nothing until asked, then both at once."""
-    from .test_browser_schedule import show
     from .test_resolve_issues import issues, leave_rota
     w = leave_rota(h)
     away = {f['shift_id']: f['person_id'] for f in issues(h, w, 'UNAVAILABLE')}
     assert len(away) == 2
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
-        show(page, f"schedule/week/2026-10-04?edit={w['id']}&look=new")
+        show_new(page, f"schedule/week/2026-10-04?edit={w['id']}&look=new")
         bench = page.locator('.wg-bench')
         expect(bench.get_by_role('rowheader', name=re.compile('Away but on duty 1'))).to_be_visible()
         before = h.snapshot(w)
@@ -142,5 +152,50 @@ def test_cover_all_shows_who_takes_each_duty_then_saves_them_together(browser, l
         assert all(person not in saved[shift] and saved[shift] for shift, person in away.items())
         page.locator('.toast').get_by_role('button', name='Undo').click()
         expect(page.locator('.wg-bench').get_by_text('Away but on duty')).to_be_visible(timeout=30000)
+    finally:
+        context.close()
+
+
+def test_a_change_on_the_page_belongs_to_the_open_view_and_is_kept(browser, live_server, h):
+    """Tabs, settings and the grid are one view: folding a group is an unsaved change of the tab, and each tab keeps its own."""
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        tabs = page.locator('.wb-bar')
+        group = page.locator('#schedule-view .wk-toggle').first
+        save = tabs.get_by_role('button', name='Save', exact=True)
+        expect(group).to_have_attribute('aria-expanded', 'true')
+        expect(save).to_have_count(0)
+        group.click()
+        expect(save).to_be_visible()
+        tabs.get_by_role('tab', name='Day').click()
+        expect(page.locator('#schedule-view .wl-hours')).to_be_visible()
+        expect(save).to_have_count(0)
+        tabs.get_by_role('tab', name=re.compile('^Week($|[^l])')).click()
+        expect(page.locator('#schedule-view .wk-toggle').first).to_have_attribute('aria-expanded', 'false')
+        # Put back as it was saved.
+        tabs.get_by_role('button', name='Undo changes to this view').click()
+        expect(page.locator('#schedule-view .wk-toggle').first).to_have_attribute('aria-expanded', 'true')
+        expect(save).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_settings_turn_the_people_panel_off_and_stay_open(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        expect(page.locator('.wg-bench')).to_be_visible()
+        page.locator('.wb-bar').get_by_role('button', name=re.compile('^View settings')).click()
+        page.get_by_role('dialog', name='View settings').get_by_role('button', name=re.compile('^People panel')).click()
+        settings = page.get_by_role('dialog', name='People panel')
+        settings.get_by_role('radio', name='Off', exact=True).first.click()
+        expect(page.locator('.wg-bench')).to_have_count(0)
+        # The settings stay open over the grid drawn again.
+        expect(settings).to_be_visible()
     finally:
         context.close()

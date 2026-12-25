@@ -1,18 +1,19 @@
 /** The people panel under the new Schedule's grid, on the same days: who can take the chosen place, who a rule stops and
  *  why, and everyone's duties. Its answers are the server's (fill-options); it changes nothing by itself but the place
  *  chosen, and saves through the same checked edit as the session panel. */
-import {button,el,formatDay,labelOf,notify,plural,reportError,type Legend} from './dom.js';
+import {alive,button,el,formatDay,labelOf,notify,plural,reportError,type Legend} from './dom.js';
 import type {Context} from './forms.js';
 import {observeSize} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
 import {absentFrom,isClosed} from './planner_logic.js';
-import {attendance,benchFill,coverOf,dutyColour,openPlaces,resolveQueue,type Duty,type WeekHooks} from './planner_week.js';
+import {attendance,benchFill,coverOf,dutyColour,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
 import {sayFinding as findingWords} from './findings.js';
 import {rankOn} from './team_view.js';
 import {hourIcon,iconTile} from './wb_grid.js';
 import {wbIcon} from './wb_icons.js';
 import {applyCover,leftToChoose,planCover,type CoverPlan} from './wb_cover.js';
+import type {ScheduleView} from './wb_view.js';
 import type {Row as Saved,WorkspaceData} from './types.js';
 
 type Row=Saved&Record<string,any>;
@@ -26,7 +27,10 @@ type Place={workspace:string;shift:string;replace:string};
 type Load={duties:number;hours:number};
 
 // Kept while the page is open: the place chosen, whether the panel is folded, and its height (share of the space).
-let place:Place|null=null,cover:{workspace:string;person:string}|null=null,folded=false,share=.4;
+let place:Place|null=null,cover:{workspace:string;person:string}|null=null,folded=false;
+/** How the open view shows the panel, and where a new height is kept. */
+let options:ScheduleView['bench']={on:'always',pos:'bottom',height:40,width:360,sort:'few',group:'rank',show:'all',follow:true},keepHeight:((height:number)=>void)|null=null;
+export function benchView(view:ScheduleView['bench'],keep:(height:number)=>void){options=view;keepHeight=keep;}
 /** How many people a chosen place lists before "Show all". */
 const LISTED=40;
 let all=false;
@@ -96,29 +100,29 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     return line;
   }
   const heading=(text:string,n:number)=>el('div',{class:'wg-pg',role:'row'},el('strong',{role:'rowheader'},text,' ',el('small',{},String(n))));
-  const body=el('div',{class:'wg-pbody',role:'grid','aria-label':'People on the same days'}),scroller=el('div',{class:'wg-pscroll'},leave.status,body);
+  const grid=el('div',{class:'wg-pbody',role:'grid','aria-label':'People on the same days'}),scroller=el('div',{class:'wg-pscroll'},leave.status,grid);
 
   let more:(()=>void)|null=null;
   /** Draws a list as far as it is scrolled, so a department of any size opens as fast; the scrollbar is the whole list's. */
   function list(rows:(()=>HTMLElement)[],after?:HTMLElement|null){
-    let at=0;body.replaceChildren();body.setAttribute('aria-rowcount',String(rows.length));
-    const part=(n:number)=>{const next=rows.slice(at,at+=n).map(make=>make());body.append(...next);
-      const left=Math.max(0,rows.length-at);body.style.setProperty('--wg-left',left*ROW+'px');
-      if(!left){more=null;if(after)body.append(after);}};
+    let at=0;grid.replaceChildren();grid.setAttribute('aria-rowcount',String(rows.length));
+    const part=(n:number)=>{const next=rows.slice(at,at+=n).map(make=>make());grid.append(...next);
+      const left=Math.max(0,rows.length-at);grid.style.setProperty('--wg-left',left*ROW+'px');
+      if(!left){more=null;if(after)grid.append(after);}};
     more=()=>{const need=Math.ceil((scroller.scrollTop+2*scroller.clientHeight)/ROW)-at;if(need>0)part(Math.max(PART,need));};
     part(PART+Math.ceil((top||0)/ROW));
   }
   scroller.addEventListener('scroll',()=>more?.(),{passive:true});
   function everyone(){
     const at=days[0],loads=new Map<string,Load>(),of=(id:string)=>{let l=loads.get(id);if(!l)loads.set(id,l=load(id));return l;};
-    const ranks=new Map<string,Row[]>();
-    for(const p of ctx.catalogues.people)if(p.active!==false&&!p.archived_at){const r=rankOn(ctx.catalogues,p.id,at);ranks.set(r,[...(ranks.get(r)||[]),p]);}
+    const ranks=new Map<string,Row[]>(),grouped=options.group!=='none';
+    for(const p of ctx.catalogues.people)if(p.active!==false&&!p.archived_at){const r=grouped?rankOn(ctx.catalogues,p.id,at):'';ranks.set(r,[...(ranks.get(r)||[]),p]);}
     const order=(ctx.catalogues.categories||[]).map(c=>String(c.short_code||labelOf(c))),place=(r:string)=>{const i=order.indexOf(r);return i<0?order.length:i;};
     const full=new Map((ctx.catalogues.categories||[]).map(c=>[String(c.short_code||labelOf(c)),labelOf(c)]));
     const gone=away();
     list([...(gone.size?[()=>heading('Away but on duty',gone.size),...[...gone].map(([id,n])=>()=>{const name=fullNameOf(people.get(id)!);
-      return row(id,name,{sub:`Away · ${plural(n,'duty','duties')} to cover`,stopped:true,act:coverButton(id,name,n)});})]:[]),...[...ranks].sort((a,b)=>place(a[0])-place(b[0])).flatMap(([rank,members])=>[()=>heading(full.get(rank)||'No rank',members.length),
-      ...members.sort((a,b)=>of(a.id).duties-of(b.id).duties||fullNameOf(a).localeCompare(fullNameOf(b))).map(p=>()=>row(p.id,fullNameOf(p),{sub:hooks.code(p)}))])]);
+      return row(id,name,{sub:`Away · ${plural(n,'duty','duties')} to cover`,stopped:true,act:coverButton(id,name,n)});})]:[]),...[...ranks].sort((a,b)=>place(a[0])-place(b[0])).flatMap(([rank,members])=>[...(grouped?[()=>heading(full.get(rank)||'No rank',members.length)]:[]),
+      ...members.sort((a,b)=>(options.sort==='few'?of(a.id).duties-of(b.id).duties:options.sort==='rank'?place(rankOn(ctx.catalogues,a.id,at))-place(rankOn(ctx.catalogues,b.id,at)):0)||fullNameOf(a).localeCompare(fullNameOf(b))).map(p=>()=>row(p.id,fullNameOf(p),{sub:hooks.code(p)}))])]);
   }
   /** Who is away from a duty they still hold on these days, and how many. */
   function away():Map<string,number>{
@@ -134,7 +138,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   const next=button('Next to fix',()=>{const list=problems(),i=list.findIndex(x=>x.shift.id===place?.shift&&(x.assignment||'')===place.replace),to=list[(i+1)%list.length];
     if(!to)return;if(!days.includes(h.dayOf(to.shift)))hooks.onResolveMove?.(to.shift);choosePlace(w.id,to.shift.id,to.assignment||'');},'secondary small');
   const fold=el('button',{type:'button',class:'icon-button bare','aria-expanded':String(!folded),'aria-label':folded?'Show people':'Hide people','data-tip':folded?'Show people':'Hide people'},wbIcon(folded?'chevron-up':'chevron-down'));
-  fold.addEventListener('click',()=>{folded=!folded;redraw();root.isConnected||document.querySelector<HTMLElement>('.wg-bench .wg-mid>.icon-button')?.focus();});
+  fold.addEventListener('click',()=>{folded=!folded;redraw();document.querySelector<HTMLElement>('.wg-bench .wg-mid>.icon-button')?.focus();});
   const title=el('div',{class:'wg-title'}),bar=el('div',{class:'wg-mid'},title,el('span',{class:'wg-gap'}));
 
   const chosen=place&&place.workspace===w.id?sessionNow(place.shift):undefined;
@@ -163,10 +167,10 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
 
   /** The plan for everything someone away still holds: each person who would take a duty, on the grid's days. */
   function planned(id:string,name:string){
-    body.replaceChildren(waiting('Finding cover for every duty…'));
+    grid.replaceChildren(waiting('Finding cover for every duty…'));
     const session=(shift:string)=>rota.find(s=>s.id===shift),when=(s:Row)=>`${sessionName(s)}, ${formatDay(h.dayOf(s),'UTC')} ${h.time(s)}`;
     const draw=(plan:CoverPlan)=>{
-      if(!plan.rows.length){body.replaceChildren(el('div',{class:'wg-wait'},`${name} has no duty left to cover.`));return;}
+      if(!plan.rows.length){grid.replaceChildren(el('div',{class:'wg-wait'},`${name} has no duty left to cover.`));return;}
       const choice=(s:Row,assignment:string,words:string)=>{const b=el('button',{type:'button',class:'wg-put'+(leftToChoose(s,id).length?' warn':''),'aria-label':`${words}: ${when(s)}. Choose someone else`,'data-tip':`${when(s)} · choose someone else`},wbIcon(hourIcon(h.hour(s)),12),el('span',{class:'truncate'},words));
         b.addEventListener('click',()=>choosePlace(w.id,s.id,assignment));return b;};
       const takes=new Map<string,Row[]>(),names=new Map<string,string>(),left:HTMLElement[]=[],hidden=new Map<string,number>();
@@ -178,19 +182,19 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       const line=([pid,list]:[string,Row[]])=>{const n=plan.rows.filter(r=>r.replacement_id===pid).length,off=hidden.get(pid)||0,needs=[...new Set(list.flatMap(s=>leftToChoose(s,id)))];
         return row(pid,names.get(pid)||'',{sub:[`Takes ${plural(n,'duty','duties')}`,off?`${off} on other days`:'',needs.length?`still needs ${needs.join(' and ')}`:''].filter(Boolean).join(' · '),
           adds:day=>list.filter(s=>h.dayOf(s)===day&&seat.get(s.id)).map(s=>choice(s,seat.get(s.id)!,sessionName(s)))});};
-      body.replaceChildren(...[...takes].map(line),...(left.length?[heading('No one free for these',left.length),...left]:[]));
+      grid.replaceChildren(...[...takes].map(line),...(left.length?[heading('No one free for these',left.length),...left]:[]));
       const apply=button(`Cover ${plan.found} of ${plan.rows.length}`,async()=>{
-        body.setAttribute('aria-busy','true');
+        grid.setAttribute('aria-busy','true');
         try{
           const saved=await applyCover(plan,name),fix=((saved.issues?.added||[]) as Row[]).filter(f=>f.severity==='error').length;cover=null;
           notify(`${plural(plan.found,'duty','duties')} covered${left.length?` · ${left.length} still to cover`:''}${fix?` · ${plural(fix,'new check')} to fix`:''}.`,fix?'warning':'success',undefined,undefined,undefined,{undoOnWarning:true});
           await hooks.refresh();}
-        catch(e){body.removeAttribute('aria-busy');throw e;}
+        catch(e){grid.removeAttribute('aria-busy');throw e;}
       },'primary small',{disabled:!plan.found,why:'No one free can take these.'});
       title.append(el('span',{class:'wg-say'},'Nothing is saved until you press Cover'));bar.insertBefore(apply,fold);
     };
-    void planCover(w.id,id).then(plan=>{if(body.isConnected)draw(plan);}).catch(e=>{if(body.isConnected)
-      body.replaceChildren(el('div',{class:'wg-wait',role:'alert'},(e as Error).message,button('Try again',()=>redraw(),'secondary small')));});
+    void planCover(w.id,id).then(plan=>{if(alive(grid))draw(plan);}).catch(e=>{if(alive(grid))
+      grid.replaceChildren(el('div',{class:'wg-wait',role:'alert'},(e as Error).message,button('Try again',()=>redraw(),'secondary small')));});
   }
   function choose(shift:Row){
     const ask=benchFill(hooks,live().workspace as Row,shift,place!.replace);
@@ -199,10 +203,10 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       const name=String(c.display_name||''),plan=c.supervision,pick=plan&&!plan.proposal&&plan.choices?.length>0;
       const b=el('button',{type:'button',class:'wg-put'+(tone==='warn'?' warn':''),'aria-label':pick?`Choose who supervises ${name}`:`Put ${name} here${tone==='warn'?', with a warning':''}`},
         wbIcon('plus',12),pick?'Choose supervisor':leaving?'Replace':'Put here');
-      b.addEventListener('click',()=>{if(saving||body.getAttribute('aria-busy')==='true')return;
+      b.addEventListener('click',()=>{if(saving||grid.getAttribute('aria-busy')==='true')return;
         if(pick){h.fill(shift,place?.replace||undefined,name);return;}
-        saving=true;body.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
-        void ask.assign(c,result).then(done=>{saving=false;body.removeAttribute('aria-busy');
+        saving=true;grid.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
+        void ask.assign(c,result).then(done=>{saving=false;grid.removeAttribute('aria-busy');
           // The next open place of the same session, or everyone again: never a place that is filled now.
           if(done&&place?.shift===shift.id&&(place.replace||c.fills===true&&openPlaces(coverOf(h.data).get(shift.id))<=1))place=null;
           if(!done)redraw();}).catch(reportError);});
@@ -210,31 +214,34 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     const stop=(c:Row)=>{const name=String(c.display_name||''),why=candidateLine(c),b=el('button',{type:'button',class:'wg-stop','aria-label':`${name}: ${why}. See why`,'data-tip':(c.findings||[]).map(findingWords).join(' · ')||why},el('span',{class:'truncate'},'Why'));
       b.addEventListener('click',()=>h.fill(shift,place?.replace||undefined,name));return b;};
     const draw=(result:Row)=>{
-      if(result.replace_refusal){body.replaceChildren(el('div',{class:'wg-wait'},`${result.replace_refusal}.`));return;}
+      if(result.replace_refusal){grid.replaceChildren(el('div',{class:'wg-wait'},`${result.replace_refusal}.`));return;}
       const {fits,warned,stopped}=benchOrder(result.candidates||[]),limit=all?Infinity:LISTED,rank=(c:Row)=>rankOn(ctx.catalogues,c.person_id,h.dayOf(shift));
       const line=(c:Row,o:{put:HTMLElement;stopped?:boolean})=>row(c.person_id,String(c.display_name||''),{sub:[o.stopped?'':rank(c),candidateLine(c)].filter(Boolean).join(' · '),stopped:o.stopped,at:shift,put:o.put});
       const rows=[...fits.map(c=>()=>line(c,{put:put(c,result,'ok')})),...(warned.length?[()=>heading('Would add a warning',warned.length)]:[]),...warned.map(c=>()=>line(c,{put:put(c,result,'warn')})),
-        ...(stopped.length?[()=>heading(fits.length+warned.length?'A rule stops them':'Nobody fits every rule',stopped.length)]:[]),...stopped.map(c=>()=>line(c,{put:stop(c),stopped:true}))];
+        ...(stopped.length&&options.show==='all'?[()=>heading(fits.length+warned.length?'A rule stops them':'Nobody fits every rule',stopped.length)]:[]),...(options.show==='all'?stopped:[]).map(c=>()=>line(c,{put:stop(c),stopped:true}))];
+      if(!rows.length&&final){grid.replaceChildren(el('div',{class:'wg-wait'},'Nobody fits every rule.'));return;}
       list(rows.slice(0,limit),!final?el('div',{class:'wg-wait',role:'status'},'Still checking others…')
         :rows.length>limit?el('div',{class:'wg-wait'},button(`Show all ${fits.length+warned.length+stopped.length}`,()=>{all=true;draw(result);},'ghost small')):null);
     };
-    if(held?.key===key){draw(held.result);body.setAttribute('aria-busy','true');}
-    else body.replaceChildren(waiting('Finding who can work it…'));
+    if(held?.key===key){draw(held.result);grid.setAttribute('aria-busy','true');}
+    else grid.replaceChildren(waiting('Finding who can work it…'));
     const page=(rows:Row)=>{if(!final&&held?.key!==key)draw(rows);};
     ask.held.on.add(page);if(ask.held.page)page(ask.held.page);
-    ask.held.final.then(r=>{final=true;ask.held.on.delete(page);held={key,result:r};body.removeAttribute('aria-busy');draw(r);}).catch(e=>{ask.held.on.delete(page);body.removeAttribute('aria-busy');if((e as {code?:string}).code==='STOPPED'||!body.isConnected)return;
-      body.replaceChildren(el('div',{class:'wg-wait',role:'alert'},(e as Error).message,button('Try again',()=>{ask.forget();redraw();},'secondary small')));});
+    ask.held.final.then(r=>{final=true;ask.held.on.delete(page);held={key,result:r};grid.removeAttribute('aria-busy');draw(r);}).catch(e=>{ask.held.on.delete(page);grid.removeAttribute('aria-busy');if((e as {code?:string}).code==='STOPPED'||!alive(grid))return;
+      grid.replaceChildren(el('div',{class:'wg-wait',role:'alert'},(e as Error).message,button('Try again',()=>{ask.forget();redraw();},'secondary small')));});
   }
 
   // A duty opens as it does on the grid.
-  body.addEventListener('click',e=>{const b=(e.target as Element).closest<HTMLElement>('[data-bench-shift]');if(!b)return;
+  grid.addEventListener('click',e=>{const b=(e.target as Element).closest<HTMLElement>('[data-bench-shift]');if(!b)return;
     const s=sessionNow(b.dataset.benchShift!),p=(s?.participants as Row[]|undefined)?.find(x=>x.person_id===b.dataset.person);if(s&&p)h.person(s,p.id);});
-  root.append(grip(root),bar);if(!folded)root.append(scroller);
-  root.classList.toggle('folded',folded);root.style.setProperty('--wg-share',String(share));
+  root.append(grip(root),bar);if(!folded){root.append(scroller);roving(grid,scroller);}
+  root.classList.toggle('folded',folded);root.classList.toggle('right',options.pos==='right');root.style.setProperty('--wg-share',String(options.height/100));root.style.setProperty('--wg-side',options.width+'px');
+  // When fixing: out of the way until a place or somebody to cover is chosen.
+  root.hidden=options.on==='auto'&&!place&&!cover;
   // The same columns as the grid above, and they scroll sideways together.
-  const main=h.grid,follow=()=>{const at=main.parentElement;if(!at||!scroller.isConnected)return;
-    const cols=getComputedStyle(main).gridTemplateColumns;if(cols&&cols!=='none')body.style.setProperty('--wg-cols',cols);
-    body.style.setProperty('--wg-width',main.offsetWidth+'px');};
+  const main=h.grid,follow=()=>{const at=main.parentElement;if(!at||!alive(scroller))return;
+    const cols=getComputedStyle(main).gridTemplateColumns;if(cols&&cols!=='none')grid.style.setProperty('--wg-cols',cols);
+    grid.style.setProperty('--wg-width',main.offsetWidth+'px');};
   // First laid out: the grid is on the page, so the people can follow. A grid drawn and never shown draws none.
   const start=()=>{const run=fillBody;fillBody=null;run?.();};
   observeSize(main,()=>{follow();if(fillBody)setTimeout(start);});
@@ -245,14 +252,16 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   if(top!==undefined)start();
   return root;
 }
+/** The least and most of the page's height it takes, per cent (the settings' own limits). */
+const LOW=18,HIGH=78;
 /** The edge between the grid and the people panel: drag it, or ↑ ↓ while it has the focus; double-click puts it back. */
 function grip(root:HTMLElement):HTMLElement{
-  const n=el('div',{class:'wg-grip',role:'separator','aria-orientation':'horizontal',tabindex:0,'aria-label':'Height of the people panel','aria-valuemin':15,'aria-valuemax':75,'aria-valuenow':Math.round(share*100)});
-  const set=(v:number)=>{share=Math.min(.75,Math.max(.15,v));root.style.setProperty('--wg-share',String(share));n.setAttribute('aria-valuenow',String(Math.round(share*100)));};
-  n.addEventListener('dblclick',()=>set(.4));
-  n.addEventListener('keydown',e=>{const by=e.key==='ArrowUp'?.05:e.key==='ArrowDown'?-.05:0;if(!by)return;e.preventDefault();set(share+by);});
+  const n=el('div',{class:'wg-grip',role:'separator','aria-orientation':'horizontal',tabindex:0,'aria-label':'Height of the people panel','aria-valuemin':LOW,'aria-valuemax':HIGH,'aria-valuenow':options.height});let now=options.height;
+  const set=(v:number)=>{now=Math.round(Math.min(HIGH,Math.max(LOW,v)));root.style.setProperty('--wg-share',String(now/100));n.setAttribute('aria-valuenow',String(now));},keep=()=>{options={...options,height:now};keepHeight?.(now);};
+  n.addEventListener('dblclick',()=>{set(40);keep();});
+  n.addEventListener('keydown',e=>{const by=e.key==='ArrowUp'?5:e.key==='ArrowDown'?-5:0;if(!by)return;e.preventDefault();set(now+by);keep();});
   n.addEventListener('pointerdown',e=>{const box=root.parentElement?.getBoundingClientRect();if(!box||!box.height)return;e.preventDefault();n.setPointerCapture(e.pointerId);
-    const move=(m:PointerEvent)=>set((box.bottom-m.clientY)/box.height);
-    n.addEventListener('pointermove',move);n.addEventListener('pointerup',()=>n.removeEventListener('pointermove',move),{once:true});});
+    const move=(m:PointerEvent)=>set((box.bottom-m.clientY)/box.height*100);
+    n.addEventListener('pointermove',move);n.addEventListener('pointerup',()=>{n.removeEventListener('pointermove',move);keep();},{once:true});});
   return n;
 }

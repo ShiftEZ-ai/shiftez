@@ -99,9 +99,8 @@ import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_searc
 import {sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
 import {timesOfDayPage,timesOfDay} from './times_of_day.js';
-import {dressSchedule} from './wb_schedule.js';
 import {loadStyle,workbenchOn} from './wb_switch.js';
-import {scheduleDefaults,type ScheduleView} from './wb_view.js';
+import type {ScheduleView} from './wb_view.js';
 import type {OtherLayout} from './schedule_layouts.js';
 import type {YearDays} from './schedule_year.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
@@ -4897,17 +4896,19 @@ async function captureDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
  *  seven views over the published layer, one editable draft (or two side by side) and leave & wishes. */
 /** Why the page chose the rota it opened on its own (SR-03), said in the rota switcher; '' once someone picks one. */
 let draftWhy='';
-/** What the new look's layouts are drawn with until its settings hold a view: the choices made on the page. */
 /** Two drafts side by side: both, or one over the other. */
 const twoState:import('./schedule_two.js').TwoState={mode:'side'};
-const newView=scheduleDefaults();
 /** The export being drawn is a table of data, not pages. */
 let exportTable=false;
 /** `mySerial`: the render drawing it (drawPage's serial). Read when drawPage began, not here: drawPage may wait for the
  *  lists first, and a newer render started meanwhile must find this one superseded at every check below (an overtaken
  *  draw that went on would take the rules panel and the planner's state over for a page that is never shown). */
 async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStart=plannerViewId;
-  workbenchOn('schedule',routeQuery);  // `?look=` is kept now: the page writes its own address next
+  // `?look=` is kept now: the page writes its own address next. The new look loads its own part; a phone keeps today's.
+  const newLook=workbenchOn('schedule',routeQuery)&&!phoneQuery.matches&&!['issues','benchmark'].includes(routeParts[0]),wb=newLook?await import('./wb_schedule.js'):null,askedView=routeView;
+  if(newLook&&mySerial!==renderSerial)return;if(!wb)weekView.look=null;
+  // A change made in the tabs or on the page since the last draw: both are read here, before anything is asked for.
+  wb?.openPage()?.settle();
   // The toolbar is drawn again after the reads, and a body from another view goes to its skeleton first, toolbar
   // included (S-27): an open toolbar popover (key 'schedule:…', collectionToolbar below) waits for its new button.
   awaitAdoptionOnShow('schedule:');
@@ -5033,6 +5034,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Never overwrite a direct link to specific session(s) (?shift= or ?shifts=).
     else if(!memo&&!routeShift&&!routeShifts.length){const open=openingView('planner',initialViews.data);if(open!==undefined&&((open?.id||'')!==plannerViewId||!open&&!!plannerPreset)){applyPlannerView(open?.definition.planner,open?.definition.conditions,routeQuery);setTableColumns('planner-list',open?.definition);plannerViewId=open?.id||'';plannerPreset='';}}
   }
+  // The new look's open view, over whatever today's saved views chose above.
+  const addressed={view:routeParts[0]===schedView?schedView:null,range:rangeNow()};
+  const tabs=wb&&!weekView.forPrint?await wb.openSchedule({planner,asked:askedView,redraw:()=>void redraw(),
+    state:{read:()=>plannerDefinition(),show:(d,id,first)=>{applyPlannerView(d.planner||undefined,d.conditions,first?routeQuery:undefined);setTableColumns('planner-list',{hidden:d.hidden||[],order:d.order||[],wrap:d.wrap||[],...(d.widths?{widths:d.widths}:{})});plannerViewId=id;plannerPreset='';}},
+    address:()=>{if(addressed.view&&addressed.view!==schedView)switchView(addressed.view);if(addressed.range!==rangeNow()&&routeQuery.has('range'))setLayoutRange(rendererOf(schedView),addressed.range);}}):wb?.openPage()||null;
+  if(newLook&&mySerial!==renderSerial)return;
   // An explicit publication is an exact version, including one outside the newest publications list.
   // Missing or forbidden versions show the normal read failure; never silently substitute a different rota.
   let source:PublicData|null=null;
@@ -5860,7 +5867,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
   // Motion: a new view fades in; paging slides the way you moved. Plain re-renders (live updates) do not animate.
   const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'data-days':period.days.join(' '),'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
-  const dressed=dressSchedule(viewPanel);if(dressed){await dressed;if(mySerial!==renderSerial)return;}
+
   // The live check lands after its read, in a later redraw (loadLiveCoverage): this says which page has it drawn.
   viewPanel.toggleAttribute('data-live-checked',!!liveCheck);
   viewPanel.toggleAttribute('data-live-unavailable',!!liveUnavailable);
@@ -5897,7 +5904,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // shortcut: the List view with a draft lists the draft's sessions only (rows are selectable for bulk draft actions).
   const {rota,unfiltered}=plannerSessions(shown.shifts,scope.ownOnly&&me!.person_id||null,schedView==='list'&&!!draftData);
   const scheduleCatalogues=sctx().catalogues;
-  const visibleData:WorkspaceData={...shown,shifts:searchSessions(filterSessions(unfiltered),scheduleCatalogues)};exportSessions=drawnSessions=unfiltered;exportVisibleSessions=visibleData.shifts;
+  // The new look's view as drawn: what it keeps, which groups it closes, and how it names and colours things. Print shows the same sessions in today's look.
+  const newDims=tabs?await import('./wb_dims.js'):null;if(newDims&&mySerial!==renderSerial)return;
+  const board=tabs&&newDims?{view:tabs.view,dims:newDims.dimensions({catalogues:scheduleCatalogues,data:shown,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},tabs.view)}:null;
+  const kept=searchSessions(filterSessions(unfiltered),scheduleCatalogues);
+  const visibleData:WorkspaceData={...shown,shifts:board?wb!.keptSessions(board,kept):kept};
+  if(board&&!weekView.forPrint){tabs!.fold(wb!.shutGroups(board,visibleData.shifts));await wb!.dressSchedule(viewPanel,board);if(mySerial!==renderSerial)return;}
+  exportSessions=drawnSessions=unfiltered;exportVisibleSessions=visibleData.shifts;
   // Search › Show narrows only which people the renderers draw (weekView.personView); every shift keeps its whole
   // roster, so panels, checks, proposals and every command (remove, edit, assign, lead) read and write all of it.
   const about=pickedPeople(schedSearch,schedFilters,schedConditions);
@@ -5933,24 +5946,25 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       }
     }
   }
-  // The new look's own layouts (`?look=new`); Week, People and List stay with today's renderers, and so does a Month of
-  // rows, where sessions are added, moved and copied. A Month on
-  // paper keeps its own pages (schedule_print.ts), which name everybody, and a data file today's tables.
-  const newLayout=!phone&&workbenchOn('schedule')&&!(weekView.forPrint&&(exportTable||schedView==='month'))&&!(schedView==='month'&&newView.monthShow==='rows')?({day:'hours',month:'month',year:'year',coverage:'coverage'} as Partial<Record<SchedView,OtherLayout>>)[schedView]:undefined;
+  // The new look's own layouts; Grid, People and List stay with today's renderers, and so does a Month of rows, where
+  // sessions are added, moved and copied. A Month on paper keeps its own pages (schedule_print.ts), which name everybody,
+  // and a data file today's tables.
+  const newLayout=board&&['hours','month','year','coverage','board'].includes(board.view.layout)&&!(weekView.forPrint&&(exportTable||board.view.layout==='month'))&&!(board.view.layout==='month'&&board.view.monthShow==='rows')?board.view.layout as OtherLayout:undefined;
+  const changeView=(edit:(v:ScheduleView)=>void)=>void tabs!.store.change(edit);
   if(sideBySide&&draftData){
     viewPanel.append(nav);
-    const two=!phone&&workbenchOn('schedule')&&schedView!=='year'?el('div',{class:'wl-two'}):null,held=draftData;
+    const two=board&&schedView!=='year'?el('div',{class:'wl-two'}):null,held=draftData;
     /** The new look draws the two rotas themselves above the list of their differences. */
     const showTwo=async(id:string)=>{
       const lay=newLayout||'grid',serial=mySerial,current=()=>serial===renderSerial&&two!.dataset.other===id;two!.dataset.other=id;two!.replaceChildren(skeleton('calendar','Loading both rotas…'));
       try{
         const [mod,dims,mine,other]=await Promise.all([import('./schedule_two.js'),import('./wb_dims.js'),wholeRota(String(held.workspace.id),true),wholeRota(id,true),loadStyle('wb_layouts.css')]);if(!current())return;
         const o=other.workspace,m=mine.workspace,rotaOf=(a:Row,b:Row)=>a.purpose==='sandbox'&&a.owner_identity_id===me!.identity_id&&a.status==='draft'&&!a.archived_at&&rotaFor(a,[b])?()=>mergeDraft(a,b):undefined;
-        newView.layout=lay as ScheduleView['layout'];newView.group=groupNow();newView.window=viewDays.time_window||null;newView.weekStart=viewDays.week_start??ws;
+        const view:ScheduleView={...board!.view,layout:lay};
         const side=(d:WorkspaceData)=>({name:String(d.workspace.name),data:d,shown:applyFilters(d.shifts.filter(s=>!s.context),scheduleCatalogues)});
-        mod.drawTwo(two!,{ctx:sctx(),mine:side(mine),other:side(other),state:twoState,period,said:'in the days shown',days:period.days,today,zone:zone(),weekStart:ws,view:newView,name:displayName,
-          change:edit=>edit(newView),go:(day,to)=>{planDay=day;switchView(to);plannerViewId='';void redraw();},
-          dimsOf:d=>dims.dimensions({catalogues:scheduleCatalogues,data:d,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},newView),
+        mod.drawTwo(two!,{ctx:sctx(),mine:side(mine),other:side(other),state:twoState,period,said:'in the days shown',days:period.days,today,zone:zone(),weekStart:ws,view,name:displayName,
+          change:changeView,go:(day,to)=>{planDay=day;switchView(to);plannerViewId='';void redraw();},
+          dimsOf:d=>dims.dimensions({catalogues:scheduleCatalogues,data:d,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},view),
           session:(s,d)=>dockPanel({key:'session-details',width:384,title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,sub:`${d.workspace.name} · ${shiftPlace(sctx(),s)}`,labelWithSub:true,mark:`[data-session="${CSS.escape(String(s.id))}"]`,
             build:({body})=>body.append(sessionSummary(sctx(),s,{validation:d.workspace.validation as Row|undefined,checks:true,name:x=>fullNameOf(people[x]),code:x=>displayName(people[x]),refresh:()=>refresh(),fresh:d.workspace.validation_current===true||d.health?.fresh===true}))}),
           person:x=>{const p=rows('people').find(r=>r.id===x);if(p)personDetails(p);},
@@ -5963,18 +5977,17 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     try{
       // People away by day, for those who plan or approve; Year reads its leave only when it shows it.
       const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;const leaveRead=(from:string,to:string)=>{const l=scheduleLeave(me!,from,to,visibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});};
-      const [layouts,dims,,yearMod]=await Promise.all([import('./schedule_layouts.js'),import('./wb_dims.js'),loadStyle('wb_layouts.css'),schedView==='year'?import('./schedule_year.js'):null]);if(mySerial!==renderSerial)return;
+      const [layouts,,yearMod]=await Promise.all([import('./schedule_layouts.js'),loadStyle('wb_layouts.css'),schedView==='year'?import('./schedule_year.js'):null]);if(mySerial!==renderSerial)return;
       const of=Number(planDay.slice(0,4)),yearPath=`/api/schedule/days?start=${of}-01-01&end=${of+1}-01-01`+colleagueQuery;
       const drawnNow=schedView==='year'?[]:applyFilters(visibleData.shifts,scheduleCatalogues),week=layouts.weekAround(planDay,viewDays.week_start??ws),weekPath=`/api/schedule/days?start=${week[0]}&end=${addDays(week[6],1)}`+colleagueQuery;
       const summaries=(path:string)=>{let r=scheduleCache.windows.get(path);if(!r){r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});if(memo)scheduleCache.windows.set(path,r);}return r as Promise<unknown> as Promise<YearDays>;};
       const yearDays=schedView==='year'?await summaries(yearPath):null;
       // The week's other days are a help beside the day: a failed read leaves their numbers out, never the day itself.
       const weekDays=schedView==='day'&&drawnNow.length===unfiltered.length?await summaries(weekPath).catch(e=>{if(sessionChanged(e))throw e;return null;}):null;
-      const leave=!seesAway||yearDays&&newView.yearShow!=='away'?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
+      const leave=!seesAway||yearDays&&board!.view.yearShow!=='away'?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
       const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
       if(yearDays){const pubs=yearDays.sources.filter(s=>s.kind==='published');exportServerState=resolveServerExport(pubs as never);if(!w)viewPanel.dataset.published=publishedNow();}
-      const change=(edit:(v:ScheduleView)=>void)=>{edit(newView);void redraw();},session=(id:string)=>visibleData.shifts.find(s=>String(s.id)===id);
-      newView.layout=newLayout;newView.props=weekView.props;newView.group=groupNow();newView.window=viewDays.time_window||null;newView.weekStart=viewDays.week_start??ws;
+      const session=(id:string)=>visibleData.shifts.find(s=>String(s.id)===id);
       const key=legend('Key');
       const goTo=(day:string,to:SchedView)=>{
         // A day of the year opens in the draft being edited, or in another draft that covers it.
@@ -5984,8 +5997,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         if(!yearDays){openDetails({kind:'day',id:day},{siblings});return;}
         dockPanel({key:'day-summary',width:320,title:formatDay(day,'UTC',true),labelWithSub:true,mark:`[data-day="${day}"]`,
           build:({body,close})=>body.append(...yearMod!.daySummary(yearDays,day,{drafts:[w?.id].filter(Boolean) as string[],zone:zone(),checks:!scope.hidePlanningBadges&&team,open:to=>{close();goTo(day,to);}}))});};
-      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:visibleData,sessions:drawnNow,days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:newView,legend:key,name:displayName,change,fill:weekHooks.fill,
-        dims:dims.dimensions({catalogues:scheduleCatalogues,data:visibleData,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},newView),
+      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:visibleData,sessions:drawnNow,days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:board!.view,legend:key,name:displayName,change:changeView,fill:weekHooks.fill,
+        dims:board!.dims,
         empty:()=>scheduleEmpty(period.unit||'week',{filtered:layouts.inDays(unfiltered,period.days,zone(),false).length>0,hooks:weekHooks,published:!draftData}),
         open:(kind,id,siblings)=>{const s=kind==='session'&&session(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)weekHooks.details(s);else if(p)personDetails(p);else if(kind==='day')openDay(id,siblings);},
         go:goTo,away:awayDays||seesAway&&yearDays?d=>awayDays?.get(d)||0:undefined,
@@ -6242,6 +6255,17 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       opened:()=>void viewsNow<PlannerSaved>('planner').then(next=>scheduleViews?.(next),()=>{/* the list known stays */}),
       items:close=>savedViewItems<PlannerSaved>({...views,close,reset:resetView,apply:x=>{plannerPreset='';if(x)listViews(takeView(plannerSaved,x.id));applyPlannerView(x?.definition.planner,x?.definition.conditions);setTableColumns('planner-list',x?.definition);plannerViewId=x?.id||'';void redraw();}})}});
   tbar.root.classList.add('planner-toolbar','planner-options');toolbarSlot.replaceWith(tbar.root);
+  // The new look's tabs and tools stand where today's toolbar does; its settings lie over the side of the view.
+  if(tabs&&board){
+    const spec=settingsSpec(()=>{}),inDays=(list:readonly PlannerSession[])=>list.filter(s=>!s.context&&period.days.includes(toLocal(s.start,zone()).slice(0,10))).length;
+    const top=wb!.scheduleBar(tabs,{planner,dims:()=>board.dims,sessions:()=>unfiltered as never,weekStart:ws,
+      search:{label:'Search sessions',off:()=>schedView==='year'?'Not in Year':'',options:{can:{...serverCapability('sessions')!,...(planner?{}:{kinds:[]})},
+        show:{label:'Show',options:Object.entries(PLANNER_PERSON_DISPLAYS).map(([key,label])=>({key,label})),value:()=>personDisplay,defaultKey:PLANNER_PERSON_DISPLAY_DEFAULT,set:k=>changeView(v=>{v.personDisplay=k as typeof personDisplay;}),when:personPicked}}},
+      fields:()=>planner?fields.map(f=>({key:f.key,label:f.label,choices:f.choices})):[],counts:()=>({shown:inDays(visibleData.shifts),of:inDays(unfiltered),noun:['session','sessions']}),
+      label:{now:labelNow,preview:l=>sample?displayName(sample,l):'',part:(part,l)=>sample?labelPart(sample,part,l.honorific,labelFacts(sample)):''},tags:()=>rows('tags').filter(t=>((t.labels||[]) as string[]).includes('people')),
+      supports:k=>spec.properties?.supports?.(k)!==false,layers:body=>{spec.layers?.build(body);},totals:spec.totals&&{choices:spec.totals.choices,name:spec.totals.name,hint:spec.totals.example}},nav);
+    tbar.root.replaceWith(top.bar);top.bar.after(top.strip);bodyWrap.classList.add('wb-area');bodyWrap.append(top.panel);
+  }
   // A grid's resized row headings, days or cells belong to the view: its saved-view button shows the change.
   scheduleSync=()=>tbar.sync();
   // Year draws day summaries: search and filters stay in their place, switched off, instead of vanishing (SR-10).

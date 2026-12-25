@@ -73,8 +73,8 @@
 /* The people panel under the grid (wb_bench.ts), on the grid's own columns. */
 .wg-split{flex:1;align-self:stretch;min-width:0;min-height:0;display:flex;flex-direction:column}
 .wg-split>.wk-scroller{flex:0 1 auto;max-height:none}
-.wg-bench{position:relative;flex:0 0 auto;display:flex;flex-direction:column;height:calc(var(--wg-share,.4) * 100%);min-height:0}
-.wg-bench.folded{height:auto}
+.wg-bench{position:relative;flex:1 0 auto;display:flex;flex-direction:column;height:calc(var(--wg-share,.4) * 100%);min-height:0}
+.wg-bench.folded{flex-grow:0;height:auto}
 .wg-grip{position:absolute;inset-inline:0;top:0;height:var(--space-2);cursor:row-resize;touch-action:none;display:grid;place-items:center}
 .wg-grip::before{content:'';width:var(--space-9);height:3px;border-radius:var(--r-full);background:var(--line-2)}
 .wg-grip:hover::before,.wg-grip:focus-visible::before{background:var(--accent)}
@@ -124,4 +124,22 @@ button.wg-name:hover{background:var(--hover)}
 .wb-schedule .pg-cell:where(:not(:has(+.pg-cell+.pg-cell>.pg-rot.on)))>.pg-rot.named{--run:2}
 .wb-schedule .pg-cell:where(:not(:has(+.pg-cell>.pg-rot.on)))>.pg-rot.named{--run:1}
 .wb-schedule .pg-rot.on{font-size:0;height:2px;margin-inline:calc(-1 * var(--space-1));background:var(--line)}
+
+/* The view's own options (wb_schedule.ts dressSchedule). */
+.wb-bar{display:flex;align-items:center;gap:var(--space-2)}
+.wb-area{position:relative}
+.wb-schedule.wg-roomy .wk-grid{--pill-h:28px;--pill-gap:var(--space-1-5)}
+.wb-schedule .wk-grid{font-size:var(--wg-text,inherit)}
+.wb-schedule .wk-grid .pchip{font-size:var(--wg-text,var(--pill-fs))}
+.wb-schedule.wg-no-time .wk-rowhead .wk-time,.wb-schedule.wg-no-place .wk-rowhead .wk-place{display:none}
+.wb-schedule.wg-plain-days .weekend{background:none}
+/* The people panel at the side: a list, with the chosen place's day beside each name. */
+.wg-split:has(>.wg-bench.right){flex-direction:row;gap:var(--space-3)}
+.wg-split:has(>.wg-bench.right)>.wk-scroller{flex:1;min-width:0}
+.wg-bench.right{width:var(--wg-side);height:auto}
+.wg-bench.right .wg-grip{display:none}
+.wg-bench.right .wg-mid{flex-wrap:wrap}
+.wg-bench.right .wg-pbody{min-width:0}
+.wg-bench.right .wg-pr{grid-template-columns:minmax(0,1fr) auto}
+.wg-bench.right .wg-pc:not(.here){display:none}
 }

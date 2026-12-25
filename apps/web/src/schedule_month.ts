@@ -9,7 +9,7 @@ import {dutyCode} from './schedule_item.js';
 import {factsOf,markYou,troubleOn,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
 import type {Row} from './types.js';
 
-export type MonthShow='names'|'diff'|'marks';
+export type MonthShow='names'|'diff'|'marks'|'rows';
 export interface MonthOptions{show:MonthShow;cells:'names'|'codes'|'counts';
   /** The days before and after that fill the first and last week, and their sessions as far as the page holds them. */around?:(day:string)=>Row[];
   /** A session's usual times (its duty type's): a line in "What differs" when it runs at others. */usual?:(session:Row)=>{start:string;end:string}|null}

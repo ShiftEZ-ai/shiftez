@@ -99693,6 +99693,205 @@
     "title": "GenerationControls",
     "type": "object"
   },
+  "SettingsHistory": {
+    "$defs": {
+      "SettingChange": {
+        "additionalProperties": false,
+        "description": "One setting in one save. `known` is false where the values were not kept: it changed, and no value is given.\nA known side left out means the setting followed its default.",
+        "properties": {
+          "section": {
+            "title": "Section",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "known": {
+            "title": "Known",
+            "type": "boolean"
+          },
+          "was": {
+            "default": null,
+            "title": "Was"
+          },
+          "now": {
+            "default": null,
+            "title": "Now"
+          },
+          "about": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "About"
+          }
+        },
+        "required": [
+          "section",
+          "field",
+          "known"
+        ],
+        "title": "SettingChange",
+        "type": "object"
+      },
+      "SettingsHistoryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/$defs/SettingChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "first": {
+            "default": false,
+            "title": "First",
+            "type": "boolean"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Department"
+          },
+          "undo": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SettingsUndo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "actor",
+          "reason",
+          "changes"
+        ],
+        "title": "SettingsHistoryEntry",
+        "type": "object"
+      },
+      "SettingsUndo": {
+        "additionalProperties": false,
+        "description": "The restore this setting already has. `latest`: it undoes the latest save; otherwise that save's values come back.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "payload": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Payload",
+            "type": "object"
+          },
+          "latest": {
+            "title": "Latest",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id",
+          "expected_revision",
+          "payload",
+          "latest"
+        ],
+        "title": "SettingsUndo",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "sections": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Sections",
+        "type": "array"
+      },
+      "entries": {
+        "items": {
+          "$ref": "#/$defs/SettingsHistoryEntry"
+        },
+        "title": "Entries",
+        "type": "array"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "maxLength": 400,
+            "pattern": "^[0-9a-f-]{0,36}(\\.[0-9a-f-]{0,36})+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next Cursor"
+      }
+    },
+    "required": [
+      "sections",
+      "entries",
+      "next_cursor"
+    ],
+    "title": "SettingsHistory",
+    "type": "object"
+  },
   "PwaManifest": {
     "$defs": {
       "PwaIcon": {

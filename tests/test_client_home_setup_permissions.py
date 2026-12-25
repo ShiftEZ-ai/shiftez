@@ -130,7 +130,7 @@ document.body.append(host);
 guide.setupGuidePage(host, adminSteps, []);
 const rotaLi = [...host.querySelectorAll('.setup-step')].find(li => li.textContent.includes('Create your first rota'));
 const adminRotaNote = rotaLi?.querySelector('.setup-admin-only')?.textContent || '';
-const adminRotaButtons = rotaLi ? rotaLi.querySelectorAll('button').map(b => b.textContent) : [];
+const adminRotaButtons = rotaLi ? rotaLi.querySelectorAll('button').filter(b => b.getAttribute('data-help') === null).map(b => b.textContent) : [];
 
 console.log(JSON.stringify({ matrix, adminRotaNote, adminRotaButtons }));
 process.exit(0);

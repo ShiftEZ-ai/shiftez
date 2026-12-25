@@ -14,11 +14,11 @@ def copied(client_modules, weekend, first_day):
     """The button's words and the days whose hours changed, after a press; every day starts with hours of its own."""
     script = FOOTER_DOM + (
         f"const dom=await import({json.dumps((client_modules/'dom.js').as_uri())});"
-        f"const {{operatingCalendarBuilder}}=await import({json.dumps((client_modules/'resource_forms.js').as_uri())});"
+        f"const {{operatingCalendarFields}}=await import({json.dumps((client_modules/'resource_forms.js').as_uri())});"
         f"dom.setWeekStart({first_day},'UTC');dom.setWeekend({json.dumps(weekend)});"
         "const week=[0,1,2,3,4,5,6].map(d=>({weekday:d,windows:[{start_time:`0${d}:00`,end_time:'20:00'}]}));"
-        "const form=operatingCalendarBuilder({me:{organisation:{timezone:'UTC'}},catalogues:{date_sets:[]}},"
-        "{schema_version:1,timezone:'UTC',week,overrides:[],date_set_rules:[]});"
+        "const form=operatingCalendarFields({me:{organisation:{timezone:'UTC'}},catalogues:{date_sets:[]}},"
+        "{definition:{schema_version:1,timezone:'UTC',week,overrides:[],date_set_rules:[]}});"
         "const press=form.wrap.querySelectorAll('button').find(b=>b.textContent.startsWith('Copy '));press.click();"
         "console.log(JSON.stringify({words:press.textContent,hours:Object.fromEntries(form.read().week.map(d=>[d.weekday,d.windows[0].start_time]))}));process.exit(0);")
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)

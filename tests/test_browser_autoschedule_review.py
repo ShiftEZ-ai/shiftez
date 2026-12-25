@@ -994,6 +994,41 @@ def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_serve
         context.close()
 
 
+def test_a_check_older_than_the_rota_says_so_and_is_asked_again(browser, cp_server, h):
+    """Issue 4639: of two finished rota checks, the one from before a change to the rota never reads like today's; Check
+    again asks for a new one and leads to the Fix list, where the issues of now are."""
+    w = h.shift(h.workspace('Synthetic older check'), people=[])['workspace']
+    for day in (6, None):
+        w = h.detail(w)['workspace']
+        h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'}, revision=w['revision'])
+        process_one(h.app.state.engine)
+        if day:
+            h.shift(h.detail(w)['workspace'], f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[])
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP)
+    dialog = page.get_by_role('dialog', name='Full rota check results')
+    changed = dialog.get_by_text('Changed since this check.')
+    try:
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        checks = page.locator('#auto-panel .run-list').get_by_role('button', name=re.compile('^Review '))
+        checks.first.click()
+        expect(dialog.get_by_role('heading', name='Rota check', exact=True)).to_be_visible()
+        expect(changed).to_have_count(0)
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        checks.nth(1).click()
+        expect(changed).to_be_visible()
+        with page.expect_request(lambda r: r.url.endswith('/api/commands') and (r.post_data_json or {}).get('kind') == 'workspace.validate') as asked:
+            dialog.get_by_role('button', name='Check again', exact=True).click()
+        assert asked.value.post_data_json['target_id'] == w['id']
+        expect(dialog).to_have_count(0)
+        panel = page.locator('.dock-panel').filter(has=page.get_by_role('heading', name='Fix list', exact=True))
+        expect(panel).to_contain_text('Checked just now', timeout=20000)
+        expect(panel).to_contain_text('2 sessions need cover')  # the one added since is there too
+    finally:
+        context.close()
+
+
 def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
     """SR-27: after Apply, a later edit takes the run's Undo away; Recent runs says so on that run instead of dropping it
     silently, also when the rota check that followed Apply (BE-18) is listed above it.

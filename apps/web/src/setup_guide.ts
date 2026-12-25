@@ -1,4 +1,4 @@
-import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,weekOrder,weekdayNames,WEEKDAYS,WEEKEND_DAYS} from './dom.js';import {openFiltered} from './table_view.js';
+import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,weekOrder,weekdayNames,WEEKDAYS,WEEKEND_DAYS,helpButton} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
@@ -258,8 +258,10 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
       // An optional step is not numbered: the numbers are the required order the ring counts.
       el('span',{class:'setup-mark','aria-hidden':'true'},isDone?icon('check'):s.optional||ready?'':String(i+1)),
       el('div',{class:'setup-body'},
-        el('div',{class:'setup-title'},el('strong',{},s.title),s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null),
-        el('p',{},s.why),isDone?null:s.ask?.()||null,
+        el('div',{class:'setup-title'},el('strong',{},s.title),s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null,
+          // The next step says what it is for; every other one says it behind "?".
+          isCurrent?null:helpButton(`About ${s.title}`,s.why)),
+        isCurrent?el('p',{},s.why):null,isDone?null:s.ask?.()||null,
         !s.go?(isDone
           ?el('div',{class:'actions'},el('small',{class:'muted setup-admin-only'},s.doneOwnerNote||s.ownerNote||'An admin manages this'))
           :el('p',{class:'muted setup-admin-only'},s.ownerNote||'An admin sets this up.')):isCurrent||!isDone?el('div',{class:'actions'},button(s.goLabel,s.go,isCurrent?'primary':'secondary'),

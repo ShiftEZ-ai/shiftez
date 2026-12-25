@@ -1991,6 +1991,14 @@ def create_app(settings: Settings | None = None, engine=None):
             body = {"people": [{key: value for key, value in person.items() if key in allowed} for person in people]}
         return JSONResponse(jsonable_encoder(body))
 
+    @app.get('/api/settings/history', response_model=s.SettingsHistory, response_model_exclude_unset=True)
+    def settings_history(request: Request, response: Response, section: str | None = Query(None, max_length=40),
+                         cursor: s.HistoryCursor | None = None, limit: int = Query(30, ge=1, le=100)):
+        from .services import settings_history as history
+        response.headers['Cache-Control'] = 'no-store'
+        with transaction(engine) as db:
+            return history.read(db, actor_for(request, db), section, cursor=cursor, limit=limit)
+
     @app.get('/api/department/display/versions')
     def display_versions(request: Request, response: Response, limit: int = Query(50, ge=1, le=200),
                          cursor: int | None = Query(None, ge=1)):

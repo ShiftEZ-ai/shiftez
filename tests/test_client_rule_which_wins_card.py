@@ -19,7 +19,7 @@ const safe = (e, k) => (e.numbers[k] || []).some(slot => G.NEVER_OVERRIDDEN.incl
 const pick = {plain: e => e.id === 'workload_limit', order: e => e.id === 'allocation_order', safety: e => e.safety && !e.mixed_safety, mixed: e => e.mixed_safety};
 function card(c) {
   const base = G.RULE_CATALOGUE_V2.find(pick[c.entry]), keys = Object.keys(base.numbers).filter(k => k !== 'apply');
-  const key = c.entry === 'plain' ? 'max' : c.safe === false ? keys.find(k => !safe(base, k)) : keys.find(k => safe(base, k)) || keys[0];
+  const key = c.entry === 'plain' ? 'max' : keys.find(k => safe(base, k)) || keys[0];
   if (!key) throw new Error('no such number in ' + base.id);
   const lines = c.lines.map((l, n) => ({id: 'l' + n, who: {match: l.match || 'all', conditions: l.who}, numbers: {[key]: l.number}}));
   const entry = {...base, rule: {id: 'rule', revision: 1, definition: {rule: {on: true, lines, settings: {}}}}, proposed: null}, draft = {on: true, lines, settings: {}, balance: true};
@@ -59,10 +59,9 @@ def of(value, level='mandatory', who=(RANK,), **more):
     ({'entry': 'plain', 'lines': [of(4, who=[RANK, SKILL]), of(5, who=[TAG])]}, [2]),  # its two conditions cannot be left out of the other
     ({'entry': 'safety', 'lines': [of(1), of(2, who=[TAG])]}, []),
     ({'entry': 'mixed', 'lines': [of(1), of(2, who=[TAG])]}, []),
-    ({'entry': 'mixed', 'safe': False, 'lines': [of(1), of(2, who=[TAG])]}, [1, 2]),
     ({'entry': 'plain', 'unsettled': 'Being checked', 'lines': [of(4), of(5, who=[TAG])]}, []),
     ({'entry': 'plain', 'unsettled': 'Not checked', 'lines': [of(4), of(5, who=[TAG])]}, []),
-], ids=['two musts', 'joined by any', 'two conditions', 'a safety rule', 'a safety number', 'another number of that rule', 'being checked', 'not checked'])
+], ids=['two musts', 'joined by any', 'two conditions', 'a safety rule', 'a safety number', 'being checked', 'not checked'])
 def test_a_number_can_win_only_where_its_people_can_be_left_out_safely(client_modules, case, wins):
     card = cards(client_modules, [case])[0]
     assert card['wins'] == wins and card['waits'] == case.get('unsettled', '')

@@ -125,7 +125,7 @@ def left_out(client_modules, pairs):
               + f"const pairs = {json.dumps(pairs)}, before = JSON.stringify(pairs), got = pairs.map(([who, out]) => l.without(who, out));\n"
               + "if (JSON.stringify(pairs) !== before) throw new Error('a line was changed');\n"
               + "console.log(JSON.stringify(got));process.exit(0);\n")
-    proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    proc = subprocess.run(['node', '--input-type=module'], input=script, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-4000:]
     return json.loads(proc.stdout.strip().splitlines()[-1])
 

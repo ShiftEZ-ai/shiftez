@@ -260,7 +260,7 @@ def test_a_finding_is_settled_only_as_the_check_found_it(browser, live_server, h
     context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
 
     def number(panel):
-        panel.locator('.rc-lp-section input[inputmode], .rc-lp-section input[type=number]').locator('visible=true').first.fill('3')
+        panel.get_by_label('Maximum', exact=True).fill('3')
 
     def note(panel):
         panel.get_by_label('Note', exact=True).fill('Synthetic note')
@@ -335,9 +335,9 @@ def test_a_line_just_made_for_everyone_never_becomes_a_group(browser, live_serve
 def test_people_a_line_already_leaves_out_stay_left_out(browser, live_server, h):
     """However the line names them: here as one stored value, not as a list."""
     flag(h, legacy=False)
-    evening, short = tag_people(h, 'evening_course', h.seed['people'][:2]), tag_people(h, 'short_course', h.seed['people'][:1])
+    evening = tag_people(h, 'evening_course', h.seed['people'][:2])
     out = {'field': 'category_ids', 'op': 'none', 'values': [], 'value': {'kind': 'absolute', 'value': [h.seed['trainee_category']]}}
-    lines = [cap(4, who={'match': 'all', 'conditions': [*at('tags', evening)['conditions'], out]}), cap(5, who=at('tags', short))]
+    lines = [cap(4, who={'match': 'all', 'conditions': [*at('tags', evening)['conditions'], out]}), cap(5, who=at('category_ids', h.seed['category']))]
     v2_rule(h, 'workload_limit', lines)
     context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
     try:
@@ -349,7 +349,8 @@ def test_people_a_line_already_leaves_out_stay_left_out(browser, live_server, h)
         expect(page.locator('dialog[open]')).to_have_count(0)
         with transaction(h.app.state.engine) as db:
             who = db.query(m.Policy).filter_by(kind='catalogue', status='proposed').one().definition['rule']['lines'][0]['who']
-        assert who == {'match': 'all', 'conditions': [*at('tags', evening)['conditions'], out, {'field': 'tags', 'op': 'none', 'values': [short]}]}
+        assert who == {'match': 'all', 'conditions': [*at('tags', evening)['conditions'], out,
+                                                          {'field': 'category_ids', 'op': 'none', 'values': [h.seed['category']]}]}
         assert errors == []
     finally:
         context.close()

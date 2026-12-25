@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -17,7 +17,7 @@ import type {RuleMapProposal} from './generated.js';
 import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {staffingTally} from './planner_logic.js';
+import {addDays,staffingTally} from './planner_logic.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 /** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
@@ -300,7 +300,6 @@ function markersAt(t:Target):Marker[]{
 
 // ---- Words ------------------------------------------------------------------------------------------------------
 const unitWord=(n:Num)=>n.unit==='hours'?'h':n.unit==='minutes'?'min':n.value===1&&n.maximum==null?n.unit==='people'?'person':n.unit.replace(/ies$/,'y').replace(/s$/,''):n.unit;
-export const ruleNumber=(n:Num|null)=>numText(n);
 const numOne=(v:number)=>Number.isInteger(v)?String(v):v.toFixed(1);
 const numRange=(n:Num)=>`${numOne(n.value)}${n.maximum!=null?`–${numOne(n.maximum)}`:""}`;
 const numText=(n:Num|null)=>n?`${numRange(n)} ${unitWord(n)}`.trim():"";
@@ -321,10 +320,6 @@ const markerWho=(m:Marker&{by_name?:string|null})=>{const who=byWho(m.by,m.by_na
 const subjectWord:Record<string,string>={person:'this person',assignment:'this person',service:'this clinic',location:'this place',type:'this duty',row:'this duty',day:'this day',session:'this clinic'};
 function targetWords(t:Target){return ({rota:'this rota',day:'this day',service:'this clinic',location:'this place',type:'this duty',row:'this duty',person:'this person',session:'this session',assignment:'this person here'} as Record<string,string>)[t.kind];}
 
-/** Hover-card lines for what deviates here (exceptions, own numbers, rota-only changes) and who approved it. */
-export function markerLines(t:Target):HTMLElement[]{
-  return markersAt(t).slice(0,3).map(m=>el('li',{class:'rk-hc-line mark'},el('span',{class:'rk-dot','aria-hidden':'true'},icon('fork')),el('span',{class:'rk-hc-name'},el('strong',{},markerWhat[m.kind]||'Exception'),m.text,m.by?el('small',{},markerWho(m)):'')));
-}
 // ---- Hover summary ----------------------------------------------------------------------------------------------
 /** Lines for a hover card: the rules here (worst first, strictest marked) and anything that deviates. Summary only. */
 export function ruleSummary(t:Target):Node[]{
@@ -338,7 +333,7 @@ export function ruleSummary(t:Target):Node[]{
   const named=items.filter(i=>i.why==='named').length;
   const head=el('div',{class:'rk-hc-head'},el('strong',{},items.length===1?'1 rule applies':items.length?`${items.length} rules apply`:'No rules apply'),
     named&&t.kind!=='rota'?el('span',{class:'muted'},` · ${named} specific to ${targetWords(t)}`):'');
-  const lines=items.slice(0,4).map(i=>{const [tone,glyph]=STATE[i.state];
+  const lines=items.slice(0,4).map(i=>{const [tone]=STATE[i.state];
     return el('li',{class:'rk-hc-line '+tone},stateMark(i),el('span',{class:'rk-hc-name truncate'},i.rule.name),
       i.number?el('span',{class:'rk-num'},numBoth(i.number,bindsOf(i.rule,i.own))):'',i.binding?el('span',{class:'rk-win'},'strictest'):'');});
   const more=items.length>4?[el('li',{class:'hc-more'},overflowMore(items.length-4,['rule','rules'],{as:'span',cls:''}))]:[];
@@ -1130,9 +1125,8 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
   }
   if(!(waiver?h.canRequestException||h.canPropose:h.canPropose))return disabledAct(title.textContent!,'Coordinators and admins request exceptions; an approver decides them.');
   const w=dataNow!.workspace,day=t.day||(t.shift?shiftDay(t.shift):'');
-  const next=(d:string)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+1);return x.toISOString().slice(0,10);};
   const clip=(a:string,b:string)=>[a<(policy.starts_on||a)?policy.starts_on:a,policy.ends_on&&policy.ends_on<b?policy.ends_on:b];
-  const [from0,to0]=t.kind==='day'?[day,next(day)]:clip(String(w.starts_on).slice(0,10),String(w.ends_on).slice(0,10));
+  const [from0,to0]=t.kind==='day'?[day,addDays(day,1)]:clip(String(w.starts_on).slice(0,10),String(w.ends_on).slice(0,10));
   const form=el('form',{class:'rk-inline','aria-label':title.textContent!});
   // One segmented choice (dom.ts segmented): a new number or a waiver, when the rule allows both.
   let kind:'own'|'waive'='own';

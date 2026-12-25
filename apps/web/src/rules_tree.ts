@@ -23,7 +23,7 @@ import {simplifyButton} from './rule_simplify.js';
 import {RULE_ENDING_DAYS,TERMS} from './terms.js';
 import {normalSearch,recordMatcher,searchWords,serverCapability,type SearchOptions,type SearchRecord} from './search.js';
 import type {Context} from './forms.js';
-import {conditionsText} from './conditions.js';
+import {conditionsText,operands} from './conditions.js';
 import {exportDialog} from './schedule_export.js';
 import {rulesPackHost,type RuleScope} from './rules_pack.js';
 import type {RuleLine,RulesViewSettings} from './generated.js';
@@ -460,7 +460,6 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  programme, #tag, clinic, by name and by id; "except" ones too): never the joined sentence, never who it binds. */
   const ownText=(e:Entry,l:RuleLine)=>[numbersText(l,e.inherited?.[l.id],appliesWord(e)),unitText(e,l,settingsOf(e)),daysText(l),validText(l),displayLineNote(l.note,e.name)];
   const tagIds=new Map((ctx.catalogues.tags||[]).map(t=>[String(t.name).toLowerCase(),String(t.id)]));
-  const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
   // The rule's own tags (Configuration › Tags, kind policies) relate each of its lines, as the server's policy_lines search
   // does (search.projected_matches _tagged_policies): the version shown (e.rule), never a proposal's or an older one's.
   // The Rules route holds tag_members (app.ts awaits ensureCatalogues, complete or an error), so none is no membership.

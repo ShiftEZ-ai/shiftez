@@ -547,7 +547,7 @@ export function exportDownloadRow(
   available=true,
 ):HTMLElement{
   const missing=()=>!available||!!control&&control.input.required&&!control.input.value;
-  const go=iconButton('Download '+title,'download',()=>{if(!missing())return onDownload(url(),file);},{class:'secondary','data-tip':'Download'});
+  const go=iconButton('Download '+title,'download',()=>{if(!missing())return onDownload(url(),file);},{class:'secondary',once:true,'data-tip':'Download'});
   // A picker with nothing chosen yet: Download waits for it, never the browser's own message (I-30). Nothing is red
   // before anything is chosen (B7 exports): the picker's placeholder says what is needed, and the disabled Download
   // gives the reason to screen readers.
@@ -967,7 +967,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       return trend.length>1?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):null;};
     const score=(goal:Row)=>goal.score!=null&&rowsOf(goal).length?el('span',{class:'fx-goal-mark'},el('strong',{class:'fx-goal-score'},num(goal.score,0)),el('small',{class:'muted'},'/ 100')):null;
     const side=(goal:Row)=>el('span',{class:'fx-goal-side'},trendOf(goal),score(goal));
-    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':`${title(goal)} · ${levelWords(goal.strength||'medium')}`},title(goal),el('span',{class:'sr-only'},`, ${levelWords(goal.strength||'medium')}`)),hasLabelPart(title(goal),counts(goal))?null:el('small',{class:'muted'},counts(goal))),side(goal));
+    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':`${title(goal)} · ${levelWords(goal.strength||'medium')}`},title(goal)),el('span',{class:'sr-only'},levelWords(goal.strength||'medium')),hasLabelPart(title(goal),counts(goal))?null:el('small',{class:'muted'},counts(goal))),side(goal));
 
     // One goal is the page's answer: the one most people are outside of, else the first that applies to anybody.
     const people=shown.filter(goal=>!goal.pairs?.length&&goal.people?.length),main=people.reduce<Row|undefined>((a,b)=>!a||outOf(b).length>outOf(a).length?b:a,undefined);

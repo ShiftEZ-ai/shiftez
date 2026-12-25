@@ -955,17 +955,19 @@ def test_refused_insights_download_reaches_the_button_error_handler(client_modul
 const {exportDownloadRow} = await import(MODULE_URL + 'fairness.js');
 const {ApiError} = await import(MODULE_URL + 'api.js');
 const refusal = new ApiError('RATE_LIMITED', 'Too many reports or exports', 429);
+let asked = 0;
 const row = exportDownloadRow('Hours per person', '', 'workload.csv', () => '/api/reports/report',
-  async () => { throw refusal; });
+  async () => { asked++; throw refusal; });
 document.body.append(dom.el('div', {id:'toast-tray'}), row);
-const go = row.querySelector('button');
-const click = go.listeners.get('click')[0].fn();
-const pending = go.disabled;
-await click;
-console.log(JSON.stringify({pending, error: document.querySelector('.toast.error')?.textContent}));
+const go = row.querySelector('button'), press = () => go.listeners.get('click')[0].fn();
+press(); press();
+const pending = go.getAttribute('aria-busy') === 'true', once = asked;
+await new Promise(done => setTimeout(done));
+console.log(JSON.stringify({pending, once, busy: go.getAttribute('aria-busy') === 'true', error: document.querySelector('.toast.error')?.textContent}));
 process.exit(0);
 """)
-    assert out['pending'] is True
+    assert out['pending'] is True and out['once'] == 1  # a second press never asks for the same file again
+    assert out['busy'] is False
     assert 'Too many reports or exports' in out['error']
 
 

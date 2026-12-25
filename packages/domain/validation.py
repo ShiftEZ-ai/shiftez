@@ -55,7 +55,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 74: count prior turns from fairness_history in DutyAlternation (#4211).
 # 75: add the published finding_key and evidence_state to every finding.
 # 77: advice never replaces a must through a blank strength (#4577; 76 is taken by unmerged work).
-ENGINE_VERSION = "manual-core-77"
+# 79: a strength taken from above is kept for the hours it was asked for (#4802); 78 and 56 are taken by unmerged work (#4633), main has its own number.
+ENGINE_VERSION = "manual-core-79"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

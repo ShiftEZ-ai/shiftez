@@ -89,6 +89,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const hoursOf=(u:Unit)=>{const p=(u.s.participants as Row[]).find(x=>x.person_id===u.pid);return (Date.parse(p?.end||u.s.end)-Date.parse(p?.start||u.s.start))/36e5;};
   const sumHours=(list:Unit[])=>list.reduce((a,u)=>a+hoursOf(u),0);
   const sessionsOf=(list:Unit[])=>[...new Set(list.map(u=>u.s))];
+  weekView.rowPeople=axes.rows==='person'?[...new Set([...tree.values()].flatMap(a=>[...a.values()].flatMap(b=>[...b.keys()].filter(Boolean))))]:null;
   const fill=(list:Row[])=>staffingTally(list.map(s=>cover.get(s.id)),list.length);
   // A count of places the live auto-schedule view keeps up to date: the sessions it adds up.
   const tally=(n:HTMLElement,own:Row[])=>{if(own.length){n.dataset.count='';n.dataset.sessions=own.map(s=>s.id).join(' ');}return n;};

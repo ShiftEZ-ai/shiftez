@@ -1,5 +1,6 @@
 """Print or export from the new Schedule (`?look=new`): the pages are of the days, filters and view chosen in the dialog,
 from any tab, and the open tab keeps its view, its unsaved changes, its lock and its days."""
+from datetime import timedelta
 import re
 
 import pytest
@@ -61,7 +62,7 @@ def test_an_export_from_any_tab_has_the_days_and_filters_shown_and_leaves_the_ta
         dialog, preview = open_export(page)
         expect(preview.locator('.export-title').first).to_have_text('Needs cover')
         dialog.get_by_label('Active filters', exact=True).check()
-        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Quick filter: Open places or Breaks a rule')
+        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Quick filter: Open places or Breaks a rule · 1 of 2 sessions')
         text = as_data(dialog, 'As in the list')
         expect(text).to_contain_text('15 Oct')
         week = text.inner_text()
@@ -351,6 +352,48 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
                     assert days == (14 if name == '2 weeks' else 31), days
             page.keyboard.press('Escape')
             expect(dialog).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(browser, live_server, h):
+    """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page;
+    a published sheet has the count alone, a draft the word searched for too, and a whole one no such line."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_published_changes import published
+    from .test_browser_schedule import settled, watch
+    from .test_browser_schedule_export import open_export
+    day, later = published(h)
+    draft = h.workspace('Own draft', later.isoformat(), (later + timedelta(days=7)).isoformat())
+    draft = h.shift(draft, start=f'{later.isoformat()}T13:00:00+02:00', end=f'{later.isoformat()}T16:00:00+02:00', people=[h.seed['people'][2]])['workspace']
+    draft = h.shift(draft, start=f'{later.isoformat()}T17:00:00+02:00', end=f'{later.isoformat()}T19:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+
+    def files(dialog, preview, line):
+        """Each format's preview has `line`, or with '' no such line."""
+        for name, pages in (('Print / PDF', '.export-page'), ('Image (PNG)', '.export-page'), ('Web page (HTML)', '.xl-web')):
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=name, exact=True).click()
+            expect(dialog.get_by_label('Active filters', exact=True)).not_to_be_checked()
+            shown = preview.locator(pages)
+            expect(shown.first, name).to_be_visible()
+            if line:
+                expect(preview.locator('.export-filters').first, name).to_have_text('Filtered: ' + line)
+            expect(preview.locator('.export-filters'), name).to_have_count(shown.count() if line else 0)
+        rows = as_data(dialog, 'As in the list').inner_text().split('\n')
+        assert [r.split(',')[-1] for r in rows if r][:2] == ['Filtered', line] if line else 'Filtered' not in rows[0], rows
+
+    try:
+        for route, line in (('none', '1 of 3 people'), (draft['id'], '“Taylor” · 1 of 2 people')):
+            show_new(page, f'schedule/week/{later.isoformat()}?edit={route}&look=new')
+            for search in ('', 'Taylor'):
+                page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
+                settled(page)
+                dialog, preview = open_export(page)
+                files(dialog, preview, search and line)
+                page.keyboard.press('Escape')
+                expect(dialog).to_have_count(0)
         assert not errors, errors
     finally:
         context.close()

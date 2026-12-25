@@ -1453,8 +1453,14 @@ and a desktop window narrowed below it gets the same rule at once.
   screen is drawn whole on paper and scaled to the page, and Coverage writes who is absent under its figure. A part of the dates lists who works in it and counts the rest, and a
   picture of one page of several says so at its top. A switch that changes nothing for the sheet and
   format chosen is not offered (`flagsOf`, `usefulFields`). A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+- **A filtered sheet says so**, whatever is off: one short line, "Filtered: Clinic A · 12 of 31 people", on every page and picture,
+  under the web page's title and in a last column of the CSV (a line of its own would be read as its header or as a duty). It
+  stands wherever a filter, a quick filter, the search, *Only my duties* or a hidden group leaves somebody or something out, and counts
+  from the people missing, those without a duty too where the view gives them a row; from the sessions where nobody is
+  missing (`export_filtered.ts`). *Active filters* only writes the filters out. A published sheet names no tag, leave, broken
+  rule, person or word searched for: there the count alone stands. Hidden weekdays and hours are not counted in it.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
-  left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
+  left as far as they are on, what is left out, the draft mark at the right as large as on the first page; with nothing to say there is none. It
   stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.
 - *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
   reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole

@@ -37,7 +37,6 @@ pytestmark = pytest.mark.invariant(guards=(
 
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
-    "No command creates an organisation: the fixture inserts the second one as an operator tool would.",
     "Isolation rests on query filters alone: published-rota row policies (0170) stay inert until activation, and "
     "other tables have none (test_organisation_row_security.py).",
     "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
@@ -827,3 +826,20 @@ def test_rule_changes_before_publishing_stay_in_their_department(tenants):
             select(m.AuditEvent).where(m.AuditEvent.action == "workspace.publish"))}
     assert {rota: [row["id"] for key in ("changed", "not_checked") for row in kept[rota].get(key, [])] for rota in rotas} == dict(
         zip(rotas, [[rule] for rule in rules]))
+
+
+def test_an_operation_key_never_says_that_another_organisation_saved(tenants):
+    """The same key in two organisations is two operations: each account reads, repeats and counts only its own (#4637)."""
+    h, owner, _other, _sibling = tenants
+    key, records = str(uuid4()), {}
+    proposal = {"name": "Synthetic uncertain proposal", "owner": "Synthetic owner", "source": "Synthetic source",
+                "starts_on": "2026-10-01", "definition": {"rule": {"kind": "max_duties", "maximum": 6}}}
+    for prefix in ("", OTHER):
+        assert h.committed(prefix + "coordinator", key) is None
+        records[prefix] = h.command(prefix + "coordinator", "policy.create", proposal, key=key)["record"]["id"]
+    for prefix in ("", OTHER):
+        assert h.committed(prefix + "coordinator", key)["record"]["id"] == records[prefix]
+        assert h.command(prefix + "coordinator", "policy.create", proposal, key=key)["record"]["id"] == records[prefix]
+    with transaction(owner) as db:
+        stored = {row.id: row.department_id for row in db.scalars(select(m.Policy).where(m.Policy.name == proposal["name"]))}
+    assert set(stored) == set(records.values()) and len(set(stored.values())) == 2

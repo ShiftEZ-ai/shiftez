@@ -34,6 +34,8 @@ import {mayDecide} from './independence.js';
 import {goalMeasure,METRIC_WORDS,RANKED_METRICS,RANKED_OFF,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
 import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {departmentWeekend} from './dom.js';  // the weekend a new rule starts from
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
 import {routeHash,ruleNotice,writeAddress} from './routes.js';
@@ -2277,7 +2279,13 @@ export async function checkBeforeProposing(items:{e:Entry;body:Body}[],retry:()=
 export const ruleSettingsOf=(e:Pick<RuleCatalogueEntry,'default_settings'>,policy:Row|null|undefined):Settings=>
   (policy?.definition?.rule?.settings??(policy&&e.default_settings?.balance_goal?{}:e.default_settings??{})) as Settings;
 /** The rule's settings by old kind: the version in force, else the entry's defaults. */
-export const settingsOf=(e:Entry):Settings=>ruleSettingsOf(e,e.rule);
+export const settingsOf=(e:Entry):Settings=>e.rule?ruleSettingsOf(e,e.rule):{...ruleSettingsOf(e,null),...newWeekend(e)};
+/** A rule not made yet counts the department's weekend; the contract's default is left out, as before. */
+const WEEKEND_KINDS:Record<string,number>={max_consecutive_weekends:1,weekend_shape:2};
+const newWeekend=(e:Pick<Entry,'line_settings'|'default_settings'>):Settings=>Object.fromEntries(Object.entries(WEEKEND_KINDS)
+  .filter(([kind])=>e.line_settings?.[kind]?.includes('weekend_start')).map(([kind,minimum])=>[kind,departmentWeekend(minimum)] as const)
+  .filter(([,w])=>w.weekend_start!==WEEKEND_START_DEFAULT||w.weekend_days!==WEEKEND_DAYS_DEFAULT)
+  .map(([kind,w])=>[kind,{...e.default_settings?.[kind],...w}]));
 /** Balance between people (on by default): everyone under the rule is compared together for fairness; off, each line
  *  on its own. It changes quota targets only, so only those rules show it (Fair share has its Groups setting). */
 export const balanceOf=(e:Entry):boolean=>e.rule?.definition.balance_between_people??true;

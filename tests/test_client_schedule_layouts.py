@@ -132,3 +132,12 @@ def test_one_draft_over_the_other_adds_the_other_ones_people_and_sessions(client
     assert got[1] == {'a': [['p2'], ['p9'], False], 'late': [[], [], False], 'other:late': [[], ['p5'], False],
                       'new': [[], ['p4'], True]}
     assert got[2] == 2
+
+
+def test_a_day_names_a_double_booking_the_check_has_no_finding_for(client_modules):
+    twice = [{'code': 'TIME_OVERLAP', 'person_id': 'p1', 'person_name': 'Person One'}]
+    data = workspace([session('a', ['p1'], double_booking_conflicts=twice), session('b', ['p2'])], [], [gap('a', 1, 1), gap('b', 1, 1)])
+    said = run_with_listeners(client_modules, 'schedule_dress.js', """(()=>{
+      const b={data:input,zone:'UTC',hooks:{},name:p=>p,fullName:p=>p,duty:()=>({name:'Early'})};
+      return [m.dayIssues(b,input.shifts).map(x=>[x.severity,x.words,x.shift]),m.dayIssues(b,input.shifts.slice(1)).length];})()""", data)
+    assert said == [[['error', 'p1 in two places', 'a']], 0]

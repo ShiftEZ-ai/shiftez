@@ -58,7 +58,7 @@ def project(db, actor, publications, shifts, zone, start, end, *, flagged=False)
         W = m.Workspace
         for base, wid in db.execute(select(W.base_publication_id, W.id).where(
                 W.department_id == actor.department_id, W.base_publication_id.in_(current),
-                W.status.in_(schedule.LIVE), W.archived_at.is_(None)).order_by(W.created_at, W.id)):
+                W.status.in_(schedule.LIVE), W.archived_at.is_(None), schedule.own_rota()).order_by(W.created_at, W.id)):
             amendments.setdefault(base, wid)
     warnings = {p.id: [] for p in publications}
     for shift in shifts:

@@ -9,8 +9,10 @@ from apps.api.db import transaction
 from apps.api.services import rota_adjustments, swaps
 from .clock_support import freeze_clock
 from .governance_support import identity, transition
-from .test_agreed_swap_continuation import agreed_by_an_earlier_release, expiry, watched
+from .test_agreed_swap_continuation import (agreed_by_an_earlier_release, done_notices, ended_notices, expiry, newest, notices,
+                                            waiting_notices, watched)
 from .test_block_quotas import quota
+from .test_open_swaps import audience_ready
 from .test_published_changes import change
 from .test_staff_swaps import _w2a_swaps_pg_pool, _w2a_swaps_sqlite_pool, fixed_clock, h, pg  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -376,3 +378,51 @@ def test_an_expired_swap_waits_again_only_if_its_change_holds_what_was_approved(
     assert state == ("reviewing" if complete else "expired")
     if not complete:
         assert everything(h, row["id"], prepared["workspace"]["id"]) == before
+
+
+@pytest.mark.parametrize("swap", ["against the limits", "within the limits", "expired before"])
+def test_a_swap_prepared_without_the_limits_meets_them_when_another_change_is_published(both, monkeypatch, swap):  # noqa: F811
+    """Prepared by an earlier release, then something else is published. Its old change never goes on: it is prepared anew
+    with what was approved for the rota, and ends with the reason where that refuses it."""
+    h = both  # noqa: F811
+    publication, _ = published(h)
+    taker = "staff_two" if swap == "against the limits" else "staff_three"  # 12 or more than 14 hours after the last duty
+    with monkeypatch.context() as earlier:
+        agreed_by_an_earlier_release(earlier)
+        earlier.setattr(rota_adjustments, "inherited_adjustments", lambda publication, field: [])
+        earlier.setattr(rota_adjustments, "lost_adjustments", lambda workspace, publication: [])
+        row = agreed(h, publication, MONDAY, taker, None, "give")
+        prepared = transition(h, row, "prepare", "coordinator")["workspace"]
+        until(h, prepared, "approve")
+    audience_ready(h)
+    if swap == "expired before":
+        later = expiry(h, row["id"]) + timedelta(hours=1)
+        freeze_clock(monkeypatch, lambda: later)
+    readers = ("staff", taker, "approver", "coordinator")
+    told = {role: len(notices(h, role)) for role in readers}
+    thursday = next(s for s in snapshot(h, publication)["shifts"] if swaps.aware(s["start"]) == swaps.aware(THURSDAY[0]))
+    changed = change(h, publication, thursday, person_id=h.seed["people"][0])
+    sent = h.command("coordinator", "publication.changes.submit", {"reason": "Another duty"}, target=publication,
+                     revision=changed["workspace"]["revision"])
+    latest = h.lifecycle(h.lifecycle(sent["workspace"], "approve", "approver")["workspace"], "publish")["publication_id"]
+    audience_ready(h)
+    watched(h)
+    now = newest(h, row["id"])
+    fresh = {role: len(notices(h, role)) - told[role] for role in readers}
+    assert not [notice for role in readers for notice in waiting_notices(h, role) + done_notices(h, role)]
+    if swap == "against the limits":
+        assert now["status"] == "withdrawn" and set(fresh.values()) == {1}
+        for role in readers:
+            notice, = ended_notices(h, role)
+            assert "too little rest" in notice["message"]
+    else:
+        assert set(fresh.values()) == {0}
+    if swap == "within the limits":
+        assert now["status"] == "reviewing" and now["publication_id"] == latest and now["workspace_id"] != prepared["id"]
+        with transaction(h.app.state.engine) as db:
+            again = db.get(m.Workspace, now["workspace_id"])
+            assert [entry["amount"] for entry in again.rule_adjustments] == [14]
+            assert not rota_adjustments.lost_adjustments(again, db.get(m.Publication, latest))
+        take(h, h.detail(now["workspace_id"])["workspace"], "approve")
+    if swap == "expired before":
+        assert now["id"] == row["id"] and now["effective_status"] == "expired"

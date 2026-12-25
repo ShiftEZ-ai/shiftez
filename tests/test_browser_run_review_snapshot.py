@@ -1,13 +1,14 @@
 """A proposal that fills every place, reviewed against a saved draft that still has open places (issue 4548): what the
 review counts opens the run's own causes, in place, and says the same before Apply, after Apply and after a later edit;
 the saved draft's Fix list has one way in, apart and named. Coordinator, desktop 1440."""
+import json
 import re
 
 import pytest
 from playwright.sync_api import expect
 
 from .browser_acceptance_support import shot
-from .test_browser import auto_result, browser, live_server, open_rota, open_scheduling, sign_in  # noqa: F401
+from .test_browser import auto_result, browser, live_server, open_rota, open_scheduling, route_fetch, sign_in  # noqa: F401
 from .test_browser_cp_sat import _apply, cp_server  # noqa: F401
 from .test_client_run_findings import day, fix_list, read_job, run_that_fills_every_place
 
@@ -94,4 +95,41 @@ def test_the_review_adds_up_within_the_run_and_the_saved_draft_stands_apart(brow
         listed = page.get_by_role('region', name='Fix list', exact=True)
         expect(listed.locator('li[data-cause][data-level="must"]')).to_have_count(fix_list(h, w)['summary']['must'], timeout=15000)
     finally:
+        context.close()
+
+
+def test_an_old_result_says_once_whose_names_and_times_it_shows(browser, cp_server, h):  # noqa: F811
+    """A result stored before runs kept their Fix lists reads its people and sessions from the draft of now: said once, at
+    the head of its findings. A run of today reads its own and says nothing."""
+    w, ready = run_that_fills_every_place(h)
+    problem = {'code': 'TIME_OVERLAP', 'severity': 'error', 'message': 'Two duties at once', 'rule_id': None, 'shift_id': h.detail(w)['shifts'][0]['id'],
+               'person_id': h.seed['people'][1], 'start': None, 'end': None, 'detail': {}}
+    old = [True]
+
+    def stored(route):
+        response = route_fetch(route)
+        body = response.json()
+        result = body['job'].get('result')
+        if old and result:
+            for key in ('fix_list_before', 'fix_list_after', 'score_delta', 'open_places_before', 'open_places_after', 'changes_by_cause'):
+                result.pop(key, None)
+            result['validation'].update(findings=[problem], error_count=1, valid=False)
+        route.fulfill(response=response, body=json.dumps(body))
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000})
+    try:
+        page.route('**/api/jobs/' + ready['id'], stored)
+        note = page.locator('#auto-panel').get_by_text('Names and times as in the draft of now', exact=True)
+        for expected in (1, 0):
+            open_rota(page, w['id'])
+            open_scheduling(page)
+            review = page.locator('#auto-panel').get_by_role('region', name='Review')
+            expect(review).to_be_visible(timeout=15000)
+            expect(review.locator('.auto-needs')).to_have_count(expected)
+            expect(note).to_have_count(expected)
+            if old:
+                shot(page, 'review-old-result-1440', full_page=False)
+            old.clear()
+            page.reload()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

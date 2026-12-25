@@ -516,17 +516,15 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     events = list(db.scalars(select(m.Outbox).where(m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
         m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
+    # A transaction belongs to one organisation, named before the cover checks read its rules. The events of the others
+    # stay queued for the next pass.
+    organisations = {event.id: db.get(m.Department, event.department_id).organisation_id for event in events}
+    if events and db.info.get("rota_organisation_id") is None:
+        bind_organisation(db, organisations[events[0].id])
+    events = [event for event in events if organisations[event.id] == db.info["rota_organisation_id"]]
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
-    from apps.api.db import bind_organisation
-    bound_org = db.info.get("rota_organisation_id")
     for event in events:
-        event_org = db.get(m.Department, event.department_id).organisation_id
-        if bound_org is None:
-            bind_organisation(db, event_org)
-            bound_org = event_org
-        elif event_org != bound_org:
-            continue
         try:
             if event.kind == duty_reminders.KIND:
                 # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot

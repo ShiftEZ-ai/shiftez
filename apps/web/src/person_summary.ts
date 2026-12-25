@@ -29,14 +29,15 @@ export function awayLines(card:PersonCard,zone:string,now=Date.now()):{dates:str
       return {dates:first===last?first:`${first} – ${last}`,label:String(r.label||'')};});
 }
 
-/** One person's card, read once for whoever draws it (pointing at the name, then opening it): kept until any live change
- *  but the inbox's, a save, another day or sign-out (api.ts keptRead). A failed read is never kept. */
+/** A card's answer is kept until any live change but the inbox's, a save, another day or sign-out (api.ts keptRead). */
 const KEPT:KeptReadOptions={keepScopes:['inbox','feedback'],cap:30};
 /** A name must be rested on this much longer than the card takes to open before anything is asked. */
 const REST=220;
 let rest=0;const failed=new Map<string,number>();
 onSessionReset(()=>{window.clearTimeout(rest);failed.clear();});
 const cardKey=(id:string)=>`${id}|${departmentToday()}`;
+/** One person's card, read once for whoever draws it: pointing at the name, then opening it, also while it is on its way.
+ *  `partial`: rather some of the rules, with how many are left open, than a refusal of the whole card. */
 export const cardRead=(id:string,quiet=false):Promise<PersonCard>=>
   keptRead<PersonCard>(cardKey(id),()=>get<PersonCard>(`/api/people/${encodeURIComponent(id)}/card?partial=true`,{quiet}),KEPT).p;
 

@@ -17,7 +17,7 @@ const NAMED=2;
  *  `marks`: by icon alone, for a narrow day. */
 export function summaryNodes(o:SummaryCell,marks=false):HTMLElement[]{
   const bad=o.shut?o.sessions.filter(o.trouble):[];
-  if(!bad.length)return [el('span',{class:'wg-sum '+o.state,'data-tip':o.note,'aria-label':`${o.have} of ${o.need}, ${o.note}`,role:'img'},`${o.have}/${o.need}`)];
+  if(!bad.length)return [el('span',{class:'wg-sum '+o.state,'data-tip':o.note,'aria-label':`${o.have} of ${o.need}, ${o.note}`,role:'img'},`${o.have}/${o.need}${o.state==='short'?' short':''}`)];
   const pill=(s:Row)=>{const name=String(s.type_snapshot?.name||''),b=el('button',{type:'button',class:'wg-bad','data-shift':s.id,'aria-label':`${name}, ${o.words(s)}: to fix. Open the session`,'data-tip':`${name} · ${o.words(s)}`},
       wbIcon(hourIcon(o.hour(s)),12),marks?null:el('span',{class:'truncate'},name));
     b.addEventListener('click',()=>o.open(s));return b;};

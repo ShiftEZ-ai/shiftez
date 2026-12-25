@@ -89,7 +89,8 @@
 .wb-schedule .wk-head .wk-day-top>.wg-fix{color:var(--err-text)}
 @container (width < 96px){.wb-schedule .sg-grid .wk-day .wk-day-top>span,.wb-schedule .sg-grid .wk-day .wk-day-top>strong{font-size:var(--text-xs)}.wb-schedule .sg-grid .wk-day .wk-bar{flex-basis:16px}.wb-schedule .sg-grid .wk-day .wk-day-top>*{margin-inline-end:calc(-1 * var(--space-0-5))}
   .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-chip.wg-long>svg{display:none}}
-.wb-schedule .sg-grid .pg-day.wk-day.wg-narrow{padding-inline:var(--space-1);column-gap:var(--space-1)}
+.wb-schedule .sg-grid .pg-day.wk-day.wg-narrow{padding-inline:var(--space-1);column-gap:var(--space-0-5)}
+.wb-schedule .wk-head .wg-narrow .wg-fix{gap:0}
 .wg-at{font-weight:500;font-variant-numeric:tabular-nums}
 .wb-schedule .sg-grid :is(.pg-hours,.pg-name>strong){font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}
 

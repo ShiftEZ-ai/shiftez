@@ -108,6 +108,6 @@ export function keptSessions<T>(b:Board,list:T[]):T[]{
 }
 /** The row above the view, in place of today's toolbar: tabs, the period, the tools; and what is hidden, in words. */
 export function scheduleBar(p:PageView,host:SettingsHost,nav:HTMLElement):{bar:HTMLElement;strip:HTMLElement;panel:HTMLElement}{
-  return {bar:el('div',{class:'planner-toolbar wb-bar'},viewTabs(p.store,{planner:host.planner}),nav,viewTools(p.store,host)),
+  return {bar:el('div',{class:'planner-toolbar wb-bar',role:'group','aria-label':'Schedule'},viewTabs(p.store,{planner:host.planner}),nav,viewTools(p.store,host)),
     strip:filteredStrip(p.store,host),panel:settingsPanel(p.store,host)};
 }

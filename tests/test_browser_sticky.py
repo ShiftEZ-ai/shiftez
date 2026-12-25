@@ -19,7 +19,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 
-from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, fonts_ready, SCHEDULE_VIEWS  # noqa: F401
 from .test_browser_overflow import adversarial, crawl, surfaces, settle, wait_for_checks
 
 pytestmark = pytest.mark.browser
@@ -950,6 +950,7 @@ def test_week_grid_keeps_bottom_scroll_across_redraw_and_sticky_fit(browser, liv
         grid = page.locator('.planner-main .wk-scroller')
         give_week_grid_unequal_group_heads(grid)
         page.wait_for_function("() => parseFloat(document.querySelector('.planner-main .wk-grid')?.style.getPropertyValue('--wk-group-min') || '0') >= 50")
+        fonts_ready(page)  # times wrap differently in the fallback font: the grid grows when their own arrives
         page.wait_for_function(PUT_BACK_DONE)
         # Verify the precondition: removing --wk-group-min genuinely shrinks the Week grid's scroll range.
         bounds = grid.evaluate("""g => {

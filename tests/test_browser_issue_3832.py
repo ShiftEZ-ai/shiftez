@@ -159,7 +159,7 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
         expect(seen).to_have_attribute('data-tip', 'Mandatory headcount gap | Mandatory qualification gap · 1 usual team member away')
         # Nobody is on this one: its one marker stands beside its open place.
         empty_cell = page.locator(f'[data-session="{s_empty["id"]}"]')
-        expect(empty_cell.locator('.wk-coverage-state [aria-hidden]')).to_have_text('Role gap')
+        expect(empty_cell.locator('.wk-coverage-state [aria-hidden]')).to_have_text('Role gap · 1 usual away')
         expect(empty_cell.locator('.iss-mark')).to_have_count(1)
         expect(empty_cell.locator('.wk-open-row > .iss-mark')).to_have_count(1)
 

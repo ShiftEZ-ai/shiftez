@@ -152,7 +152,7 @@ def test_phone_all_key_stays_open_through_a_same_view_redraw(browser, live_serve
     context, page = sign_in(browser, live_server, 'coordinator', PHONE)
     live_pulse(page, 'publication', moved)  # someone else published: the Schedule redraws in place
     try:
-        open_view(page, marked, 'Week', 'Agenda')
+        open_view(page, marked, 'Week', 'Grid')  # its key has more entries than a phone's line holds
         key = page.locator(f'{ROOT} .view-legend:visible')
         expect(key).to_have_count(1)
         more = key.locator(':scope > .lg-more > button')

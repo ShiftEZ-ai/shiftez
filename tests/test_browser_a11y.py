@@ -687,14 +687,10 @@ def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_
 
 
 def test_phone_schedule_legend_overflow_has_a_44px_target_on_one_line(browser, live_server, h):
+    from .test_browser_legend_guard_week import marked_draft
     from .test_browser_team_box import open_view
 
-    w = h.workspace('Legend touch targets')
-    for day in range(4, 8):
-        duty = h.configure('assignment_types', {'name': f'Fictional duty {day} with a long title',
-                                                'starts_on': '2020-01-01', 'definition': {}})['record']['id']
-        w = h.shift(w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00',
-                    people=[], typ=duty)['workspace']
+    w = marked_draft(h)  # more marks than a phone's line can explain, none of which the grid says itself
     context, page = sign_in(browser, live_server, 'coordinator', PHONE, has_touch=True)
     try:
         open_view(page, w, 'Week', 'Grid')

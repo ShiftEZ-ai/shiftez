@@ -486,6 +486,8 @@ let legendSeq=0;
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string;said?:boolean};
 /** The words of `n` a person sees: nothing kept for screen readers only. */
 const seenText=(n:Node):string=>(n as Element).closest?.('.sr-only,[hidden]')?'':n.childNodes?.length?[...n.childNodes].map(seenText).join(''):n.textContent||'';
+/** `n`, or a part of it, reads `words` and nothing else: "Clinic A" does not say what the "Clinic" of a key means. */
+const reads=(n:Node,words:string):boolean=>{const seen=seenText(n);return seen.includes(words)&&(seen.trim()===words||[...n.childNodes||[]].some(c=>reads(c,words)));};
 const legendFits=new WeakMap<Element,(force?:boolean)=>void>();
 function fitLegends(scope:ParentNode,force=false){
   sizeMounted();
@@ -528,7 +530,7 @@ export function legend(label='Legend'){
     b.addEventListener('click',()=>live.get(k)?.use?.act?.());
     return [b];};
   /** Settles which entries the marks drawn since the last look say themselves; true when one more does. */
-  const settleSaid=()=>{let more=false;for(const [k,n] of fresh){const i=items.get(k);if(i&&!i.said&&!i.use?.act&&!i.use?.hover&&(i.use?.said||seenText(n).includes(i.label)))more=i.said=true;}
+  const settleSaid=()=>{let more=false;for(const [k,n] of fresh){const i=items.get(k);if(i&&!i.said&&!i.use?.act&&!i.use?.hover&&(i.use?.said||reads(n,i.label)))more=i.said=true;}
     fresh=[];return more;};
   const markSig=(n:Element):string=>typeof n.outerHTML==='string'
     ?n.outerHTML

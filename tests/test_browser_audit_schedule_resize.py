@@ -196,7 +196,7 @@ def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server,
         def expect_help(pressed):
             if page.viewport_size == PHONE:  # no button of its own there: the panel itself says whether help is open
                 expect(help_button).to_have_count(0)
-                expect(page.locator('.wk-help')).to_have_count(int(pressed))
+                expect(page.locator('.wk-help-parts')).to_have_count(int(pressed))
             else:
                 expect(help_button).to_have_attribute('aria-pressed', str(pressed).lower())
 

@@ -5193,6 +5193,13 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import audit_log
         return audit_log.with_displayed_reason(db, actor, audit_events(actor)[0].where(m.AuditEvent.id.in_(ids)))
 
+    def reads_reason(f):
+        """Whether a search, condition or sort needs the shown reason of every event."""
+        collection = f['collection_filter']
+        return bool(f["q"]) or collection.search_options is not None or 'reason' in {
+            *(field for field, _ in filter(None, (collection.sort, *collection.then_sort))),
+            *(collection.conditions.fields() if collection.conditions else ())}
+
     def audit_query(db, actor, f, *, ids_only=False):
         """The matching events. `ids_only` is for choosing a page of them (then read with chosen_audit_events): it leaves
         out the shown reason unless a search, condition or sort reads it, so its order follows the newest-first index."""
@@ -5219,10 +5226,7 @@ def create_app(settings: Settings | None = None, engine=None):
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
         collection = f['collection_filter']
-        reads_reason = bool(f["q"]) or collection.search_options is not None or 'reason' in {
-            *(field for field, _ in filter(None, (collection.sort, *collection.then_sort))),
-            *(collection.conditions.fields() if collection.conditions else ())}
-        if ids_only and not reads_reason:
+        if ids_only and not reads_reason(f):
             masked = audit_log.masked_reason(e)
         else:
             query, masked = audit_log.with_displayed_reason(db, actor, query)
@@ -5266,7 +5270,9 @@ def create_app(settings: Settings | None = None, engine=None):
             if own:
                 require(f["self_approved"], "FORBIDDEN", "Your current role does not permit this action", 403)
                 f, people = {**f, "actor_id": actor.identity_id}, False
-            ids, zone, _ = audit_query(db, actor, f, ids_only=True)
+            # A read of every reason gains nothing from a growing window: it would only repeat that work, one inside the other.
+            whole = fold and reads_reason(f)
+            ids, zone, reason = audit_query(db, actor, f, ids_only=not whole)
             if run_id:
                 ids = audit_log.expand(ids, run_id)
             if before_at is not None:
@@ -5274,10 +5280,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 instant = aware(before_at).astimezone(timezone.utc)
                 ids = ids.where(audit_log._older(ids, instant, before_id))
             if fold:
-                # A search reads every reason anyway, so a growing window would only repeat that work.
-                if f["q"]:
-                    query, _, reason = audit_query(db, actor, f)
-                    page = audit_log.folded(db, query, zone, limit, cursor, reason=reason, actor=actor)
+                if whole:
+                    page = audit_log.folded(db, ids, zone, limit, cursor, reason=reason, actor=actor)
                 else:
                     page = audit_log.folded_recent(db, ids, lambda chosen: chosen_audit_events(db, actor, chosen),
                                                    zone, limit, cursor, actor=actor)

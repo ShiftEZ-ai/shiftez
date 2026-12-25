@@ -71,7 +71,7 @@ def test_a_folded_page_reads_one_window_of_a_long_history(h, monkeypatch):
 
 @BOTH
 def test_folded_pages_can_be_chosen_by_their_reason(h):
-    # Choosing the events and reading them each work out the shown reason, one inside the other.
+    # The shown reason is worked out once: inside itself, PostgreSQL refused its name and older SQLite its depth.
     add_events(h, [{'reason': f'Change {n // 2}', 'created_at': START - timedelta(minutes=n)} for n in range(8)])
     condition = quote_plus(json.dumps({'conditions': {'conditions': [{'field': 'reason', 'values': ['Change 1']}]}}))
     for query, reasons in (('&filter=' + condition, ['Change 1']), ('&q=Change+2', ['Change 2'])):

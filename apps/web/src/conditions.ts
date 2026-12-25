@@ -4,6 +4,7 @@ import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE
 import {openPicker} from './picker.js';
 import {dateInput,dateValue,parseDay,showDay,lastIncludedDate} from './date_picker.js';
 import {background,request,sessionKey,sessionChanged,onSessionReset} from './api.js';
+import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {keepFocus,popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 
@@ -206,7 +207,8 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',forgetResolv
 function tokenCatalogue(context:ConditionContext,asOf='',collection='',tableKey=''):Promise<Catalogue>{
   const q=new URLSearchParams({context,...(asOf?{as_of:asOf}:{}),...(collection?{collection}:{}),...(tableKey?{table_key:tableKey}:{})}).toString(),key=sessionKey()+'|'+q;
   // A record type the server cannot measure (its target, the department average) still has the calendar's and viewer's.
-  if(!catalogues.has(key)){const p=background<Catalogue>('/api/conditions/catalogue?'+q).catch(e=>!sessionChanged(e)&&(collection||tableKey)?tokenCatalogue(context,asOf):{tokens:[]});catalogues.set(key,p);}
+  if(!catalogues.has(key)){const p=background<Catalogue>('/api/conditions/catalogue?'+q).catch(e=>{catalogues.delete(key);  // asked again the next time a filter opens
+    if(!sessionChanged(e)&&(collection||tableKey))return tokenCatalogue(context,asOf);throw e;});catalogues.set(key,p);}
   return catalogues.get(key)!;
 }
 const tokensFor=(all:Token[],f:ConditionField)=>{const kind=kindOf(f),key=f.operand||f.key;
@@ -255,9 +257,9 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   const copy=<T,>(t:T):T=>JSON.parse(JSON.stringify(t));
   const model:Conditions=given?.conditions?.length?normalise(copy(given)):{match:'all',conditions:o.startEmpty?[]:[blank()]};
   const root=el('div',{class:'cond-root'});
-  let tokens:Token[]=[];
+  let tokens:Token[]=[],unread='';  // `unread`: why the relative values are missing, said in the value's list
   // The viewer's relative values arrive once (cached per account); pickers opened before then wait for them.
-  const ready:Promise<void>=o.context&&!o.readOnly?tokenCatalogue(o.context,o.asOf?.()||'',o.collection||'',o.tableKey||'').then(c=>{tokens=c.tokens;}):Promise.resolve();
+  const ready:Promise<void>=o.context&&!o.readOnly?tokenCatalogue(o.context,o.asOf?.()||'',o.collection||'',o.tableKey||'').then(c=>{tokens=c.tokens;},e=>{unread=couldntLoad('relative values such as Today',e);}):Promise.resolve();
   // Relative values are resolved by the server (never with this browser's clock); rules resolve them per duty.
   const scope:ResolveScope|undefined=o.context&&o.context!=='rule'&&o.context!=='audience'?{context:o.context,tableKey:o.tableKey,collection:o.collection,asOf:o.asOf?.()||''}:undefined;
   const repaint=new Set<{node:()=>HTMLElement|undefined;draw:()=>void}>();
@@ -346,7 +348,9 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     const lookup=async(q:string):Promise<Choice[]>=>{
       let found:Choice[]=[];
       if(kind==='date'&&!rule&&o.context){
-        const r=await request<ConditionDateParseResult>('/api/conditions/parse-date',{method:'POST',body:JSON.stringify({text:q,context:o.context,...(o.asOf?.()?{as_of:o.asOf()}:{})})}).catch(()=>({matches:[]}));
+        const r=await request<ConditionDateParseResult>('/api/conditions/parse-date',{method:'POST',body:JSON.stringify({text:q,context:o.context,...(o.asOf?.()?{as_of:o.asOf()}:{})})})
+          // An exact date is still read here; words only the server knows were not looked up, which is not "no match".
+          .catch(e=>{if(typedOne(q).length)return {matches:[]};throw e;});
         // The server's reading, with its dates (kept, so the chip shows them at once).
         found=r.matches.filter(m=>!within||isRelative(m.operand)).map(m=>{if(scope&&isRelative(m.operand))resolved.set(resolveKey(f.key,m.operand,scope),{label:m.label,display:m.display,from:m.from,to:m.to});
           return {...opt(m.operand as Operand,m.from&&m.to?rangeWords([m.from,m.to]):m.display),group:isRelative(m.operand)?'Relative':'Exact'};});}
@@ -356,7 +360,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     const exact=kind==='date'&&!within?(()=>{const input=el('input',{'aria-label':`${f.label}: exact date`,value:String(absolute(Array.isArray(c.value)?null:c.value)??'').slice(0,10)}) as HTMLInputElement;
       const box=dateInput(input);input.addEventListener('change',()=>{const v=dateValue(input);if(v){closeIt();set({kind:'absolute',value:v} as Operand);}});
       return el('div',{class:'picker-exact'},el('div',{class:'picker-group'},el('span',{},'Exact date')),box);})():undefined;
-    const footer=kind!=='date'?undefined:rule?'Rules compare each duty with an exact date. For repeating days use days of the week, or a date set.':'Last / Next N always include today.';
+    const about=kind!=='date'?undefined:rule?'Rules compare each duty with an exact date. For repeating days use days of the week, or a date set.':'Last / Next N always include today.',footer=[unread,about].filter(Boolean).join(' ')||undefined;
     const closeIt=openPicker(anchor,anchor.parentElement||root,{label:`${f.label} value`,choices,multiple:false,selected:new Set(),query,lookup,extra:exact,footer,
       emptyText:kind==='date'?(rule&&within?'Choose another comparison first, such as “Is on or after”':''):kind==='number'?'Type a number':'Type the text to compare',
       onClear:()=>set(null),onPick:value=>{

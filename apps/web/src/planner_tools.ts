@@ -3,7 +3,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {checkShown,draftImpact} from './draft_impact.js';
+import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
@@ -68,6 +68,20 @@ export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetS
   return isMoveTargetEligible(data,coverOf(data),source,seat,target);
 }
 
+/** Why a drop on a cell with these sessions moves nobody ('' when it was put back where it came from). */
+export function dropWords(data:WorkspaceData,assignmentId:string,ids:string[]):string{
+  const {source,seat}=moveSource(data,assignmentId);
+  if(!source||!seat||ids.includes(String(source.id)))return '';
+  if(source.locked)return 'Unlock this session before moving someone from it.';
+  const here=data.shifts.filter(s=>ids.includes(String(s.id))),own=here.filter(s=>!s.context);
+  if(!here.length)return 'No session here. Drop on a session with an open place, or on a person to exchange.';
+  if(!own.length)return 'Not part of this draft, so nobody can be moved here.';
+  if(own.every(isClosed))return 'This session is closed. Reopen it first.';
+  if(own.every(s=>s.locked||isClosed(s)))return 'This session is locked. Unlock it first.';
+  if(own.some(s=>(s.participants||[]).some((p:{person_id:string})=>p.person_id===seat.person_id)))return 'Already works in this session.';
+  return 'No open place here. Drop on a person to exchange.';
+}
+
 /** Eligible unlocked open destination sessions in the same draft, sorted chronologically and grouped by day. */
 export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:string):{source:Row|null;seat:{id:string;person_id:string}|null;choices:Choice[]}{
   const {source,seat}=moveSource(data,assignmentId);
@@ -83,7 +97,7 @@ export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:st
       const open=openForMove(data,cover,s);
       return {
         value:String(s.id),
-        label:`${s.type_snapshot.name} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}${place?' · '+place:''}`,
+        label:`${formatDay(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}${place?' · '+place:''}`,
         group:formatDay(s.start,zone),
         hint:open>0?plural(open,'open place'):undefined,
       };
@@ -191,27 +205,29 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
         workspace_id:data.workspace.id,assignment_id:assignmentId,target_shift_id:target.input.value,
         ...(!named.wrap.hidden&&named.input.value?{supervisor_person_id:named.input.value}:{}),reason:routineReason(reason.input.value),
       }};
-    },true,()=>[source.id,target.input.value].filter(Boolean),undefined,()=>!!target.input.value&&!needsRepair()&&decision.ready(),reads);
+    },'quiet',()=>[source.id,target.input.value].filter(Boolean),undefined,()=>!!target.input.value&&!needsRepair()&&decision.ready(),reads);
     form.append(reason.wrap);
     return async()=>{await save();notify(`${personName} moved to the selected session.`);};
   },'Move'));
 }
 
+const BULK_VERBS:Readonly<Record<string,string>>={cancel:'Close',reopen:'Reopen',remove:'Remove',lock:'Lock',unlock:'Unlock',unassign:'Clear people from',refresh_types:'Use current settings for'};
 export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],action:string,after:()=>void){
   const unique=[...new Set(ids)];
-  const title=action==='cancel'?'Close sessions':action==='release_unavailable'?'Prepare automatic cover':'Preview '+action.replaceAll('_',' ');
-  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${plural(unique.length,'selected session')} before saving. This is a draft change, never publication.`;
+  const title=action==='release_unavailable'?'Prepare automatic cover':`${BULK_VERBS[action]||'Change'} ${plural(unique.length,'session')}`;
+  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':'Changes this draft only. Nothing is published.';
   formDialog(title,description,form=>{
     const reason=area(action==='cancel'?'Closure reason':'Change reason','',3);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     form.append(reason.wrap);
     const save=draftImpact(form,ctx,()=>({kind:'shift.action',expected_revision:data.workspace.revision,
-      payload:{workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value}}),{table:changes=>impactTable(ctx,changes)},()=>unique);
-    form.append(note('You can save a draft with issues, but must clear the Fix list’s Must fix before review. When the rota or its rules change, the impact is checked again.','warning'));
+      payload:{workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value}}),'first',()=>unique);
+    form.append(note('A draft can be saved with issues. Its must fix issues are cleared before review.'));
     return async()=>{
-      if(!checkShown(form))throw new Error('Calculate the current impact before applying this bulk change.');
+      // Pressed before the check was there: it is shown first, and the next press saves what was seen.
+      if(!checkShown(form)){await checkNow(form);throw new Error(checkShown(form)?'Look at what this changes, then press again.':'Nothing was saved.');}
       await save();notify('Draft changes saved and checked. Nothing published.');after();
     };
-  },'Apply previewed draft change');
+  },title);
 }
 
 /** Two rotas side by side: scores, score parts and the sessions that differ. Neither rota changes. The Schedule's

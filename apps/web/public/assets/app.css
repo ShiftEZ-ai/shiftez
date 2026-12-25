@@ -653,7 +653,7 @@ td small{font-size:var(--text-xs);color:var(--muted)}
 .field input:hover,.field select:hover,.field textarea:hover,:is(.np-list,.dn-table) select:hover{border-color:var(--muted)}
 .field input:focus,.field select:focus,.field textarea:focus,:is(.np-list,.dn-table) select:focus{outline:2px solid transparent;outline-offset:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .field input:disabled,.field select:disabled,.field textarea:disabled{background:var(--sub);color:var(--muted)}
-.field input[readonly]{background:var(--sub);color:var(--muted)}
+.field input[readonly]:not([data-sent]){background:var(--sub);color:var(--muted)}
 .field>label{text-wrap:balance}
 .field-head{display:flex;align-items:center;gap:var(--space-1);min-width:0}
 .field-head>:is(label,.field-label,.pick-label){min-width:0;text-wrap:balance}
@@ -697,7 +697,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .date-box{position:relative;display:flex;align-items:center}
 .date-box>input.date-text[type]{padding-right:calc(var(--space-9) + var(--space-0-5))}
 .date-box>.date-open{position:absolute;right:3px;width:32px;height:32px}
-.date-box:has(>.date-text:disabled,>.date-text[readonly])>.date-open{display:none}
+.date-box:has(>.date-text:disabled,>.date-text[readonly]:not([data-sent]))>.date-open{display:none}
 .field .date-box.range{gap:var(--space-1-5);flex-wrap:wrap;min-height:38px;padding:0 var(--space-10) 0 var(--space-1);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface)}
 /* A date and time: the date field, a 24-hour time and optional time zone suffix (date_picker.ts dateTimeInput). */
 .datetime-box{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 12em;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
@@ -813,7 +813,10 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 /* The head stays and the body scrolls beneath it, as in a docked panel (one structure for every sticky block below). */
 .dialog[open]{display:flex;flex-direction:column}
 .dialog>.dialog-head{flex:none}
-.dialog>.dialog-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding-block:64px 80px}
+/* Only the body scrolls. A window scrolls by itself in every browser, and what stands `absolute` in a form (a hidden label)
+   took its place from the window, below its edge: a step's jump then scrolled the window away (#4569). */
+.dialog:has(>.dialog-body){overflow:clip}
+.dialog>.dialog-body{position:relative;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding-block:64px 80px}
 /* Sticky blocks in a scroll container (tab bars, steppers, the Schedule's toolbar) stick at the scrollport's edge.
    Sticky offsets start inside the container's padding, which would leave a strip above them where scrolled content
    shows, so a scroll container with top padding names it --pad-top and these rise over it. A new sticky header joins
@@ -1519,7 +1522,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .pchip.closed{background:var(--sub);color:var(--muted);font-weight:500}
 .pchip.proposed-add{border:1.5px dashed var(--ok);background:var(--ok-soft);color:var(--ok-text);cursor:default}
 .pchip.proposed-remove{background:var(--sub);color:var(--muted);text-decoration:line-through}  /* DL-069 */
-.pchip.dragging{opacity:.5}.pchip.drop-target{outline:2px dashed var(--accent);outline-offset:1px}
+.pchip.dragging{opacity:.5}.pchip.drop-target{outline:2px dashed var(--accent);outline-offset:1px}.wk-cell.drop-target{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--accent-soft)}
 /* While dragging a name: every name it can be exchanged with is outlined, locked sessions read as not droppable, and no
    hover card covers the targets (SI-22, SI-24). */
 .is-dragging .pchip.draggable:not(.dragging){outline:1px dashed color-mix(in srgb,var(--duty) 55%,transparent);outline-offset:1px}
@@ -1670,6 +1673,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .button.warn{border-color:var(--warn);color:var(--warn-text)}
 .wk-blocked{border-top:1px solid var(--line);padding-top:var(--space-2-5)}
 .wk-blocked ul{list-style:none;margin:var(--space-2) 0 0;padding:0;display:flex;flex-direction:column}
+.wk-blocked ul:not(:has(button,select,form)){display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));column-gap:var(--space-2)}
 .wk-blocked li{display:flex;flex-wrap:wrap;align-items:flex-start;gap:calc(var(--space-2-5) - var(--space-px));padding:calc(var(--space-2) - var(--space-px)) var(--space-0-5);border-bottom:1px solid var(--line-soft)}
 /* RUL-E04: reason + armed confirm under a blocked person (planner_week.ts breakRule). */
 .wk-override{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);padding-left:calc(var(--space-9) + var(--space-px))}
@@ -5209,6 +5213,17 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .date-units>span{white-space:nowrap}
 /* A change's checks: who and when stay on one line while Issue wraps (a phone's narrow table wraps them instead). */
 @media (min-width:721px){.preview-findings td:nth-child(-n+2){white-space:nowrap}}
+/* What a change not saved yet does (change_effect.ts): who moves where, then its new and solved issues; the rest is folded. */
+.fx-changes ul,.fx-issues{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--space-1-5)}
+.fx-changes li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);padding:var(--space-2) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-size:var(--text-sm)}
+.fx-changes li>*,.fx-issues li>span:last-child{min-width:0;overflow-wrap:anywhere}
+.fx-spot{display:flex;flex-direction:column;font-variant-numeric:tabular-nums}.fx-spot small,.fx-issues small,.fx-rest>small{color:var(--muted);font-size:var(--text-xs)}
+.fx-to{display:flex;align-items:center;gap:var(--space-3)}.fx-arrow{color:var(--accent-text);font-weight:600}
+.fx-what{display:flex;flex-wrap:wrap;gap:var(--space-1)}.fx-what>span{padding:var(--space-0-5) var(--space-2);border-radius:var(--r-sm);background:var(--sub);color:var(--ink-2)}
+.fx-what>.fx-in{background:var(--ok-soft);color:var(--ok-text)}.fx-what>.fx-out{background:var(--err-soft);color:var(--err-text)}
+.fx-effect{display:flex;flex-direction:column;gap:var(--space-3);margin-top:var(--space-3)}.fx-effect h4{margin:0 0 var(--space-1);font-size:var(--text-sm)}
+.fx-issues li{display:flex;align-items:flex-start;gap:var(--space-2);font-size:var(--text-sm)}.fx-issues small{display:block}.fx-issues .fx-ok{color:var(--ok-text)}
+.fx-rest,.fx-more{font-size:var(--text-sm)}:is(.fx-rest,.fx-more)>summary{cursor:pointer;color:var(--accent-text);padding-block:var(--space-1)}.fx-rest>.fx-issues{margin-block:var(--space-2)}.fx-changes>.fx-more>ul{margin-top:var(--space-1-5)}
 .rule-valid{flex-wrap:nowrap}
 .dt-wrap .rule-valid,.rule-history-body .rule-valid,.rule-facts .rule-valid{flex-wrap:wrap}
 .rt-att{border:0;cursor:pointer;font:inherit;font-size:var(--text-xs)}
@@ -6803,6 +6818,7 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .bm-edit:hover,.bm-edit.is-open{background:var(--accent-soft);color:var(--accent-text);text-decoration-color:var(--accent)}
 .bm-ready{display:inline-flex;align-items:center;gap:calc(var(--space-1-5) - var(--space-px));font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--muted)}
 .bm-ready .icon{width:14px;height:14px;color:var(--ok)}
+.bm-failed{display:grid;justify-items:start;gap:var(--space-0-5)}
 .bm-reading{display:inline-flex;align-items:center;gap:var(--space-2);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--info-text)}
 .bm-progress{width:56px;height:6px;border-radius:var(--radius-full);background:var(--sub);overflow:hidden}
 .bm-progress i{display:block;height:100%;width:40%;border-radius:var(--radius-full);background:var(--info);animation:bm-read 1.4s var(--ease) infinite alternate}

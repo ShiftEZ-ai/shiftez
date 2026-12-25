@@ -1406,7 +1406,7 @@ def save_dialog(dialog,label=None):
     def submit():
         if draft.count():
             draft.click()
-            expect(dialog.get_by_text("Not saved yet: review what this changes",exact=False)).to_be_visible(timeout=20000)
+            expect(dialog.get_by_text("Not saved yet.",exact=False)).to_be_visible(timeout=20000)
         (dialog.locator(".form-footer button[type=submit]") if label is None else dialog.get_by_role("button",name=label,exact=True)).click()
         armed=dialog.locator("button.armed")  # irreversible (publish): the same button asks "Confirm?" once more
         if armed.count():

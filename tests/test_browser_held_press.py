@@ -22,7 +22,7 @@ from .test_browser_published_currency import NEWER, amending, duty, week  # noqa
 from .test_browser_published_refresh import DAYS, FAILURES, my_duties, refusal as answers, settle
 from .test_browser_requests import day as on_day
 from .test_browser_publish_press import EVENTS, PULSE, live_change
-from .test_browser_session_address import FRAMES, desk, rota  # noqa: F401
+from .test_browser_session_address import FRAMES as WATCHED, desk, rota  # noqa: F401
 from .test_browser_typed_session import edit_first, edit_second
 
 pytestmark = pytest.mark.browser
@@ -753,7 +753,7 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
     it is, and its press counts; the footer says it meanwhile. The connection returns once: the week is read once and, after
     the press, drawn once, though the live stream reopens and says its first message while that read is on its way."""
     with published_days(browser, live_server, h, pointer) as (page, duty, ask):
-        page.evaluate(FRAMES)
+        page.evaluate(WATCHED)
         page.evaluate('() => {frames_.deaf = true}')  # a reopened stream is heard when the test says so: it starts a read too
         banner, old = page.locator('#main > .stale-banner'), page.locator('.app-footer [data-may-be-old]')
         button = duty
@@ -783,16 +783,17 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
         pause_clock(page)
         reads_settled_in_press(page)
         page.unroute(DAYS)
-        asked, streams = [], []
-        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else streams.append(r) if '/api/events' in r.url else None)
+        asked = []
+        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else None)
         with holding(page) as held:
             held.hold(DAYS)
             reconnect(page)
-            page.evaluate('() => {frames_.updates.length = 0}')  # what the closed stream had said
+            # The drop closed the stream, one opened just before it too: only one opened from here on counts, and what it says.
+            page.evaluate('() => {frames_.streams = frames_.updates.length = 0}')
             # The last read has only just failed: the next one comes five seconds after it at the earliest (read_again.ts).
             wait_until(page, lambda: held[DAYS] or page.clock.run_for(500), 'the page never read the week again')
             wait_held(page, held[DAYS])
-            wait_until(page, lambda: streams or page.clock.run_for(500), 'the page never opened its stream again')
+            wait_until(page, lambda: page.evaluate('() => frames_.streams') or page.clock.run_for(500), 'the page never opened its stream again')
             wait_until(page, lambda: page.evaluate('() => frames_.updates.length'), 'the stream said nothing')
             press = Press(page, pointer, duty)
             page.evaluate('() => frames_.hear()')

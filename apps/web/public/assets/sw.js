@@ -26,7 +26,11 @@ self.addEventListener('fetch', event => {
   const network = () => fetch(event.request).then(response => {
     if (response.ok) {
       const copy = response.clone();  // now: once the page reads the response, it can no longer be cloned
-      event.waitUntil(caches.open(SHELL).then(cache => cache.put(event.request, copy)).catch(() => {}));
+      event.waitUntil(caches.open(SHELL).then(async cache => {
+        // The page of a newer release names files this cache lacks: that release's own worker keeps it.
+        if (url.pathname === '/' && !(await copy.clone().text()).includes('/assets/__BUNDLE_VERSION__/')) return;
+        await cache.put(event.request, copy);
+      }).catch(() => {}));
     }
     return response;
   });

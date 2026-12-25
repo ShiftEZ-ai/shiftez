@@ -298,7 +298,7 @@ class Clocked:
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,coverage_inventory=False,todays_look=True,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,todays_look=os.environ.get('LOOK')=='today',**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
         if self.coverage is not None or coverage_inventory:

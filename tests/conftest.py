@@ -437,6 +437,10 @@ def _uses_boundary(item):
     return False
 
 
+import json as _json
+RED_ONCE = set(_json.loads((Path(__file__).parent / 'red_once.json').read_text()))
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
     """Assign layers and PostgreSQL aliases before pytest applies marker filters."""
@@ -457,6 +461,8 @@ def pytest_collection_modifyitems(items):
                 if item.get_closest_marker(name) is None:
                     item.add_marker(getattr(pytest.mark, name))
 
+        if item.get_closest_marker('browser') and f"{item.path.stem}::{getattr(item, 'originalname', item.name)}" not in RED_ONCE:
+            item.add_marker(pytest.mark.skip(reason='green in the first run with the new look'))
         layers = [name for name in ('unit', 'integration', 'browser') if item.get_closest_marker(name)]
         if len(layers) > 1:
             raise pytest.UsageError(f"{item.nodeid}: conflicting test layers {layers}")

@@ -23,25 +23,25 @@ def number(value, level=MUST):
     return {'value': value, 'level': level}
 
 
-CASES = [  # winner's numbers, loser's numbers, may win, a must would be lost
+CASES = [  # winner's numbers, loser's numbers, may win, what is a must for certain would be lost
     ('the same strength', {'max': number(5)}, {'max': number(4)}, True, False),
     ('a must over a wish', {'max': number(5)}, {'max': number(4, WISH)}, True, False),
     ('a wish over a must', {'max': number(5, WISH)}, {'max': number(4)}, False, True),
     ('a weaker wish over a stronger one', {'max': number(5, 'low')}, {'max': number(4, WISH)}, False, False),
     ('a stronger wish over a weaker one', {'max': number(5, 'critical')}, {'max': number(4, 'medium')}, True, False),
     ('no strength said is a must', {'max': {'value': 5}}, {'max': number(4)}, True, False),
-    ('a wish over a number with no strength said', {'max': number(5, WISH)}, {'max': {'value': 4}}, False, True),
+    ('a wish over a number with no strength said', {'max': number(5, WISH)}, {'max': {'value': 4}}, False, False),
     ('a strength left to a broader line over a must', {'max': number(5, None)}, {'max': number(4)}, False, True),
     ('a must over a strength left to a broader line', {'max': number(5)}, {'max': number(4, None)}, True, False),
-    ('a wish over a strength left to a broader line', {'max': number(5, WISH)}, {'max': number(4, None)}, False, True),
+    ('a wish over a strength left to a broader line', {'max': number(5, WISH)}, {'max': number(4, None)}, False, False),
     ('off over a must', {'max': number(5, 'off')}, {'max': number(4)}, False, True),
     ('off over a wish', {'max': number(5, 'off')}, {'max': number(4, 'low')}, False, False),
     ('a wish over off, which counts for nobody', {'max': number(5, 'low')}, {'max': number(4, 'off')}, True, False),
     ('off over off', {'max': number(5, 'off')}, {'max': number(4, 'off')}, True, False),
     ('an unknown word over a must', {'max': number(5, 'urgent')}, {'max': number(4)}, False, True),
     ('an unknown word over the weakest wish', {'max': number(5, 'urgent')}, {'max': number(4, 'low')}, False, False),
-    ('an unknown word over the same word', {'max': number(5, 'urgent')}, {'max': number(4, 'urgent')}, False, True),
-    ('a wish over an unknown word', {'max': number(5, 'critical')}, {'max': number(4, 'urgent')}, False, True),
+    ('an unknown word over the same word', {'max': number(5, 'urgent')}, {'max': number(4, 'urgent')}, False, False),
+    ('a wish over an unknown word', {'max': number(5, 'critical')}, {'max': number(4, 'urgent')}, False, False),
     ('a must over an unknown word', {'max': number(5)}, {'max': number(4, 'urgent')}, True, False),
     ('no minimum over a minimum', {'max': number(5), 'min': number(None)}, {'max': number(4), 'min': number(2)}, False, True),
     ('no minimum over a wished minimum', {'max': number(5), 'min': number(None)}, {'max': number(4), 'min': number(2, WISH)}, False, False),
@@ -78,6 +78,11 @@ def test_a_number_wins_only_over_one_it_can_stand_in_for(client_modules):
     ({'starts_on': '2026-10-01'}, {}, False),
     ({'ends_on': '2026-12-01'}, {}, False),
     ({'starts_on': '2026-10-01'}, {'starts_on': '2026-11-01'}, True),
+    ({'starts_on': '2026-11-01'}, {'starts_on': '2026-10-01'}, False),  # the winner begins a month later
+    ({'starts_on': '2026-10-01'}, {'starts_on': '2026-10-01'}, True),
+    ({'ends_on': '2026-11-01'}, {'ends_on': '2026-12-01'}, False),  # the winner ends a month before
+    ({'ends_on': '2026-12-01'}, {'ends_on': '2026-12-01'}, True),
+    ({'ends_on': '2026-12-01'}, {'ends_on': '2026-11-01'}, True),
     ({'settings': {'max_duties': {'include_overtime': False}}}, {}, False),
     ({'calendar_entry_id': 'entry-1'}, {}, False),
     ({'where': CLINIC}, {'where': CLINIC}, True),

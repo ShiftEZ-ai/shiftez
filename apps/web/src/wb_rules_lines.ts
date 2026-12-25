@@ -220,8 +220,9 @@ const rank=(n:Setting,unknown:number)=>{const at=n?.level===undefined?0:STRENGTH
 const counts=(k:string,n:Setting)=>(k==='apply'||n?.value!=null)&&n?.level!=='off';
 /** Whether one number may stand in for another: at least as strong, and never "no number" in place of a number. */
 const standsIn=(k:string,w:Setting,o:Setting)=>!counts(k,o)||counts(k,w)&&rank(w,9)<=rank(o,0);
-/** Whether the other line's must would be lost to a weaker number, or to none, if the first line won. */
-export const losesAMust=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).some(([k,v])=>!!v&&counts(k,v)&&rank(v,0)===0&&(!w.numbers[k]||!standsIn(k,w.numbers[k],v)));
+/** Whether a number that is a must for certain would be lost to a weaker number, or to none, if the first line won. A strength
+ *  left to a broader line, and a word not known here, may be a wish: then nothing is said of a must. */
+export const losesAMust=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).some(([k,v])=>v?.level==='mandatory'&&counts(k,v)&&!(w.numbers[k]&&standsIn(k,w.numbers[k],v)));
 const same=(a:unknown,b:unknown)=>JSON.stringify(a??null)===JSON.stringify(b??null);
 /** Leaving the winner's people out of the other line is safe only when the winner says everything that line says for
  *  them: each of its numbers, at least as strongly, counted the same way, at the same places and duty types, on all its

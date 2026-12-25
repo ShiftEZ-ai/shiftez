@@ -1892,7 +1892,7 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     return out, ended
 
 
-def check(db, actor, catalogue_id, body, *, display_strengths=False):
+def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_preview=True):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
     changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
@@ -1909,7 +1909,7 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
         found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True,
                        strength_context=strength_context)
         return {**found, **preview}
-    result = _check(db, actor, entry, body, reach_preview=True, strength_context=strength_context)
+    result = _check(db, actor, entry, body, reach_preview=reach_preview, strength_context=strength_context)
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')
@@ -2302,7 +2302,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],
-            'relations': {line: said for line, said in line_relations(once, would).items() if line not in twice} if not issues else {},
+            'relations': {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
+                          if line not in twice} if not issues else {},
             'lines': lines,
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
             **({'applied_strengths': strengths} if strength_day is not None else {}),
@@ -2420,7 +2421,8 @@ def propose(db, actor, command):
                 "volunteer_required", default if default is not None else prior.get(
                     line["id"], True))
     balance = value.balance_between_people
-    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance})
+    # The writer is held here, and nobody reads the reach details (the editor's preview) from this reply or its receipt.
+    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance}, reach_preview=False)
     for line, checked_line in zip(body['lines'], found.get('lines', [])):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']

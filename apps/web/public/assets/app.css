@@ -2591,6 +2591,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pd-small{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-0-5) var(--space-4);margin-top:var(--space-1-5);color:var(--muted);font-size:var(--text-xs)}
 .pd-small em{width:62px;font-style:normal;font-weight:600}
 .pd-old{gap:var(--space-1)}
+.pd-old .pd-from{flex-direction:row;align-items:center;gap:var(--space-1);font-size:inherit}
+.pd-topic h3 small{display:block;color:var(--muted);font-size:var(--text-xs);font-weight:400}
 .pd-old s{font-variant-numeric:tabular-nums;white-space:nowrap}
 :is(.pd-num,.pd-old,.pd-words,.pd-need):hover{color:var(--accent-text);text-decoration:underline}
 .pd-marked{outline:2px solid var(--warn-line);outline-offset:3px}

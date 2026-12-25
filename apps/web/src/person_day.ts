@@ -12,18 +12,18 @@ export type DayNeed={assignment_type_id:string;service_ids:string[];location_id:
 export type DayView={lines:DayLine[];sessions:DayNeed[]};
 type Name=(kind:string,id:string)=>string;
 /** Equal numbers of the same people as one: where they hold, and the lines behind them. */
-export type Shown={text:string;where:string;who:string;/** 'own', 'all', 'group' or the rank's own tint. */tone:string;lines:DayLine[]};
-export type Topic={title:string;mandatory:boolean;holds:Shown[];replaced:Shown[];idle:Shown[];words:string[]};
+export type Shown={text:string;where:string;/** The clinics behind "each of 7 clinics". */names?:string[];who:string;/** 'own', 'all', 'group' or the rank's own tint. */tone:string;lines:DayLine[]};
+export type Topic={title:string;/** What a period's numbers count: "duties", "hours". */unit:string;mandatory:boolean;holds:Shown[];replaced:Shown[];idle:Shown[];words:string[]};
 
 const one=(scope:Row,many:string,single:string):string[]=>scope[many]?.length?scope[many]:scope[single]?[scope[single]]:[];
-/** What a number is about, in the person's words. A rule that is not a limit keeps its own name. */
-function titleOf(l:DayLine):string{
-  const r=l.rule,hours=r.kind==='max_hours'||['scheduled_hours','reserved_hours'].includes(String(r.metric)),of=(when:string)=>hours?`Hours ${when}`:when[0].toUpperCase()+when.slice(1);
-  if(r.kind==='min_rest')return 'Rest';
-  if(r.kind==='max_consecutive_days')return 'Days in a row';
-  if(r.kind==='max_duties'||r.kind==='max_hours')return of(r.window==='day'?'this day':r.window==='rolling'?`in any ${r.window_days} days`:'this week');
-  if(r.kind==='block_quota'&&(hours||r.metric==='duties')&&['calendar_week','calendar_month'].includes(String(r.window_alignment)))return of(r.window_alignment==='calendar_week'?'this week':'this month');
-  return l.name;
+/** What a number is about, in the person's words, and what it counts. A rule that is not a limit keeps its own name. */
+function titleOf(l:DayLine):[title:string,unit:string]{
+  const r=l.rule,hours=r.kind==='max_hours'||['scheduled_hours','reserved_hours'].includes(String(r.metric)),of=(when:string):[string,string]=>[when,hours?'hours':'duties'];
+  if(r.kind==='min_rest')return ['Rest',''];
+  if(r.kind==='max_consecutive_days')return ['Days in a row',''];
+  if(r.kind==='max_duties'||r.kind==='max_hours')return of(r.window==='day'?'This day':r.window==='rolling'?`In any ${r.window_days} days`:'This week');
+  if(r.kind==='block_quota'&&(hours||r.metric==='duties')&&['calendar_week','calendar_month'].includes(String(r.window_alignment)))return of(r.window_alignment==='calendar_week'?'This week':'This month');
+  return [l.name,''];
 }
 const UNIT_IN_TITLE=new Set(['max_duties','max_consecutive_days']);
 function numberOf(l:DayLine):string{
@@ -31,8 +31,8 @@ function numberOf(l:DayLine):string{
   return limits?limitPill([UNIT_IN_TITLE.has(l.rule.kind)||l.rule.metric==='duties'?{...limits,unit:''}:limits]):'';
 }
 /** Where and when a number holds, shortest first: "Mon–Fri", "Main site", "08:00–12:00"; '' for everywhere, always. */
-function whereOf(scope:Row,name:Name):{when:string;clinics:string[];rest:string}{
-  const days=scope.weekdays as number[]|undefined,from=scope.start_time||'00:00',to=scope.end_time||'24:00';
+function whereOf(l:DayLine,name:Name):{when:string;clinics:string[];rest:string}{
+  const scope=l.scope,days=scope.weekdays as number[]|undefined,from=scope.start_time||'00:00',to=scope.end_time||'24:00';
   const kinds:Record<string,string>={location_ids:'locations',assignment_type_ids:'assignment_types',service_ids:'services'},found:Record<string,string[]>={location_ids:one(scope,'','location_id'),
     assignment_type_ids:one(scope,'','assignment_type_id'),service_ids:one(scope,'service_ids','service_id')},more:string[]=[];
   for(const c of (scope.conditions?.conditions||[]) as Row[]){
@@ -40,6 +40,8 @@ function whereOf(scope:Row,name:Name):{when:string;clinics:string[];rest:string}
     else if(kinds[c.field]&&c.values?.length)more.push('not '+c.values.map((v:string)=>name(kinds[c.field],v)).join(', '));
     else if(c.field==='date'||c.field==='date_set_ids')more.push('on set dates');
   }
+  // A quota can count some duty types only, whatever its line's place.
+  if(!found.assignment_type_ids.length)found.assignment_type_ids=l.rule.assignment_type_ids||[];
   const names=(field:string)=>few(found[field].map(id=>name(kinds[field],id)));
   return {when:[days&&days.length<7?daysWords(days,true):'',from!=='00:00'||to!=='24:00'?`${from}–${to}`:''].filter(Boolean).join(', '),
     clinics:found.service_ids.map(id=>name('services',id)),rest:[names('location_ids'),names('assignment_type_ids'),...more].filter(Boolean).join(', ')};
@@ -51,22 +53,25 @@ function whoOf(scope:Row,person:string,name:Name):{who:string;tone:string}{
   const who=whoShort(scope,name),ranks=one(scope,'category_ids','category_id');
   return {who,tone:who==='Everyone'?'all':ranks.length===1&&who===name('categories',ranks[0])?'duty-'+rankColour(ranks[0]):'group'};
 }
-/** Lines that say the same of the same people as one. `places`: also when they differ in one clinic, "Clinic 2 +6, each". */
+/** Lines that say the same of the same people as one. `places`: also when they differ in one clinic, "each of 7 clinics". */
 function shown(lines:DayLine[],person:string,name:Name,places:boolean):Shown[]{
   const all=new Map<string,Shown&{clinics:string[];rest:string}>();
   for(const l of lines){
-    const w=whereOf(l.scope,name),{who,tone}=whoOf(l.scope,person,name),text=numberOf(l),single=w.clinics.length===1;
+    const w=whereOf(l,name),{who,tone}=whoOf(l.scope,person,name),text=numberOf(l),single=w.clinics.length===1;
     const rest=[w.when,night(l.until),w.rest,single?'':few(w.clinics)].filter(Boolean).join(' · ');
     const key=JSON.stringify(places?[text,who,rest,single]:[text,who]),had=all.get(key);
     if(had){had.lines.push(l);if(single)had.clinics.push(w.clinics[0]);}
     else all.set(key,{text,who,tone,lines:[l],where:'',clinics:single?[w.clinics[0]]:[],rest});
   }
-  return [...all.values()].map(({clinics,rest,...s})=>({...s,where:places?[[...new Set(clinics)].length>1?`${few([...new Set(clinics)].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})))}, each`:clinics[0]||'',rest].filter(Boolean).join(' · '):''}));
+  return [...all.values()].map(({clinics,rest,...s})=>{
+    const names=[...new Set(clinics)].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})),many=places&&names.length>1;
+    return {...s,where:places?[many?`each of ${names.length} clinics`:names[0]||'',rest].filter(Boolean).join(' · '):'',...(many?{names}:{})};
+  });
 }
 const size=(s:Shown)=>{const l=ruleLimits(s.lines[0].rule);return l?.max??l?.min??l?.target??0;};
 /** A rule without a number: the first sentence of what it asks, and where, when that sentence does not say it. */
 function wordsOf(l:DayLine,name:Name):string{
-  const w=whereOf(l.scope,name),place=l.rule.kind==='allocation_preference'?[few(w.clinics),w.rest,w.when]:[];
+  const w=whereOf(l,name),place=l.rule.kind==='allocation_preference'?[few(w.clinics),w.rest,w.when]:[];
   return [ruleSentence(l.rule,{scope:l.scope} as unknown as Row,name).split('. ')[0].replace(/\.$/,''),...place,night(l.until)].filter(Boolean).join(' · ');
 }
 /** One topic for each thing the server says the numbers count, the ones with a number first. */
@@ -78,12 +83,13 @@ export function dayTopics(lines:DayLine[],person:string,name:Name):Topic[]{
     const order=(a:Shown,b:Shown)=>size(a)-size(b)||Number(!a.where)-Number(!b.where);
     const drawn=numbered?shown(holds,person,name,true).sort(order):[];
     if(drawn.length>1)for(const s of drawn)s.where||='In all';
-    return {title:titleOf(all[0]),mandatory:(holds[0]||all[0]).severity==='mandatory',holds:drawn,
+    const [title,unit]=titleOf(all[0]);
+    return {title,unit,mandatory:(holds[0]||all[0]).severity==='mandatory',holds:drawn,
       replaced:numbered?shown(of('replaced'),person,name,false).sort(order):[],idle:numbered?shown(of('no_effect'),person,name,true).sort(order):[],
       words:numbered?[]:[...new Set(holds.map(l=>wordsOf(l,name)))]};
   }).filter(t=>t.holds.length||t.words.length||t.replaced.length);
   // How much work first, then what lies between duties, then what is only preferred.
-  const place=(t:Topic)=>!t.holds.length?4:/^(This|In any|Hours (this|in any))\b/.test(t.title)?0:t.title==='Rest'?1:t.title==='Days in a row'?2:3;
+  const place=(t:Topic)=>!t.holds.length?4:t.unit?0:t.title==='Rest'?1:t.title==='Days in a row'?2:3;
   return topics.sort((a,b)=>Number(b.mandatory)-Number(a.mandatory)||place(a)-place(b));
 }
 
@@ -123,11 +129,11 @@ function press(node:HTMLElement,lines:{policy_id:string;line_id:string|null;labe
 }
 function numberEl(s:Shown,o:DayOptions,struck:boolean,hit:DayLine|null):HTMLElement{
   const marked=!!hit&&s.lines.includes(hit),from=[s.where,s.who].filter(Boolean).join(', ');
-  const node=el('button',{type:'button',class:`pd-${struck?'old':'num'}${marked?' pd-marked':''}`,'aria-label':`${s.text}, ${from}${marked?', this finding':''}`},
+  const node=el('button',{type:'button',class:`pd-${struck?'old':'num'}${marked?' pd-marked':''}`,'aria-label':`${s.text}, ${from}${marked?', this finding':''}`,...(s.names?{'data-tip':s.names.join(', ')}:{})},
     struck?el('s',{},s.text):el('b',{},s.text),
-    struck?el('span',{},from):el('span',{class:'pd-from'},s.where?el('span',{},s.where):'',el('span',{class:`pd-who ${s.tone}`},s.who)),
+    el('span',{class:'pd-from'},s.where?el('span',{},s.where):'',el('span',{class:`pd-who ${s.tone}`},s.who)),
     marked?badge('This finding','warn'):'');
-  press(node,s.lines.map(l=>({...l,label:()=>{const w=whereOf(l.scope,o.name);return [s.text,...w.clinics,w.rest,w.when].filter(Boolean).join(' · ');}})),o);
+  press(node,s.lines.map(l=>({...l,label:()=>{const w=whereOf(l,o.name);return [s.text,...w.clinics,w.rest,w.when].filter(Boolean).join(' · ');}})),o);
   return node;
 }
 function topicEl(t:Topic,lines:DayLine[],o:DayOptions,hits:DayLine[]):HTMLElement{
@@ -136,7 +142,7 @@ function topicEl(t:Topic,lines:DayLine[],o:DayOptions,hits:DayLine[]):HTMLElemen
   const small=(label:string,items:Shown[])=>items.length?el('div',{class:'pd-small'},el('em',{},label),...items.map(s=>numberEl(s,o,true,hit))):'';
   const words=t.words.map(text=>{const own=lines.filter(l=>wordsOf(l,o.name)===text),marked=!!hit&&own.includes(hit);
     const node=el('button',{type:'button',class:'pd-words'+(marked?' pd-marked':'')},text);press(node,own.slice(0,1).map(l=>({...l,label:()=>text})),o);return node;});
-  return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title,mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
+  return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title,t.unit?el('small',{},t.unit):'',mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
     el('div',{},el('div',{class:'pd-nums'},...t.holds.map(s=>numberEl(s,o,false,hit)),...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
       !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):''),small('Replaced',t.replaced),small('No effect',t.idle)),
     badge(t.mandatory?'Mandatory':'Advisory','','rc-level',{'data-level':t.mandatory?'mandatory':'advisory'}));

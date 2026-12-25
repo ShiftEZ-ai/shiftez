@@ -22,7 +22,7 @@ def row(number, state='holds', kind='max_duties', line=0, until=None, severity='
 
 def topics(client_modules, rows):
     short = "s=>[s.text,s.where,s.who]"
-    return run(client_modules, f"m.dayTopics(i,'me',name).map(t=>({{title:t.title,mandatory:t.mandatory,holds:t.holds.map({short}),replaced:t.replaced.map({short}),idle:t.idle.map({short})}}))", rows)
+    return run(client_modules, f"m.dayTopics(i,'me',name).map(t=>({{title:t.title,unit:t.unit,mandatory:t.mandatory,holds:t.holds.map({short}),replaced:t.replaced.map({short}),idle:t.idle.map({short})}}))", rows)
 
 
 def test_one_row_for_each_limit_with_the_strictest_first(client_modules):
@@ -31,16 +31,24 @@ def test_one_row_for_each_limit_with_the_strictest_first(client_modules):
         *(row(6, 'replaced', line=14 + n, service_ids=[f'c{n}']) for n in (1, 2)), row(5, 'no_effect', person_ids=['me'], service_ids=['c1'], line=17),
         row(20, kind='min_rest', category_ids=['rank']), row(4, kind='max_consecutive_days', severity='advisory')]
     week, rest, days = topics(client_modules, rows)
-    assert week == {'title': 'This week', 'mandatory': True,
-                    'holds': [['≤ 3', 'Mon–Fri', 'Resident'], ['≤ 4', 'Clinic 2 +2, each', 'Resident'], ['≤ 5', 'In all', 'Own line']],
+    assert week == {'title': 'This week', 'unit': 'duties', 'mandatory': True,
+                    'holds': [['≤ 3', 'Mon–Fri', 'Resident'], ['≤ 4', 'each of 3 clinics', 'Resident'], ['≤ 5', 'In all', 'Own line']],
                     'replaced': [['≤ 6', '', 'Everyone']], 'idle': [['≤ 5', 'Clinic 1', 'Own line']]}
-    assert (rest['title'], rest['holds']) == ('Rest', [['≥ 20 h', '', 'Resident']])
+    assert (rest['title'] + rest['unit'], rest['holds']) == ('Rest', [['≥ 20 h', '', 'Resident']])
     assert (days['title'], days['mandatory'], days['holds']) == ('Days in a row', False, [['≤ 4', '', 'Everyone']])
 
 
 def test_a_line_that_a_night_duty_brings_in_says_until_when(client_modules):
     [week] = topics(client_modules, [row(6), row(3, weekdays=[0, 1, 2, 3, 4], line=1, until='2027-03-15T06:00:00+00:00')])
     assert week['holds'][0] == ['≤ 3', 'Mon–Fri · until Mon 06:00', 'Everyone']
+
+
+def test_the_clinics_and_the_duty_types_that_a_number_counts_are_named(client_modules):
+    nights = {**row(2), 'group': 'nights'}
+    nights['rule']['assignment_type_ids'] = ['night']
+    rows = [row(4, line=n, service_ids=[f'c{n}']) for n in (10, 2)] + [nights]
+    assert run(client_modules, "m.dayTopics(i,'me',name).map(t=>t.holds.map(s=>[s.where,s.names||null]))", rows) == [
+        [['each of 2 clinics', ['Clinic 2', 'Clinic 10']]], [['Night', None]]]
 
 
 def test_no_rule_draws_nothing(client_modules):

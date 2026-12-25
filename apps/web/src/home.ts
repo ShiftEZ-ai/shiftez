@@ -7,7 +7,7 @@ import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
-import {turnaroundNode,upcoming,type DutyCalendar} from './agenda.js';
+import {turnaroundNode,upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
 import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
@@ -163,6 +163,26 @@ export function holdPlace(run:()=>void,root=homeRoot){
 }
 const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(label,go,'',{class:'link-button',...attrs});
 
+/** Which of Home's shared cards this reader gets. */
+function homeParts(ctx:Context,phone:boolean){
+  const can=(...keys:string[])=>!phone&&ctx.permits(...keys);
+  return {team:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR),
+    planner:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD),
+    // A coordinator's phone keeps Today (a short list) and Away today: who covers what now (B6, D10).
+    showToday:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD)||phone&&ctx.permits(CAPABILITY.COORDINATOR)};
+}
+const rotasPath=(today:string)=>'/api/home/rotas?'+new URLSearchParams({start:monthStart(today,-1),end:monthStart(today,3),limit:'100'});
+const todayPath=(today:string)=>'/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)});
+const awayPath=(today:string)=>'/api/calendar?'+new URLSearchParams({start:today,end:addDays(today,1)});
+const NOTICES_PATH=`/api/content?page_size=${CONTENT_PAGE_SIZE}`;
+/** The reads this reader's Home starts with, most important first. None needs the shared lists, so app.ts asks for them
+ *  beside those at start-up (api.ts readPageAhead). */
+export function homeReads(ctx:Context,phone:boolean,allowed:(page:string)=>boolean):string[]{
+  const today=departmentToday(),{planner,showToday}=homeParts(ctx,phone),person=ctx.me.person_id;
+  return ['/api/home',...person&&allowed('schedule')?upcomingPaths(person,today):[],...planner?[rotasPath(today)]:[],
+    ...showToday?[todayPath(today),awayPath(today)]:[],NOTICES_PATH];
+}
+
 /** Home: what needs you, the rota months,
  *  today by clinic, your next duties, who is away and the department's notices. Counts come from GET /api/home
  *  (role-scoped COUNT/LIMIT reads); every other section reads one bounded window and loads, fails and retries alone. */
@@ -175,11 +195,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     .then(d=>d,(e:Error)=>e);
   const today=departmentToday();
   const phone=hooks.phone;
-  const team=!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR);
-  const planner=!phone&&can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
-  const glance=!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
-  // A coordinator's phone keeps Today (a short list) and Away today: who covers what now (B6, D10).
-  const showToday=glance||phone&&can(CAPABILITY.COORDINATOR);
+  const {team,planner,showToday}=homeParts(ctx,phone);
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
   const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(formButton('New rota',()=>workspaceForm(ctx),'primary'),'plus')
@@ -564,7 +580,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   const first=monthStart(today,-1),after=monthStart(today,3);
   let rotas:Row[]|null=null,reviewIds=new Set<string>(),reviewRows:ReviewRota[]=[],reviewKey='',drawnKey='';
   const node=card('rota','Rota',async()=>{
-    rotas=(await get<{workspaces:Row[]}>('/api/home/rotas?'+new URLSearchParams({start:first,end:after,limit:'100'}))).workspaces;
+    rotas=(await get<{workspaces:Row[]}>(rotasPath(today))).workspaces;
     return draw(rotas);
   },'',body=>{if(rotas&&drawnKey!==reviewKey){body.replaceChildren(...draw(rotas));sizeMounted();}});
   const openMonth=(id:string,month:string,proposal='')=>()=>{ctx.setWorkspace(id);
@@ -707,7 +723,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
 function todayTable(ctx:Context,today:string,phone=false,unfolded=()=>false){
   const zone=ctx.me.organisation.timezone;
   return card('today','Today',async()=>{
-    const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));
+    const data=await get<Row>(todayPath(today));
     const shifts=(data.shifts as Row[]).filter(s=>!isClosed(s)).sort((a,b)=>a.start.localeCompare(b.start)||a.end.localeCompare(b.end));
     if(!shifts.length)return [emptyLine('No published sessions today.',null,'home-none')];
     const key=legend('Tags');
@@ -1001,7 +1017,7 @@ function cantMakeIt(ctx:Context,e:Row,span:string,clinic:string){
 function awayToday(ctx:Context,today:string){
   const zone=ctx.me.organisation.timezone;
   return card('away','Away today',async aside=>{
-    const data=await get<Row>('/api/calendar?'+new URLSearchParams({start:today,end:addDays(today,1)}));
+    const data=await get<Row>(awayPath(today));
     const names=new Map((data.people as Row[]).map(p=>[p.id,p.display_name] as [string,string]));
     const seen=new Map<string,Row>();
     for(const e of data.events as Row[])if(e.counts_as_unavailable!==false&&e.kind!=='duty'&&!(e.kind==='rotation'&&e.state==='Assignable')&&!seen.has(e.person_id))seen.set(e.person_id,e);
@@ -1101,7 +1117,7 @@ function acknowledgeNotice(item:Row,after=()=>{}){
 function noticesCard(pending:(rows:Row[])=>void,unfolded=()=>false){
   const node:HTMLElement=card('notices','Notices',async()=>{
     // One page of the server's largest size: Home shows four, but every pending acknowledgement and "Show all" need the rest.
-    const items=(await get<DepartmentContentPage>(`/api/content?page_size=${CONTENT_PAGE_SIZE}`)).items;
+    const items=(await get<DepartmentContentPage>(NOTICES_PATH)).items;
     node.hidden=!items.length;
     const waiting=()=>pending(items.filter(item=>item.acknowledgement_required&&!item.receipt?.acknowledged_at));waiting();
     // Notices that must be acknowledged come first (the API orders them); the badge says which ask for it (H-17).

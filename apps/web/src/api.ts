@@ -199,6 +199,7 @@ function notifySession<T>(listeners:Set<(value:T)=>void>,value:T){
 }
 function nextSession(){
   sessionGeneration++;
+  pageAhead.clear();
   // A fresh account/session must not inherit which rotas an earlier '*' mark had already read.
   unconfirmedWildcardRead.clear();
   confirming=0;
@@ -1497,7 +1498,19 @@ export const SLOW_READ_MS=10_000;
 let slowBackground=0;
 export const updatingNow=()=>slowBackground>0&&!ownSavingNow()&&!confirming;
 const sayUpdating=()=>{if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('reads-updating',{detail:slowBackground>0}));};
+/** The first page's reads, asked beside the shared lists (app.ts boot) instead of after them. Each is an app read (the
+ *  first page change must not abort it) that the page takes once, so it is asked for once; one from before a change or
+ *  another session is not taken. */
+const pageAhead=new Map<string,{read:Promise<unknown>;epoch:number}>();
+export function readPageAhead(paths:string[]){
+  pageAhead.clear();
+  for(const path of paths){const ahead=background(path);ahead.catch(()=>{/* said by the card that takes it */});pageAhead.set(path,{read:ahead,epoch:keptEpoch});}
+}
+/** The first page is drawn: what it did not take is for no later one. */
+export const endPageAhead=()=>pageAhead.clear();
 function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise<T>{
+  const ahead=scope==='page'?pageAhead.get(path):undefined;
+  if(ahead){pageAhead.delete(path);if(ahead.epoch===keptEpoch)return ahead.read as Promise<T>;}
   // A kept reply (keptReads) answers at once: no wait for the person, so never part of the opening's top bar.
   const shown=scope==='page'&&!fresh?keptReply<T>(path):null;if(shown)return shown;
   // The same read already on its way is shared across scopes: a page joins an app read (never aborted); an app read joins

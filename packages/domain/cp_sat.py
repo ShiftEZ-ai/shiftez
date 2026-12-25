@@ -728,7 +728,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     _start_lookup_tables(data)
     data['_line_index_cache'] = {}
     from .conditions import resolved_rule_context
-    data = resolved_rule_context(data)
+    # Tags and rules are resolved: from here on only participants and private tables change, never a fact.
+    data = EvaluationSnapshot(resolved_rule_context(data))
     order_rules = allocation_order_rules(data['policies'])
     if snapshot.get('_repair_first_stage_bound') is not None:
         ranked = any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
@@ -777,8 +778,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 and not period.get('base_publication_id')}
     if not feasibility_only and _on_model is None:
         from .validation import record_completeness_issues
-        completeness = record_completeness_issues(  # its facts are fixed: identify them once, not once per person and duty
-            EvaluationSnapshot(data), [s for s in shifts if s['id'] in selected],
+        completeness = record_completeness_issues(
+            data, [s for s in shifts if s['id'] in selected],
             population_filter=lambda shift, pid: population_allows(data, shift, pid))
         if completeness:
             result['record_completeness_issues'] = completeness
@@ -1158,7 +1159,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             by_shift[sid].append(pid)
 
     control.context.update(prepared_sessions=len(shifts), total_sessions=len(shifts))
-    shortages = (direct_coverage_shortages({**data, 'focus_ids': selected}, evidence, editable)
+    shortages = (direct_coverage_shortages(data.view(focus_ids=selected), evidence, editable)
                  if minimum_repair_people is None and not _for_reconciliation else [])
     publish_issues(shortages, 'unresolved', 'preparing')
     if shortages:

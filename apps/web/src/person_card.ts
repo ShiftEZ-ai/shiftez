@@ -2,7 +2,7 @@
  *  with its team, next, leave, every visible contact (tap to copy, Call / Message where configured), hours against the
  *  limit in force, clinics and skills, and how many rules apply. It comes from GET /api/people/{id}/card (sections and
  *  contacts the server permits) and the contact-type rows; nothing about a type, label or visibility is decided here. */
-import {bidi,el,button,icon,iconButton,note,notify,formatDate,formatDay,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,legend,labelOf,colourOf,holdsLists,overflowMore,type Child,type Legend,departmentToday} from './dom.js';
+import {bidi,el,button,icon,iconButton,note,notify,formatDate,formatDay,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,labelOf,colourOf,holdsLists,overflowMore,type Child,departmentToday} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,sessionChanged,sessionKey} from './api.js';
 import {skeleton} from './loading.js';
@@ -75,8 +75,7 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const chips=whoChips(facts),tags=tagChips(facts.tags),since=activeSince(ctx,p.id,today);
   if(since)(chips||tags)?.append(el('small',{class:'pc-since'},since));
   const who=chips||tags?el('div',{class:'pc-who'},chips,tags):null;
-  // The card's own key (the shared legend, as the session panel's): today's team boxes, as drawn (every mark has one).
-  const key=legend('Key'),duties=card.today.map(d=>el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true})),' '+dutyWords(d)),team(ctx,p,d,key)));
+  const duties=card.today.map(d=>{const box=team(ctx,p,d);if(box)box.dataset.lgSelf='';return el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true})),' '+dutyWords(d),box?teamHelp():null),box);});
   const next=card.coming_up[0],coming=card.coming_up.map(d=>line(formatDay(d.start,zone),formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true}),dutyWords(d)));
   const leave=awayLines(card,zone).map(a=>line('',a.dates,a.label)),contacts=contactRows(ctx,p,name,card.contacts,types);
   const link=(words:string,run:()=>void)=>button(words,run,'',{class:'link-button'});
@@ -84,7 +83,7 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const addLeave=card.actions.includes('availability.record')&&hooks.leave?link('Add leave',hooks.leave):null;
   return [who,group('Today',...duties),group('Next',...coming),group('Leave',firstOf(leave,3,['absence','absences'],'pc-body')),
     group('Contact',contacts.list,contacts.add),group('Hours',...hoursFacts(card,zone)),group('Can do',...canDo(ctx,card,today)),
-    card.rules?group('Rules',rulesCount(card.rules.length,hooks.tab)):null,schedule||addLeave?el('div',{class:'pc-links'},schedule,addLeave):null,key.root].filter((x):x is HTMLElement=>!!x);
+    card.rules?group('Rules',rulesCount(card.rules.length,hooks.tab)):null,schedule||addLeave?el('div',{class:'pc-links'},schedule,addLeave):null].filter((x):x is HTMLElement=>!!x);
 }
 /** How many rules apply; it opens the hub's Rules tab where there is one. */
 function rulesCount(n:number,tab?:(key:string)=>void):HTMLElement{
@@ -115,7 +114,7 @@ function hoursFacts(card:PersonCard,zone:string):HTMLElement[]{
   if(period&&typeof period.totals.session_units==='number'&&period.totals.session_units){
     const target=((period.quotas||[]) as Row[]).find(q=>q.metric==='session_units'&&!((q.assignment_type_ids as unknown[]|undefined)?.length));
     const units=unitNum(period.totals.session_units);
-    out.push(el('div',{class:'pc-num small'},el('b',{},units),el('span',{},`${target?.amount!=null?`/ ${unitNum(Number(target.amount))} `:''}session ${units==='1'&&target?.amount==null?'unit':'units'}`),el('small',{},PERIOD_WORDS[period.key])));
+    out.push(el('div',{class:'pc-num small'},el('b',{},units),el('span',{},`${target?.amount!=null?`/ ${unitNum(Number(target.amount))} `:''}${units==='1'&&target?.amount==null?'session':'sessions'}`),el('small',{},PERIOD_WORDS[period.key])));
   }
   return out;
 }
@@ -130,8 +129,10 @@ function canDo(ctx:Context,card:PersonCard,today:string):(HTMLElement|null)[]{
     firstOf(skills.map(x=>el('span',{class:'tag-chip duty-slate','data-lg-self':''},el('span',{class:'chip-text'},bidi(x)))),12,['skill','skills'],'who-chips')];
 }
 
+/** What the team box means, behind a "?" on its duty: the card shows facts, never a key of its own. */
+const teamHelp=()=>el('button',{type:'button',class:'icon-button bare pc-help','aria-label':'About the team','data-help':'','data-tip':'The supervisor first, then their trainees.'},icon('help'));
 /** The person's own supervision team on a duty, drawn by the one team box (team_view.ts); others' names open their card. */
-function team(ctx:Context,p:Row,d:PersonCardDuty,key:Legend):HTMLElement|null{
+function team(ctx:Context,p:Row,d:PersonCardDuty):HTMLElement|null{
   const people=d.team as unknown as Member[];
   const group=teamGroups(people).find(g=>g.some(e=>e.p.person_id===p.id));
   if(!group||group.length<2)return null;
@@ -142,7 +143,7 @@ function team(ctx:Context,p:Row,d:PersonCardDuty,key:Legend):HTMLElement|null{
   const day=toLocal(d.start,ctx.me.organisation.timezone).slice(0,10);
   return teamView(group,{density:'card',nameOf,fullName,rankOf:id=>rankOn(ctx.catalogues,id,day)||String(people.find(x=>x.person_id===id)?.rank||''),
     member:e=>{const id=e.p.person_id;return id===p.id||id===ctx.me.person_id||!people.some(x=>x.person_id===id&&x.display_name)
-      ?personPill({label:nameOf(id),full:fullName(id),key}):personPill({base:personLink(id,nameOf(id),ctx.navigate,fullName(id)),label:nameOf(id),key});},words:true,key});
+      ?personPill({label:nameOf(id),full:fullName(id)}):personPill({base:personLink(id,nameOf(id),ctx.navigate,fullName(id)),label:nameOf(id)});},words:true});
 }
 
 /** Every contact this reader may see, always shown (owner): its type's label, then the value in full. Tapping the value

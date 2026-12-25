@@ -72,7 +72,9 @@ def test_every_group_is_drawn_at_once_with_all_tags(client_modules):
     ([WEEK(limit(40, 48)), ROTA(limit(40, 48))], '40/ 48 hthis week'),
     ([WEEK(limit(52, 48))], '52/ 48 hOver the limit by +4this week'),
     # No limit: the number and its period, no bar and no invented maximum.
-    ([ROTA()], '160hthis rota')], ids=['within', 'over', 'no limit'])
+    ([ROTA()], '160hthis rota'),
+    ([ROTA(units=1)], '160hthis rota1sessionthis rota'), ([ROTA(units=1.5)], '160hthis rota1.5sessionsthis rota')],
+    ids=['within', 'over', 'no limit', 'one session', 'one and a half'])
 def test_hours_say_their_limit_and_period(client_modules, periods, said):
     assert dict(drawn(client_modules, card(workload={'periods': periods}), LISTS))['Hours'] == said
 

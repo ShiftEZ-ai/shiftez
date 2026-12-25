@@ -18,11 +18,16 @@ KINDS = {'replace': {}, 'sick': {'absence_reason': 'sick'}, 'add': {}, 'swap': {
 FREES_A_PLACE = {'move', 'absence'}  # The duty needs one person, so a second one stays on it.
 
 
-@pytest.fixture(params=['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)])
+both_databases = pytest.mark.parametrize('rota', ['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)], indirect=True)
+
+
+@pytest.fixture
 def rota(request):
-    h = request.getfixturevalue('h' if request.param == 'sqlite' else 'pg')
+    """A published rota on SQLite; tests of what the database itself decides ask for PostgreSQL too."""
+    h = request.getfixturevalue('pg' if getattr(request, 'param', 'sqlite') == 'postgres' else 'h')
     one, two, three = h.seed['people']
-    first = [one, two] if request.node.callspec.params.get('kind') in FREES_A_PLACE else [one]
+    kind = getattr(request.node, 'callspec', None) and request.node.callspec.params.get('kind')
+    first = [one, two] if kind in FREES_A_PLACE else [one]
     w = fast_workspace(h)
     for (start, end), people in zip(DAYS, (first, [two], [three])):
         w = fast_shift(h, w, start, end, people=people)['workspace']
@@ -130,7 +135,8 @@ def sent_and_undone(h, publication_id, kind, *, kept=True):
     return draft
 
 
-@pytest.mark.parametrize('kind', KINDS)
+@pytest.mark.parametrize('rota,kind', [*(('sqlite', kind) for kind in KINDS), *(
+    pytest.param('postgres', kind, marks=pytest.mark.postgres) for kind in ('sick', 'swap'))], indirect=['rota'])
 def test_only_the_kept_change_goes_out_after_the_other_was_taken_back(rota, kind):
     h, publication_id = rota
     draft = sent_and_undone(h, publication_id, kind)
@@ -250,6 +256,7 @@ def sent_by_the_older_version(h, publication_id, monkeypatch, *actions):
     return draft
 
 
+@both_databases
 @pytest.mark.parametrize('actions,then', [(['submit'], 'approve'), (['submit', 'approve'], 'publish')])
 def test_a_draft_sent_before_the_update_is_stopped_and_the_kept_change_goes_out(rota, monkeypatch, actions, then):
     h, publication_id = rota
@@ -261,6 +268,7 @@ def test_a_draft_sent_before_the_update_is_stopped_and_the_kept_change_goes_out(
     assert schedule(h, finish(h, send(h, publication_id))) == KEPT
 
 
+@both_databases
 @pytest.mark.parametrize('role', ['approver', 'coordinator'])
 def test_a_draft_sent_before_the_update_can_be_returned_or_reopened(rota, monkeypatch, role):
     h, publication_id = rota
@@ -274,6 +282,7 @@ def test_a_draft_sent_before_the_update_can_be_returned_or_reopened(rota, monkey
     assert schedule(h, finish(h, send(h, publication_id))) == KEPT
 
 
+@both_databases
 def test_a_change_the_older_version_made_unsent_again_is_not_sent_from_the_list(rota, monkeypatch):
     h, publication_id = rota
     sent_by_the_older_version(h, publication_id, monkeypatch, 'submit', 'reopen')

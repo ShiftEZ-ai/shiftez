@@ -12,6 +12,7 @@ from .test_finding_causes import cause_data, cause_snapshot, finding, quota, typ
 from .test_planning_context import post
 from .test_rule_catalogue_api import approve, line, person, propose
 
+BOTH_DATABASES = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 DAYS = ('2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08')
 
 
@@ -205,6 +206,7 @@ def weekly_rule(h, *lines, starts=DAYS):
     return rule, h.snapshot(w), w
 
 
+@BOTH_DATABASES
 @pytest.mark.parametrize('least, most', [(2, 0), (3, 2)])
 def test_a_group_minimum_and_one_persons_maximum_in_one_rule(h, least, most):
     who, other = h.seed['people'][:2]
@@ -229,6 +231,7 @@ def test_a_group_minimum_and_one_persons_maximum_in_one_rule(h, least, most):
         (everyone['id'], 'minimum'), (own['id'], 'maximum')}
 
 
+@BOTH_DATABASES
 def test_readiness_says_it_before_auto_schedule(h):
     who = h.seed['people'][0]
     everyone, own = line(numbers={'min': {'value': 2}}), line(who=person(who), numbers={'max': {'value': 0}})

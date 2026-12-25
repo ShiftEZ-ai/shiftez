@@ -1,12 +1,15 @@
-from datetime import datetime
+import json
+from datetime import date, datetime
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.leave_import import read_file
 from .test_bulk import preview
+from .test_client_dates_roles import run
 from .test_score_check_parser import workbook
 
 
@@ -28,6 +31,29 @@ def test_day_grid_groups_only_consecutive_written_codes_and_keeps_source_row():
         (4, '10423', 'B', '2027-02-04', '2027-02-04'),
         (4, '10423', 'Unmapped', '2027-02-05', '2027-02-05'),
     ]
+
+
+@pytest.mark.parametrize('clock', [0, 8 / 24], ids=['midnight', '08:00'])
+def test_a_leave_cell_with_a_date_and_a_time_is_read_as_its_day_by_server_and_browser(client_modules, clock):
+    """Other programs write a day as a date and a time. Leave is by whole days, so From and Until are read as days."""
+    def cell(day):
+        return {'s': 4, 'value': (date.fromisoformat(day) - date(1899, 12, 30)).days + clock}
+
+    data = workbook({'Leave': {'A1': 'Person', 'B1': 'Type', 'C1': 'From', 'D1': 'Until',
+                               'A2': '10423', 'B2': 'Annual', 'C2': cell('2026-11-02'), 'D2': cell('2026-11-06'),
+                               'A3': '10424', 'B3': 'Annual', 'C3': cell('2026-12-31'), 'D3': cell('2026-12-31')}})
+    rows = [row['cells'] for row in json.loads(json.dumps(read_file(data, 'Leave.xlsx')))['rows']]  # as the browser gets it
+    assert [(row['2'], row['3']) for row in rows] == [('2026-11-02', '2026-11-06'), ('2026-12-31', '2026-12-31')]
+    fields = [{'key': 'start', 'label': 'From', 'kind': 'date', 'editable': True},
+              {'key': 'end', 'label': 'Until', 'kind': 'date', 'editable': True, 'lastDay': True}]
+    read = run(client_modules, 'sheet_paste.js', 'input.rows.map(r=>[m.readValue(input.fields[0],r[2]),m.readValue(input.fields[1],r[3])])',
+               {'fields': fields, 'rows': rows})
+    # The last day included is stored as the day after.
+    assert read == [[{'value': '2026-11-02'}, {'value': '2026-11-07'}], [{'value': '2026-12-31'}, {'value': '2027-01-01'}]]
+
+    grid = read_file(workbook({'Days': {'A1': 'Person', 'B1': cell('2026-11-02'), 'C1': cell('2026-11-03'),
+                                        'A2': '10423', 'B2': 'A', 'C2': 'A'}}), 'Days.xlsx', None, 0)
+    assert [tuple(row['cells'].values()) for row in grid['rows']] == [('10423', 'A', '2026-11-02', '2026-11-03')]
 
 
 def test_leave_file_reader_is_coordinator_only_and_retains_row_and_read_problems(h):

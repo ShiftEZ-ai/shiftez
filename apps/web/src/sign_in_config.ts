@@ -9,6 +9,7 @@ import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import {SETTINGS,defOf} from './settings_defs.js';
 import {numberControl,selectControl,settingRows,switchControl,textControl,type SettingControl} from './settings_rows.js';
+import {historyButton} from './settings_history.js';
 import {sayChanges,settingDiff,type Change} from './settings_changes.js';
 import type {AuthConfigStatus,AuthConnectionResult,AuthInstitutionalBinding} from './generated.js';
 
@@ -115,7 +116,8 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
     form.addEventListener('submit',e=>{e.preventDefault();save.click();});
     setLeave(()=>!save.disabled);sync();paintFooter();
     const keepFoot=!foot.parentElement||foot.parentElement===host;
-    host.replaceChildren(sectionHead(kindLabel('sign_in'),'',undo),conflict,form,saveBar(save,()=>draw()),...(keepFoot?[foot]:[]));
+    host.replaceChildren(sectionHead(kindLabel('sign_in'),'',undo,historyButton('sign_in',{dirty:()=>!save.disabled,
+      done:async()=>{setLeave(null);s=await get<AuthConfigStatus>('/api/admin/auth-config',{fresh:true});if(alive(host))draw();}})),conflict,form,saveBar(save,()=>draw()),...(keepFoot?[foot]:[]));
   }
   function apply(next:AuthConfigStatus,message:string){s=next;markSettingsSaved(savedKey(next),(next as {updated_at?:string|null}).updated_at);if(host.isConnected)draw();notify(message);}
   draw();

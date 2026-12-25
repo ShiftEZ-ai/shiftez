@@ -11,7 +11,7 @@ from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_audit_attention_layout import view
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 WAITING = 'Duties per week already has a change waiting for approval'
 # Every [data-rule-mark] drawn and shown is entered in a key on screen under each of its marks (the Rules key's SSOT).

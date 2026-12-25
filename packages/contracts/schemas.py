@@ -37,6 +37,8 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+ROLE_WITH_ARTICLE: dict[RoleName, str] = {
+    role: ("an " if label[0] in "AEIOU" else "a ") + label for role, label in ROLE_LABELS.items()}
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
 DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
 DATABASE_TIMEOUT_MESSAGES = {
@@ -135,6 +137,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
     "feature_flags.read": ("admin",),
     "department.create": SYSTEM_ROLES,
+    "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
@@ -142,7 +145,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "integrations.github": ("operator",),
     "integrations.monitor": ("operator",),
     "ai.providers": ("operator",),
-    "audit.read": ("operator", "auditor"),
+    "audit.read": ("admin", "operator", "auditor"),
     "system.operations": ("operator", "auditor"),
     "system.auth_summary": ("operator",),
     "agent_calls.read": ("admin", "auditor", "operator"),
@@ -239,9 +242,9 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
-    "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
+    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
@@ -267,6 +270,9 @@ REQUEST_SORT_FIELDS: tuple[str, ...] = get_args(RequestSortField)
 MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
+AUTH_ACTIVITY_RANGE_MAX_DAYS = 366  # One read of a person's sign-ins.
+SELF_APPROVED_RECENT_DAYS = 30  # Home counts these self-approved decisions and its panel lists them.
+TIGHT_TURNAROUND_DEFAULT_HOURS = 12  # Rest up to this reads as tight where no minimum-rest rule asks for more.
 SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
 AVAILABILITY_RANGE_MAX_DAYS = 366
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
@@ -623,6 +629,7 @@ SWAP_LIMITS = {"minimum": 1, "maximum": 2_147_483_647, "offer_window_days": 7, "
 WishKind = Literal['prefer_off', 'prefer_on', 'prefer_shift_type', 'avoid_shift_type',
                    'max_days_in_row', 'min_days_off_together', 'max_weekends_in_row', 'whole_weekends']
 PATTERN_WISH_KINDS = frozenset({'max_days_in_row', 'min_days_off_together', 'max_weekends_in_row', 'whole_weekends'})
+WEEKEND_WISH_KINDS = frozenset({'max_weekends_in_row', 'whole_weekends'})
 
 WISH_KINDS: tuple[str, ...] = get_args(WishKind)
 MAX_WISH_POINTS = MAX_DB_INT
@@ -2180,6 +2187,9 @@ class NotificationReadResult(Schema):
     undo: 'Command | None' = None
 
 
+AuditGroup = Literal[tuple(AUDIT_GROUPS)]
+
+
 class AuditRow(Schema):
     id: ID
     revision: int
@@ -2197,6 +2207,8 @@ class AuditRow(Schema):
     target_label: str | None = None
     # The sentence after the actor (packages/contracts/audit.py audit_summary): search and CSV use the same text.
     summary: str | None = None
+    # An organisation-wide change made from another department: that department's name.
+    department: str | None = None
     count: int | None = None
     first_at: datetime | None = None
     last_at: datetime | None = None
@@ -2588,6 +2600,14 @@ OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
 
 
+def valid_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Unknown IANA timezone')
+    return value
+
+
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
@@ -2672,11 +2692,7 @@ class DepartmentSettingsInput(Schema):
     @field_validator('timezone')
     @classmethod
     def known_timezone(cls, value):
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError('Unknown IANA timezone')
-        return value
+        return valid_timezone(value)
 
 
 class OpeningWindow(Schema):
@@ -2791,9 +2807,12 @@ class DateSetAdjustmentInput(DateSetEntryDeleteInput):
         return self
 
 
+DATE_SET_IMPORT_CHARACTERS = 1024 * 1024
+
+
 class DateSetImportInput(DateSetDeleteInput):
     format: Literal['csv', 'ical']
-    content: str = Field(min_length=1, max_length=1024 * 1024)
+    content: str = Field(min_length=1, max_length=DATE_SET_IMPORT_CHARACTERS)
 
 
 class DateSetCopyInput(DateSetDeleteInput):
@@ -3909,8 +3928,8 @@ class BalanceGoal(Schema):
     # Pair exposure: who the partners are (e.g. consultants), and whether sharing a session or a named supervision counts.
     partners: Conditions | None = Field(default=None, json_schema_extra={'x-applies-to': {'metric': ['pair_exposure']}})
     pairing: Literal['present', 'supervised'] = Field(default='present', json_schema_extra={'x-applies-to': {'metric': ['pair_exposure']}})
-    weekend_start: int = Field(default=4, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})  # weekends: first day (Monday=0) and length, as consecutive weekends
-    weekend_days: int = Field(default=2, ge=1, le=3, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
+    weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})  # weekends: first day (Monday=0) and length, as consecutive weekends
+    weekend_days: int = Field(default=WEEKEND_DAYS_DEFAULT, ge=1, le=3, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
     # Calendar periods are evaluated separately; rolling windows end at the exclusive rota end.
     period: Literal['rota', 'rolling', 'month', 'quarter', 'year', 'block', 'custom', 'since', 'all_history'] = Field(
         default=DEFAULT_FAIR_SHARE_WINDOW['period'], json_schema_extra={'x-default-window': DEFAULT_FAIR_SHARE_WINDOW})
@@ -4099,8 +4118,8 @@ class WeekendShape(Schema):
     """complete: work every day of a weekend or none of it. identical_types: the same duty types on each weekend day worked."""
     kind: Literal['weekend_shape']
     shape: Literal['complete', 'identical_types'] = 'complete'
-    weekend_start: int = Field(default=4, ge=0, le=6, strict=True)
-    weekend_days: int = Field(default=2, ge=2, le=3, strict=True)
+    weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, strict=True)
+    weekend_days: int = Field(default=WEEKEND_DAYS_DEFAULT, ge=2, le=3, strict=True)
 
 
 class ShiftSuccession(Schema):
@@ -6940,9 +6959,12 @@ class ExceptionBatch(Schema):
     reason: Reason
 
 
+SHIFT_COPY_LIMIT = 100
+
+
 class ShiftCopy(Schema):
     workspace_id: ID
-    shift_ids: list[ID] = Field(min_length=1, max_length=100)
+    shift_ids: list[ID] = Field(min_length=1, max_length=SHIFT_COPY_LIMIT)
     offset_days: int = Field(ge=-92, le=92)
     reason: Reason
 
@@ -8399,6 +8421,7 @@ class RoleInput(Schema):
     role: RoleName = Field(json_schema_extra={"bulk": True})
     starts_on: date = Field(json_schema_extra={"bulk": True})
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
+    department_id: ID | None = None  # another department of the organisation, for its organisation-wide admins; None: this one
     reason: Reason
 
     @model_validator(mode="after")
@@ -8423,8 +8446,91 @@ class IdentityPersonLink(Schema):
     reason: Reason
 
 
+DNS_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?"
+
+
+def dns_names(values: list[str]) -> list[str]:
+    """Exact DNS names, tidied, sorted and each once."""
+    normalized = [value.strip().lower() for value in values]
+    if any(not re.fullmatch(DNS_NAME_PATTERN, value) or ".." in value for value in normalized):
+        raise ValueError("Use exact DNS names without a scheme, path or wildcard")
+    return sorted(set(normalized))
+
+
+class OrganisationSettings(Schema):
+    """What an organisation decides for all its departments, with the default of each. Only what differs from the
+    default is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.
+    A setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule."""
+    invitation_days: int = Field(default=3, ge=1, le=30, strict=True)
+    password_reset_hours: int = Field(default=24, ge=1, le=72, strict=True)
+    # Whole addresses are matched by their exact domain; an empty list allows any.
+    invitation_email_domains: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("invitation_email_domains")
+    @classmethod
+    def exact_domains(cls, values):
+        return dns_names(values)
+
+
+class OrganisationSettingsInput(Schema):
+    """A partial save: what is left out stays. A null setting goes back to its default."""
+    organisation_name: Name | None = None
+    timezone: str | None = Field(default=None, min_length=1, max_length=80)
+    week_start: int | None = Field(default=None, ge=0, le=6, strict=True)
+    share_people_between_departments: bool | None = Field(default=None, strict=True)
+    settings: dict[str, Any] = Field(default_factory=dict)
+    reason: Reason
+
+    @field_validator("timezone")
+    @classmethod
+    def known_timezone(cls, value):
+        return value if value is None else valid_timezone(value)
+
+    @field_validator("settings")
+    @classmethod
+    def known_settings(cls, values):
+        chosen = {key: value for key, value in values.items() if value is not None}
+        valid = OrganisationSettings.model_validate(chosen).model_dump(mode="json", include=set(chosen))
+        if unknown := set(values) - set(OrganisationSettings.model_fields):
+            raise ValueError(f"Unknown organisation setting: {', '.join(sorted(unknown))}")
+        return {key: valid.get(key) for key in values}
+
+
+class OrganisationDepartment(Schema):
+    id: ID
+    name: str
+    people: int
+    admins: list[str]
+
+
+class OrganisationOverview(Schema):
+    settings: OrganisationSettings
+    departments: list[OrganisationDepartment]
+
+
+class OrganisationMemberRole(Schema):
+    id: ID
+    revision: int
+    department_id: ID
+    role: RoleName
+    starts_on: date
+    ends_on: date | None
+
+
+class OrganisationMember(Schema):
+    id: ID
+    name: str
+    disabled: bool
+    roles: list[OrganisationMemberRole]
+
+
+class OrganisationMembers(Schema):
+    members: list[OrganisationMember]
+
+
 Username = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{1,62}$")]
-Password = Annotated[str, StringConstraints(min_length=12, max_length=256, strip_whitespace=False)]
+PASSWORD_LIMITS = {'min': 12, 'max': 256}
+Password = Annotated[str, StringConstraints(min_length=PASSWORD_LIMITS['min'], max_length=PASSWORD_LIMITS['max'], strip_whitespace=False)]
 
 
 class AccountInvite(Schema):
@@ -8436,6 +8542,90 @@ class AccountInvite(Schema):
     person_id: ID | None = None
     roles: list[RoleName] = Field(default_factory=list, max_length=len(ROLE_NAMES))
     reason: Reason
+
+
+def check_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Unknown IANA timezone')
+    return value
+
+
+PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'events': 100}
+
+
+class PlatformFirstAdmin(Schema):
+    display_name: Name
+    username: Username
+    email: Email
+
+
+class PlatformOrganisationCreate(Schema):
+    """A new organisation with its first department and administrator. The caller chooses the id, so a repeated
+    request finds the organisation it already made."""
+    id: ID
+    name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(check_timezone)]
+    week_start: int = Field(ge=0, le=6, strict=True)
+    department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    first_admin: PlatformFirstAdmin
+    reason: Reason
+
+
+class PlatformOrganisationAdmin(Schema):
+    """The administrator invited when the organisation was created: the only person the platform page names."""
+    display_name: str
+    username: str
+    accepted_at: AwareDatetime | None
+    invite_expires_at: AwareDatetime | None
+
+
+class PlatformOrganisation(Schema):
+    id: ID
+    name: str
+    timezone: str
+    week_start: int
+    created_at: AwareDatetime
+    paused_at: AwareDatetime | None
+    paused_reason: str | None
+    departments: int
+    sign_ins: int
+    last_sign_in_at: AwareDatetime | None
+    # The organisation this operator is signed in to: it cannot be paused from here.
+    own: bool
+    first_admin: PlatformOrganisationAdmin | None
+
+
+class PlatformOrganisationList(Schema):
+    organisations: list[PlatformOrganisation]
+    total: int
+
+
+class PlatformOrganisationEvent(Schema):
+    id: ID
+    action: str
+    actor: str
+    reason: str
+    created_at: AwareDatetime
+
+
+class PlatformDepartmentAdmin(Schema):
+    id: ID
+    display_name: str
+
+
+class PlatformOrganisationDetail(Schema):
+    organisation: PlatformOrganisation
+    events: list[PlatformOrganisationEvent]
+    # Who may be the first administrator of a department added here (department.create). None: none can be added here.
+    department_admins: list[PlatformDepartmentAdmin] | None
+
+
+class PlatformOrganisationChanged(Schema):
+    organisation: PlatformOrganisation
+    # Returned once and never stored. A repeated request gets none: reissue the invitation instead.
+    one_time_link: str | None = None
 
 
 class AccountTestClassification(Schema):
@@ -9327,10 +9517,13 @@ class AiCallRecord(Schema):
     completed_at: datetime | None = None
 
 
+CSV_IMPORT_LIMITS = {'characters': 1_000_000, 'rows': 1000}
+
+
 class ImportPreview(Schema):
     workspace_id: ID
     source_name: Name
-    csv_text: str = Field(min_length=1, max_length=1_000_000)
+    csv_text: str = Field(min_length=1, max_length=CSV_IMPORT_LIMITS['characters'])
 
 
 class ReferenceRotationFile(Schema):
@@ -9395,7 +9588,7 @@ class ImportApply(Schema):
 class StaffImportPreview(Schema):
     """A staff spreadsheet (CSV): people, rank, clinics, skills and programme, one person per row."""
     source_name: Name
-    csv_text: str = Field(min_length=1, max_length=1_000_000)
+    csv_text: str = Field(min_length=1, max_length=CSV_IMPORT_LIMITS['characters'])
 
 
 class StaffImportReview(Schema):
@@ -10583,6 +10776,8 @@ class BrandingStatus(Schema):
     branding: BrandingPublic
     settings: BrandingSettings
     can_edit: bool
+    # Whom to ask when can_edit is false.
+    editor_role: RoleName
     can_undo: bool
 
 
@@ -10981,13 +11176,10 @@ class AuthSettings(Schema):
     @field_validator("allowed_domains", "allowed_hosts")
     @classmethod
     def host_names(cls, values, info: ValidationInfo):
-        normalized = [v.strip().lower() for v in values]
-        if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", v)
-               or ".." in v for v in normalized):
-            raise ValueError("Use exact DNS names without a scheme, path or wildcard")
+        normalized = dns_names(values)
         if info.field_name == "allowed_hosts" and any(not valid_oidc_host(value) for value in normalized):
             raise ValueError("Identity provider hosts must use fully qualified public DNS names, without IP literals")
-        return sorted(set(normalized))
+        return normalized
 
     @model_validator(mode="after")
     def provider_configuration(self):
@@ -11105,6 +11297,7 @@ class RotationBoard(Schema):
     leave: list[dict[str, Any]]
     changes: list[dict[str, Any]]
     can_plan: bool
+    can_enrol: bool
     can_note: bool
     note_person_ids: list[ID]
     reference_leave_conflicts: list[ID] = Field(default_factory=list)
@@ -12055,6 +12248,195 @@ class PrintSettings(Schema):
 TABLE_GROUP_FIELDS = ('group', 'then')
 
 
+# ---- The options of a Schedule or Rules view that the fields above cannot hold. Each is left out while it is as it
+# comes, so an earlier page reads the view by the fields it knows. A group is named by its record's id or its own key.
+ViewGroup = Annotated[str, StringConstraints(max_length=160)]
+ViewGroups = Annotated[list[ViewGroup], Field(max_length=500)]
+ViewIcon = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,40}$")]
+ViewHue = Literal["teal", "sky", "violet", "amber", "slate", "indigo", "pink", "green", "brown", "magenta"]
+ViewPixels = Annotated[float, Field(gt=0, le=2000, strict=True)]
+LookDimension = Literal[tuple(item["key"] for item in PLANNER_DIMENSIONS) + ("team", "part", "status", "date", "duty", "none")]
+LookColumn = Literal[tuple(key for key, _ in PLANNER_TIME_AXES) + tuple(item["key"] for item in PLANNER_DIMENSIONS)
+                     + ("team", "part", "status", "date", "duty")]
+LookLayout = Literal["grid", "people", "hours", "month", "year", "coverage", "board", "list"]
+LookCells = Literal["names", "codes", "counts"]
+LookRange = Literal["day", "3days", "week", "2weeks", "month", "custom", "year", "rota"]
+
+
+class LookSort(Schema):
+    key: ViewKey
+    dir: ViewSortDirection
+
+
+class ScheduleHeadings(Schema):
+    count: bool = Field(strict=True)
+    trouble: bool = Field(strict=True)
+    away: bool = Field(strict=True)
+    wish: bool = Field(strict=True)
+
+
+class ScheduleRowHeadings(Schema):
+    icon: bool = Field(strict=True)
+    time: bool = Field(strict=True)
+    place: bool = Field(strict=True)
+    load: bool = Field(strict=True)
+
+
+class ColourRule(Schema):
+    """Sessions that match take this colour; the first rule that matches wins."""
+    hue: ViewHue
+    when: CollectionConditions
+
+
+class ValueLook(Schema):
+    hue: ViewHue | None = None
+    icon: ViewIcon | None = None
+
+
+class ScheduleSize(Schema):
+    density: Literal["compact", "cosy", "roomy"]
+    text: ViewPixels | None = None
+    column: ViewPixels | None = None
+    head: ViewPixels | None = None
+    row: Literal["fit", "same"]
+
+
+class PeoplePanelLook(Schema):
+    on: Literal["always", "auto", "off"]
+    pos: Literal["bottom", "right"]
+    height: ViewPixels
+    width: ViewPixels
+    sort: Literal["few", "name", "rank"]
+    group: Literal["rank", "fit", "none"]
+    show: Literal["all", "can"]
+    follow: bool = Field(strict=True)
+
+
+class LookLayers(PlannerLayers):
+    wishes: bool = Field(default=True, strict=True)
+    onlyDiff: bool = Field(default=True, strict=True)
+
+
+class LookAxes(Schema):
+    rows: LookDimension
+    columns: LookColumn
+    group: LookDimension
+    then: LookDimension
+    cells: LookCells
+    range: LookRange
+
+
+class LayoutAxes(Schema):
+    """What each other layout was left with, so going back to it finds it again."""
+    grid: LookAxes | None = None
+    people: LookAxes | None = None
+    hours: LookAxes | None = None
+    month: LookAxes | None = None
+    year: LookAxes | None = None
+    coverage: LookAxes | None = None
+    board: LookAxes | None = None
+    list: LookAxes | None = None
+
+
+ValueLooks = Annotated[dict[Annotated[str, StringConstraints(pattern=r"^.{1,160}$")], ValueLook], Field(max_length=500)]
+
+
+class ViewPalette(Schema):
+    """Colours and icons chosen in the view for single values, by what they are a value of."""
+    type: ValueLooks | None = None
+    service: ValueLooks | None = None
+    location: ValueLooks | None = None
+    rank: ValueLooks | None = None
+    part: ValueLooks | None = None
+
+
+class ScheduleLook(Schema):
+    layout: LookLayout | None = None
+    range: LookRange | None = None
+    days: Annotated[int, Field(ge=1, le=62, strict=True)] | None = None
+    rows: LookDimension | None = None
+    columns: LookColumn | None = None
+    group: LookDimension | None = None
+    then: LookDimension | None = None
+    cells: LookCells | None = None
+    status: Annotated[list[Literal["breaks", "open", "improve", "away", "overtime", "locked", "staffed"]], Field(max_length=7)] | None = None
+    statusMatch: Literal["any", "all"] | None = None
+    sort: Annotated[list[LookSort], Field(max_length=11)] | None = None
+    groupOrder: Literal["own", "az", "trouble", "most"] | None = None
+    groupDir: ViewSortDirection | None = None
+    thenDir: ViewSortDirection | None = None
+    ownOrder: ViewGroups | None = None
+    hiddenGroups: ViewGroups | None = None
+    hideEmpty: bool | None = Field(default=None, strict=True)
+    open: Literal["all", "trouble", "none"] | None = None
+    flipped: ViewGroups | None = None
+    closed: Literal["quiet", "marks", "counts", "off"] | None = None
+    rankMark: Literal["none", "letter", "icon"] | None = None
+    head: ScheduleHeadings | None = None
+    rowHead: ScheduleRowHeadings | None = None
+    colour: Literal["type", "service", "part", "rank", "person", "tag", "none"] | None = None
+    colourRules: Annotated[list[ColourRule], Field(max_length=20)] | None = None
+    palette: ViewPalette | None = None
+    size: ScheduleSize | None = None
+    bench: PeoplePanelLook | None = None
+    shadeWeekends: bool | None = Field(default=None, strict=True)
+    layers: LookLayers | None = None
+    axes: LayoutAxes | None = None
+    monthShow: Literal["names", "diff", "marks", "rows"] | None = None
+    teamRows: Annotated[int, Field(ge=0, le=PLANNER_TEAM_ROWS_LIMIT, strict=True)] | None = None  # 0: the supervisor and how many
+    yearShow: Literal["fix", "fill", "away"] | None = None
+
+
+class RulesShown(Schema):
+    reach: bool = Field(strict=True)
+    when: bool = Field(strict=True)
+    strength: bool = Field(strict=True)
+    replaces: bool = Field(strict=True)
+    note: bool = Field(strict=True)
+    question: bool = Field(strict=True)
+    where: bool = Field(strict=True)
+
+
+class RulesSideList(Schema):
+    width: ViewPixels
+    icon: bool = Field(strict=True)
+    count: bool = Field(strict=True)
+    warn: bool = Field(strict=True)
+
+
+class RulesSidePanel(Schema):
+    on: bool = Field(strict=True)
+    width: ViewPixels
+
+
+class RulesSize(Schema):
+    density: Literal["compact", "cosy", "roomy"]
+    text: ViewPixels | None = None
+
+
+class RulesLook(Schema):
+    layout: Literal["ladder", "table", "week"] | None = None
+    quick: Annotated[list[Literal["safety", "advisory", "recent", "waiting"]], Field(max_length=4)] | None = None
+    ownOrder: ViewGroups | None = None
+    hiddenGroups: ViewGroups | None = None
+    shut: ViewGroups | None = None
+    show: RulesShown | None = None
+    nav: RulesSideList | None = None
+    side: RulesSidePanel | None = None
+    size: RulesSize | None = None
+
+
+class ViewLook(Schema):
+    """`basis`: a digest of the fields above as this was saved; once an earlier page has changed them, what this says
+    of the same options no longer holds. `replaces`: the built-in view this one stands in for."""
+    icon: ViewIcon | None = None
+    locked: bool = Field(default=False, strict=True)
+    replaces: ViewIcon | None = None
+    basis: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{1,32}$")] | None = None
+    schedule: ScheduleLook | None = None
+    rules: RulesLook | None = None
+
+
 class TableViewDefinition(Schema):
     label: PersonLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     search_options: SearchOptions | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -12081,6 +12463,7 @@ class TableViewDefinition(Schema):
     rules: RulesViewSettings | None = None
     timeline: TimelineViewSettings | None = None
     print: PrintSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    look: ViewLook | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def active_group_order(self):
@@ -12129,15 +12512,23 @@ class TableViewInput(Schema):
             return {**data, 'definition': definition}
         return data
 
+    def condition_trees(self) -> list[CollectionConditions]:
+        """Every filter of the view: its own, and the one of each colour rule."""
+        look = self.definition.look and self.definition.look.schedule
+        return [*filter(None, [self.definition.conditions]), *(rule.when for rule in (look and look.colourRules) or [])]
+
     @model_validator(mode="after")
     def valid_definition(self):
         if self.definition.widths:
             allowed_widths = {field['key'] for field in table_condition_definitions(self.table_key)}
             if self.definition.widths.keys() - allowed_widths:
                 raise ValueError("Widths must name known columns in this list")
-        if self.definition.conditions:
+        look = self.definition.look
+        if look and (look.schedule and self.table_key != "planner" or look.rules and self.table_key != "rule-tree"):
+            raise ValueError("These view options belong to another list")
+        for conditions in self.condition_trees():
             allowed = set(CONDITION_FIELDS) | {field['key'] for field in table_condition_definitions(self.table_key)}
-            unknown = self.definition.conditions.fields() - allowed
+            unknown = conditions.fields() - allowed
             if unknown:
                 raise ValueError(f"This list cannot filter on: {', '.join(sorted(unknown))}")
         if self.table_key == "schedule_print" and self.definition.print is None:
@@ -12148,12 +12539,22 @@ class TableViewInput(Schema):
         if self.scope == "department":
             if self.definition.search_options and self.definition.search_options.reference and self.definition.search_options.reference.kind == 'people':
                 raise ValueError("A view shared with the department cannot filter by person")
-            department_view_filters(self.definition.planner, self.definition.filters, self.definition.conditions)
+            department_view_filters(self.definition.planner, self.definition.filters)
+            for conditions in self.condition_trees():
+                department_view_filters(None, conditions=conditions)
+            look = self.definition.look and self.definition.look.schedule
+            planner = self.definition.planner
+            groups = {look and look.group, look and look.then, planner and planner.group_by, planner and planner.subgroup}
+            if look and look.hiddenGroups and groups & {"person", "team"}:
+                raise ValueError("A view shared with the department cannot hide people: show all groups first")
             if self.definition.fairness:
                 for conditions in (self.definition.fairness.who, self.definition.fairness.rows,
                                    self.definition.fairness.cols, self.definition.fairness.trend_who):
                     department_view_filters(None, conditions=conditions)
         return self
+
+
+TabId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,40}$")]
 
 
 class TableViewDefaultInput(Schema):
@@ -12162,6 +12563,8 @@ class TableViewDefaultInput(Schema):
     # A person keeps one default per screen size; the department's is the same on every screen.
     screen: Literal["desktop", "phone"] = "desktop"
     view_id: ID | None = None
+    # Which built-in view, for a person's own default without a view_id; none is the list's first.
+    built_in_view: TabId | Literal[""] = ""
     clear: bool = False
 
     @model_validator(mode="after")
@@ -12175,6 +12578,23 @@ class TableViewDefaultInput(Schema):
         return self
 
 
+class ViewTabs(Schema):
+    """How one person arranged the views of a list: a view's id, or a built-in view's own name."""
+    order: list[TabId] = Field(default_factory=list, max_length=100)
+    hidden: list[TabId] = Field(default_factory=list, max_length=100)
+    style: Literal["both", "icon", "text"] = "both"
+    # The built-in view that opens first, on a computer and on a phone, which has no record to point the default at.
+    # Kept by table_view.set_default; arranging tabs never changes them.
+    first: TabId | Literal[""] = ""
+    phone_first: TabId | Literal[""] = ""
+
+
+class ViewTabsInput(Schema):
+    """The parts of the arrangement that are sent are kept; the others stay as they are."""
+    table_key: ViewTableKey
+    tabs: ViewTabs
+
+
 class TableViewDefaults(Schema):
     department_view_id: ID | None = None
     department_set: bool = False
@@ -12183,6 +12603,7 @@ class TableViewDefaults(Schema):
     # The viewer's own default on a phone (personal_* is the desktop one).
     phone_view_id: ID | None = None
     phone_set: bool = False
+    tabs: ViewTabs | None = Field(default=None, exclude_if=lambda value: value is None)  # said once arranged
 
 
 class PlannerViewInput(Schema):
@@ -12303,7 +12724,7 @@ class StaffWishInput(Schema):
             raise ValueError('Choose a duty type for a duty-type preference (and only then)')
         if (self.kind in PATTERN_WISH_KINDS - {'whole_weekends'}) != (self.limit is not None):
             raise ValueError('Choose a limit for days in a row, days off together or weekends in a row (and only then)')
-        if self.kind not in {'max_weekends_in_row', 'whole_weekends'} and any(
+        if self.kind not in WEEKEND_WISH_KINDS and any(
                 value is not None for value in (self.weekend_start, self.weekend_days)):
             raise ValueError('Weekend settings are only for a weekend pattern wish')
         if self.kind == 'whole_weekends' and self.weekend_days == 1:
@@ -13750,6 +14171,8 @@ class ScheduleWindow(ReadProjection):
 
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"
 SCHEDULE_EXPORT_MAX_SHIFTS = 2000
+SCHEDULE_EXPORT_MAX_ROWS = 25_000
+FAIRNESS_SESSIONS_LIMIT = 500  # Sessions listed behind one fairness number.
 ScheduleExportGrouping = Literal["day", "person", "service"]
 
 

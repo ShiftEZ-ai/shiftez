@@ -707,4 +707,5 @@ def test_publication_records_pattern_results_and_charges_points_once(h):
     assert publication['value'] == 3
     wishes = {w['kind']: w for w in publication['wishes']}
     assert wishes['max_days_in_row']['limit'] == 1
-    assert wishes['whole_weekends']['weekend_start'] is wishes['whole_weekends']['weekend_days'] is None
+    # The preference named no weekend, so it says the department's (Friday and Saturday in the seed).
+    assert (wishes['whole_weekends']['weekend_start'], wishes['whole_weekends']['weekend_days']) == (4, 2)

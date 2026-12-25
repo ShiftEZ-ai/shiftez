@@ -15,7 +15,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import SYSTEM_ROLES, PersonInput, ServiceInput
 from .governance_support import developer, identity
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, save_dialog  # noqa: F401
+from .test_browser import config_section, route_fetch, browser, live_server, sign_in, navigate, save_dialog  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
 from .test_browser_w3_setup_today import no_page_overflow, finish_required_steps
 from .test_block_quotas import quota
@@ -259,11 +259,11 @@ def test_configuration_opens_on_the_setup_guide_until_setup_is_done(browser, liv
         page.evaluate("location.hash='configuration'")
         expect(page).to_have_url(re.compile(r'#configuration/setup$'))
         nav = page.get_by_role('navigation', name='Configuration sections')
-        guide = nav.get_by_role('button', name='Setup guide', exact=True)
+        guide = config_section(page, 'Setup guide')
         expect(guide).to_have_attribute('aria-current', 'page')
         expect(nav.get_by_role('button').first).to_have_text(re.compile(r'^Setup guide\d+/\d+$'))  # first, with progress
         expect(page.locator('.setup-steps')).to_be_visible()
-        nav.get_by_role('button', name='Duty types', exact=True).click()
+        config_section(page, 'Duty types').click()
         expect(page).to_have_url(re.compile(r'#configuration/assignment_types$'))
         expect(page.locator('.config-pane .section-head h2')).to_have_text('Duty types')
         # Ctrl K finds the guide.
@@ -302,13 +302,13 @@ def test_configuration_opens_on_the_setup_guide_until_setup_is_done(browser, liv
         navigate(page, 'configuration')
         nav = page.get_by_role('navigation', name='Configuration sections')
         sections = expect_coordinator_sections(page, h)
-        expect(nav.get_by_role('button', name='Auto-schedule & scoring', exact=True)).to_be_visible()
-        expect(nav.get_by_role('button', name='Data health', exact=True)).to_be_visible()
-        expect(nav.get_by_role('button', name='Scheduling groups', exact=True)).to_be_visible()
-        expect(nav.get_by_role('button', name='Tags', exact=True)).to_be_visible()
+        expect(config_section(page, 'Auto-schedule & scoring')).to_be_visible()
+        expect(config_section(page, 'Data health')).to_be_visible()
+        expect(config_section(page, 'Scheduling groups')).to_be_visible()
+        expect(config_section(page, 'Tags')).to_be_visible()
         first_record = next(spec for kind, spec in sections.items() if kind != 'setup' and not spec.get('settings'))
         expect(page.locator('.config-pane .section-head h2').first).to_have_text(first_record['label'])
-        nav.get_by_role('button', name='Tags', exact=True).click()
+        config_section(page, 'Tags').click()
         expect(page.locator('.config-pane .section-head h2').first).to_have_text('Tags')
         navigate(page, 'configuration/setup')
         expect(page.locator('.setup-hero h2')).to_have_text(re.compile('^Ready to plan'))
@@ -325,7 +325,7 @@ def test_admin_gives_a_role_and_role_history_shows_it(browser, live_server, h, g
     try:
         navigate(page, 'access/people')
         tabs = page.get_by_role('tablist', name='Access & approvals')
-        before = int(tabs.get_by_role('tab', name='Role history', exact=True).locator('.tab-count').inner_text())
+        before = int(tabs.get_by_role('tab', name=re.compile('^Role history')).locator('.tab-count').inner_text())
         # Header actions belong to People & roles only.
         expect(page.locator('.topbar .page-actions').get_by_role('button', name='Add institutional sign-in', exact=True)).to_be_visible()
         page.get_by_role('button', name=f"More actions for {target['display_name']}", exact=True).first.click()
@@ -344,10 +344,10 @@ def test_admin_gives_a_role_and_role_history_shows_it(browser, live_server, h, g
         form.get_by_label('Role', exact=True).select_option(role)
         form.get_by_label('Reason', exact=True).fill('Fictional cover')
         save_dialog(form, 'Give role')
-        tabs.get_by_role('tab', name='Role history', exact=True).click()
+        tabs.get_by_role('tab', name=re.compile('^Role history')).click()
         expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'history')
         expect(page.locator('.topbar .page-actions .button')).to_have_count(0)
-        expect(tabs.get_by_role('tab', name='Role history', exact=True).locator('.tab-count')).to_have_text(str(before + 1))
+        expect(tabs.get_by_role('tab', name=re.compile('^Role history')).locator('.tab-count')).to_have_text(str(before + 1))
         # Grouped by person: the name is the group heading, not repeated in each row (AC-02).
         def grant():
             page.get_by_label('Search access history', exact=True).fill(target['display_name'])
@@ -480,7 +480,7 @@ def test_a_configuration_change_says_what_it_made_in_the_toast_and_the_audit_log
     context, page = sign_in(browser, live_server, developer(h))
     try:
         navigate(page, 'configuration')
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Location types', exact=True).click()
+        config_section(page, 'Location types').click()
         page.locator('.config-pane .section-head').get_by_role('button', name='New location type').click()
         form = page.get_by_role('dialog')
         form.get_by_label('Name', exact=True).fill('Procedure room')

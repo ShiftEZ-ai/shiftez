@@ -1,6 +1,6 @@
 /** Tags (Configuration › Tags): one flat list of department tags. Members are references, so a
  *  rule, filter or saved view naming a tag includes whoever is a member at that moment. */
-import {bidi,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine} from './dom.js';
+import {shownName,bidi,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine} from './dom.js';
 import {working} from './loading.js';
 import {kindLabel,createLabel,purposeOf} from './config_kinds.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
@@ -43,8 +43,8 @@ export function tagUse(_ctx:Context,tag:Row){
 export function tagRef(ctx:Context,tag:Row,open?:(tag:Row)=>void):HTMLElement{
   const members=membersOf(ctx,tag.id);
   // A tag chip names itself ("#Name"): its hue only repeats its words, so it needs no key entry (dom.ts tagChip).
-  const chip=el('button',{type:'button',class:`tag-chip tag-ref duty-${colourOf(tag)}`,'data-lg-self':'','aria-label':`Tag ${tag.name}, ${plural(members.length,'member')}`},
-    el('span',{class:'chip-text'},'#',bidi(String(tag.name))),el('span',{class:'tag-count'},String(members.length)));
+  const chip=el('button',{type:'button',class:`tag-chip tag-ref duty-${colourOf(tag)}`,'data-lg-self':'','aria-label':shownName(['#'+tag.name,plural(members.length,'member')],'tag')},
+    el('span',{class:'chip-text'},'#',bidi(String(tag.name))),' ',el('span',{class:'tag-count'},String(members.length)));
   const summary=()=>[el('strong',{},'#'+tag.name),el('p',{class:'muted'},[kindsText(tag.labels||[])+' tag',plural(members.length,'member'),tagUse(ctx,tag).text].join(' · '))];
   const list=()=>members.length?el('ul',{class:'tag-member-list'},...members.slice(0,12).map(m=>el('li',{},memberName(ctx,m))),members.length>12?el('li',{class:'muted'},`and ${members.length-12} more`):null):emptyLine('No members yet.');
   hoverCard(chip,()=>[el('div',{class:'hovercard-body'},...summary(),list())]);

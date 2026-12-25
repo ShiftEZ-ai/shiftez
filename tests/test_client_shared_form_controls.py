@@ -970,8 +970,8 @@ process.exit(0);
 
 
 def test_branding_name_and_logo_uses_house_file_picker_section_headings_and_button(client_modules):
-    """Screen 4: Configuration Name and logo dialog uses house file pickers (no raw native file control),
-    section headings without <fieldset>/<legend>, house secondary button for 'Use default', and zero inline styles."""
+    """Screen 4: Configuration Name and logo uses house file pickers (no raw native file control) in ordinary setting
+    rows, 'Use default' as on every row, and zero inline styles."""
     out = run_node(client_modules, r"""
 const statusPayload = {
   can_edit: true,
@@ -1003,19 +1003,17 @@ globalThis.fetch = async () => ({
 });
 
 const branding = await import(MODULE_URL + 'branding_settings.js');
-const panel = await branding.brandingPanel();
+const host = {me: () => ({department: {id: 'd1', revision: 1}, organisation: {id: 'o1', revision: 1}}), may: () => true, saved: async () => {}, patched() {}, discard() {}, reload() {}, setLeave() {}, navigate() {}, calendars: () => [], opens: () => false};
+const panel = document.createElement('div');
 document.body.append(panel);
+await branding.brandingSection(panel, host, () => true);
 
-const editBtn = panel.querySelectorAll('button').find(b => b.textContent.trim() === 'Edit');
-editBtn.click();
-const dialog = document.querySelector('dialog.dialog');
-
-const sections = dialog.querySelectorAll('.brand-pick');
-const fieldsets = dialog.querySelectorAll('fieldset');
-const legends = dialog.querySelectorAll('legend');
+const sections = panel.querySelectorAll('.set-row').filter(r => r.querySelector('.brand-pick'));
+const fieldsets = panel.querySelectorAll('fieldset');
+const legends = panel.querySelectorAll('legend');
 
 const inspectPick = sec => {
-  const heading = sec.querySelector('h3.brand-pick-title');
+  const heading = sec.querySelector('.set-name');
   const reset = sec.querySelectorAll('button').find(b => b.textContent.trim() === 'Use default');
   const box = sec.querySelector('.file-input-box');
   const nativeInput = box?.querySelector('input.file-input-native');
@@ -1023,12 +1021,11 @@ const inspectPick = sec => {
   const nameReadout = box?.querySelector('.file-input-name');
   const label = nativeInput ? document.querySelector(`label[for="${nativeInput.id}"]`) : null;
   return {
-    tag: sec.tagName,
-    labelledBy: sec.getAttribute('aria-labelledby'),
+    labelledBy: sec.querySelector('.brand-pick').getAttribute('aria-labelledby'),
     headingId: heading?.id,
     headingText: heading?.textContent,
     resetClass: reset?.className,
-    resetHidden: reset?.hidden,
+    resetHidden: reset?.parentElement.hidden,
     hasFileBox: !!box,
     inputType: nativeInput?.type,
     inputTabIndex: nativeInput?.tabIndex,
@@ -1066,15 +1063,14 @@ const afterInvalid = {
   errorVisible: !sections[0].querySelector('.field-error[data-auto]')?.hidden,
 };
 
-// Clicking "Use default" clears the file, resets filename readout to "No file chosen", clears error, and hides Use default.
+// "Use default" clears the file, resets its readout to "No file chosen", clears the error and goes.
 const emblemReset = sections[0].querySelectorAll('button').find(b => b.textContent.trim() === 'Use default');
 emblemReset.click();
 const afterReset = {
   fileName: emblemName.textContent,
   inputInvalid: emblemInput.getAttribute('aria-invalid'),
   triggerInvalid: emblemTrigger.getAttribute('aria-invalid'),
-  resetHidden: emblemReset.hidden,
-  resetRowHidden: emblemReset.parentElement.hidden,
+  resetHidden: emblemReset.parentElement.hidden,
 };
 
 console.log(JSON.stringify({
@@ -1094,10 +1090,8 @@ console.log(JSON.stringify({
         ['Emblem', 'Wordmark'],
         ['Emblem image', 'Wordmark image'],
     ):
-        assert pick['tag'] == 'SECTION'
         assert pick['labelledBy'] == pick['headingId'] and pick['headingText'] == expected_title
-        assert 'button' in pick['resetClass'].split() and 'secondary' in pick['resetClass'].split()
-        assert 'ghost' not in pick['resetClass'].split()
+        assert 'link-button' in pick['resetClass'].split()
         assert pick['resetHidden'] is False
         assert pick['hasFileBox'] is True
         assert pick['inputType'] == 'file' and pick['inputTabIndex'] == -1
@@ -1122,7 +1116,6 @@ console.log(JSON.stringify({
         'inputInvalid': None,
         'triggerInvalid': None,
         'resetHidden': True,
-        'resetRowHidden': True,
     }
 
 
@@ -1136,9 +1129,8 @@ def test_app_css_styles_house_file_picker_and_branding_sections_cleanly():
     assert 'display:none' not in native_rule.group(1)
     assert '.file-input-box:has(.file-input-native[aria-invalid=true])' in css
     assert '.file-input-native)' in css  # excluded from the phone 44 px input target rule
-    assert '.brand-pick{' in css and 'border-top:1px solid var(--line)' in css
-    assert '.brand-pick-title{' in css
-    # Branding dialog must not use <fieldset> or ghost styling for Use default.
+    assert '.set-control.brand-pick{' in css
+    # Name and logo is ordinary setting rows: no <fieldset>, and no button of its own for Use default.
     src = BRANDING_TS.read_text(encoding='utf-8')
     assert "el('fieldset'" not in src
-    assert "button('Use default'" in src and "'secondary small'" in src
+    assert "button('Use default'" not in src

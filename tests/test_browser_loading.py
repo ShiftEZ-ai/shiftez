@@ -184,6 +184,7 @@ def test_page_skeleton_gives_way_to_content(browser, live_server, width, scheme)
         held = []
         page.route('**/api/requests/all*', lambda route: held.append(route))
         page.evaluate("location.hash='requests'")
+        wait_held(page, held)
         skeleton = page.locator('#main .loading.page-sk.sk-table')
         expect(skeleton).to_be_visible()
         expect(skeleton).not_to_have_class(re.compile(r'\bsk-wait\b'))

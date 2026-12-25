@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, wait_held  # noqa: F401
+from .test_browser import config_section, route_fetch, browser, live_server, sign_in, navigate, wait_held  # noqa: F401
 from .test_browser_fairness_dashboard import published_month, october, section
 from .test_browser_uiux_sessions import switch_account
 
@@ -15,7 +15,7 @@ def test_async_catalogue_row_history_explains_failure_and_can_retry(browser, liv
     page.on("pageerror", lambda error: errors.append(str(error)))
     try:
         navigate(page, "configuration")
-        page.get_by_role("button", name="Ranks", exact=True).click()
+        config_section(page, 'Ranks').click()
         pattern = "**/api/catalogues/categories/*/history"
         page.route(pattern, lambda route: route.abort())
         page.locator(".dt-more").first.click()
@@ -122,7 +122,7 @@ def test_async_row_action_discards_reply_after_signing_in_as_another_role(browse
     page.on("pageerror", lambda error: errors.append(str(error)))
     try:
         navigate(page, "configuration")
-        page.get_by_role("button", name="Ranks", exact=True).click()
+        config_section(page, 'Ranks').click()
         pattern = "**/api/catalogues/categories/*/history"
         page.route(pattern, lambda route: held.append((route, route_fetch(route))))
         page.locator(".dt-more").first.click()

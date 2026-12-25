@@ -85,17 +85,18 @@ def test_v08_journey_across_roles(browser, cp_server, h):
         page = open_as('admin')
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        pane.get_by_label('Wish points per person (0 = wishes off)', exact=True).fill('6')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        pane.get_by_label('Wish points per person', exact=True).fill('6')
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         pane.get_by_label('Coverage weight', exact=True).fill('50')
         pane.get_by_label('Fairness weight', exact=True).fill('30')
-        pane.get_by_role('tab', name='Advanced', exact=True).click()  # advisory strengths
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()  # advisory strengths
         pane.get_by_label('High strength (×)', exact=True).fill('12')
         expect(pane.get_by_label('Fair team-lead turns', exact=True)).to_have_count(0)  # a visible Fair share rule now
-        pane.get_by_label('Worst-off fairness emphasis (0–1)', exact=True).fill('0.6')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
-        expect(pane.get_by_label('Coverage weight', exact=True)).to_have_accessible_description('40%')  # 50 of 125
+        pane.get_by_label('Worst-off person in fairness', exact=True).fill('0.6')
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
+        expect(pane.get_by_label('Coverage weight', exact=True)).to_have_accessible_description(re.compile('^40% '))  # 50 of 125
         pane.get_by_role('button', name='Save defaults', exact=True).click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Journey: weigh coverage and fairness')

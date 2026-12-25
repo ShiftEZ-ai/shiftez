@@ -672,6 +672,12 @@ export function duration(seconds:number):string{
   return `${m} min`;
 }
 /** Avatar letters: the first letter of the first two words that start with one ("Dr" left out): "RA", "CD". */
+const begins=(text:string,words:string)=>text.startsWith(words)&&!/^[\p{L}\p{N}]/u.test(text.slice(words.length));
+/** A control's accessible name (WCAG 2.5.3): the words it shows, in the order shown, then what they leave out. `more` may
+ *  begin with the first of them, which is then not said twice. Put a space between the shown parts in the DOM too. */
+export const shownName=(shown:unknown[],more='')=>{const words=shown.map(x=>String(x??'').trim()).filter(x=>x&&x!=='—'),seen=words.join(', ');
+  if(!seen||!more||begins(more,seen))return more||seen;
+  return `${seen}: ${begins(more,words[0])?more.slice(words[0].length).replace(/^[\s,:·]+/,''):more}`;};
 /** The one avatar (audit C19): a person's initials in a disc, beside their name (so hidden from screen readers).
  *  `cls`: its variant (app.css .avatar.duty, .muted, .me). tests/test_name_guard.py keeps it the only one. */
 export const avatar=(name:string,cls='')=>el('span',{class:'avatar'+(cls?' '+cls:''),'aria-hidden':'true'},initials(name));
@@ -2781,13 +2787,15 @@ export function announce(message: string, polite = false) {
 }
 /** A settings page's one save control: a bar pinned above the status footer while `save` (the page's Save, disabled
  *  until something changes) is enabled, so a long form (Auto-schedule & scoring on a phone) saves from anywhere and
- *  shows it is unsaved. Save opens the page's reason dialog; Discard (same-button confirm) draws the page again. */
+ *  shows it is unsaved. Save opens the page's reason dialog; Discard (same-button confirm) draws the page again. The
+ *  bar names what changed when the page keeps it in `save.dataset.changes` (settings_changes.ts sayChanges). */
 export function saveBar(save:HTMLButtonElement,discard:()=>unknown):HTMLElement{
   save.classList.add('small');
-  const bar=el('div',{class:'form-footer save-bar',role:'region','aria-label':'Unsaved changes'},el('span',{class:'save-bar-state'},el('span',{class:'dirty-dot','aria-hidden':'true'}),'Unsaved changes'),
+  const what=el('span',{class:'save-bar-what'});
+  const bar=el('div',{class:'form-footer save-bar',role:'region','aria-label':'Unsaved changes'},el('span',{class:'save-bar-state'},el('span',{class:'dirty-dot','aria-hidden':'true'}),'Unsaved changes'),what,
     armed(button('Discard',discard,'ghost small'),'Discard?'),save);
-  const sync=()=>{bar.hidden=save.disabled;};sync();
-  new MutationObserver(sync).observe(save,{attributes:true,attributeFilter:['disabled']});
+  const sync=()=>{bar.hidden=save.disabled;what.textContent=save.dataset.changes||'';};sync();
+  new MutationObserver(sync).observe(save,{attributes:true,attributeFilter:['disabled','data-changes']});
   return bar;
 }
 /** Same-button confirm, only for an action that cannot be undone (D42; a reversible one acts at once with Undo): the
@@ -3455,8 +3463,16 @@ export function addedWords(before:string,value:string):string{
   const left=before.slice(from,before.length-to).split(/\s+/);
   return value.slice(from,value.length-to).split(/(\s+)/).filter(w=>{const at=w.trim()?left.indexOf(w):-1;if(at<0)return true;left.splice(at,1);return false;}).join('').trim();
 }
-/** What was typed in the fields of these windows or panels, before they close without asking: each field as it stood. */
-export const typedWords=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
+/** What a settings page would save, each as "name: new value", kept by its Save button (settings_changes.ts sayChanges):
+ *  a number, a switch or a choice is as much the person's own as words are, and says nothing without its name. */
+export const unsavedSettings=new WeakMap<Element,string[]>();
+/** What was typed in the fields of these windows or panels, before they close without asking: each field as it stood. A
+ *  settings page gives its unsaved changes together, by name; a text named there is not given twice. */
+export const typedWords=(scopes:readonly ParentNode[]):string[]=>{
+  const settings=[...new Set(scopes.flatMap(s=>[...s.querySelectorAll('.save-bar:not([hidden]) button')]))].flatMap(b=>unsavedSettings.get(b)||[]);
+  return [...(settings.length?[settings.join('\n')]:[]),...typedTexts(scopes).filter(w=>!settings.some(line=>line.endsWith(': '+w)))];
+};
+const typedTexts=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
   .map(f=>{const h=typedIn.get(f);if(!h?.own||h.before===f.value||!sameText(h.last,f.value))return '';
     return h.before&&f.matches(OTHERS_TEXT)?addedWords(h.before,f.value):f.value.trim();}).filter(Boolean);
 /** Gives them back once the form around them had to go: the words alone. */
@@ -4091,11 +4107,13 @@ export function configSectionLayout(options:{
   navItems:Child[];
   sectionKind:string;
   sectionLabel:string;
+  /** Above the section menu, outside its scroller (the settings search). */
+  finder?:HTMLElement;
 }):{skip:HTMLAnchorElement;layout:HTMLElement;nav:HTMLElement;pane:HTMLElement}{
   const skip=skipLink(SECTION_CONTENT_ID,`Skip to ${options.sectionLabel}`);
   const nav=el('nav',{class:'tabs config-nav','aria-label':options.navLabel},...options.navItems);
   const pane=el('div',{class:'config-pane',id:SECTION_CONTENT_ID,'data-kind':options.sectionKind,tabindex:-1});
-  const layout=el('div',{class:'config-layout'},nav,pane);
+  const layout=el('div',{class:'config-layout'},options.finder?el('div',{class:'config-side'},options.finder,nav):nav,pane);
   return {skip,layout,nav,pane};
 }
 

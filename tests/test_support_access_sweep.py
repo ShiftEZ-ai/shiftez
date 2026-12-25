@@ -16,6 +16,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 OPERATOR = OTHER + "operator"
 LEAVE_TYPE, CATEGORY = "SYNTHETIC_LEAVE_TYPE_77k", "sick"
 # The department's list of leave types names them all, and nobody who took one.
+TYPED = "SYNTHETIC_TYPED_WHY_AWAY_"  # what somebody types while they decide, change or cover an absence
 LEAVE_TYPE_LISTS = {"/api/leave-types", "/api/catalogues", "/api/bulk/collections"}
 
 
@@ -53,6 +54,48 @@ def test_a_valid_write_is_refused_to_support(prepared, key):  # noqa: F811
     assert changed(before, stored(world), ATTEMPT_RECORDS | RECEIPTS) == []
 
 
+def type_reasons(h, person):
+    """Say why somebody is away in every command that records, decides or covers an absence. Returns the texts by command."""
+    typed = {}
+
+    def why(kind):
+        return typed.setdefault(kind, f"{TYPED}{kind.replace('.', '_')}_{len(typed)}")
+
+    def at(day, clock="08:00"):
+        return f"2026-12-{day:02d}T{clock}:00+02:00"
+
+    def leave(day):
+        return h.command("staff", "request.create", {"person_id": h.seed["people"][0], "kind": "leave", "start": at(day),
+                                                     "end": at(day, "12:00"), "private_reason": "Synthetic private note"})["record"]
+
+    def away(day):
+        return h.command("coordinator", "availability.record", {"person_id": person, "kind": "recorded_leave", "start": at(day),
+                                                                "end": at(day, "12:00"), "private_reason": "Synthetic private note"})["record"]
+    asked, one, two = leave(1), leave(2), leave(3)
+    h.command("approver", "request.decide", {"decision": "approve", "reason": why("request.decide")}, asked["id"], asked["revision"])
+    h.command("approver", "request.decide_many", {"decision": "reject", "reason": why("request.decide_many"), "items": [
+        {"id": row["id"], "expected_revision": row["revision"], "source": "request"} for row in (one, two)]})
+    row = away(4)
+    row = h.command("coordinator", "availability.update", {"start": at(5), "end": at(5, "12:00"), "reason": why("availability.update")},
+                    row["id"], row["revision"])["record"]
+    h.command("coordinator", "availability.retract", {"reason": why("availability.retract")}, row["id"], row["revision"])
+    row = away(6)
+    people = {entry["id"]: entry for entry in h.get("coordinator", "/api/catalogues")["people"]}
+    # One text for the whole bulk change: the entry of the person's title carries it too.
+    h.command("coordinator", "bulk.apply", {"reason": why("bulk.apply"), "items": [
+        {"item_kind": "availability.update", "target_id": row["id"], "expected_revision": row["revision"],
+         "payload": {"start": at(7), "end": at(7, "12:00"), "reason": "Synthetic inner reason"}},
+        {"item_kind": "catalogue.update", "target_id": person, "expected_revision": people[person]["revision"],
+         "payload": {"catalogue": "people"}, "changes": [{"field": "title", "value": "Synthetic bulk title"}]}]})
+    rota = h.shift(h.workspace("Synthetic covered rota", "2026-12-13", "2026-12-20"), start=at(14), end=at(14, "12:00"), people=[person])["workspace"]
+    publication = h.publish(rota)["publication_id"]
+    shift, = h.get("coordinator", f"/api/publications/{publication}")["snapshot"]["shifts"]
+    # No separate absence reason: this text is also kept as the absence's own.
+    h.command("coordinator", "publication.change", {"kind": "absence", "shift_id": shift["id"], "reason": why("publication.change"),
+                                                    "assignment_id": shift["participants"][0]["id"]}, publication)
+    return typed
+
+
 @pytest.mark.timeout(300)
 def test_no_read_tells_support_why_anyone_is_away(tenants):  # noqa: F811
     """The department shows reasons in full, and an auditor there has just read them, so anything kept is warm."""
@@ -64,6 +107,7 @@ def test_no_read_tells_support_why_anyone_is_away(tenants):  # noqa: F811
         db.add(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["staff"], action="request.create",
                             target_id=m.uid(), reason="Absence reported", correlation_id="synthetic",
                             detail={"absence_category": CATEGORY}))
+    typed = type_reasons(h, h.seed["people"][1])
     auditor, support = h.client("auditor"), h.client(OPERATOR)
     into_support(owner, h.seed)
     assert support.get("/api/me").json()["department"]["leave_reason_display"] == "none"
@@ -73,12 +117,19 @@ def test_no_read_tells_support_why_anyone_is_away(tenants):  # noqa: F811
         if spec.expected_status("auditor") != 200:
             continue
         address, params = _resolve_path(path, world, spec), {**spec.params, **_dynamic_params(world, path)}
-        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *(() if path in LEAVE_TYPE_LISTS else (LEAVE_TYPE, type_id)))
+        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), *(() if path in LEAVE_TYPE_LISTS else (LEAVE_TYPE, type_id)))
         shown = text_body(auditor.get(address, params=params))
         told |= {secret for secret in secrets if secret in shown}
         reply = support.get(address, params=params)
         if reply.status_code != 200:
             problems.append(f"{path}: {reply.status_code} {reply.text[:120]}")
         problems += [f"{path} tells support {secret}" for secret in secrets if secret in text_body(reply)]
-    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON}, "the auditor reads them, so this test can fail"
+    for path, search in (("/api/audit", {"limit": 100}), ("/api/audit", {"fold": True}), ("/api/audit.csv", {}), ("/api/audit.jsonl", {})):
+        for command, text_typed in typed.items():
+            found, hidden = (text_body(client.get(path, params={**search, "q": text_typed})) for client in (auditor, support))
+            if text_typed not in found:
+                problems.append(f"{path} {search}: the auditor no longer finds the reason of {command}")
+            if hidden != text_body(support.get(path, params={**search, "q": "nothing holds these words"})):
+                problems.append(f"{path} {search}: a search tells support that the words of {command} are there")
+    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values()}, "the auditor reads them, so this test can fail"
     assert not problems, "\n".join(problems)

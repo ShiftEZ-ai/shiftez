@@ -215,7 +215,7 @@ export function gripHeadingName(h:Element,label=h.textContent?.trim()||''){
  *  reordered (moving a matrix's days would misread it). */
 type Sizing={reset:(key:string)=>(()=>void)|undefined;move:(key:string)=>{left:boolean;right:boolean;go:(by:-1|1)=>void}|undefined};
 const sizings=new WeakMap<HTMLTableElement,Sizing>();
-export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean}={}):Sizing{
+export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean;/** Keeps the widths under this name, whatever columns are drawn (days that change with the period). */store?:string}={}):Sizing{
   const had=sizings.get(table);if(had)return had;
   const head=table.tHead?.rows[0];
   const none:Sizing={reset:()=>undefined,move:()=>undefined};
@@ -226,7 +226,7 @@ export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean}={}):Siz
   if(!cols.length){sizings.set(table,none);return none;}
   const bodyRows=[...table.tBodies].flatMap(b=>[...b.rows]);
   const flat=[head,...bodyRows].every(r=>[...r.cells].every(c=>c.colSpan===1&&c.rowSpan===1&&c.tagName==='TD'||r===head))&&head.cells.length===cols.length;
-  const store='rota.cols.'+(table.className||'table')+':'+cols.map(c=>c.key).join('|');
+  const store='rota.cols.'+(o.store||(table.className||'table')+':'+cols.map(c=>c.key).join('|'));
   let kept:{w:Record<string,number>;o:string[]}={w:{},o:[]};
   try{const x=JSON.parse(localStorage.getItem(store)||'null');if(x&&typeof x==='object')kept={w:x.w&&typeof x.w==='object'?x.w:{},o:Array.isArray(x.o)?x.o:[]};}catch{/* nothing kept */}
   const write=()=>{try{if(Object.keys(kept.w).length||kept.o.length)localStorage.setItem(store,JSON.stringify(kept));else localStorage.removeItem(store);}catch{/* not kept */}};

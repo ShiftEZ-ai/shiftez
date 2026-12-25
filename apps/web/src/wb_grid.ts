@@ -2,10 +2,10 @@
  *  checks and edits; this only dresses what it drew, so nothing it can do is lost. */
 import {el,overflowMore} from './dom.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
-import type {GridLook,HeadBy,SummaryCell} from './planner_week.js';
+import type {HeadBy,SummaryCell} from './planner_week.js';
 import type {Row} from './types.js';
 
-const HEAD_ICON:Record<HeadBy,WbIcon>={service:'stethoscope',type:'clipboard-list',location:'map-pin',time:'clock',person:'user',rank:'award',programme:'graduation-cap',tag:'tag',none:'calendar-days'};
+export const HEAD_ICON:Record<HeadBy,WbIcon>={service:'stethoscope',type:'clipboard-list',location:'map-pin',time:'clock',person:'user',rank:'award',programme:'graduation-cap',tag:'tag',none:'calendar-days'};
 /** The icon of a part of the day, by the hour a duty starts. */
 export const hourIcon=(hour:number):WbIcon=>hour<5||hour>=21?'moon':hour<11?'sunrise':hour<16?'sun':'sunset';
 /** A small tinted tile: an icon that stands beside a name, never alone. */
@@ -23,8 +23,3 @@ export function summaryNodes(o:SummaryCell):HTMLElement[]{
   const rest=bad.length-NAMED;
   return [...bad.slice(0,NAMED).map(pill),...(rest>0?[overflowMore(rest,['session to fix','sessions to fix'],{all:bad.length,cls:'wg-bad-more',list:()=>bad.map(pill)})]:[])];
 }
-export const gridLook=():GridLook=>({
-  heading:(toggle,by,open)=>toggle.prepend(wbIcon(open?'chevron-down':'chevron-right',14),iconTile(HEAD_ICON[by])),
-  row:(head,hour)=>head.prepend(iconTile(hourIcon(hour))),
-  summary:summaryNodes,
-});

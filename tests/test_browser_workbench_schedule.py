@@ -56,3 +56,62 @@ def test_closed_group_names_the_session_to_fix_and_opens_it(browser, live_server
         expect(page.locator('.wk-panel')).to_be_visible()
     finally:
         context.close()
+
+
+def test_people_panel_fills_an_open_place(browser, live_server, h):
+    """An open place is filled from the panel under the grid, from the server's own answers."""
+    from .test_browser_schedule import october, show
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        route = f"schedule/week/2026-10-14?edit={d['id']}"
+        show(page, route)
+        expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
+        expect(page.locator('.wg-bench')).to_have_count(0)
+        show(page, route + '&look=new')
+        grid, bench = page.locator('#schedule-view.wb-schedule .wk-grid'), page.locator('.wg-bench')
+        # Everyone's duties first, on the grid's own days.
+        expect(bench.get_by_role('gridcell').first).to_be_visible()
+        expect(bench.locator('.wg-duty').first).to_be_attached()
+        gap = grid.locator('.pchip.gap[data-shift]').first
+        shift = gap.get_attribute('data-shift')
+        gap.click()
+        put = bench.get_by_role('button', name=re.compile(r'^Put .* here$'))
+        expect(put.first).to_be_visible(timeout=30000)
+        expect(bench.locator('.wg-pbody')).not_to_have_attribute('aria-busy', 'true')
+        expect(page.locator('.wk-panel')).to_have_count(0)
+        before = grid.locator(f'button.pchip[data-assignment][data-shift="{shift}"]').count()
+        put.first.click()
+        expect(grid.locator(f'button.pchip[data-assignment][data-shift="{shift}"]')).to_have_count(before + 1, timeout=30000)
+        # The place is filled, so the panel shows everyone again.
+        expect(page.locator('.wg-bench').get_by_role('button', name='Everyone')).to_have_count(0)
+        saved = next(s for s in h.get('coordinator', f"/api/workspaces/{d['id']}")['shifts'] if s['id'] == shift)
+        assert len(saved['participants']) == before + 1
+    finally:
+        context.close()
+
+
+def test_people_panel_folds_and_sizes_from_the_keyboard(browser, live_server, h):
+    from .test_browser_schedule import october, show
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        bench = page.locator('.wg-bench')
+        grip = bench.get_by_role('separator', name='Height of the people panel')
+        height = bench.bounding_box()['height']
+        grip.focus()
+        page.keyboard.press('ArrowUp')
+        assert bench.bounding_box()['height'] > height
+        # Its days stand under the grid's.
+        day = page.locator('#schedule-view .wk-grid .wk-cell').first.bounding_box()
+        below = bench.get_by_role('gridcell').first.bounding_box()
+        assert abs(day['x'] - below['x']) <= 1 and abs(day['width'] - below['width']) <= 1
+        bench.get_by_role('button', name='Hide people').click()
+        expect(bench.get_by_role('gridcell')).to_have_count(0)
+        show_people = page.locator('.wg-bench').get_by_role('button', name='Show people')
+        expect(show_people).to_be_focused()
+        show_people.click()
+        expect(page.locator('.wg-bench').get_by_role('gridcell').first).to_be_visible()
+    finally:
+        context.close()

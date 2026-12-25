@@ -1,5 +1,6 @@
 import {byValue,dutyTime,personTags,priorityTag,type Dim,DIMENSIONS} from './schedule_dimensions.js';
 import type {LiveHost} from './autoschedule_live.js';
+import type {BenchHost} from './wb_bench.js';
 import {onlyRotaCoordinator} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
@@ -192,7 +193,9 @@ export type HeadBy=Dim|'none';
 export type SummaryCell={shut:boolean;sessions:Row[];have:number;need:number;state:'short'|'over'|'ok';note:string;trouble:(s:Row)=>boolean;words:(s:Row)=>string;hour:(s:Row)=>number;open:(s:Row)=>void};
 /** The new Schedule's dressing of the Week grid (wb_grid.ts): it adds to the headings this grid drew, never to what they do. */
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean)=>void;row:(head:HTMLElement,hour:number)=>void;
-  summary:(cell:SummaryCell)=>HTMLElement[]};
+  summary:(cell:SummaryCell)=>HTMLElement[];
+  /** What stands under the grid on its days (the people panel), and the choice of a place to fill in it: false leaves it
+   *  to the session panel. */under:(host:BenchHost)=>HTMLElement|null;fill:(workspace:string,shift:string,replace?:string)=>boolean};
 /** Collapsed group heads: saved with the view (PlannerViewSettings.collapsed, SI-35). */
 export const collapsed=new Set<string>();
 /** Properties the Week grid shows beside each row (rowFacts), never on a person's chip. */
@@ -384,7 +387,7 @@ const ruleCache=new Map<string,Promise<Row>>();
 const asks=askRegistry((body,o)=>fillOptions(body,o));
 onSessionReset(()=>{ruleCache.clear();asks.reset();});
 /** A surface closed (the Fix list dock or session panel): release only its consumer. */
-export const stopAsking=(surface:'fix'|'panel')=>asks.stop(surface);
+export const stopAsking=(surface:'fix'|'panel'|'bench')=>asks.stop(surface);
 
 let redrawCurrent:((opener?:string,panelOnly?:boolean)=>void)|null=null;
 /** Whatever the open panel explains stays highlighted in every view (dom.ts panelHighlight): its session, or (Why › A
@@ -837,7 +840,10 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     if(!ruleCache.has(key))ruleCache.set(key,get<Row>(`/api/workspaces/${w.id}/shifts/${s.id}/rules`).catch(e=>{ruleCache.delete(key);throw e;}));
     return ruleCache.get(key)!;
   }
-  function openPanel(next:Omit<Panel,'workspace'>){const active=document.activeElement,from=active instanceof HTMLElement&&active!==document.body&&!active.closest('.wk-panel')?focusKey(active):'';
+  function openPanel(next:Omit<Panel,'workspace'>,here=false){
+    // The new Schedule fills an open place in its people panel; the session panel keeps the rest (a lead, an issue, a search).
+    if(!here&&next.kind==='fill'&&next.shift&&!next.issue&&!next.more&&!next.q&&(next.replace||openPlaces(coverOf(held()).get(next.shift)))&&weekView.look?.fill(w.id,next.shift,next.replace))return;
+    const active=document.activeElement,from=active instanceof HTMLElement&&active!==document.body&&!active.closest('.wk-panel')?focusKey(active):'';
     const show=()=>{panel={workspace:w.id,...next};redrawCurrent?.(from,true);};leave(()=>{claimSlot();if(hooks.onPanel)hooks.onPanel(show);else show();});}
   /** `byPerson` with the focus on nothing: it goes back to what opened the panel, else to the session it showed, else to the grid. */
   function closePanel(byPerson=false){const lost=byPerson&&document.activeElement===document.body,shown=panel?.shift||'';
@@ -1657,7 +1663,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const range=from<0?[boxes[at]]:boxes.slice(Math.min(from,at),Math.max(from,at)+1),on=from<0?!boxes[at].checked:true;
     for(const b of range)if(b.checked!==on){b.checked=on;b.dispatchEvent(new Event('change',{bubbles:true}));}
     anchor=id;});
-  layout.prepend(scroller);
+  const under=!bands&&!weekView.forPrint&&hooks.editable&&!hooks.open?weekView.look?.under({ctx,data,days,hooks,key,grid,dayOf,hour,time,
+    session:s=>openPanel({kind:'session',shift:s.id}),person:(s,assignment)=>openPanel({kind:'person',shift:s.id,assignment}),
+    fill:(s,replace,q)=>openPanel({kind:'fill',shift:s.id,replace,q},true)}):null;
+  layout.prepend(under?el('div',{class:'wg-split'},scroller,under):scroller);
   root.append(grid_key.root);
   return root;
 }
@@ -2004,7 +2013,7 @@ function onGrid(shift:Row,leaving:(string|undefined)[],joining=''){
     }
   };
 }
-type Duty={s:Row;parts:[number,number][]};
+export type Duty={s:Row;parts:[number,number][]};
 /** The Planner's sessions: `rota` is everything shown to this account (person facts); `unfiltered` is what the grid
  *  starts from, after My duties (`mine`: the viewer's person id) and the draft-only List view, before the toolbar's filters. */
 export function plannerSessions(shifts:PlannerSession[],mine:string|null,listDraft:boolean){
@@ -2303,6 +2312,19 @@ export const reasonRefusal=(code:string):'retry'|'final'|null=>['PERSON_UNAVAILA
  *  Coordinator's: shown, never offered as a change the server then refuses. */
 const heldFixed=(hooks:WeekHooks,p:Row)=>!!hooks.fixedHeld&&!!p.fixed;
 const FIXED_HELD='Fixed assignment. Only the Rota Coordinator changes it on this rota.';
+/** The new Schedule's people panel (wb_bench.ts): the same ask, save and refusals as the session panel, for one place. */
+export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace=''){
+  const key=`${w.id}:${w.revision}:${shift.id}:${replace}:`;
+  const held=asks.held('bench',key,()=>({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision,...(replace?{replace_assignment_id:replace}:{})}));
+  return {held,forget:()=>asks.forget(key),
+    /** True once saved; a refusal is said, and the rota read again when it moved on. */
+    assign:async(candidate:Row,result:Row):Promise<boolean>=>{
+      try{const saved=await assignCandidate(w,shift,candidate,result);asks.forget(key);panelSaved(hooks,null,saved);return true;}
+      catch(error){asks.forget(key);
+        if(error instanceof ReconcileRefusal){notify(error.message,'warning');void hooks.refresh().catch(reportError);}
+        else notify((error as Error).message,'error',undefined,error);
+        return false;}}};
+}
 /** Who can take a place (the draft fill panel, and Replace or Add on a published session): the server's candidates in its
  *  order, searchable, with their facts. The first who passes every rule is the one primary Assign; each Assign is named
  *  after its person. "Break rule and assign" (RUL-E04: a reason, then the armed confirm) only where `breakable` allows:

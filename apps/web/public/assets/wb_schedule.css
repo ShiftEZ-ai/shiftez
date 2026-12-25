@@ -62,7 +62,60 @@
 .wb-schedule .wk-cell>.team-box .tm-kids .pchip{background:color-mix(in srgb,var(--duty-bg) 45%,var(--surface))}
 
 /* Something wrong is red, dashed only for an open place. */
+.wb-schedule .wk-cell .pchip.gap{container-type:normal}
+.wb-schedule .wk-cell>.wk-open-row{flex:0 1 auto}
+/* The mark beside the names says it, and reads it out. */
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark)>.wk-coverage-state[aria-label]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .wb-schedule .pchip.gap{background:transparent;border-color:var(--err);color:var(--err-text)}
 .wb-schedule .pchip.gap:hover{background:var(--err-soft)}
 .wb-schedule .pchip:has(>.iss-mark:not(.warning)){background:var(--err-soft);color:var(--err-text)}
+
+/* The people panel under the grid (wb_bench.ts), on the grid's own columns. */
+.wg-split{flex:1;align-self:stretch;min-width:0;min-height:0;display:flex;flex-direction:column}
+.wg-split>.wk-scroller{flex:0 1 auto;max-height:none}
+.wg-bench{position:relative;flex:0 0 auto;display:flex;flex-direction:column;height:calc(var(--wg-share,.4) * 100%);min-height:0}
+.wg-bench.folded{height:auto}
+.wg-grip{position:absolute;inset-inline:0;top:0;height:var(--space-2);cursor:row-resize;touch-action:none;display:grid;place-items:center}
+.wg-grip::before{content:'';width:var(--space-9);height:3px;border-radius:var(--r-full);background:var(--line-2)}
+.wg-grip:hover::before,.wg-grip:focus-visible::before{background:var(--accent)}
+.wg-grip:focus-visible{outline:none}
+.wg-bench.folded>.wg-grip{display:none}
+.wg-mid{flex:none;display:flex;align-items:center;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-1) var(--space-1)}
+.wg-title{display:flex;align-items:center;gap:var(--space-2-5);min-width:0;font-size:var(--text-sm)}
+.wg-name{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0;min-height:28px;padding:0 var(--space-1);border:0;border-radius:var(--r-sm);background:none;color:var(--ink);font:inherit}
+button.wg-name{cursor:pointer;color:var(--accent-text)}
+button.wg-name:hover{background:var(--hover)}
+.wg-say{color:var(--muted);white-space:nowrap}
+.wg-gap{flex:1}
+.wg-pscroll{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);isolation:isolate}
+.wg-pbody{min-width:var(--wg-width,100%)}
+.wg-pr{display:grid;grid-template-columns:var(--wg-cols);content-visibility:auto;contain-intrinsic-size:auto 41px}
+.wg-pr>*{border-bottom:1px solid var(--line-soft);min-width:0}
+.wg-pr>*+*{border-inline-start:1px solid var(--line-soft)}
+.wg-ph{position:sticky;inset-inline-start:0;z-index:1;display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2) var(--space-1) var(--space-3);background:var(--surface)}
+.wg-pn{flex:1;min-width:0;display:grid;font-size:var(--text-sm)}
+.wg-pn strong{font-weight:600}
+.wg-pn small{font-size:var(--text-2xs);color:var(--muted)}
+.wg-ph.stopped strong{color:var(--ink-2);font-weight:500}
+.wg-ph.stopped small{color:var(--err-text)}
+.wg-load{flex:none;font-size:var(--text-2xs);font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.wg-pc{position:relative;display:flex;flex-flow:row wrap;align-content:center;align-items:center;gap:var(--pill-gap);min-height:40px;padding:var(--space-1) var(--space-1-5)}
+.wg-pc.here{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.wg-duty,.wg-put,.wg-stop{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:100%;min-height:var(--pill-h);padding:0 var(--space-1-5);border:1px solid transparent;border-radius:var(--pill-r);font:inherit;font-size:var(--pill-fs);cursor:pointer}
+.wg-duty{background:var(--duty-bg);color:var(--duty-ink)}
+.wg-duty:hover{border-color:var(--duty)}
+.wg-duty.clash{border-color:var(--err);background:var(--err-soft);color:var(--err-text)}
+.wg-put{border:1px dashed var(--accent);background:var(--surface);color:var(--accent-text);font-weight:600}
+.wg-put:hover{background:var(--accent-soft)}
+.wg-put.warn{border-color:var(--warn);color:var(--warn-text)}
+.wg-stop{background:none;color:var(--muted)}
+.wg-stop:hover{background:var(--hover);color:var(--ink)}
+.wg-pc>button:focus-visible,button.wg-name:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.wg-pbody[aria-busy=true] .wg-put{opacity:.6;cursor:progress}
+.wg-pc:is(.leave,.leave-soft){background-image:repeating-linear-gradient(135deg,var(--line-soft) 0 1px,transparent 1px 6px)}
+.wg-pc.leave-soft{background-size:auto;opacity:.8}
+.wg-pg{position:sticky;top:0;z-index:2;padding:var(--space-1) var(--space-3);background:var(--subtle);border-bottom:1px solid var(--line-soft);font-size:var(--text-xs)}
+.wg-pg strong{position:sticky;inset-inline-start:var(--space-3);font-weight:600}
+.wg-pg small{color:var(--muted);font-weight:500}
+.wg-wait{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3);color:var(--muted);font-size:var(--text-sm)}
 }

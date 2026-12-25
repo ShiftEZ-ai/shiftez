@@ -1505,7 +1505,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(s.locked){const unlock=hooks.editable&&hooks.lock?hooks.lock:null,why=unlock&&hooks.sessionsHeld?el('span',{class:'sr-only',id:`wk-lock-why-${++lockWhySerial}`},onlyRotaCoordinator('lock')):null,
       mark=unlock?el('button',{type:'button',class:'wk-lock','data-shift':s.id,'data-export-skip':'','aria-label':`Unlock ${s.type_snapshot.name} at ${formatTime(s.start,zone)} on ${formatDate(s.start,zone)}`,
         ...(why?{'aria-disabled':'true','aria-describedby':why.id,'data-tip':why.textContent}:{'data-tip':'Locked: auto-schedule keeps it as it is. Click to unlock.'})},icon('lock'),why)
-        :el('span',{class:'wk-lock','data-export-skip':'','data-tip':'Locked session · kept as-is by auto-schedule','aria-label':'Locked session'},icon('lock'));
+        :el('span',{class:'wk-lock','data-export-skip':'','data-tip':'Locked session · kept as-is by auto-schedule',role:'img','aria-label':'Locked session'},icon('lock'));
       out.push(key.mark(mark,'locked',el('span',{class:'lg-mark lg-icon','aria-hidden':'true'},icon('lock')),'Locked: kept as-is by auto-schedule'));}
     const clash=clashMark(s,hooks.refresh,()=>sessionNow(s.id));
     if(clash)out.push(key.mark(clash,'clash',CLASH_SWATCH(),CLASH_WORDS));
@@ -2305,7 +2305,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
   const {result,list,search,issue}=o,breakable=o.breakable||((c:Row)=>c.override_allowed===true);
   if(result.replace_refusal){list.replaceChildren(note(`${result.replace_refusal}.`,'info'));return;}
   const supervisorPick=(c:Row,plan:StaffingSupervisionPlan)=>o.supervisorPick?.(c,plan,render)||'';
-  let warnOpen=false;
+  let warnOpen=false,whole=false;
   const warned=(d:HTMLDetailsElement)=>{d.addEventListener('toggle',()=>{warnOpen=d.open;});return d;};
   const render=()=>{
     const q=search.value.trim().toLowerCase();
@@ -2339,7 +2339,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f),...findingMetaTags(f)))),
         choose?supervisorPick(c,plan!):'');
     };
-    const limit=search.value?50:o.limit||8;
+    const limit=whole?Infinity:search.value?50:o.limit||8;
     list.replaceChildren(
       result.issue_gone?note('The rota was checked again and this issue changed. Everyone who can work the session is listed; open the Fix list for its current causes.'):'',
       // Nobody listed resolves it on their own (the server said so for each): said once, before the people, with the
@@ -2350,8 +2350,8 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         // How the list is worked out: contextual help, not a paragraph under it (S-10).
         result.basis?el('button',{type:'button',class:'icon-button bare','aria-label':'How this list is worked out','data-help':'','data-tip':result.basis},icon('help')):''),
       ...(ok.length?ok.slice(0,limit).map((c:Row,i:number)=>card(c,'ok',i===0)):result.provisional_page?[]:q?[emptyLine(rows.length?'No people who pass every rule match this search.':'No people match this search.',button('Clear search',()=>{search.value='';o.onSearch?.('');render();search.focus();},'secondary small'))]:[emptyLine('Nobody passes every rule for this session.')]),
-      ok.length>limit?moreButton(`Show all ${ok.length}`):'',
-      ...(!warn.length?[]:!o.brief?[el('h3',{class:'wk-h3'},'Would add a warning · '+warn.length),...warn.slice(0,limit).map((c:Row)=>card(c,'warn'))]
+      ok.length>limit?moreButton('ok',ok.length,limit):'',
+      ...(!warn.length?[]:!o.brief?[el('h3',{class:'wk-h3'},'Would add a warning · '+warn.length),...warn.slice(0,limit).map((c:Row)=>card(c,'warn')),...(warn.length>limit?[moreButton('warn',warn.length,limit)]:[])]
         // UIUX-AUDIT L21: in the Fix list the people who fit stay the one choice; who would add a warning folds behind its
         // count (open when nobody fits), and stays open across a redraw once opened.
         // Live check F4: the count and the rows are one array (everyone behind the fold, which is closed until opened).
@@ -2374,8 +2374,10 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         blocked.length>(q?100:60)?el('p',{class:'muted'},`Search to see the other ${blocked.length-(q?100:60)}.`):''):'',
       '');
   };
-  const moreButton=(text:string)=>{const b=el('button',{type:'button',class:'link-button'},text);b.addEventListener('click',()=>{search.value=' ';render();search.value='';});return b;};
-  search.addEventListener('input',()=>{o.onSearch?.(search.value);render();});
+  /** Everyone, and the focus on the first person who was not there. */
+  const moreButton=(tone:'ok'|'warn',total:number,from:number)=>{const b=el('button',{type:'button',class:'link-button'},`Show all ${total}`);
+    b.addEventListener('click',()=>{whole=true;render();list.querySelectorAll<HTMLElement>(`.wk-cand.${tone}`)[from]?.querySelector<HTMLElement>('button,select')?.focus();});return b;};
+  search.addEventListener('input',()=>{whole=false;o.onSearch?.(search.value);render();});
   /** RUL-E04: breaking a mandatory rule (leave, time away, protected time, an "at most 0" line) is a manual, reasoned
    *  decision: a required reason, then the same-button armed confirm. The blocking issue stays visible after saving. */
   function breakRule(candidate:Row,opener:HTMLButtonElement){

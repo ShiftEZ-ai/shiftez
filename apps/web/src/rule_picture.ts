@@ -80,7 +80,7 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
     // Spoken as it is drawn, then the line's own sentence.
     const shown=[pref?'prefer':'',l.miss||askWords(l),l.miss?'':unit,name,l.idle?TERMS.covered.toLowerCase():''].filter(Boolean);
     const b=el('button',{type:'button',class:'rg-step pic-block'+(pref?' is-pref':'')+(l.idle?' is-idle':'')+(l.lock?' is-lock':'')+(l.miss?' is-miss':'')+(o.pointed===l.id?' is-pointed':''),...(tint?{'data-tint':String(tint)}:{}),'data-line':l.id,'data-row':l.id,
-      'aria-label':shownName([shown.join(' ')],[l.says,l.lock?'safety, always mandatory':'',l.idle?TERMS.covered.toLowerCase():'',l.miss?`cannot be met: ${l.miss}`:''].filter(Boolean).join('. ')),'data-tip':l.says},
+      'aria-label':shownName([shown.join(' ')],[l.says,l.lock?'safety, always mandatory':'',l.miss?`cannot be met: ${l.miss}`:''].filter(Boolean).join('. ')),'data-tip':l.says},
       l.lock?icon('lock'):'',pref?el('small',{},'prefer'):'',' ',el('b',{},l.miss||askWords(l)),' ',unit&&!l.miss?el('small',{},unit):'',' ',name?el('span',{class:'rg-name'},name):'',' ',l.idle?el('small',{},TERMS.covered.toLowerCase()):'',l.more?el('small',{'aria-hidden':'true'},'+'):'');
     b.addEventListener('click',()=>o.open([{id:l.id,place},...twins],b));return b;};
   const daysWords=(l:PicLine)=>[l.days?daysText(l.days,order):'',l.hours].filter(Boolean).join(' ');

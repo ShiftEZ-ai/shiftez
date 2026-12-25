@@ -127,4 +127,4 @@ def test_a_block_is_spoken_as_it_is_drawn_then_in_full(client_modules):
     got = run(client_modules, """const el=P.rulePicture(P.pictureOf(payload,[0,1,2,3,4,5,6]),{open(){},pointed:null,all:true,showAll(){}});
 console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.textContent.replace(/\\s+/g,' ').trim(),b.getAttribute('aria-label')])));""", lines)
     assert got == [['≤ 4 / week', '≤ 4 / week: Resident: at most 4 duties per calendar week. safety, always mandatory'],
-                   ['prefer ≤ 6 / week covered', 'prefer ≤ 6 / week covered: Everyone: at most 6 duties per calendar week. covered']]
+                   ['prefer ≤ 6 / week covered', 'prefer ≤ 6 / week covered: Everyone: at most 6 duties per calendar week']]

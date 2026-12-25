@@ -135,7 +135,7 @@ def _part_path(target):
     return result
 
 
-def _xlsx(data, prepared):
+def _xlsx(data, prepared, *, times=True):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -173,7 +173,7 @@ def _xlsx(data, prepared):
                 pattern = re.sub(r'"[^"]*"|\\.|\[[^]]*\]', '', formats.get(fmt, '')).lower()
                 if fmt in {*range(14, 18), 22, *range(27, 37), *range(50, 59)} or re.search('[yd]', pattern):
                     date_styles.add(index)
-                    if fmt == 22 or re.search('[hs]', pattern):
+                    if times and (fmt == 22 or re.search('[hs]', pattern)):
                         stamp_styles.add(index)  # shows a time beside its date
                 elif fmt in {*range(18, 22), 45, 46, 47} or re.search('[hs]', pattern):
                     time_styles.add(index)
@@ -233,8 +233,14 @@ def _xlsx(data, prepared):
                 _store(prepared, name, row, col, raw, reason)
 
 
-def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None):
-    """Keep bounded source values and exact references for deterministic/AI validation."""
+def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True):
+    """Keep bounded source values and exact references for deterministic/AI validation.
+
+    `times`: whether a workbook cell with a date and a time keeps its time.
+    The score check wants the time: a duty has a start and an end.
+    The leave import wants the day: leave is entered by whole days, and other programs write a day as its midnight.
+    Staff and session imports take CSV text and the sheet takes pasted text, so neither comes through here.
+    """
     if not data:
         raise EmptySpreadsheet('Files must contain data and be at most 10 MiB')
     if len(data) > MAX_FILE_BYTES:
@@ -246,7 +252,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
     extension = PurePath(filename).suffix.casefold()
     if extension == '.xlsx':
         try:
-            _xlsx(data, prepared)
+            _xlsx(data, prepared, times=times)
         except (ValueError, OverflowError, TypeError, zipfile.BadZipFile) as exc:
             if isinstance(exc, ScoreCheckParseError):
                 raise

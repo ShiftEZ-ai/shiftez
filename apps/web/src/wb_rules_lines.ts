@@ -192,16 +192,17 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     box.addEventListener('click',ev=>{if(!(ev.target as HTMLElement).closest('button,a,[role=button]'))run();});return box;}
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */
   function clash(g:Issue[],a:RuleLine,b:RuleLine):HTMLElement[]{
-    const win=(first:boolean)=>()=>{r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* Settled with the first of the group: a line of another clinic may have moved since the last check. */if(w&&loser&&saysAll(w,loser))loser.who=without(loser.who,w.who);}});};
-    const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!leftOut(w.who)&&(!loser.who||loser.who.match!=='any'||loser.who.conditions.length===1);
+    // A press settles only what the server found in the lines as they stand: after an edit there is none until its check has answered.
+    const win=(first:boolean)=>()=>{if(r.unsettled())return;r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* Settled with the first of the group: a line of another clinic may have moved since the last check. */if(w&&loser&&saysAll(w,loser)&&keepsGroup(loser))loser.who=without(loser.who,w.who);}});};
+    const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!r.unsettled()&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!leftOut(w.who)&&keepsGroup(loser);
     const mine=(l:RuleLine)=>l.numbers.max?.value??null,floor=(l:RuleLine)=>l.numbers.min?.value??null;
     const strict=mine(a)!=null&&mine(b)!=null?Math.min(mine(a)!,mine(b)!):floor(a)!=null&&floor(b)!=null?Math.max(floor(a)!,floor(b)!):null;
     const one=(l:RuleLine,o:RuleLine,first:boolean)=>can(l,o)?side(l,win(first),`This number wins: line ${lines().indexOf(l)+1}`,'This number wins for the people both lines reach. It joins your changes until you propose it.'):side(l,()=>r.open(l.id),`Open line ${lines().indexOf(l)+1}`,'Open this line');
     const keep=el('button',{type:'button',class:'wr-pickside is-now','data-tip':'What happens now'},strict==null?wbIcon('check',16):el('b',{},String(strict)),el('span',{},'Keep both, stricter counts'));
     keep.addEventListener('click',()=>desk.list().acknowledge(g));
     // A must can win over a wish, never the other way round: said where the choice is missing.
-    const held=r.editable&&(losesAMust(a,b)||losesAMust(b,a));
-    return [one(a,b,true),one(b,a,false),...(desk.list().canEdit?[keep]:[]),...(held?[el('small',{class:'muted'},'The mandatory number always counts.')]:[])];
+    const waits=r.editable?r.unsettled():'',held=r.editable&&(losesAMust(a,b)||losesAMust(b,a));
+    return [one(a,b,true),one(b,a,false),...(desk.list().canEdit?[keep]:[]),...(waits?[el('small',{class:'muted',role:'status'},waits)]:held?[el('small',{class:'muted'},'The mandatory number always counts.')]:[])];
   }
   function reveal(id:string){opened=id;const l=lineOf(id);if(!l||placeAt.get(e.id)===placeKey(l)&&(!held.has(id)||asTable.has(e.id)))return;placeAt.set(e.id,placeKey(l));refresh();}
   const setTable=(on:boolean)=>{on?asTable.add(e.id):asTable.delete(e.id);refresh();};
@@ -230,6 +231,9 @@ export const saysAll=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).every(([
   &&placeKey(w)===placeKey(o)&&same(w.measure,o.measure)&&same(w.period,o.period)&&same(w.settings||{},o.settings||{})&&same(w.source_bindings||{},o.source_bindings||{})&&same(w.apply_max_deficit,o.apply_max_deficit)
   &&daysOf(o).every(d=>daysOf(w).includes(d))&&(wholeDay(w)||w.start_time===o.start_time&&w.end_time===o.end_time)
   &&(!w.starts_on||!!o.starts_on&&o.starts_on>=w.starts_on)&&(!w.ends_on||!!o.ends_on&&o.ends_on<=w.ends_on)&&w.calendar_entry_id==null;
+/** Whether a line stays as specific as it is when people are left out of it. One for everyone would become a line for a
+ *  group, which takes the number of every other line for everyone (rule_lines.tier); in an "any of" list nobody can be left out. */
+export const keepsGroup=(o:RuleLine)=>!!o.who?.conditions?.length&&(o.who.match!=='any'||o.who.conditions.length===1);
 /** The people a who names as one simple condition, which another line can leave out; null when it is more than that. */
 const leftOut=(t:Conditions|null|undefined):Condition|null=>{const c=t?.conditions?.length===1?t.conditions[0]:null;return c&&!('conditions' in c)&&(c.op||'any')==='any'&&c.values?.length&&c.value==null&&!c.entry_names?.length?c:null;};
 /** A who that also leaves out the people another names. */

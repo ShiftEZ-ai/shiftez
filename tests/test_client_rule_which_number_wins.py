@@ -87,3 +87,37 @@ def test_a_number_wins_only_over_one_it_can_stand_in_for(client_modules):
 def test_it_also_holds_at_the_same_places_for_all_the_days_and_counts_the_same_way(client_modules, winner, loser, wins):
     pair = tuple({'id': i, 'numbers': {'max': number(n)}, **more} for i, n, more in (('w', 5, winner), ('o', 4, loser)))
     assert answers(client_modules, [pair]) == [[wins, False]]
+
+
+def named(field, *values, op='any'):
+    return {'field': field, 'op': op, 'values': list(values)}
+
+
+WINNERS = {'a rank': named('category_ids', 'rank-1'), 'a tag': named('tags', 'tag-1'), 'a person': named('person_ids', 'ana')}
+LOSERS = {  # who the losing line names, and whether people can be left out of it
+    'everyone': (None, False),
+    'everyone, written as an empty list': ({'match': 'all', 'conditions': []}, False),
+    'a rank': ({'match': 'all', 'conditions': [named('category_ids', 'rank-2')]}, True),
+    'a tag': ({'match': 'all', 'conditions': [named('tags', 'tag-2')]}, True),
+    'people': ({'match': 'all', 'conditions': [named('person_ids', 'ana', 'ben')]}, True),
+    'people of a rank': ({'match': 'all', 'conditions': [named('person_ids', 'ana', 'ben'), named('category_ids', 'rank-2')]}, True),
+    'one group under "any of"': ({'match': 'any', 'conditions': [named('person_ids', 'ana', 'ben')]}, True),
+    'two groups under "any of"': ({'match': 'any', 'conditions': [named('category_ids', 'rank-2'), named('tags', 'tag-2')]}, False),
+    'everyone but a tag': ({'match': 'all', 'conditions': [named('tags', 'tag-2', op='none')]}, True),
+}
+
+
+def test_leaving_people_out_never_changes_how_specific_a_line_is(client_modules):
+    """As the server rates it (rule_lines.tier): a line for everyone that leaves people out is a line for a group, and takes
+    the number of every other line for everyone."""
+    from packages.domain.rule_lines import tier
+    pairs = [(who, {'match': 'all', 'conditions': [out]}) for who, _ in LOSERS.values() for out in WINNERS.values()]
+    script = (PREAMBLE + f"const l = await import({json.dumps((client_modules / 'wb_rules_lines.js').as_uri())});\n"
+              + f"console.log(JSON.stringify({json.dumps(pairs)}.map(([who, out]) => [l.keepsGroup({{who}}), l.without(who, out)])));process.exit(0);\n")
+    proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-4000:]
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+    allowed = [keeps for _, keeps in LOSERS.values() for _ in WINNERS]
+    assert [keeps for keeps, _ in got] == allowed
+    assert all(tier({'who': before}) == tier({'who': after}) for (before, _), (keeps, after) in zip(pairs, got) if keeps)
+    assert [tier({'who': after}) for _, after in got[:len(WINNERS)]] == [2] * len(WINNERS) and tier({'who': None}) == 1

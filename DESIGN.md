@@ -837,7 +837,9 @@ and a desktop window narrowed below it gets the same rule at once.
   - **Needs attention** (`rule_to_fix.ts`) is three sections: Must fix · Worth a look · Nothing to do, only to know. Issues that
     say the same about the same rule are one row (the same two limits at eleven clinics are one question, not eleven): what is
     wrong, its picture, and what one can do about all of them. Its single issues open in place, each with its lines as
-    sentences, the server's own words when it sends them, and every fix it has. Of two limits that both apply, the one
+    sentences, the server's own words when it sends them, and every fix it has. The tab, the footer and each rule's
+    marks on the list count only what needs a decision, red for Must fix and amber for Worth a look; what is only to know marks
+    nothing. Of two limits that both apply, the one
     that decides says "holds". Only copies are removed several at once, as a proposal that says so ("Propose to
     remove 11…"): a covered line was judged beside the others, so it goes alone, with the words that it can count
     again if people change group. Keeping is as easy, and is remembered for everyone until a line changes. Lines for other dates match no one today: they are one quiet count

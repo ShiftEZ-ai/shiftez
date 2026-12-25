@@ -317,10 +317,11 @@ def test_the_rules_list_groups_by_question_with_one_sentence_per_rule(browser, l
         expect(row.locator('.rt-toggle')).to_have_accessible_name(re.compile('at most 3 people per session'))  # its line's sentence, as the row's name
         expect(row.get_by_role('img', name=SAFETY_LOCK)).to_be_visible()
         expect(row.get_by_role('button', name=entry['name'], exact=True)).to_be_visible()  # the link to its page
-        # The conflict is a red mark on its rule, its words the server's; pressed, the rule opens with it on top.
+        # Overlapping lines mark nothing at rest: opened, the rule says them on top, in the server's words.
         conflict = main.locator('li.rt-conflict')
         expect(conflict).to_have_count(0)
-        row.get_by_role('button', name=re.compile('These two can’t both be true')).click()
+        expect(row.locator('.rg-marks button')).to_have_count(0)
+        row.locator('.rt-toggle').click()
         expect(conflict).to_have_count(1)
         expect(conflict).to_contain_text('These two can’t both be true: at most 3 people, and at least 4. Lines #12 and #40.')
         conflict.get_by_role('button', name='Open both').click()
@@ -350,7 +351,7 @@ def test_rules_conflict_open_both_fits_inside_list_at_phone_width(browser, live_
         page.route(re.compile(r'.*/api/rules-explained\?group_by=question.*'), lambda route: route.fulfill(json=projection))
         navigate(page, 'rules')
         main = page.locator('#main')
-        main.locator('.rt-conflict-mark').click()
+        main.locator('.rt-toggle').first.click()
         conflict = main.locator('li.rt-conflict')
         expect(conflict).to_have_count(1)
         open_both = conflict.get_by_role('button', name='Open both', exact=True)

@@ -250,9 +250,8 @@ def test_needs_attention_applies_recommended_fixes_into_the_proposal(browser, li
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'rules')
         main = page.locator('#main')
-        # RU-02 counts lines: the inherits issue names Staff 01's line and the Everyone line (the ending issue is
-        # acknowledged above). F-R1: said once, on the Needs attention view, not again in the footer.
-        expect(main.locator('.rs-view[data-key="view:Needs attention"]')).to_contain_text('2')
+        # The tab counts what needs a decision: the inherits issue (the ending one is acknowledged above). F-R1: said once, on the Needs attention view, not again in the footer.
+        expect(main.locator('.rs-view[data-key="view:Needs attention"]')).to_contain_text('1')
         expect(page.locator('.app-footer')).not_to_contain_text('need attention')
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Acknowledged')).click()
@@ -555,8 +554,8 @@ def test_keyboard_focus_stays_on_the_control_through_redraws(browser, live_serve
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')],
                          ids=['light', 'dark', '390-light', '390-dark'])
-def test_attention_badge_counts_lines_not_pairs(browser, live_server, h, width, scheme):
-    """RU-02: equal-tier conflicts are one issue per pair; the rule's badge counts the lines involved."""
+def test_what_is_only_to_know_marks_nothing_on_the_list(browser, live_server, h, width, scheme):
+    """Lines that both apply are how rules are meant to work: no mark on the rule, none on the tab, one row on the page."""
     flag(h)
     # Everyone plus one line per seeded person (a fourth active member keeps Everyone reaching someone).
     extra = h.configure('people', {'display_name': 'Staff 04(test)'})['record']['id']
@@ -582,13 +581,14 @@ def test_attention_badge_counts_lines_not_pairs(browser, live_server, h, width, 
         page.emulate_media(color_scheme=scheme)
         page.route('**/api/rules/catalogue', six_pairs)
         navigate(page, 'rules')
-        badge = page.locator('#main .rt-att')
-        expect(badge).to_contain_text('4')
-        expect(badge).to_have_accessible_name(re.compile('4 lines need attention$'))
-        badge.scroll_into_view_if_needed()
-        expect(badge).to_be_in_viewport(ratio=1)
-        expect(page.locator('#main .rs-view[data-key="view:Needs attention"]')).to_contain_text('4')
-        expect(page.locator('.app-footer')).not_to_contain_text('6 need')
+        expect(page.locator('#main li.rt-item').first).to_be_visible()
+        expect(page.locator('#main .rt-att')).to_have_count(0)
+        tab = page.locator('#main .rs-view[data-key="view:Needs attention"]')
+        expect(tab).to_have_text(re.compile(r'Needs attention\s*0$'))
+        tab.click()
+        expect(page.locator('#main .tf-section')).to_have_count(1)
+        expect(page.locator('#main .tf-section h3')).to_have_text('Nothing to do, only to know 6')
+        expect(page.locator('.app-footer .dt-count')).not_to_contain_text(re.compile('must fix|worth a look'))
         shot(page, f'ux-first-rules-attention-{width}-{scheme}', full_page=False)
     finally:
         context.close()

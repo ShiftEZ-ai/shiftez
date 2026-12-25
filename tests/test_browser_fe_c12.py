@@ -538,8 +538,8 @@ def test_a_person_panel_puts_ended_records_behind_show_ended_and_add_rank_knows_
 
 
 def test_rules_count_what_needs_attention_in_one_unit(browser, live_server, h):
-    """SW3-D-20: the badge said "186 lines need attention" while the Needs attention view said 183 (issues, not lines).
-    The view now counts the badge's lines."""
+    """SW3-D-20: the badge said "186 lines need attention" while the Needs attention view said 183. Tab, view, footer and each
+    rule's mark now count the same: the issues that need a decision."""
     from datetime import date, timedelta
     from .test_browser_rule_catalogue import flag, line
     from .test_browser_rules_database import catalogue_rule
@@ -553,11 +553,17 @@ def test_rules_count_what_needs_attention_in_one_unit(browser, live_server, h):
     try:
         navigate(page, 'rules')
         main = page.locator('#main')
-        expect(main.locator('.rs-view[data-key="view:Needs attention"]')).to_contain_text('3')
+        expect(main.locator('.rs-view[data-key="view:Needs attention"]')).to_contain_text('2')
+        marks = main.locator('.rt-att')  # red for the number that contradicts, amber for the line that ends soon
+        expect(marks).to_have_count(2)
+        expect(main.locator('.rt-att.err')).to_have_accessible_name('Duties per month: 1 must fix')
+        expect(main.locator('.rt-att.warn')).to_have_accessible_name('People per session: 1 worth a look')
         main.locator('button.dt-saved').click()
         item = page.get_by_role('menuitemradio', name=re.compile('^Needs attention'))
-        expect(item).to_contain_text('3')
-        expect(item).not_to_contain_text('2')
+        expect(item).to_contain_text('2')
+        item.click()
+        expect(page.locator('.app-footer .dt-count')).to_contain_text('1 must fix · 1 worth a look')
+        expect(main.locator('.tf-section h3')).to_have_text(['Must fix 1', 'Worth a look 1'])
     finally:
         context.close()
 

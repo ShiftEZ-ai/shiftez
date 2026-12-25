@@ -92,7 +92,7 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         page.keyboard.press('Escape')
         expect(page.get_by_role('dialog', name='Edit Max')).to_have_count(0)
         # The rule's description, a plain sentence, is the name's ⓘ (U-21: the head says each fact once).
-        expect(main.locator('.rp-about')).to_have_text(re.compile('how many duties a person works each week', re.I))  # said, not behind an icon
+        expect(main.locator('.rc-crumb .rc-info')).to_have_accessible_name(re.compile('how many duties a person works each week', re.I))
         # + New line naming a clinic adds a line with no numbers yet, opened in the panel to give them.
         page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         search = page.get_by_role('combobox', name='Search New line')

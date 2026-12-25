@@ -292,18 +292,18 @@ def test_attention_counts_and_empty_copy_track_local_fix_undo_and_discard(browse
             expect(page.get_by_role('menu', name='Saved views')).to_have_count(0)
 
         expect(saved).to_have_attribute('aria-label', 'Saved views: Needs attention')
-        attention(2)  # RU-02 counts lines: the one inherited conflict names Staff 01's line and the Everyone line
+        attention(1)  # the one inherited conflict: it must be fixed
         apply = page.get_by_role('button', name='Give line 2 no min', exact=True)
         apply.click()
         attention(0)
         expect(page.locator('#main')).to_contain_text('the rules in force have not changed')
         expect(page.locator('.app-footer')).to_contain_text('1 change not yet proposed')
         page.locator('.toast').filter(has_text='Give line 2 no min').get_by_role('button', name='Undo', exact=True).click()
-        attention(2)
+        attention(1)
         apply.click()
         page.get_by_role('button', name='Discard changes', exact=True).click()
         page.get_by_role('button', name='Discard all? Discard changes', exact=True).click()
-        attention(2)
+        attention(1)
         expect(page.locator('.app-footer')).not_to_contain_text('not yet proposed')
     finally:
         context.close()

@@ -78,7 +78,7 @@ def test_the_rule_page_head_says_its_facts_once_and_a_proposal_only_what_it_chan
         expect(summary).to_be_visible()
         expect(summary).not_to_contain_text(description.rstrip('.'))
         expect(summary).not_to_contain_text('2 lines')
-        expect(main.locator('.rp-about')).to_contain_text(description.rstrip('.'))
+        expect(main.locator('.rc-crumb .rc-info')).to_have_accessible_name(re.compile(re.escape(description.rstrip('.'))))
         expect(page.locator('.app-footer')).to_contain_text('2 lines')
         waiting = main.locator('.rc-waiting')
         expect(waiting.locator('.rc-prop-summary')).to_have_text('Turns the rule off')
@@ -241,7 +241,7 @@ def test_phone_tap_opens_rule_about_and_line_help(browser, live_server, h, schem
         info_box = info.bounding_box()
         assert min(info_box['width'], info_box['height']) >= 44, info_box
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
-        expect(page.locator('#main .rp-about')).to_have_text(workload['description'])  # said, not behind the button
+        expect(info).to_have_accessible_name(re.compile(re.escape(workload['description'])))
         info.tap()
         expect(tip).to_have_count(1)
         expect(tip).to_be_visible()
@@ -309,7 +309,7 @@ def test_desktop_rule_about_hover_focus_and_keyboard(browser, live_server, h, sc
             page.keyboard.press('Escape')
             expect(tip).to_have_count(0)
 
-        expect(page.locator('#main .rp-about')).to_have_text(workload['description'])  # what the rule is for is said on the page
+        expect(info).to_have_accessible_name(re.compile(re.escape(workload['description'])))  # what the rule is for, behind the same button
     finally:
         context.close()
 

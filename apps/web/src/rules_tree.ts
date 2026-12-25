@@ -12,7 +12,6 @@ import {setTriState,triStateOf} from './check_tree.js';
 import {ruleMark,safetyWords,proposalPanel,movedNotes,groupings,specificFirst,ruleLevels,capturedRuleLevels,whoWins,lineStatement,statementNodes,statementText,factsNode,inheritedNow,sameLead,besideLine,repeatedLines,ruleSettingFacts,placedLines,lockedLine,lockedRule,startLine,type Statement,type Placed,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,setsSafety,tickGates,unitText,appliesWord,numberLabel,measureText,periodText,countingEndText,displayLineNote,scopeWords,slotOf,measureWords,choiceWords,staysListed,hasRunOut,learnRunOut,renewedLine} from './rule_catalogue.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
-import {issueGlyph,levelCounts} from './issue_marker.js';
 import {tagsFor} from './tags.js';
 import {fullNameOf} from './person_label.js';
 import {ruleProposing,ruleKey,redrawWhenSettled} from './bulk.js';
@@ -33,7 +32,7 @@ import {ruleNotice,writeAddress} from './routes.js';
 import {mayDecide} from './independence.js';
 import {chooseRule} from './rule_start.js';
 import {glanceIcon,glanceLine,glanceNodes,glanceOf,glanceSays,plainLine,type GlanceLine} from './rule_glance.js';
-import {choiceFix,choiceWords as fixChoiceWords,fixGroups,fixPicture,fixRow,FIX_SECTIONS,type FixGroup,type FixLine} from './rule_to_fix.js';
+import {choiceFix,choiceWords as fixChoiceWords,fixGroups,fixPicture,fixRow,fixSection,FIX_SECTIONS,type FixGroup,type FixLine} from './rule_to_fix.js';
 import {askMatcher,markMatches,type Asked} from './ask_words.js';
 import {ruleProblemMark,runsOut} from './rule_notices.js';
 
@@ -260,9 +259,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const actionableAll=actionableIssues(data,{includeAcknowledged:true,effective});
   const laterOnly=new Set(actionableAll.filter(x=>onlyOtherDates(x,linesOf(byId.get(x.catalogue_id)!))));  // said apart, never as faults
   const issues=()=>actionableAll.filter(x=>!x.acknowledged&&!laterOnly.has(x)&&(captured||!applied.has(x.id))),acked=actionableAll.filter(x=>x.acknowledged);
-  const attentionCount=attentionLineCount;
+  /** Issues that need a decision, by what they need: must be fixed, or is worth a look. What is only to know is neither: it is
+   *  listed on its page and marks nothing. The tab, the footer and each rule's marks count these, as the page's sections do. */
+  const decisions=(list:readonly Issue[])=>{const of=(k:string)=>list.filter(x=>fixSection(shownKind(x),kindOf(shownKind(x)).level)===k).length;return {must:of('must'),look:of('look')};};
+  const decisionWords=({must,look}:{must:number;look:number})=>[must?`${must} must fix`:'',look?`${look} worth a look`:''].filter(Boolean);
   /** One number for actionable items needing attention, matching the Needs attention view. */
-  const attentionTotal=()=>attentionCount(issues())+new Set((data.rule_notices||[]).filter(n=>!runsOut(n)).map(n=>n.rule_id)).size;  // a limit the app ends is an issue of its own
+  const attentionTotal=()=>{const d=decisions(issues());return d.must+d.look+new Set((data.rule_notices||[]).filter(n=>!runsOut(n)).map(n=>n.rule_id)).size;};  // a limit the app ends is an issue of its own
   /** Acknowledge issues for everyone (or take that back), with Undo; the page reads them again from the server. */
   /** Where an issue's own actions stand (its row, its group's): they say "Acknowledging" while that is on its way. */
   const issueActs=new Map<string,HTMLElement[]>();
@@ -490,11 +492,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     lastSearch={q:v.q,said,found};return found;};
   const endsIn=(l:RuleLine)=>l.ends_on?Math.round((Date.parse(l.ends_on+'T12:00:00Z')-Date.parse(data.day+'T12:00:00Z'))/86400000)-1:null;
   const issuesOf=(e:Entry)=>issues().filter(x=>x.catalogue_id===e.id);
-  // What needs attention, counted in lines (RU-02): an overlap is one issue per pair of lines, so 150 person lines read
-  // as "146"; the lines involved are what someone acts on. An issue with no line counts as one.
-  const attentionWords=(list:Issue[])=>{if(!list.length)return '';const n=attentionCount(list);return `${plural(n,'line')} need${n===1?'s':''} attention`;};
   // The whole catalogue's count strictly reflects the actionable issues shown in Needs attention.
-  const attentionNow=()=>attentionWords(issues());
+  const attentionNow=()=>decisionWords(decisions(issues())).join(', ');
   const hasActionableOverlap=(e:Entry)=>{
     if(e.safety&&!e.mixed_safety)return false;
     const live=liveByRule.get(e.id)||new Map<string,RuleLine>();
@@ -502,7 +501,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return e.overlaps>0;
   };
   const facetsOf=(e:Entry)=>({state:[isOn(e)||ruleView(e).on&&lines(e).length?'On':'Off',...(e.proposed?[WAITING]:[]),...(ruleChanges(e)?['Changed']:[])],family:[families.get(e.family)||e.family],availability:[availability(e)],
-    issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length?['Needs attention']:[])]});
+    issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(decisionWords(decisions(issuesOf(e))).length?['Needs attention']:[])]});
   type Shown={e:Entry;lines:{line:RuleLine;n:number}[];hit:boolean};
   const shownLeaves=(x:Shown)=>!editable(x.e)?[]:x.lines.length?x.lines.map(({line})=>'l:'+line.id):leaves(x.e);
   function sorting(v:State){
@@ -593,7 +592,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const ids=rows.filter(r=>r.e.rule?.id&&c.rule_ids.includes(String(r.e.rule.id))).map(r=>r.e.id);
     const refs=c.line_refs;
     return el('li',{class:'rt-conflict','data-conflict':c.conflict_id},
-      el('span',{class:'rt-conflict-in'},issueGlyph('error'),el('span',{},c.sentence,refs.length===2?` Lines #${refs[0]} and #${refs[1]}.`:''),
+      el('span',{class:'rt-conflict-in'},icon('together'),el('span',{},c.sentence,refs.length===2?` Lines #${refs[0]} and #${refs[1]}.`:''),
         ids.length?button('Open both',()=>setOpen(ids,true),'secondary small'):''));
   }
   // Reach is today's: only an active line matching no one today ("No one") hides its blank-strength candidates.
@@ -622,7 +621,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const e=x.e,d=ruleView(e),ls=d.lines,openNow=isOpen(x),region=`rt-lines-${e.id}`;
     const mine=leaves(e).filter(k=>selected.has(k)).length,on=d.on&&(!!e.rule||ls.length>0);
     const picked=el('span',{class:'rt-picked'},mine&&ls.length?`${mine} of ${ls.length} selected`:'');picks.push([picked,e]);
-    const changes=ruleChanges(e),problems=issuesOf(e),att=attentionWords(problems),kept=ls.filter(l=>!ended(l)),asked=searching()?.asked;
+    const changes=ruleChanges(e),todo=decisions(issuesOf(e)),kept=ls.filter(l=>!ended(l)),asked=searching()?.asked;
     // What it says, once: a lock for safety, a number for its limit, a chip for each group that differs.
     const from=beginsOn(e),g=glanceOf(glances(x,from),holdsToday(e,from)),said=glanceSays(g,x.lines.length,openNow),n=x.lines.length;
     const fault=(data.rule_notices||[]).find(n=>n.rule_id===e.rule?.id&&n.effect in RULE_FAULT);  // the server says one of these at most
@@ -643,9 +642,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const conflicts=conflictsOf(e);
     const marksHere=el('div',{class:'rg-marks'},picked,
       changes?(()=>{const b=badge('','info','rg-mark',{icon:'edit',tip:`${plural(changes,'change')} not proposed`});b.append(el('span',{'aria-hidden':'true'},String(changes)),el('span',{class:'sr-only'},`${plural(changes,'change')} not proposed`));return b;})():'',
-      conflicts.length?mark('err rt-conflict-mark','alert',String(conflicts.length),conflicts.map(c=>c.sentence).join(' '),()=>setOpen(rows.filter(r=>r.e.rule?.id&&conflicts.some(c=>c.rule_ids.includes(String(r.e.rule!.id)))).map(r=>r.e.id),true),''):'',
       fault?badge(RULE_FAULT[fault.effect],statusTone('attention'),'rt-bare',{icon:'alert'}):'',
-      att?mark(`${statusTone('attention')} rt-att`,'alert',String(attentionCount(problems)),att,()=>open('attention',{rule:[e.name]}),''):'',
+      // Red only for what must be fixed. Two lines that both apply, or one for a group with nobody in it, mark nothing.
+      ...([['must','err'],['look',statusTone('attention')]] as const).map(([k,tone])=>todo[k]?mark(`${tone} rt-att`,'alert',String(todo[k]),decisionWords({must:0,look:0,[k]:todo[k]})[0],()=>open('attention',{rule:[e.name]}),''):''),
       e.proposed?mark('info rt-waiting-chip','clock','',decide?`${WAITING}: review the change`:WAITING,()=>proposalPanel(ctx,e,names,()=>refresh()),'waiting',popup('dialog')):'');
     const row=el('div',{class:'rt-row rg-grid'},canEdit?box(`Select ${e.name}`,shownLeaves(x),ruleSelectWhy(e)):el('span',{}),el('div',{class:'rg-rule'},glanceIcon(e.id),title),toggle,marksHere);
     const item=el('li',{class:'rt-item'+(d.on?'':' is-off'),'data-rule':e.id},row);
@@ -901,11 +900,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     where:l.where?.conditions?.length?scopeWords(l.where,'where',names,false,1):'',when:whenOf(l),lock:lockedLine(e,l)});
   function drawAttention(){
     const {shown,list}=issuesShown();issueActs.clear();
-    // The Fix list's level words (DESIGN.md), from each kind's level (KINDS), never its badge tone.
-    const must=list.filter(x=>kindOf(shownKind(x)).level==='must').length;
-    count.textContent=[levelCounts(must,list.length-must),sourceLabel].filter(Boolean).join(' · ');toolbar.shown(list.length,shown.length,['issue','issues']);
+    // The words and the count of the page's own sections; what is only to know is said there, not here.
+    count.textContent=[...decisionWords(decisions(list)),sourceLabel].filter(Boolean).join(' · ');toolbar.shown(list.length,shown.length,['issue','issues']);
     const notices=s.mode==='attention'?ruleProblemMark(data.rule_notices?.filter(n=>!runsOut(n)),o.openNotice):[];
-    const later=s.mode==='attention'&&!searching(s)&&!tree()?[...laterOnly].filter(x=>!x.acknowledged):[],laterLines=attentionCount(later);
+    const later=s.mode==='attention'&&!searching(s)&&!tree()?[...laterOnly].filter(x=>!x.acknowledged):[],laterLines=attentionLineCount(later);
     const groups=fixGroups(list,{kind:shownKind,level:k=>kindOf(k).level,order:Object.keys(KINDS),lines:x=>{const e=byId.get(x.catalogue_id);return e?x.line_ids.flatMap(id=>linesOf(e).find(l=>l.id===id)||[]).slice(0,4).map(l=>fixLine(e,l)):[];}});
     const isOpen=(g:FixGroup)=>openGroups.get(g.key)??groups.length===1;
     let at=0;

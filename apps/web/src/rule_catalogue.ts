@@ -1029,8 +1029,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
         :draft.lines.length?emptyLine(wordQuery?'No line says that. Clear the search to see them all.':onlyAffected?'No line has a problem now.':'Every line has ended.'):emptyLine(editable?'This rule asks for nothing yet. Add a line to say who, where and how much.':'This rule has no lines.'),
       rest?button(`Show ${plural(rest,'more line')}`,()=>{allShown=true;drawWords();},'secondary small',{class:'button secondary small rs-more'}):'',
       past&&!wordQuery?button(endedToo?'Hide ended lines':`Show ${plural(past,'ended line')}`,()=>{endedToo=!endedToo;drawWords();},'',{class:'link-button rs-more'}):'',
-      // Which line counts is a rule of reading: after the lines, where the question comes up.
-      draft.lines.length>1&&!wordQuery?el('p',{class:'rs-how muted'},whoWins(e)):'');
+      '');
     if(focused)wordList.querySelector<HTMLElement>(`li[data-line="${CSS.escape(focused)}"] .rt-ln-text`)?.focus({preventScroll:true});
     lineCountNode.textContent=order.length===draft.lines.length?plural(order.length,'line'):`${order.length} of ${plural(draft.lines.length,'line')}`;
     search.hidden=draft.lines.length<=8&&!wordQuery;markOpen(wordList,false,()=>{const id=lineShown;return id?linePosition(id):undefined;});
@@ -1069,7 +1068,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
         popover(from,(pop,close)=>pop.append(whichPlace(ids.map(x=>({place:x.place,run:()=>{close();panel.open(x.id,linePosition(x.id));}})))),{label:'Which place'});}})
         :emptyLine(wordQuery?'No line says that. Clear the search to see them all.':onlyAffected?'No line has a problem now.':draft.lines.length?'No line is in force today.':editable?'This rule asks for nothing yet. Add a line to say who, where and how much.':'This rule has no lines.'),
       others.length||waitingLines?el('p',{class:'muted pic-others'},[...others,...(waitingLines?[`${waitingLines} proposed`]:[])].join(' · ')+'. ',button('Read them in words',()=>{layouts.querySelector<HTMLElement>('[data-value=words]')?.click();},'',{class:'link-button'})):'',
-      draft.lines.length>1&&!wordQuery?el('p',{class:'rs-how muted'},whoWins(e)):'');
+      '');
     lineCountNode.textContent=shown.length===draft.lines.length?plural(shown.length,'line'):`${shown.length} of ${plural(draft.lines.length,'line')}`;
     search.hidden=draft.lines.length<=8&&!wordQuery;markOpen(pictureHost,false,()=>{const id=lineShown;return id?linePosition(id):undefined;});
   }
@@ -1106,13 +1105,13 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const reviewAction=live&&ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
     ?compact(button(TERMS.checkRuleAgainstRotas,()=>{void proposalReview(live.id).catch(()=>undefined);void ruleReview(live,true,false,refresh,
       (kind,id)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id)),departmentTimeZone(),false,[],e.name,'',ctx);},'secondary'),'shield'):'';
-  const about=[whoWins(e),`A line for one person is allowed${e.safety&&!e.mixed_safety?', never weaker,':''} with approval. The rule is checked against rotas being planned.`,balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
-  const locked=lockedRule(e),ruleFactsNow=factsNode(ruleSettingFacts(ctx,e,draft.settings,names));
+  const locked=lockedRule(e);
+  const about=[e.description,whoWins(e),locked?'It is a safety rule, so it is always on.':'',`A line for one person is allowed${e.safety&&!e.mixed_safety?', never weaker,':''} with approval. The rule is checked against rotas being planned.`,balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
+  const ruleFactsNow=factsNode(ruleSettingFacts(ctx,e,draft.settings,names));
   target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(button('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(editable?[discardBtn,proposeBtn]:[]),add||''),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
 locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effectiveOf(l,data.day)!=='ended'),e.inherited)):'',
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
-    el('p',{class:'rp-about muted'},e.description),
     el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts),
     ruleFactsNow?el('p',{class:'rt-all-lines muted'},'For every line: ',ruleFactsNow):'',
     movedNote(e,names,()=>void refresh()),waiting||'',
@@ -1141,7 +1140,7 @@ locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effec
     box.append(button('Convert into this rule…',()=>convertLeads(e,names,refresh),'',{class:'link-button'}));return box;}
   function draftSwitch(){
     // A safety rule in force stays on: only the governed Retire (two approvals) ends it, so there is no switch to turn.
-    if(locked){onText.hidden=true;return el('span',{class:'rp-locked'},icon('lock'),'Always on');}
+    if(locked){onText.hidden=true;return el('span',{hidden:true});}  // its safety badge says it, and has no switch beside it
     // A reader who cannot propose reads On / Off (the word beside it), not a switch they cannot use.
     if(!canEdit)return '';
     const box=onBox=el('input',{type:'checkbox',role:'switch',class:'switch','aria-label':`${e.name} on or off`,checked:draft.on,disabled:!editable}) as HTMLInputElement;

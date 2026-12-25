@@ -226,7 +226,8 @@ def test_a_safety_rule_offers_nothing_weaker(browser, live_server, h):
         navigate(page, 'rules/days_off_together')
         expect(page.get_by_role('switch', name='Days off together on or off')).to_be_visible()
         navigate(page, 'rules/duty_spacing')
-        expect(page.locator('.rc-summary')).to_contain_text('Always on')
+        expect(page.get_by_role('img', name=re.compile('^Safety · always mandatory'))).to_be_visible()  # said once, by its badge
+        expect(page.locator('.rc-summary')).not_to_contain_text('Always on')
         expect(page.locator('#main input[role=switch]')).to_have_count(0)
         page.locator('.rp-words .rt-ln-text').first.click()
         panel = page.locator('.rc-line-panel')

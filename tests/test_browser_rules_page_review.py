@@ -78,7 +78,7 @@ def test_rules_page_rule_attention_is_line_scoped_and_rule_rows_never_say_overla
     try:
         navigate(page, 'rules')
         rule = page.locator('li.rt-item').filter(has_text='Duties per week')
-        expect(rule.locator('.rt-att')).to_have_accessible_name(re.compile(r'\d+ lines? needs? attention$'))
+        expect(rule.locator('.rt-att')).to_have_accessible_name(re.compile(r': 1 worth a look$'))  # the line that ends soon; the pair is only to know
         expect(rule.locator(':scope > .rt-row')).not_to_contain_text('Overlaps')
         rule.get_by_role('button', name=re.compile('^Duties per week lines')).click()
         for ident in (everyone['id'], personal['id']):

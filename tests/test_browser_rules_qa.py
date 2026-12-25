@@ -43,10 +43,9 @@ def test_needs_attention_words_and_keeping_both_lines(browser, live_server, h, w
         issue = main.locator('li.rt-issue').filter(has_text='both apply')
         expect(issue).to_contain_text('Line 1 and line 2 both apply to 1 person: the stricter number binds')
         expect(issue).not_to_contain_text('other numbers')
-        # The footer counts in the Fix list's level words, never "issues" (#2270): Both apply could be improved.
-        count = page.locator('.app-footer .dt-count')
-        expect(count).to_contain_text('could improve')
-        expect(count).not_to_contain_text('issue')
+        # Only to know: the page says so, and the footer counts it neither as a fault nor as something to improve.
+        expect(main.locator('.tf-section h3')).to_have_text('Nothing to do, only to know 1')
+        expect(page.locator('.app-footer .dt-count')).not_to_contain_text(re.compile('must fix|worth a look|could improve|issue'))
         if width < 720:  # a phone stacks the issue rather than crushing the sentence to a word a line
             assert issue.locator('.rt-what-text').bounding_box()['width'] >= 200
         issue.get_by_role('button', name='Keep both', exact=True).click()

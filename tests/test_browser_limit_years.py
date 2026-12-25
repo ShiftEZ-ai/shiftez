@@ -79,7 +79,7 @@ def test_after_its_end_it_is_said_everywhere_and_renewed_it_counts_again(browser
     said = '1 mandatory limit has run out'
     expect(page.locator('main')).to_contain_text(said)
     navigate(page, 'rules')
-    expect(page.locator('main li.rt-item').filter(has_text='Workload limit')).to_contain_text('1 line needs attention')
+    expect(page.locator('main li.rt-item').filter(has_text='Workload limit')).to_contain_text('1 worth a look')
     open_rota(page, draft['id'])
     page.get_by_role('button', name='Submit for review…', exact=True).click()
     dialog = page.get_by_role('dialog')

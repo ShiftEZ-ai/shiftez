@@ -9,12 +9,14 @@ from itertools import product
 import pytest
 
 from packages.domain.quotas import project_report
+from packages.domain.rule_map import adjusted_rules
 from packages.domain.validation import evaluate
 
 from .test_client_autoschedule_live import FAKE_DOM, TOTALS_DOM, node
 from .test_dated_person_quota import P, line, named, on, rota, rule
 from .test_planner_totals import run
 from .test_print_paper_layout_defects import PRINT_DOM
+from .rota_strategies import RANK, uid
 
 # measure: (what the rule counts, the total's key, what one eight-hour duty adds)
 MEASURES = {'duties': ('duties', 1), 'scheduled_hours': ('hours', 8), 'session_units': ('session_units', 1)}
@@ -75,7 +77,6 @@ def test_the_whole_count_is_never_set_against_a_number_for_a_part(client_modules
 
 
 def test_a_line_for_a_rank_shares_a_period_too(client_modules):
-    from .rota_strategies import RANK
     who = {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [RANK]}]}
     report = rows_of([own_rule('duties', 'week', 2, 5, [(2, None)], who)])
     assert run(client_modules, SHOW, {'cases': [case(report, 'duties')]}) == [None]
@@ -95,6 +96,43 @@ def test_a_second_rule_gives_its_own_number_and_never_hides_a_broken_one(client_
     for order in (1, -1):
         report = rows_of([own_rule('duties', 'week', 2, number, [(2, None)]), other][::order])
         assert run(client_modules, SHOW, {'cases': [case(report, 'duties', rows=report['rows'][::order])]}) == [shown]
+
+
+def rows_as(names, policy_ids, amounts, periods=((0, 7), (2, 7), (-13, 17))):
+    """A week's row, the person's own from Wednesday and a month's, with what the week's row calls the own line."""
+    scope = {'conditions': {'match': 'all', 'conditions': [{'field': 'outranked_by', 'op': 'none', 'values': names}]}}
+    return [{'person_id': P, 'policy_id': policy, 'line': n, 'line_id': f'line-{n}', 'metric': 'duties', 'comparison': 'maximum', 'amount': amount,
+             'actual': 0, 'status': 'met', 'starts_on': on(a), 'ends_on': on(b), 'scope': {'conditions': None} if n else scope}
+            for n, (policy, amount, (a, b)) in enumerate(zip(policy_ids, amounts, periods, strict=True))]
+
+
+ADJUSTED = [{'policy_id': 'rule', 'line_id': 'line-1', 'number': 'max', 'mode': 'set', 'amount': 6}]
+
+
+@pytest.mark.parametrize('names,changes,shown', [
+    (['rule:line-1'], [], None), (['rule:line-1#max#mandatory'], [], None),
+    (['live-limit:line-1'], [], None),  # an own number of 0 in a rule approved after the rota began
+    (['rule:made-for-this-rota'], ADJUSTED, None),  # "Allow for this rota" on the own line
+    (['rule:somebody-elses'], [], [2, False, False]),
+    (['rule:made-for-this-rota'], [{**ADJUSTED[0], 'line_id': 'line-2'}], [2, False, False]),  # another person's line and the month's
+    (['rule:made-for-this-rota'], [{**ADJUSTED[0], 'policy_id': 'another'}], [2, False, False])])
+def test_a_line_is_known_under_each_name_the_server_has_for_it(client_modules, names, changes, shown):
+    given = case(None, 'duties', rows=rows_as(names, ['rule'] * 3, (2, 5, 9)))
+    given['rota']['rule_adjustments'] = changes
+    assert run(client_modules, SHOW, {'cases': [given]}) == [shown]
+
+
+@pytest.mark.parametrize('own,change,shown', [
+    (5, {'amount': 6}, None), (5, {'amount': 6, 'person_id': P}, None), (5, {'amount': 6, 'starts_on': on(3), 'ends_on': on(5)}, None),
+    (2, {'amount': 1}, [None, True, False]), (5, {'line': 'all', 'amount': 3}, None)],
+    ids=['own line', 'for the person', 'two days', 'broken', "everyone's line"])
+def test_a_line_changed_for_this_rota_shares_the_period_too(client_modules, own, change, shown):
+    policy, change = own_rule('duties', 'week', 2, own, [(2, None)]), {'line': 'own0', **change}
+    entry = {'id': 'c' * 8 + '-0000-4000-8000-' + '0' * 12, 'policy_id': policy['id'], 'line_id': uid(change.pop('line')), 'number': 'max', 'mode': 'set',
+             'person_id': None, 'starts_on': on(0), 'ends_on': on(28), **change}
+    given = case(rows_of([adjusted_rules(policy, [entry])]), 'duties')
+    given['rota']['rule_adjustments'] = [entry]
+    assert run(client_modules, SHOW, {'cases': [given]}) == [shown]
 
 
 def test_a_persons_own_reading_leaves_the_conditions_out(client_modules):

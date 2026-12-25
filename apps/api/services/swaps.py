@@ -32,7 +32,7 @@ from .person_record import require_person
 from .schedule import current_ids, current_publications, is_current
 
 OPEN_STATES = {"offered", "counteroffered", "accepted", "reviewing"}
-AGREED_STATES = ("accepted", "reviewing")
+AGREED_STATES = {"accepted", "reviewing"}
 # Validator findings that depend only on the person and the duty they would take, never on other duties.
 RECIPIENT_DUTY_CODES = {"NOT_ELIGIBLE", "UNAVAILABLE", "RESTRICTION", "EXTERNAL_ROTATION"}
 PRIVATE_TIME_WORDS = {

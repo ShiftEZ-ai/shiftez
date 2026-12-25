@@ -487,13 +487,20 @@ def test_a_duty_that_begins_just_before_a_publication_is_not_forgotten(h, monkey
     assert [len(ended_notices(h, role)) for role in READERS] == [1, 1, 1] and watched(h) == 0
 
 
+def agreed_by_an_earlier_release(monkeypatch):
+    """Agreements from here on: without the record that they wait, and with nothing against a second one for a duty."""
+    monkeypatch.setattr(m.SwapEvent, '__init__', lambda self, _init=m.SwapEvent.__init__, **values: _init(
+        self, **{**values, 'detail': None if values['action'] == 'confirm' else values.get('detail')}))
+    for later_rule in ('require_unpromised', 'end_others'):  # one agreed swap per duty (issue 4834)
+        monkeypatch.setattr(swaps, later_rule, lambda *_args, **_kwargs: None, raising=False)
+
+
 def agreed_before_the_update(h, monkeypatch, *, prepare=True, expired=True):
     """A swap as an earlier release left it: agreed, without the record that it waits and, if `expired`, its deadline passed
     unnoticed."""
     swap_automation(h, prepare=prepare, publish=True)
     publication, first, second, _ = _base_source_pair(h)
-    monkeypatch.setattr(m.SwapEvent, '__init__', lambda self, _init=m.SwapEvent.__init__, **values: _init(
-        self, **{**values, 'detail': None if values['action'] == 'confirm' else values.get('detail')}))
+    agreed_by_an_earlier_release(monkeypatch)
     row = agree(h, publication, first, second)
     audience_ready(h)
     if not expired:
@@ -594,3 +601,37 @@ def test_a_swap_agreed_before_the_update_whose_offer_still_runs_waits_without_a_
     freeze_clock(monkeypatch, lambda: later)
     assert watched(h) == 0 and h.get('staff', '/api/swaps/' + row['id'])['swap']['effective_status'] == 'reviewing'
     assert {role: len(notices(h, role)) for role in READERS} == told
+
+
+@pytest.mark.parametrize('duty', ['given twice', 'given in return twice'])
+def test_of_two_agreements_for_one_duty_the_published_one_ends_the_other(both, monkeypatch, duty):  # noqa: F811
+    """Two agreements that both name one duty can exist from before the update. The first one published ends the other."""
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    with monkeypatch.context() as earlier:
+        agreed_by_an_earlier_release(earlier)
+        if duty == 'given twice':  # the first person's duty, for the second and for the third
+            winner = agree(h, publication, first, None, 'give')
+            row = give(h, publication, first, recipient=h.seed['people'][2])
+            other = transition(h, transition(h, row, 'accept', 'staff_three')['swap'], 'confirm')['swap']
+            of_other, not_in_it = ('staff', 'staff_three'), 'staff_two'
+        else:  # the second person's duty, in return for the first one's and for the third one's
+            winner = agree(h, publication, first, second)
+            row = h.command('staff_three', 'swap.offer', {**payload(publication, third_duty(h, publication), 'exchange'),
+                                                          'recipient_person_id': h.seed['people'][1]})['swap']
+            row = transition(h, row, 'counteroffer', 'staff_two', {'assignment_id': second, 'reason': 'This duty in return'})['swap']
+            other = transition(h, row, 'confirm', 'staff_three')['swap']
+            of_other, not_in_it = ('staff_two', 'staff_three'), 'staff'
+    assert winner['status'] == other['status'] == 'reviewing'
+    audience_ready(h)
+    approve(h, winner)
+    audience_ready(h)
+    assert h.get('coordinator', '/api/swaps/' + winner['id'])['swap']['status'] == 'published'
+    ended = newest(h, other['id'])
+    assert ended['id'] == other['id'] and ended['status'] == 'withdrawn'
+    assert h.detail(other['workspace_id'])['workspace']['archived_at']
+    for role in (*of_other, 'approver'):
+        notice, = ended_notices(h, role)
+        assert swaps.DUTY_REASSIGNED in notice['message']
+    assert ended_notices(h, not_in_it) == []
+    assert watched(h) == 0

@@ -10,8 +10,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = '0181_billing_plans'
-down_revision = '0180_organisation_pause'
+revision = '0182_billing_plans'
+down_revision = '0181_organisation_settings'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 

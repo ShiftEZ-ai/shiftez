@@ -7832,7 +7832,7 @@ const fixHooks=(id:string,data:WorkspaceData|null,w:Row|null|undefined=data?.wor
   addSession:w?.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?()=>(data?Promise.resolve(data):wholeRota(id)).then(d=>shiftForm(ctx(),d)).catch(reportError):undefined,
   show:(c,all)=>{if(causeShifts(c).length)focusCause(id,all,all.indexOf(c));else if(data){workspaceId=id;draftNone=false;showAffected(data,c.evidence as Row[]);}},
   shows:c=>causeShifts(c).length>0||!!data&&c.person_ids.length>0,
-  openLine:l=>openCauseRule(id,l),ruleDay:canLookupRules()?(person,at,l)=>rulesThatDay(person,at,l.rule_id,l.line_id):undefined,openNotice,ruleName:rid=>String(find('policies',rid)?.name||''),
+  openLine:l=>openCauseRule(id,l),ruleDay:canLookupRules()?(person,at,l)=>rulesThatDay(person,at,{ruleId:l.rule_id,lineId:l.line_id,line:l.line}):undefined,openNotice,ruleName:rid=>String(find('policies',rid)?.name||''),
   label:(kind,x)=>{if(kind!=='shifts')return name(kind,x);const s=data?.shifts.find(y=>y.id===x);return s?`${s.type_snapshot?.name||'Session'} · ${dayName(s.start)} ${hours(s.start,s.end)}`:x;},
   start:x=>{starts??=new Map((data?.shifts||[]).map(s=>[s.id,String(s.start)]));return starts.get(x);}};};
 /** One cause's one action (maintenance action kinds), on its own rota. Nothing here changes the rota: each opens the step that
@@ -10403,7 +10403,7 @@ async function groupRulesDialog(focus:string[]=[]){
 /** Which active rules apply to a person on a day, the number they get, and why (their own line, the rule's
  *  conditions, or another rule that replaces it for them). */
 /** From a finding: its person, on the day it is about (an instant or a date), with its line marked. */
-const rulesThatDay=(person:string,at:string,ruleId:string,lineId?:string|null,side?:'min'|'max')=>whichRuleDialog(person,{day:at.length>10?toLocal(at,zone()).slice(0,10):at,marked:{ruleId,lineId,side}});
+const rulesThatDay=(person:string,at:string,marked:Marked)=>whichRuleDialog(person,{day:at.length>10?toLocal(at,zone()).slice(0,10):at,marked});
 function whichRuleDialog(personId='',at:RuleDay={}){
   showDialog('Which rule applies?','',body=>{body.closest('dialog')?.classList.add('which-rule-dialog');body.append(whichRuleLookup(personId,true,at));});
 }

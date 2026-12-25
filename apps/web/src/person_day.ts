@@ -50,7 +50,7 @@ const few=(names:string[])=>names.length>2?`${names[0]} +${names.length-1}`:name
 const night=(until?:string)=>until?`until ${new Intl.DateTimeFormat('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(until.slice(0,19))).replace(',','')}`:'';
 function whoOf(scope:Row,person:string,name:Name):{who:string;tone:string}{
   if(one(scope,'person_ids','person_id').join()===person)return {who:'Own line',tone:'own'};
-  const who=whoShort(scope,name),ranks=one(scope,'category_ids','category_id');
+  const who=whoShort(scope,name).replace(/^\(([^()]*)\)$/,'$1'),ranks=one(scope,'category_ids','category_id');
   return {who,tone:who==='Everyone'?'all':ranks.length===1&&who===name('categories',ranks[0])?'duty-'+rankColour(ranks[0]):'group'};
 }
 /** Lines that say the same of the same people as one. `places`: also when they differ in one clinic, "each of 7 clinics". */
@@ -116,10 +116,10 @@ export function needText(n:DayNeed,name:Name):string{
   return [total,ranks].filter(Boolean).join(' · ');
 }
 
-export type DayOptions={person:string;name:Name;open:(ruleId:string,lineId:string|null)=>void;/** What a finding is about: its line, or its rule and which side of a limit was broken. */marked?:Marked};
-export type Marked={ruleId:string;lineId?:string|null;side?:'min'|'max'};
+export type DayOptions={person:string;name:Name;open:(ruleId:string,lineId:string|null)=>void;/** What a finding is about: its line (by id or position), or only its rule and which side of a limit was broken. */marked?:Marked};
+export type Marked={ruleId:string;lineId?:string|null;line?:number|null;side?:'min'|'max'};
 /** The lines a finding is about: the one it names, else those of its rule that hold on the side it broke. */
-export const markedLines=(lines:DayLine[],m?:Marked):DayLine[]=>!m?[]:lines.filter(l=>l.policy_id===m.ruleId&&(m.lineId?l.line_id===m.lineId:l.state==='holds'&&(!m.side||ruleLimits(l.rule)?.[m.side]!=null)));
+export const markedLines=(lines:DayLine[],m?:Marked):DayLine[]=>!m?[]:lines.filter(l=>l.policy_id===m.ruleId&&(m.lineId?l.line_id===m.lineId:m.line!=null?l.line===m.line:l.state==='holds'&&(!m.side||ruleLimits(l.rule)?.[m.side]!=null)));
 /** One line opens at once; a number that stands for several asks which. */
 function press(node:HTMLElement,lines:{policy_id:string;line_id:string|null;label:()=>string}[],o:DayOptions):void{
   node.addEventListener('click',()=>{

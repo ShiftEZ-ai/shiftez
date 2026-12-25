@@ -1,3 +1,4 @@
+import type {Marked} from './person_day.js';
 import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,alive,spanLabel,type Child,departmentToday} from './dom.js';
 import {dataTable,tableState,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
@@ -27,7 +28,7 @@ export interface IssuesHooks{
    *  or a check of it already going); `done` follows its answer while the request is still this page's. */
   check:(w:Row,done:()=>unknown)=>unknown;
   back:(workspaceId:string)=>void;/** The Fix list, this table's other view. */fixList?:(workspaceId:string)=>void;showOnSchedule:(workspaceId:string,s:Row)=>void;
-  source?:(id:string)=>Row|undefined;loadSources?:(ids:string[])=>Promise<void>;openRule?:(id:string,personId?:string)=>void;/** Which rule applies? on the finding's day, its line marked. */ruleDay?:(person:string,at:string,ruleId:string,lineId?:string|null,side?:'min'|'max')=>void;
+  source?:(id:string)=>Row|undefined;loadSources?:(ids:string[])=>Promise<void>;openRule?:(id:string,personId?:string)=>void;/** Which rule applies? on the finding's day, its line marked. */ruleDay?:(person:string,at:string,about:Marked)=>void;
   /** An open place: the Schedule's fill panel for that session (who can work it, and why others cannot), with the issue
    *  it was opened for kept in view there. */
   fill:(workspaceId:string,s:Row,issue?:FillIssue)=>void;
@@ -238,7 +239,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
         ...(canEdit&&fresh&&r.f.severity!=='error'?[button('Accept',()=>void resolve('accept',[r.key],'Accepted').catch(reportError),'ghost small')]:[])]});
   /** Which rule applies? for the finding's person and day, with what it is about marked. */
   function thatDay(r:Issue):HTMLElement[]{const f=r.f,at=r.shift?.start||f.start;  // a week's limit starts with the week: the duty has the day
-    return f.rule_id&&f.person_id&&at&&h.ruleDay?[button('Rules that day',()=>h.ruleDay!(f.person_id,String(at),f.rule_id,f.detail?.line_id,/_BELOW_/.test(f.code)?'min':/_ABOVE_|^MAX_/.test(f.code)?'max':undefined),'ghost small')]:[];}
+    return f.rule_id&&f.person_id&&at&&h.ruleDay?[button('Rules that day',()=>h.ruleDay!(f.person_id,String(at),{ruleId:f.rule_id,lineId:f.detail?.line_id,line:f.detail?.line,side:/_BELOW_/.test(f.code)?'min':/_ABOVE_|^MAX_/.test(f.code)?'max':undefined}),'ghost small')]:[];}
   // B4: a person short under a catalogue line gets ⋯ (Relax for <name>…, Open line N) where its binding line is known.
   function fixMenu(r:Issue):HTMLElement|null{const f=r.f,p=rule(f),d=f.detail||{},lines=(p?.definition?.rule?.lines||[]) as Row[];
     const n=d.line_id?lines.findIndex(l=>l.id===d.line_id):typeof d.line==='number'?d.line:-1,win=(f.window||{}) as Row;

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, expect_loaded, live_server, navigate, pause_clock, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, pause_clock, reads_settled, reads_settled_in_press, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_home import DESKTOP, PHONE, local_today, populated
 from .test_browser_live_scopes import RECORD_PULSES, command
 
@@ -576,7 +576,7 @@ def until(page, check):
     """Move the paused clock on until the page says it, never more than the time a waiting read may take."""
     for _ in range(40):
         page.clock.run_for(250)
-        reads_settled(page)
+        reads_settled_in_press(page)  # its frames come from the paused clock
         if check():
             return
     raise AssertionError(page.locator('#main').inner_text())
@@ -616,11 +616,15 @@ def test_home_left_open_over_midnight_is_all_of_the_new_day(browser, live_server
             until(page, lambda: 'Continuity clinic' in main.locator('.home-today').inner_text())  # tomorrow's one duty
             expect(main.locator('.home-today')).not_to_contain_text('Review clinic')
         assert main.locator('[data-home]').count() <= 1 and page.locator('.stale-banner').count() == 0
-        # Once: with the day drawn, the clocks ask for nothing more of it.
+        # Once: with the day drawn, the clocks ask for nothing more of it (the first two make up for the sleep).
+        for _ in range(2):
+            page.clock.run_for(10_000)
+            reads_settled_in_press(page)
         asked = []
         page.on('request', lambda r: asked.append(r.url) if re.search(r'/api/(home|calendar|schedule/sessions)\b', r.url) else None)
-        page.clock.run_for(31_000)
-        reads_settled(page)
+        for _ in range(4):
+            page.clock.run_for(10_000)
+            reads_settled_in_press(page)
         assert asked == []
     finally:
         context.close()

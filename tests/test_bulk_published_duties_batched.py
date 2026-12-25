@@ -442,10 +442,11 @@ def test_the_one_change_set_keeps_the_first_duty_s_reason(pair, monkeypatch, rea
 
 
 def everything(h):
-    """Every row of every table, but for the count of requests that limits their rate."""
+    """Every row of every table, but for what any request leaves: the count that limits their rate and the sign-in's last use."""
     with transaction(h.app.state.engine) as db:
         return {table.name: sorted(json.dumps(json_value(dict(row)), sort_keys=True, default=str) for row in db.execute(
-            select(table)).mappings()) for table in m.Base.metadata.tables.values() if table.name != 'rate_limits'}
+            select(table)).mappings()) for table in m.Base.metadata.tables.values()
+                if table.name not in {'rate_limits', 'sessions', 'session_activity'}}
 
 
 @pytest.mark.parametrize('shared, at', [(False, (4, 4)), (True, (5, 3))], ids=['a duty beside each', 'one duty beside both'])

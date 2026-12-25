@@ -22,7 +22,7 @@ export function coverSum(b:Pick<LayoutBoard,'data'|'zone'>,sessions:readonly Row
   const ids=new Set(live.map(s=>s.id)),rows=((b.data.workspace.validation?.coverage||[]) as Row[]).filter(r=>ids.has(r.shift_id));
   const said=live.flatMap((s,i)=>coverageProjection(rows.filter(r=>r.shift_id===s.id),[...all[i].must,...all[i].could] as unknown as Row[]).labels),kind=coverageCell(t,said,0,known).kind;
   const role=kind==='role'||must.some(f=>f.trouble?.kind==='lead'||f.trouble?.kind==='supervisor'),clash=must.some(f=>f.clashes);
-  const base={have:t.have,need:t.need,open,old:t.old};
+  const base={have:all.reduce((n,f)=>n+f.have,0),need:t.need,open,old:t.old};
   if(!live.length)return {...base,tone:'closed',word:'Closed'};
   // Every place filled and still something to fix: the numbers look right, so the cell says what is not.
   if(must.length)return {...base,tone:'bad',word:open?'':role?'Role gap':clash?'Double-booked':'To fix'};

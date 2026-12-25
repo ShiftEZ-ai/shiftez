@@ -30,6 +30,7 @@ SETUP = """
   const full=id=>({shift_id:id,status:'covered',required:1,places_needed:1,places_filled:1,places_open:0,scheduled:1,available_eligible:1});
   const data={workspace:{id:'w',name:'Draft',revision:2,status:'draft',starts_on:days[0],ends_on:'2026-10-07',validation:{findings:[{code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'}],
     coverage:shifts.map(s=>full(s.id)),...(input.changed?{scope:'command_changes',stale_since:at(days[0],1),stale_shift_ids:['broke','fine']}:{})}},shifts,wishes:[],leave:[]};
+  if(input.never)data.workspace.validation=null;
   pr.setCheckEnded?.(id=>id==='w'&&!!input.ended);
   const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:true,dnd:n=>n,checkEnded:()=>!!input.ended};
   const period={unit:'week',days,page:0,has_previous:false,has_next:false},host=()=>dom.el('div',{});
@@ -59,7 +60,7 @@ READ = """
   const out={};
   for(const name of input.layouts){const root=dom.el('div',{});try{root.append(DRAW[name]());}catch(e){out[name]={error:String(e.stack||e).slice(0,600)};continue;}
     const all=[...root.querySelectorAll('*')],said=[root.textContent,...all.flatMap(n=>[n.getAttribute?.('aria-label'),n.getAttribute?.('data-tip'),n.dataset?.tip])].filter(Boolean).join(' | ');
-    out[name]={clocks:root.querySelectorAll('.wk-pending').length,said,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,
+    out[name]={clocks:root.querySelectorAll('.wk-pending').length,said,bars:root.querySelectorAll('.wk-bar').length,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,
       ok:root.querySelectorAll('.wl-yc').filter(n=>n.classList.contains('ok')).length};}
   return out;
 """
@@ -74,6 +75,11 @@ def drawn(client_modules, layouts=LAYOUTS, **state):
                           json.dumps({'old': OLD, 'layouts': layouts, 'changed': False, 'ended': False, **state})], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-3000:]
     return json.loads(run.stdout)
+
+
+@pytest.fixture(scope='module')
+def never(client_modules):
+    return drawn(client_modules, never=True)
 
 
 @pytest.fixture(scope='module')
@@ -110,3 +116,22 @@ def test_a_session_changed_since_its_check_never_looks_fine(states, layout):
     assert ended['clocks'] == checking['clocks'], (checking, ended)
     if OLD in checked['said'] or checked['marks']:
         assert OLD in ended['said'] or ended['marks'], ended['said'][:600]  # what had to be fixed shows again
+
+
+@pytest.mark.parametrize('layout', ['grid', 'matrix', 'month', 'coverage', 'coveragePaper', 'board', 'hours'])
+def test_a_rota_never_checked_does_not_look_checked(never, layout):
+    state = never[layout]
+    assert 'error' not in state, state
+    assert '0/0' not in state['said'] and not re.search(r'\b0 (people|of)', state['said']), state['said'][:600]  # people are on duty; the numbers are not known
+    assert state['bars'] == 0 and state['fine'] == 0, state
+
+
+def test_an_empty_check_is_no_check(client_modules):
+    """The server answers {} for a rota without a check: the page's one reader of a rota makes that none."""
+    script = f"""{PRINT_DOM}
+const {{rotaWhole}}=await import({json.dumps((client_modules / 'api.js').as_uri())});
+const read=async v=>(await rotaWhole('w',async()=>({{workspace:{{id:'w',validation:v}},shifts:[]}}))).workspace.validation;
+console.log(JSON.stringify([await read({{}}),await read({{coverage:[]}}),await read(null)]));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert json.loads(run.stdout) == [None, {'coverage': []}, None]

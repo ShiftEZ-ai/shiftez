@@ -1242,7 +1242,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const short=t.short,over=!short&&t.over;
     const pub=inForce(day);
     // A published day hides its bar (CSS): only a draft day's numbers and bar are entered in the key.
-    const bar=tallies?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
+    const bar=tallies&&checked?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
     const label=(checked&&checks?staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
     const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},

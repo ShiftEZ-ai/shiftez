@@ -403,6 +403,9 @@ def test_a_copy_beside_a_covered_line_only_moves_the_numbers(h):
         [found] = [w for w in response.json()['warnings'] if w['kind'] == 'no_effect']
         assert sent[found['line']]['id'] == found['line_id'] and sent[found['other']]['id'] == found['other_id'] == found['behind'][0]
         assert found['message'] == f"Covered by line {found['other'] + 1}: at most 2 is always reached first, as planned today"
+        # The line editor's "line N" counts the same way.
+        relations = response.json()['relations']
+        assert relations and all(sent[said['line_no'] - 1]['id'] == said['line_id'] for said in relations.values())
         return found['line_id'], found['other_id']
     assert hint(lines) == (own['id'], everyone['id'])
     for place in range(4):

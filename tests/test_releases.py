@@ -155,6 +155,8 @@ def test_changes_are_audited_with_what_they_replaced(h):
             m.AuditEvent.action.in_(("feature_rollout.update", "release_note.update"))).order_by(m.AuditEvent.created_at))]
     assert [r[0] for r in rows] == ["feature_rollout.update"] * 2 + ["release_note.update"]
     assert {r[1] for r in rows} == {h.seed["identities"]["operator"]}
-    assert (rows[1][2]["previous_stage"], rows[1][2]["stage"]) == ("gradual", "everyone") and rows[0][2]["previous_stage"] is None
-    # An auditor of the Developer's department reads this log, not which organisations exist.
-    assert rows[0][2]["organisations"] == 1 and "organisation_ids" not in rows[0][2]
+    first, second = ({c["field"]: (c["before"], c["after"]) for c in row[2]["changes"]} for row in rows[:2])
+    # A count: an auditor of the Developer's department reads this log, not which organisations exist.
+    assert first == {"stage": (None, "gradual"), "percent": (None, 10), "organisations": (None, 1)}
+    assert second == {"stage": ("gradual", "everyone"), "organisations": (1, 0)}
+    assert h.seed["organisation_id"] not in str(rows[0][2])

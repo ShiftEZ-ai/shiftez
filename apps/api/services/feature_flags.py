@@ -17,6 +17,7 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
 from .access import can_edit_organisation_settings
+from .audit_log import record_event
 
 
 def is_feature_enabled(db, organisation_id: str, flag_key: str) -> bool:
@@ -71,7 +72,6 @@ def _entry(row):
 
 
 def _can_read(db, actor):
-    # actor.roles may hold an installation grant from another organisation, so it is checked in this one.
     return actor.permits(*s.PERMISSIONS["feature_flags.read"]) or (
         actor.agent_grant_id is None
         and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))
@@ -107,10 +107,11 @@ def change(db, actor, flag_key, value, correlation_id):
         row.revision += 1
     row.enabled, row.note, row.updated_by, row.updated_at = value.enabled, value.note, actor.identity_id, moment
     db.flush()
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action="feature_flag.update",
-                        target_id=row.id, reason=value.note or f"Turned {'on' if value.enabled else 'off'} {flag_key}",
-                        detail={"organisation_id": actor.organisation_id, "flag_key": flag_key,
-                                "previous_enabled": previous["enabled"], "enabled": value.enabled,
-                                "previous_note": previous["note"], "note": value.note, "target_label": flag_key},
-                        correlation_id=correlation_id))
+    record_event(db, actor, "feature_flag.update", target_id=row.id, target_label=flag_key,
+                 reason=value.note or f"Turned {'on' if value.enabled else 'off'} {flag_key}",
+                 changes={"enabled": (previous["enabled"], value.enabled), "note": (previous["note"], value.note)},
+                 detail={"organisation_id": actor.organisation_id, "flag_key": flag_key,
+                         "previous_enabled": previous["enabled"], "enabled": value.enabled,
+                         "previous_note": previous["note"], "note": value.note},
+                 correlation_id=correlation_id)
     return _entry(row)

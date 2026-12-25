@@ -84,7 +84,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "notification.preferences.update", "notification.unack", "person.contact.set",
         "push.rotate", "push.subscribe", "push.test", "push.unsubscribe", "request.undo",
         "session.revoke", "table_view.create", "table_view.delete", "table_view.set_default",
-        "table_view.update",
+        "table_view.set_tabs", "table_view.update",
     ), ALL),
     **dict.fromkeys((
         "calendar.protection.decline", "calendar.protection.restore_proposal",
@@ -205,6 +205,8 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("PUT", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/releases/{version}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
+    **dict.fromkeys((("POST", "/api/platform/organisations"), *(("POST", "/api/platform/organisations/{organisation_id}/" + step)
+                      for step in ("pause", "reactivate", "invitation"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
     ("PUT", "/api/system/monitor-integration"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("POST", "/api/tags/{tag_id}/preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/time/resolve"): WriteRouteSpec(ALL, csrf=True, mutates=False),

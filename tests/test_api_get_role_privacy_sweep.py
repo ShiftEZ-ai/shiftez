@@ -47,7 +47,7 @@ PUB_ALL = PUB_TEAM | {"staff"}
 STAFF_IMP = roles("coordinator", "credentialer")
 COORD_APPROVER = roles("coordinator", "approver")
 TEAM_STAFF = SWAP_ROLES = roles("coordinator", "approver", "staff")
-FEEDBACK_READERS = AUDIT_READ | {"staff"}
+FEEDBACK_READERS = AUDITOR | OPERATOR | {"staff"}
 
 # Who may read what the first two people keep private: nobody else may find it in any answer. "staff" is the first person.
 # This department shows leave details to those who read its planning findings (apps/api/services/leave_disclosure.py).
@@ -75,7 +75,7 @@ class GetSpec:
     object_scoped: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
-    # A Developer's route that names organisations by id. Every other marker of another organisation still fails here.
+    # The platform pages and the rollouts alone name organisations by id. Every other marker of another organisation still fails the sweep.
     cross_organisation_ids: bool = False
     # The refusal a neighbour gets for this department's record.
     foreign: tuple[int, str] = (404, "NOT_FOUND")
@@ -120,9 +120,10 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/about": GetSpec(ALL, installation_scoped=True),
     "/api/absence-report-settings": GetSpec(ALL),
     "/api/access": GetSpec(ADMIN | INST_ADMIN),
-    "/api/admin/auth-config": GetSpec(INST_ADMIN, installation_scoped=True),
+    # This sweep holds two organisations, so what they share takes the operator (access.shared_settings_role).
+    "/api/admin/auth-config": GetSpec(OPERATOR, installation_scoped=True),
     "/api/admin/branding": GetSpec(INST_ADMIN | ADMIN, installation_scoped=True),
-    "/api/admin/branding/history": GetSpec(INST_ADMIN, denied_codes=dict.fromkeys(ALL - INST_ADMIN, "APPLICATION_ADMIN_REQUIRED"), installation_scoped=True),
+    "/api/admin/branding/history": GetSpec(OPERATOR, installation_scoped=True),
     "/api/admin/notifications/policy": GetSpec(ADMIN),
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
     "/api/agent-calls": GetSpec(ADMIN | OPERATOR | AUDITOR),
@@ -207,6 +208,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/releases": GetSpec(ALL, installation_scoped=True),
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
+    "/api/platform/organisations": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/platform/organisations/{organisation_id}": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/people/summary": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/people/{person_id}/accounts": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
     "/api/people/{person_id}/agent-grants": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
@@ -287,7 +290,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/staff-imports": GetSpec(STAFF_IMP),
     "/api/staff-imports/template.csv": GetSpec(STAFF_IMP),
     "/api/staff-imports/{batch_id}": GetSpec(STAFF_IMP, path_id_map={"batch_id": "staff_import_batch_id"}, object_scoped=True),
-    "/api/settings/history": GetSpec(ADMIN | INST_ADMIN | OPERATOR),
+    # An installation administrator saves only what the two organisations share here, so has no history to read.
+    "/api/settings/history": GetSpec(ADMIN | OPERATOR),
     "/api/swaps": GetSpec(SWAP_ROLES),
     "/api/swaps/options": GetSpec(frozenset({"staff"}), denied_codes={"admin": "STAFF_BINDING_REQUIRED"}),
     "/api/swaps/{swap_id}": GetSpec(SWAP_ROLES, object_scoped=True),
@@ -316,6 +320,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/rules-explained": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/score-review": GetSpec(TEAM, object_scoped=True),
+    "/api/workspaces/{workspace_id}/days/{day}/history": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/shifts/{shift_id}/history": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/shifts/{shift_id}/rules": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/summary": GetSpec(TEAM, object_scoped=True),
@@ -323,7 +328,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
 
 
 def _resolve_path(template: str, world, spec: GetSpec) -> str:
-    values = dict(world.ids)
+    values = {'day': START, **world.ids}
     for param, key in spec.path_id_map.items():
         values[param] = world.ids[key]
     return template.format_map(values)
@@ -461,8 +466,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
         for template in slice_gets:
             spec = GET_EXPECTATIONS[template]
             path = _resolve_path(template, world, spec)
-            named = {world.org2_ids["organisation_id"], h.seed["organisation_id"]} if spec.cross_organisation_ids else set()
             params = {**spec.params, **_dynamic_params(world, template)}
+            named = {world.org2_ids["organisation_id"], h.seed["organisation_id"]} if spec.cross_organisation_ids else set()
 
             # 1. Every role in ROLE_NAMES must match its exact pinned status.
             for role in s.ROLE_NAMES:
@@ -474,8 +479,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                 elif expected == 403 and resp.json()["error"]["code"] != spec.denied_codes.get(role, "FORBIDDEN"):
                     failures.append(f"ROLE {role} GET {template}: refused with {resp.json()['error']['code']}")
 
-                for marker in (*org2_markers, *sibling_markers):
-                    if marker in body and not (role in spec.allowed and marker in named):
+                for marker in {*org2_markers, *sibling_markers} - named:
+                    if marker in body:
                         failures.append(f"TENANT_LEAK {role} GET {template}: leaked {marker}")
 
                 for marker, readers in MARKER_READERS.items():
@@ -502,8 +507,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                         failures.append(f"{scope} OBJ GET {template} as {role}: got {resp.status_code} {code}")
                 elif resp.status_code != 200 and spec.exercised:
                     failures.append(f"{scope} GET {template} as {role}: got {resp.status_code} {body[:120]}")
-                for marker in (*local_private_markers, *local_object_markers, *foreign):
-                    if marker in body and not (role in spec.allowed and marker in named):
+                for marker in {*local_private_markers, *local_object_markers, *foreign} - named:
+                    if marker in body:
                         failures.append(f"{scope} LEAK GET {template}: leaked {marker}")
 
     assert not failures, "\n".join(failures)

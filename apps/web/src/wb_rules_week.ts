@@ -5,6 +5,7 @@ import {get,sessionChanged} from './api.js';
 import {personName} from './person_label.js';
 import {peopleChoices} from './forms.js';
 import {treeMatches} from './conditions.js';
+import {canOpenDetails,openDetails} from './details.js';
 import {treeText,valuesOf,effectiveOf,tier,linesOf,type Entry} from './rule_catalogue.js';
 import {ruleIcon,storedNumber,daysOf,wholeDay,placeName,type RulesDesk} from './wb_rules_model.js';
 import type {ShownRule} from './rules_tree.js';
@@ -76,7 +77,10 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
       const main=people.length?storedNumber(desk.list(),people[0].e,people[0].l).number.textContent!.replace(/ – /g,'–'):'';
       const x=el('button',{type:'button',class:`wr-block duty-${typeColour(b.duty)}`,'aria-label':[WEEKDAYS[b.days],name,span,main?`people: ${main}`:'no number of its own',...rest.map(a=>a.text)].join(', '),'data-tip':[`${name} ${span}`.trim(),main&&people[0].text,...rest.map(a=>a.text)].filter(Boolean).join(' · ')},el('span',{class:'wr-block-name'},name),main?el('b',{},main):'',...rest.slice(0,rest.length>fit?fit-1:fit).map(a=>el('small',{},a.text)),rest.length>fit?el('small',{},`+${rest.length-fit+1}`):'');
       if(b.timed){x.style.setProperty('--from',String((b.from/60-from)/hours));x.style.setProperty('--len',String((Math.min(b.to,1440)-b.from)/60/hours));x.style.setProperty('--lane',String(lane/of));x.style.setProperty('--of',String(1/of));}
-      const first=people[0]||b.asks[0];x.addEventListener('click',()=>first?desk.open(first.e.id,first.l.id):desk.open('people_per_session'));return x;};
+      const first=people[0]||b.asks[0];x.addEventListener('click',()=>{const siblings=[...new Set([...people,...b.asks].map(a=>`${a.e.id}/${a.l.id}`))];
+        const line={kind:'line' as const,id:siblings[0]};
+        // The details stand beside the week; opening the rule itself would leave it.
+        if(!first)desk.open('people_per_session');else if(canOpenDetails(line))openDetails(line,{siblings});else desk.open(first.e.id,first.l.id);});return x;};
     const box=el('div',{class:'wr-week-grid',role:'group','aria-label':'Week'},el('div',{class:'wr-week-head'},el('span',{}),...order.map(d=>el('span',{},WEEKDAYS[d].slice(0,3)))),
       any?el('div',{class:'wr-week-any'},el('span',{},'Any time'),...order.map(d=>el('div',{},...byDay.get(d)!.filter(b=>!b.timed).map(b=>block(b))))):'',
       el('div',{class:'wr-week-body'},el('div',{class:'wr-week-hours','aria-hidden':'true'},...Array.from({length:Math.floor(hours/2)},(_,i)=>{const h=el('span',{},clock((from+1+i*2)*60));h.style.setProperty('--from',String((1+i*2)/hours));return h;})),
@@ -86,7 +90,7 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
   function beside():HTMLElement{
     const list=desk.list(),live=new Map(rows().map(x=>[x.e.id,x.lines.filter(reaches)])),name=week.lens==='clinic'?labelOf(clinics.find(c=>c.id===week.clinic)):personName(week.person);
     const groups=list.groups(shown.filter(x=>live.get(x.e.id)?.length));
-    return el('section',{class:'wr-week-side','aria-label':`Rules that reach ${name}`},el('h2',{},`Rules that reach ${name}`),list.totalChanges()?el('p',{class:'wr-hint'},'As in force, without changes not proposed yet.'):'',...(groups.length?groups.map(g=>el('section',{},g.name?el('h3',{},g.name):'',...g.rows.map(x=>{const n=live.get(x.e.id)!.length,b=el('button',{type:'button',class:'wr-item','aria-label':`${x.e.name}, ${plural(n,'line')}`},ruleIcon(x.e.id),el('span',{class:'wr-item-name'},x.e.name),el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',()=>desk.open(x.e.id));return b;}))):[emptyLine(week.lens==='person'&&!holding?'Finding the rules…':'No rule shown reaches here')]));
+    return el('section',{class:'wr-week-side','aria-label':`Rules that reach ${name}`},el('h2',{},`Rules that reach ${name}`),list.totalChanges()?el('p',{class:'wr-hint'},'As in force, without changes not proposed yet.'):'',...(groups.length?groups.map(g=>el('section',{},g.name?el('h3',{},g.name):'',...g.rows.map(x=>{const n=live.get(x.e.id)!.length,b=el('button',{type:'button',class:'wr-item','aria-label':`${x.e.name}, ${plural(n,'line')}`},ruleIcon(x.e.id),el('span',{class:'wr-item-name'},x.e.name),el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',()=>{const rule={kind:'rule' as const,id:x.e.id};if(canOpenDetails(rule))openDetails(rule,{siblings:groups.flatMap(g=>g.rows.map(r=>r.e.id))});else desk.open(x.e.id);});return b;}))):[emptyLine(week.lens==='person'&&!holding?'Finding the rules…':'No rule shown reaches here')]));
   }
   draw();return root;
 }

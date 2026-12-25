@@ -286,6 +286,22 @@ Notes written ahead of an update appear to everyone else once that version runs.
 follows a changed rollout at its next account read, so the server always checks for itself. A rollout and an edit of notes
 are undone from their message.
 
+### Schedule
+
+The Schedule opens in its new look on a computer (`wb_switch.ts` `WB_DEFAULT`; `?look=today` opens the earlier one and is
+kept for that account in that browser). A phone always has the earlier page, so what this file says of the Schedule's
+toolbar on a phone holds there. Loading, checks, permissions and commands are one code for both looks.
+
+- **Views are tabs** over the grid: the built-in ones, then saved ones. A tab holds every option of its view, on both
+  sides of a reload; a changed one says "not saved" with Save and Undo changes. Saved views stay today's records
+  (`wb_view.ts` alone knows how), so a view saved in either look opens in both.
+- **Search, Filter, Group, Sort and View settings** sit at the end of that row. Each names its value once it is not the
+  default, and opens its page of one settings panel beside the grid, which follows every choice at once.
+- **Rows, columns, groups, colour and filters** use one list of dimensions (`wb_dims.ts`), keyed by record id.
+- **The people panel** under the grid says who can take the chosen place, and who a rule stops and why; the server
+  decides (fill-options). Cover all shows the whole answer before it saves, as one change with one Undo.
+- Speed: its part loads beside the lists (`app.ts`), and a layout's own part only when that layout is opened.
+
 ### Details panel
 
 Anything named on a screen opens the same docked panel (`details.ts`; what each kind shows: `details_records.ts`): a day, clinic,
@@ -363,7 +379,7 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Interaction contract
 
-- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker.
+- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker. The Schedule's new look (`wb_grid.ts`) is the one exception, as its approved design draws it: a Week group head shows a small chevron before its icon, beside `aria-expanded` and the count.
 - **Fix list** (the approved Fix list mockup; `fix_list.ts`): one server object (`rota_summary.py`,
   `GET /api/workspaces/{id}/fix-list`) is every surface's count: Home, the footer, Rota tools, Submit, the approver's
   review and the auto-schedule result. Two levels only, **Must fix** (a mandatory rule is broken: Submit is blocked) and
@@ -518,6 +534,16 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule defaults and one run (Schedule › Auto-schedule) share their presets, time fields and
   words (`generation_options.ts`).
+- Console (`#console`, last in the sidebar under Platform; `platform_organisations.ts`) is the platform operator's alone
+  (the operator capability, never an admin role). Organisations lists every organisation on the deployment with its
+  status, departments, people who can sign in and last sign-in; New organisation makes one with its first department and
+  administrator and shows the invitation link once. A row opens the docked panel: its facts, its history with each
+  reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
+  session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
+  but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
+  the deployment allows it. Desktop only.
+- The name and logo and the sign-in settings are one set for the whole deployment. With one organisation its
+  installation administrators change them; with more, only the platform operator, and others read who to ask.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
@@ -653,6 +679,11 @@ and a desktop window narrowed below it gets the same rule at once.
   validation or other errors the person can fix. Writing on the left, the page picture on the right
   (one column below 900px); Mark a spot is red, Hide area is a solid slate block; "Details sent" lists exactly what
   goes. My feedback for everyone (phone too); System › Feedback for admins and auditors (desktop).
+- **System › Audit log** (admins, auditors, developers): one row per change reads who did what, with up to two values
+  before → after; Open shows the entry in full beside the list (`openAuditDetail`). The Kind of change filter is the
+  contract's `AUDIT_GROUPS`; **Organisation-wide** (its settings, branding, sign-in settings, new
+  departments, feature flags) also finds changes made from the organisation's other departments. A feature registers its actions in `packages/contracts/audit.py` and records with `record_event`, or `note_changes`
+  inside a command (`services/audit_log.py`); the log then words, filters, shows and exports them with no page code.
 - Status footer, on every screen: the screen's own status on the left (Schedule with a
   draft: open places, Must fix, overlap / other drafts and the score, each opening a list;
   Schedule published only: the published days in view for planners, your duties in view for

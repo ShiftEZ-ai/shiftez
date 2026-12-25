@@ -4,7 +4,7 @@ The command endpoint has its own sweep, one case per command kind (test_api_comm
 import pytest
 
 from .api_refusal_sweep import Expected, headers, older, prepared, refuse_then_accept, worlds  # noqa: F401
-from .api_reviewed_roles import ADMIN, ALL, roles
+from .api_reviewed_roles import ADMIN, ALL, OPERATOR, roles
 from .api_route_cases import ROUTES
 from .api_security_support import enumerate_routes
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
@@ -18,6 +18,8 @@ UNEXERCISED_WRITE_ROUTES = {
 NEIGHBOURS = ('organisation', 'sibling')
 ELSEWHERE = {'own_scope': {}}  # names no stored record; the same request works in the neighbour's own department
 INSTALLATION = {'installation': True}
+# The world of this sweep holds two organisations, so what they share takes the operator (access.shared_settings_role).
+SHARED = {**INSTALLATION, 'allowed': OPERATOR}
 # People of another department are left out of the answer, as if they did not exist; the sweep checks that no name appears.
 LEFT_OUT = {'neighbours': dict.fromkeys(NEIGHBOURS, (200, None)), 'single': dict.fromkeys(('people', 'leave_types'), (200, None))}
 EXPECTED = {
@@ -26,10 +28,9 @@ EXPECTED = {
                      ('POST', '/api/conditions/resolve-operand'), ('POST', '/api/conditions/resolve-operands'),
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
-                     ('PUT', '/api/releases/{version}'), ('PUT', '/api/feature-rollouts/{flag_key}'),
-                     ('DELETE', '/api/feature-rollouts/{flag_key}'),
-                     ('POST', '/api/admin/auth-config/test-connection')), INSTALLATION),
-    ('POST', '/api/admin/branding/images'): {**INSTALLATION, 'role_refusal': (403, 'APPLICATION_ADMIN_REQUIRED')},
+                     ('POST', '/api/admin/auth-config/test-connection')), SHARED),
+    **dict.fromkeys((key for key in ROUTES if key[1].startswith(('/api/platform/', '/api/releases/', '/api/feature-rollouts/'))), INSTALLATION),
+    ('POST', '/api/admin/branding/images'): SHARED,
     # Only these roles have a list of people to select from.
     **dict.fromkeys((('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows')),
                     {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin'})}),

@@ -11,6 +11,7 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.version import __version__
 from packages.contracts import schemas as s
+from .audit_log import record_event
 from .common import expected
 from .feature_flags import reaches
 
@@ -69,12 +70,10 @@ def save_note(db, actor, version, value, correlation_id):
         "title": value.title, "summary": value.summary, "items": [item.model_dump() for item in value.items],
         "published_at": (stored or m.now()) if value.published else None})
     was = bool(previous and previous["published_at"])
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action="release_note.update",
-                        target_id=row.id, reason=f"{'Published' if value.published else 'Saved a draft of'} {version}",
-                        detail={"target_label": version, "previous_published": was, "published": value.published,
-                                "previous_title": previous and previous["title"], "title": row.title,
-                                "items": len(row.items)},
-                        correlation_id=correlation_id))
+    record_event(db, actor, "release_note.update", target_id=row.id, target_label=version, correlation_id=correlation_id,
+                 reason=f"{'Published' if value.published else 'Saved a draft of'} {version}",
+                 changes={"title": (previous and previous["title"], row.title), "published": (was, value.published),
+                          "items": (len(previous["items"]) if previous else None, len(row.items))})
     return _note(row)
 
 
@@ -95,14 +94,8 @@ def rollouts(db, actor):
     return {"rollouts": [_rollout(row, everyone) for row in rows], "organisations": everyone}
 
 
-def _audit_rollout(db, actor, row, action, reason, detail, correlation_id):
-    # Counts, not ids: the log is read by auditors, who may not see which organisations exist.
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=action, target_id=row.id,
-                        reason=reason, detail={"target_label": row.name, "flag_key": row.flag_key, **detail},
-                        correlation_id=correlation_id))
-
-
 def _reach(values):
+    # A count, not ids: the audit log is read by auditors, who may not see which organisations exist.
     return {"stage": values["stage"], "percent": values["percent"], "organisations": len(values["organisation_ids"])}
 
 
@@ -114,10 +107,11 @@ def save_rollout(db, actor, flag_key, value, correlation_id):
     row, previous = _save(db, actor, m.FeatureRollout, "flag_key", flag_key, value, {
         "name": value.name, "description": value.description, "stage": value.stage, "percent": value.percent,
         "organisation_ids": chosen})
-    detail = _reach({**value.model_dump(), "organisation_ids": chosen})
-    before = _reach(previous) if previous else dict.fromkeys(detail)
-    _audit_rollout(db, actor, row, "feature_rollout.update", f"{row.name}: {value.stage}",
-                   {**detail, **{f"previous_{name}": held for name, held in before.items()}}, correlation_id)
+    after = _reach({**value.model_dump(), "organisation_ids": chosen})
+    before = _reach(previous) if previous else dict.fromkeys(after)
+    record_event(db, actor, "feature_rollout.update", target_id=row.id, target_label=row.name, correlation_id=correlation_id,
+                 reason=f"{row.name}: {value.stage}", changes={name: (before[name], after[name]) for name in after},
+                 detail={"flag_key": flag_key})
     return _rollout(row, everyone)
 
 
@@ -128,7 +122,8 @@ def remove_rollout(db, actor, flag_key, expected_revision, correlation_id):
     require(row is not None, "NOT_FOUND", "This record no longer exists", 404)
     expected(row, expected_revision)
     removed = _rollout(row, organisations(db))
-    _audit_rollout(db, actor, row, "feature_rollout.delete", f"{row.name}: rollout removed",
-                   {f"previous_{name}": held for name, held in _reach(removed).items()}, correlation_id)
+    record_event(db, actor, "feature_rollout.delete", target_id=row.id, target_label=row.name, correlation_id=correlation_id,
+                 reason=f"{row.name}: rollout removed", changes={name: (held, None) for name, held in _reach(removed).items()},
+                 detail={"flag_key": flag_key})
     db.delete(row)
     return removed

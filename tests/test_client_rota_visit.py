@@ -33,7 +33,7 @@ def test_every_page_says_what_lets_a_reader_see_other_people(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     pages = cut(source, r'\n(const paths = .*?\n\}\);)\n')
     keys = re.findall(r"^    (\w+): \{", pages, re.M)
-    assert len(keys) == 13 and re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => ", pages, re.M) == keys
+    assert len(keys) == 14 and re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => ", pages, re.M) == keys
     assert re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => \[\],", pages, re.M) == ['inbox', 'feedback', 'releases']
 
 
@@ -51,7 +51,8 @@ CASES = [
     ('programmes', [C, L], [L], AGAIN), ('programmes', [D, L], [D], AGAIN), ('programmes', [S, C], [S], AGAIN), ('programmes', [D, C], [D], CLOSE),
     ('insights/fairness', [S, C], [S], AGAIN), ('insights/fairness', [C], [U], CLOSE), ('insights/exports', [S, C], [S], AGAIN),
     ('rules', [C], [S], AGAIN), ('rules', [S, C], [S], AGAIN), ('configuration', [D], [S], AGAIN), ('configuration', [S, C], [S], AGAIN),
-    ('configuration', [D, C], [C], DRAW),
+    # An administrator reads the audit log, and a coordinator does not: an entry left open closes with that role.
+    ('configuration', [D, C], [C], CLOSE), ('system/audit', [D, C], [D], CLOSE), ('system/audit', [D, C], [C], AGAIN),
     ('access/people', [D, U], [U], AGAIN), ('access/routes', [C], [U], CLOSE), ('access/routes', [S, C], [S], AGAIN),
     ('system/audit', [S, U], [S], AGAIN), ('system/bulk', [S, C], [S], AGAIN), ('system/imports', [C, U], [U], AGAIN), ('system/audit', [C, U], [U], CLOSE),
     ('inbox', [S, C], [S], CLOSE), ('feedback', [S, C], [S], CLOSE), ('releases', [S, D], [S], CLOSE), ('people', [S], [S, C], STAY), ('people', [C], [C], STAY),

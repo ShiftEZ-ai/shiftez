@@ -153,6 +153,7 @@ _PREFIX_COMMAND_KINDS: frozenset[str] = frozenset({
     "table_view.create",
     "table_view.delete",
     "table_view.set_default",
+    "table_view.set_tabs",
     "table_view.update",
     "trainee_note.create",
     "trainee_note.delete",
@@ -648,6 +649,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         },
     })["staged"]
     ids["staged_id"] = staged_row["id"]
+    ids["organisation_id"] = h.seed["organisation_id"]
 
     return SecurityWorld(
         h=h,

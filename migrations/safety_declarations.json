@@ -810,9 +810,18 @@
     "sha256": "0c053d7761d522f7a5b942147750ce49243d1f33be654cb8ce35b6e54e31a36f",
     "review": "Creates the empty department-owned publication_rules relation, its immutability guard and, on PostgreSQL, forced row-level security on that new table only, plus one unique index on publications (department_id, id) for its composite foreign key. No existing column or row changes; the class reflects the row-security and trigger statements, which the source classifier does not prove additive."
   },
-  "0179_releases_and_rollouts": {
+  "0179_view_tabs": {
     "class": "additive",
-    "sha256": "ce6619332cfa26733c9de6d007f05bc222821554436a71c9f76610dfebb59ea0",
+    "sha256": "b3f1b532b046920100f2f37f6b312d62e19e15b188296db3fa844e950a438451"
+  },
+  "0180_organisation_pause": {
+    "class": "additive",
+    "sha256": "b4b19d2d73b46a7254c0f12d56389f7e58fe5589737852b74925e3a18921765f",
+    "review": "Adds two nullable organisation columns, paused_at and paused_reason. Existing organisation records are preserved and stay active."
+  },
+  "0181_releases_and_rollouts": {
+    "class": "additive",
+    "sha256": "bc115abbe05673d4464141f313c1e66e3706aa9146f04e9702f15b92a575a3da",
     "review": "Creates the empty platform-owned release_notes and feature_rollouts relations. No existing table, column or row changes."
   }
 }

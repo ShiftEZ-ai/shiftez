@@ -116,6 +116,7 @@ def test_draft_section_follows_the_schedule_then_a_draft_with_sessions_and_switc
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_family_rows_carry_no_unexplained_hue(browser, live_server, h):
     """RU-05: a family row is its name and count; hues belong to duty types (DESIGN), so no coloured square is drawn."""
     from .test_browser_rule_catalogue import flag

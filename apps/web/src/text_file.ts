@@ -1,6 +1,6 @@
 /** The one reader for text files a person chooses (CSV, iCalendar, JSON). Excel's ordinary "CSV" is Windows-1252, not
  *  UTF-8: read as UTF-8 it loses every accented letter. What was read is shown before anything is sent. */
-import {bidi,check,el,field,note,type Field} from './dom.js';
+import {bidi,check,el,field,moreWords,note,type Field} from './dom.js';
 
 export type Encoding='UTF-8'|'UTF-16'|'Windows-1252';
 export interface Reading{encoding:Encoding;text:string}
@@ -24,7 +24,7 @@ export function readBytes(bytes:Uint8Array):Reading[]{
     found=starts(0xef,0xbb,0xbf)?[utf8]:BEYOND_ASCII.test(utf8.text.replaceAll('\ufffd',''))?[older,utf8]:[older];
   }
   if(!found[0].text.trim())throw new Error('This file is empty.');
-  if(found[0].text.includes('\0'))throw new Error('This is not a text file. In Excel, save the sheet as “CSV UTF-8”.');
+  if(found[0].text.includes('\0'))throw new Error(`This is not a text file. ${SAVE_UTF8}`);
   return found;
 }
 
@@ -35,8 +35,9 @@ export function telling(text:string):string[]{
 }
 const SHOWN=6;
 const samples=(values:string[])=>el('span',{class:'text-samples'},...values.slice(0,SHOWN).map(v=>bidi(v.length>60?v.slice(0,60)+'…':v)),
-  values.length>SHOWN?el('span',{class:'muted'},`+${values.length-SHOWN} more`):'');
+  values.length>SHOWN?el('span',{class:'muted'},moreWords(values.length-SHOWN)):'');
 
+const SAVE_UTF8='In Excel, save the sheet as “CSV UTF-8” and choose it again.';
 /** Which reading was used, only when it is not UTF-8. */
 export const readAs=(encoding:Encoding)=>encoding==='UTF-8'?'':`Read as ${encoding}.`;
 
@@ -46,7 +47,22 @@ export function lostQuestion(texts:string[],asks=true):Field|null{
   const values=telling(texts.filter(lostLetters).join('\n')).filter(lostLetters);
   if(!values.length)return null;
   const ok=check('Use them as they are');ok.input.required=asks;
-  return {input:ok.input,wrap:el('div',{class:'span-2 text-reading'},note('Some letters could not be read. Better: save the sheet as “CSV UTF-8” and choose it again.','warning'),samples(values),asks?ok.wrap:'')};
+  return {input:ok.input,wrap:el('div',{class:'span-2 text-reading'},note(`Some letters could not be read. ${SAVE_UTF8}`,'warning'),samples(values),asks?ok.wrap:'')};
+}
+
+/** How a file was read, with its names; '' for UTF-8. Nothing marks a file as Windows-1252: only its names show whether
+ *  the reading is right. */
+function shownAs(r:Reading):HTMLElement|''{
+  const said=readAs(r.encoding),values=r.encoding==='Windows-1252'?telling(r.text):[];
+  return said&&el('div',{class:'text-reading'},el('span',{},said+(values.length?' Are these names right?':'')),values.length?samples(values):'');
+}
+/** A table for the server, which reads UTF-8 only: the file as UTF-8 and how it was read. One with letters that cannot be
+ *  read, or that fit two readings, is refused. Other kinds of file pass unchanged. */
+export async function asUtf8(file:File):Promise<{file:File;shown:HTMLElement|''}>{
+  if(!/\.(csv|tsv)$/i.test(file.name))return {file,shown:''};
+  const readings=readBytes(new Uint8Array(await file.arrayBuffer())),r=readings[0];
+  if(readings.length>1||lostLetters(r.text))throw new Error(`Some letters could not be read. ${SAVE_UTF8}`);
+  return r.encoding==='UTF-8'?{file,shown:''}:{file:new File([r.text],file.name,{type:file.type}),shown:shownAs(r)};
 }
 
 export interface TextFile extends Field{
@@ -69,9 +85,7 @@ export function textFile(label:string,o:{accept:string;limit:number;tooLarge:str
       if(said)ask.wrap.prepend(el('span',{},said));
       return ask.wrap;
     }
-    // Nothing marks a file as Windows-1252: its names show whether the reading is right.
-    const values=r.encoding==='Windows-1252'?telling(r.text):[];
-    return said&&el('div',{class:'text-reading'},el('span',{},said+(values.length?' Are these names right?':'')),values.length?samples(values):'');
+    return shownAs(r);
   };
   /** Two readings: both sets of names side by side, none chosen. */
   const choose=(readings:Reading[])=>{

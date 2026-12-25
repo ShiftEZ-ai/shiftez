@@ -1,7 +1,8 @@
-import {bidi,el,button,formButton,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability,disabledWhy} from './dom.js';
+import {bidi,el,button,formButton,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability,disabledWhy,moreWords} from './dom.js';
 import {get,command,download,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {lostLetters,lostQuestion,textFile} from './text_file.js';
+import {bulkWords} from './bulk_change.js';
 import {pillList} from './table_menu.js';
 import {dockPanel} from './side_panel.js';
 import type {Context} from './forms.js';
@@ -21,6 +22,20 @@ const chip=(ctx:Context,kind:string,id:string,add:boolean,key:Legend)=>{
   const c=el('span',{class:`role-chip duty-${kind==='categories'?rankColour(id):colourOf((ctx.catalogues[kind]||[]).find(r=>r.id===id),id)} ${add?'import-add':'import-same'}`,'data-lg-self':''},
     add?el('span',{'aria-hidden':'true'},'+ '):'',bidi(nameOf(ctx,kind,id)),el('span',{class:'sr-only'},', '+words.toLowerCase()));
   return key.mark(c,add?'add':'same',add?el('span',{class:'role-chip duty-slate import-add','aria-hidden':'true'},'+'):'lg-same',words,add?0:1);};
+const LISTED=3;
+/** The first ones, the rest folded; a single one more is simply shown. */
+const folded=(items:HTMLElement[],list=false)=>{if(items.length<=LISTED+1)return items;
+  const rest=el('details',{},el('summary',{},moreWords(items.length-LISTED)),el(list?'ul':'span',{},...items.slice(LISTED)));
+  return [...items.slice(0,LISTED),list?el('li',{},rest):rest];};
+/** What applying changes on a person, field by field: "Title: Dr → Prof". A sheet only adds to a list: what it adds. */
+export function personChanges(changes:Record<string,[unknown,unknown]>):HTMLElement|''{
+  const lines=Object.entries(changes).map(([key,[was,now]])=>{
+    const say=(v:unknown)=>bidi(bulkWords.value('people',key,v)),label=bulkWords.label('people',key)+': ';
+    if(!Array.isArray(now))return el('li',{},label,say(was),' → ',say(now));
+    const before=Array.isArray(was)?was:[];
+    return el('li',{},label,...folded(now.filter(v=>!before.includes(v)).map(v=>el('span',{class:'import-added'},'+ ',say(v)))));});
+  return lines.length?el('ul',{class:'import-changes'},...folded(lines,true)):'';
+}
 /** A refused apply that the review on screen answers by reading again (an older review; the import changed or was applied). */
 const REVIEW_AGAIN=new Set(['STALE_PREVIEW','STALE_REVISION','IMPORT_ALREADY_APPLIED']);
 const STATUS:Record<string,[string,Tone|'']>=Object.fromEntries(Object.entries({preview:'Preview',partly_applied:'Partly applied',applied:'Applied',undone:'Undone'}).map(([k,v])=>[k,[v,statusTone(k)]]));
@@ -112,10 +127,10 @@ export async function staffImportReview(ctx:Context,batchId:string,said=''){
             {key:'person',label:'Person',text:r=>`${rowName(ctx,r)} ${r.data.staff_number||''} ${r.data.short_code||''}`,sort:r=>rowName(ctx,r),
               facet:r=>Object.keys(r.errors).length?'Has problems':r.person.action==='removed'?'Details removed':r.person.left?'Left · unchanged':r.person.action==='new'?'New person':r.person.action==='update'?'Person updated':'No person change',
               cell:r=>el('div',{},el('strong',{},rowName(ctx,r)),' ',
-                r.person.action==='removed'?badge('Details removed','info'):r.person.left?badge('Left · unchanged','info'):r.person.action==='new'?badge('New','info'):r.person.action==='update'?badge('Updated','warn','',{tip:Object.entries(r.person.changes).map(([k,v])=>`${k.replaceAll('_',' ')}: ${JSON.stringify((v as unknown[])[0])} → ${JSON.stringify((v as unknown[])[1])}`).join('\n')}):'',
+                r.person.action==='removed'?badge('Details removed','info'):r.person.left?badge('Left · unchanged','info'):r.person.action==='new'?badge('New','info'):r.person.action==='update'?badge('Updated','warn'):'',r.person.action==='update'?personChanges(r.person.changes):'',
                 r.person.by&&r.person.by!=='import'?el('div',{class:'muted cell-note'},'Matched by '+r.person.by.replaceAll('_',' ').replace('display name','name')):'',...problems(r,'person'))},
             {key:'rank',label:'Rank',search:'related',text:r=>r.rank?nameOf(ctx,'categories',r.rank.category_id):'',facet:r=>r.rank?.action==='add'?'Rank change':'No rank change',
-              cell:r=>el('div',{},r.rank?chip(ctx,'categories',r.rank.category_id,r.rank.action==='add',key):'',r.rank?.action==='add'?el('div',{class:'muted cell-note'},'From '+formatDate(r.rank.starts_on)+(r.rank.ends.length?' · ends '+r.rank.ends.map((id:string)=>nameOf(ctx,'categories',id)).join(', '):'')):'',...problems(r,'rank'))},
+              cell:r=>el('div',{},r.rank?chip(ctx,'categories',r.rank.category_id,r.rank.action==='add',key):'',r.rank?.action==='add'?el('div',{class:'muted cell-note'},(r.rank.ends.length?r.rank.ends.map((id:string)=>nameOf(ctx,'categories',id)).join(', ')+' → '+nameOf(ctx,'categories',r.rank.category_id)+' · from ':'From ')+formatDate(r.rank.starts_on)):'',...problems(r,'rank'))},
             {key:'clinics',label:'Clinics',text:r=>r.clinics.items.map((i:Row)=>nameOf(ctx,'services',i.id)).join(' '),facet:r=>r.clinics.items.map((i:Row)=>nameOf(ctx,'services',i.id)),
               cell:r=>el('div',{},pillList(r.clinics.items.map((i:Row)=>chip(ctx,'services',i.id,i.action==='add',key)),{label:['clinic','clinics']}),...problems(r,'clinics'))},
             {key:'skills',label:'Skills',text:r=>r.skills.items.map((i:Row)=>nameOf(ctx,'capabilities',i.id)).join(' '),facet:r=>r.skills.items.map((i:Row)=>nameOf(ctx,'capabilities',i.id)),

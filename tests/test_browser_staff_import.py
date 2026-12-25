@@ -147,6 +147,11 @@ def test_an_ordinary_excel_csv_keeps_its_names_and_unreadable_letters_are_asked_
         apply_button.click()
         expect(review.locator(".import-head")).to_contain_text("Applied")
         assert "J\ufffdrg Example" in names()
+        # How a coordinator finds such names, these and older ones: the People search.
+        navigate(page, "people")
+        page.get_by_role("searchbox", name="Search people").fill("\ufffd")
+        expect(page.locator("tr[data-row], [data-row]").filter(has_text="J\ufffdrg Example").first).to_be_visible()
+        expect(page.get_by_text("Jörg Ångström")).to_have_count(0)
     finally:
         context.close()
 

@@ -43,7 +43,7 @@ def test_every_kind_of_file_is_read_as_what_it_is(client_modules):
         'excel csv': (NAMES.encode('cp1252'), [['Windows-1252', NAMES]]),
         'empty': (b'', 'This file is empty.'),
         'only a mark': (b'\xef\xbb\xbf\r\n', 'This file is empty.'),
-        'utf-16 without a mark': (NAMES.encode('utf-16-le'), 'This is not a text file. In Excel, save the sheet as “CSV UTF-8”.'),
+        'utf-16 without a mark': (NAMES.encode('utf-16-le'), 'This is not a text file. In Excel, save the sheet as “CSV UTF-8” and choose it again.'),
     }
     got = run(client_modules, READ, [b64(data) for data, _ in cases.values()])
     assert dict(zip(cases, got)) == {name: want for name, (_, want) in cases.items()}
@@ -96,6 +96,16 @@ console.log(JSON.stringify(out));""", {k: b64(v) for k, v in files.items()})
     assert got['empty'] == ['This file is empty.', 'refused: This file is empty.'] and got['big'] == ['Too large.', 'refused: Too large.']
     assert got['after'] == NAMES  # a good file after a refused one
     assert 'could not be read' in got['later'][0] and got['later'][1:] == [0, 'J\ufffdrg']  # its preview asks
+
+
+def test_a_leave_table_reaches_the_server_as_utf8_or_is_refused(client_modules):
+    got = run(client_modules, """const say=async([name,b])=>{const file=new File([bytes(b)],name);
+  return m.asUtf8(file).then(async r=>[r.file===file,await r.file.text(),r.shown&&r.shown.textContent],e=>e.message);};
+console.log(JSON.stringify(await Promise.all(p.map(say))));""", [
+        ['leave.csv', b64(NAMES.encode())], ['leave.csv', b64(NAMES.encode('cp1252'))], ['leave.csv', b64('J\ufffdrg'.encode())], ['leave.xlsx', b64(b'PK\x03')]])
+    assert got[0] == [True, NAMES, ''] and got[3] == [True, 'PK\x03', '']
+    assert got[1][:2] == [False, NAMES] and 'Read as Windows-1252. Are these names right?Jörg Ångström' in got[1][2]
+    assert got[2] == 'Some letters could not be read. In Excel, save the sheet as “CSV UTF-8” and choose it again.'
 
 
 @pytest.mark.parametrize('module', ['staff_import', 'date_sets', 'rotation_board', 'app'])

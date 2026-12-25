@@ -78,6 +78,7 @@ function valueText(collection:string,key:string,v:unknown):string{
   if(/^\d{4}-\d{2}-\d{2}T/.test(s))return departmentDateTime(s);
   return s;
 }
+export const bulkWords={label:bulkFieldLabel,value:valueText};
 /** "Last day 30 Nov 2026 → 31 Dec 2026 · Tags #a → #a, #b" (only what changes). */
 const changeText=(collection:string,r:Row)=>Object.keys({...r.before,...r.after}).map(k=>[fieldLabel(collection,k),valueText(collection,k,r.before?.[k]),valueText(collection,k,r.after?.[k])]).filter(([,a,b])=>a!==b);
 const META=/^(id|revision|department_id|schema_version|object_revision|.*_by|.*_at)$/;

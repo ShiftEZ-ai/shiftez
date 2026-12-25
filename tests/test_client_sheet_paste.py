@@ -27,6 +27,12 @@ def node(client_modules, module, expression, payload):
     return json.loads(out.stdout)
 
 
+def sheet_says(client_modules, expression, payload, expected):
+    """The same for sheet.js, which needs a page to load."""
+    run(client_modules, f"const m=await mod('sheet.js'),input={json.dumps(payload)};"
+                        f"assert.deepEqual(JSON.parse(JSON.stringify({expression})),{json.dumps(expected)});")
+
+
 def paste(client_modules, lines, fields, *, clear=False):
     """`lines`: (record, cells) as they were matched; the answer names each edit by record and field."""
     rows = {rid: {"id": rid, "revision": 1, **SAVED} for rid, _ in lines if rid}
@@ -88,10 +94,10 @@ def test_two_lines_that_agree_or_complete_each_other_are_one_change(client_modul
     ("100", False, "200", True, None, False),   # typed in the cell, not pasted
 ])
 def test_preview_opens_for_what_a_paste_did_out_of_sight(client_modules, saved, pasted, value, drawn, left, shown):
-    assert node(client_modules, "sheet.js",
-                "m.stageReview(new Map([['a',{row:{id:'a',pager:input.saved},cells:new Map([['pager',input.value]]),"
-                "pasted:new Set(input.pasted?['pager']:[])}]]),new Set(input.drawn?['a']:[]),input.left??undefined)",
-                {"saved": saved, "pasted": pasted, "value": value, "drawn": drawn, "left": left}) is shown
+    sheet_says(client_modules,
+               "m.stageReview(new Map([['a',{row:{id:'a',pager:input.saved},cells:new Map([['pager',input.value]]),"
+               "pasted:new Set(input.pasted?['pager']:[])}]]),new Set(input.drawn?['a']:[]),input.left??undefined)",
+               {"saved": saved, "pasted": pasted, "value": value, "drawn": drawn, "left": left}, shown)
 
 
 @pytest.mark.parametrize("lines, at, rows, landed, outside", [
@@ -101,29 +107,31 @@ def test_preview_opens_for_what_a_paste_did_out_of_sight(client_modules, saved, 
     (150, 200, 240, 40, 110),
 ])
 def test_every_pasted_line_has_a_row_or_is_counted(client_modules, lines, at, rows, landed, outside):
-    got = node(client_modules, "sheet.js", "m.landing(input.block,{r:input.at,c:1},input.rows,3)",
-               {"block": [[f"v{n}"] for n in range(lines)], "at": at, "rows": rows})
-    assert [(c["r"], c["c"], c["text"]) for c in got["cells"]] == [(at + n, 1, f"v{n}") for n in range(landed)]
-    assert got["outside"] == {"lines": outside, "columns": 0}
+    sheet_says(client_modules, "m.landing(input.block,{r:input.at,c:1},input.rows,3)",
+               {"block": [[f"v{n}"] for n in range(lines)], "at": at, "rows": rows},
+               {"cells": [{"r": at + n, "c": 1, "text": f"v{n}"} for n in range(landed)],
+                "outside": {"lines": outside, "columns": 0}})
 
 
 def test_columns_beyond_the_table_are_counted_and_blank_ones_are_not(client_modules):
-    got = node(client_modules, "sheet.js", "m.landing(input,{r:0,c:1},2,3)",
-               [["a", "b", "c", "", "d"], ["a", "b", "c", "", ""], ["", "", ""], ["e"]])
-    assert [(c["r"], c["c"]) for c in got["cells"]] == [(0, 1), (0, 2), (1, 1), (1, 2)]
     # The blank line below the list left nothing out; the one with a value did.
-    assert got["outside"] == {"lines": 1, "columns": 2}
+    sheet_says(client_modules, "m.landing(input,{r:0,c:1},2,3)",
+               [["a", "b", "c", "", "d"], ["a", "b", "c", "", ""], ["", "", ""], ["e"]],
+               {"cells": [{"r": r, "c": c, "text": text} for r in (0, 1) for c, text in ((1, "a"), (2, "b"))],
+                "outside": {"lines": 1, "columns": 2}})
 
 
-SHEET = FORM + r"""
+SHEET = FORM + r"""{
 const {sheetGrid,stagedItems}=await mod('sheet.js');
 answer=()=>json({items:sent.at(-1).items.map((i,index)=>({index,target_id:i.target_id,result:'ready',before:{title:null},after:{title:i.changes[0].value}})),
   counts:{ready:sent.at(-1).items.length},groups:[],source_fingerprint:'f'});
 const sheet=(rows,columns=['title','staff_number'])=>{const grid=sheetGrid({collection:'people',table:'people',rows,columns,refresh(){}});main.append(grid);return grid;};
 const people=n=>Array.from({length:n},(_,i)=>({id:'p'+i,revision:1,display_name:`Staff ${String(i).padStart(3,'0')}(test)`,title:null,staff_number:null}));
 const drawn=grid=>grid.querySelector('tbody').querySelectorAll('tr');
-const pasteAt=(grid,r,c,text)=>{const cell=drawn(grid)[r].querySelectorAll('td')[c];cell.dispatchEvent(new Event('focusin',{bubbles:true}));
-  cell.dispatchEvent(Object.assign(new Event('paste',{bubbles:true,cancelable:true}),{clipboardData:{getData:()=>text}}));};
+const cellOf=(grid,r,c)=>drawn(grid)[r].querySelectorAll('td')[c];
+const fire=(cell,type,init={})=>{const e=Object.assign(new Event(type,{bubbles:true,cancelable:true}),init);
+  Object.defineProperty(e,'target',{value:cell});cell.dispatchEvent(e);};  // the fake page would name the table
+const pasteAt=(grid,r,c,text)=>{fire(cellOf(grid,r,c),'focusin');fire(cellOf(grid,r,c),'paste',{clipboardData:{getData:()=>text}});};
 const lines=n=>Array.from({length:n},(_,i)=>'T'+i).join('\n')+'\n';
 const titles=()=>stagedItems('people').items.map(i=>[i.target_id,i.changes.find(c=>c.field==='title')?.value]);
 const bar=grid=>grid.querySelector('.stage-bar');
@@ -140,7 +148,7 @@ assert.match(bar(grid).textContent,/150 changes in 150 rows/);assert.doesNotMatc
 bar(grid).querySelectorAll('button').find(b=>b.textContent==='Preview 150 changes').click();await settle();
 assert.equal(sent.at(-1).items.length,150);assert.match(document.body.textContent,/nothing saved yet/);
 assert.doesNotMatch(document.body.textContent,/Not pasted/);
-""")
+}""")
 
 
 def test_lines_and_columns_without_a_place_are_named_in_the_bar_and_in_preview(client_modules):
@@ -153,10 +161,10 @@ bar(grid).querySelectorAll('button').find(b=>b.textContent==='Preview 200 change
 assert.match(document.body.textContent,new RegExp('Not pasted: '+said.source));
 // The next paste starts clean: nothing is left of the note once no pasted value is staged.
 pasteAt(grid,20,1,'');assert.match(bar(grid).textContent,said);
-bar(grid).querySelectorAll('button').find(b=>b.textContent==='Discard…').click();
-bar(grid).querySelectorAll('button').find(b=>b.textContent==='Discard all?').click();
+const discard=bar(grid).querySelectorAll('button').find(b=>b.textContent==='Discard…');discard.click();discard.click();
+assert.deepEqual(titles(),[]);
 pasteAt(grid,0,1,lines(1));assert.match(bar(grid).textContent,/1 change in 1 row/);assert.doesNotMatch(bar(grid).textContent,/no row here/);
-""")
+}""")
 
 
 def test_a_small_paste_into_empty_cells_in_sight_saves_in_one_step(client_modules):
@@ -167,19 +175,62 @@ const grid=sheet(people(150));pasteAt(grid,0,1,lines(3));assert.equal(button(gri
 pasteAt(grid,98,1,lines(4));assert.equal(button(grid),'Preview 7 changes');
 grid.querySelectorAll('button').find(b=>b.textContent==='Show 50 more').click();
 assert.equal(drawn(grid).length,150);assert.equal(button(grid),'Save 7 changes');
-""")
+}""")
 
 
 def test_copying_everything_copies_the_whole_list_and_says_how_many(client_modules):
     """Ctrl A, Ctrl C on 240 rows with 100 drawn: all of them, in the list's order. A smaller selection stays what it is."""
     run(client_modules, SHEET + r"""
 const rows=people(240).reverse(),grid=sheet(rows);assert.equal(drawn(grid).length,100);
-const cellAt=(r,c)=>drawn(grid)[r].querySelectorAll('td')[c];
-const key=(r,c,init)=>cellAt(r,c).dispatchEvent(Object.assign(new Event('keydown',{bubbles:true,cancelable:true}),init));
-const copy=()=>{let text='';cellAt(0,0).dispatchEvent(Object.assign(new Event('copy',{bubbles:true,cancelable:true}),
-  {clipboardData:{setData:(_,t)=>{text=t;}}}));return text.trimEnd().split('\n').map(l=>l.split('\t')[0]);};
-cellAt(0,0).dispatchEvent(new Event('focusin',{bubbles:true}));key(0,0,{key:'a',ctrlKey:true});
+const key=(r,c,init)=>fire(cellOf(grid,r,c),'keydown',init);
+const copy=()=>{let text='';fire(cellOf(grid,0,0),'copy',{clipboardData:{setData:(_,t)=>{text=t;}}});
+  return text.trimEnd().split('\n').map(l=>l.split('\t')[0]);};
+fire(cellOf(grid,0,0),'focusin');key(0,0,{key:'a',ctrlKey:true});
 assert.deepEqual(copy(),rows.map(r=>r.display_name));assert.match(document.body.textContent,/240 rows copied/);
 key(0,0,{key:'ArrowUp',ctrlKey:true});key(0,0,{key:'ArrowLeft',ctrlKey:true});key(0,0,{key:'ArrowDown',shiftKey:true});
 assert.deepEqual(copy(),rows.slice(0,2).map(r=>r.display_name));assert.match(document.body.textContent,/2 rows copied/);
-""")
+}""")
+
+
+WINDOW = FORM + r"""{
+// The fake page reads button[type=submit] as any button.
+const plain=N.prototype.matches;N.prototype.matches=function(s){return s==='button[type=submit]'?this.tagName==='BUTTON'&&this.getAttribute('type')==='submit':plain.call(this,s);};
+const {pasteDialog}=await mod('sheet_paste.js');
+let staged=[];
+const rows=['1','2','3'].map(n=>({id:'p'+n,revision:1,staff_number:n,pager:'10'+n}));
+pasteDialog({noun:['person','people'],title:r=>'Person '+r.staff_number,candidates:async()=>rows,text:(r,k)=>String(r[k]??''),
+  fields:[{key:'staff_number',label:'Staff number',kind:'text',editable:false},{key:'pager',label:'Pager',kind:'text',editable:true}],
+  differs:(r,k,v)=>(r[k]??null)!==(v??null),stage:list=>{staged=list.map(e=>[e.row.id,e.value]);}});
+await settle();const dialog=document.querySelector('form'),stage=()=>dialog.querySelector('button[type=submit]');
+const fill=async text=>{const box=dialog.querySelector('textarea');box.value=text;box.dispatchEvent(new Event('input',{bubbles:true}));await tick(150);await settle();};
+const send=async()=>{dialog.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();};
+"""
+
+
+def test_the_paste_window_leaves_a_saved_value_under_a_blank_cell(client_modules):
+    run(client_modules, WINDOW + r"""
+await fill('Staff number\tPager\n1\t201\n2\t\n3\t203\n');
+assert.equal(stage().textContent,'Stage 2 changes');
+await send();assert.deepEqual(staged,[['p1','201'],['p3','203']]);
+}""")
+
+
+def test_the_paste_window_clears_only_when_told_and_counts_it(client_modules):
+    run(client_modules, WINDOW + r"""
+await fill('Staff number\tPager\n1\t201\n2\t\n');
+const box=dialog.querySelectorAll('input').find(i=>i.getAttribute('name')==='Blank cells clear the value');
+assert.ok(box&&!box.checked&&!box.closest('label').hidden);
+box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));await settle();
+assert.match(dialog.textContent,/1 value will be cleared/);
+await send();assert.deepEqual(staged,[['p1','201'],['p2',null]]);
+}""")
+
+
+def test_the_paste_window_names_two_lines_for_one_record(client_modules):
+    run(client_modules, WINDOW + r"""
+await fill('Staff number\tPager\n1\t201\n2\t202\n1\t301\n');
+assert.equal(stage().textContent,'Stage 1 change');
+assert.match(dialog.textContent,/2 lines give one record different values/);
+assert.match(dialog.textContent,/Person 1 · Pager: 201 or 301/);
+await send();assert.deepEqual(staged,[['p2','202']]);
+}""")

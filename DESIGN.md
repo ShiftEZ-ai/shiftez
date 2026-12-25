@@ -355,7 +355,7 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Interaction contract
 
-- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker.
+- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker. The new Schedule (`?look=new`, `wb_grid.ts`) is the one exception, as its approved design draws it: a Week group head shows a small chevron before its icon, beside `aria-expanded` and the count.
 - **Fix list** (the approved Fix list mockup; `fix_list.ts`): one server object (`rota_summary.py`,
   `GET /api/workspaces/{id}/fix-list`) is every surface's count: Home, the footer, Rota tools, Submit, the approver's
   review and the auto-schedule result. Two levels only, **Must fix** (a mandatory rule is broken: Submit is blocked) and
@@ -645,6 +645,11 @@ and a desktop window narrowed below it gets the same rule at once.
   validation or other errors the person can fix. Writing on the left, the page picture on the right
   (one column below 900px); Mark a spot is red, Hide area is a solid slate block; "Details sent" lists exactly what
   goes. My feedback for everyone (phone too); System › Feedback for admins and auditors (desktop).
+- **System › Audit log** (admins, auditors, developers): one row per change reads who did what, with up to two values
+  before → after; Open shows the entry in full beside the list (`openAuditDetail`). The Kind of change filter is the
+  contract's `AUDIT_GROUPS`; **Organisation-wide** (its settings, branding, sign-in settings, new
+  departments, feature flags) also finds changes made from the organisation's other departments. A feature registers its actions in `packages/contracts/audit.py` and records with `record_event`, or `note_changes`
+  inside a command (`services/audit_log.py`); the log then words, filters, shows and exports them with no page code.
 - Status footer, on every screen: the screen's own status on the left (Schedule with a
   draft: open places, Must fix, overlap / other drafts and the score, each opening a list;
   Schedule published only: the published days in view for planners, your duties in view for

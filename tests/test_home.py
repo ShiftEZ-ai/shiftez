@@ -73,29 +73,29 @@ def test_roles_see_only_their_work(h):
 
 
 def test_self_approved_row_opens_decisions_the_reader_may_read(h):
-    """The owner and administrators hold no audit role, yet Home's Self-approved decisions row is theirs: it counts their
+    """A planner who decides their own work holds no audit role, yet Home's Self-approved decisions row is theirs: it counts their
     own decisions and the self-approved view lists exactly those; audit readers keep the department's; nobody else's."""
     def grant(**subject):
         return h.command('admin', 'self_approval.grant', {'actions': ['rule.activate', 'rota.approve'], 'starts_on': '2026-01-01',
                          'ends_on': '2027-01-01', 'reason': 'Only one approver this quarter', **subject})['permission']
     grant(identity_id=h.seed['identities']['admin'])  # the only admin granting themselves: self-approved
-    identity(h, 'owner', ['coordinator', 'approver', 'admin'])
+    identity(h, 'owner', ['coordinator', 'approver'])
     grant(identity_id=h.seed['identities']['owner'])
     rule = h.command('owner', 'policy.create', {'name': 'Own rest rule', 'owner': 'QA', 'source': 'Home self-approval test',
         'starts_on': '2020-01-01', 'definition': {'rule': {'kind': 'min_rest', 'hours': 11}}})['record']
     h.command('owner', 'policy.activate', {'reason': 'Reviewed with the clinical lead by phone'}, rule['id'], rule['revision'])
     everyone = {e['id']: e['actor_id'] for e in h.get('auditor', '/api/audit?self_approved=true')['events']}
     assert sorted(everyone.values()) == sorted([h.seed['identities']['admin'], h.seed['identities']['owner']])
-    for who in ('admin', 'owner'):
-        assert counts(h.get(who, '/api/home'))['self_approved'] == 1
-        reply = h.get(who, '/api/audit?self_approved=true')
-        assert [e['actor_id'] for e in reply['events']] == [h.seed['identities'][who]] and reply['people'] == []
-        # Naming someone else does not widen it; the rest of the audit log stays with audit readers.
-        other = h.seed['identities']['owner' if who == 'admin' else 'admin']
-        assert h.get(who, f'/api/audit?self_approved=true&actor_id={other}')['events'] == h.get(who, '/api/audit?self_approved=true')['events']
-        assert h.client(who).get('/api/audit').status_code == 403
-        assert h.client(who).get('/api/audit.csv?self_approved=true').status_code == 403
-    assert counts(h.get('auditor', '/api/home'))['self_approved'] == 2
+    assert counts(h.get('owner', '/api/home'))['self_approved'] == 1
+    reply = h.get('owner', '/api/audit?self_approved=true')
+    assert [e['actor_id'] for e in reply['events']] == [h.seed['identities']['owner']] and reply['people'] == []
+    # Naming someone else does not widen it; the rest of the audit log stays with audit readers.
+    other = h.seed['identities']['admin']
+    assert h.get('owner', f'/api/audit?self_approved=true&actor_id={other}')['events'] == reply['events']
+    assert h.client('owner').get('/api/audit').status_code == 403
+    assert h.client('owner').get('/api/audit.csv?self_approved=true').status_code == 403
+    for who in ('admin', 'auditor'):
+        assert counts(h.get(who, '/api/home'))['self_approved'] == 2
     # A role that decided nothing for itself is told nothing and reads nothing.
     assert 'self_approved' not in keys(h.get('coordinator', '/api/home'))
     assert h.get('coordinator', '/api/audit?self_approved=true')['events'] == []
@@ -482,12 +482,11 @@ def test_recent_changes_filters_auth_before_limiting_and_keeps_department_scope(
             for n, event_id in enumerate(sorted(auth_ids))])
         db.add(m.AuditEvent(department_id=other.id, actor_id=actor, action='shift.updated',
             created_at=now + timedelta(minutes=1), reason='Other department change', detail={}, correlation_id='foreign'))
-    for role in ('operator', 'auditor'):
+    for role in ('admin', 'operator', 'auditor'):
         recent = h.get(role, '/api/home')['recent_changes']
         assert [row['correlation_id'] for row in recent] == [f'change-{n}' for n in range(40)]
         assert {row['department_id'] for row in recent} == {h.seed['department_id']}
     assert h.get('coordinator', '/api/home')['recent_changes'] == []
-    assert h.get('admin', '/api/home')['recent_changes'] == []
     # Home's presentation filter does not remove durable audit or person access history.
     assert auth_ids <= {row['id'] for row in h.get('auditor', '/api/audit?limit=100')['events']}
     history = h.get('admin', f'/api/people/{person}/auth-activity?limit=100')

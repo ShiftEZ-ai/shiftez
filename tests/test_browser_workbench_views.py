@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import WEB_KEPT_READS
 from .test_browser import browser, live_server, reads_settled, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -50,14 +51,13 @@ def test_a_view_is_changed_saved_shared_locked_and_deleted(browser, live_server)
     try:
         expect(tab(page, 'Week')).to_have_attribute('aria-selected', 'true')
         page.get_by_role('button', name='New view').click()
-        page.get_by_role('dialog', name='New view').get_by_role('button', name='Board').click()
-        expect(tab(page, 'Board')).to_have_attribute('aria-selected', 'true')
-        menu = page.get_by_role('dialog', name='View', exact=True)
-        name = menu.get_by_label('View name')
+        new = page.get_by_role('dialog', name='New view')
+        name = new.get_by_label('View name')
         expect(name).to_be_focused()
         name.fill('My board')
-        name.press('Enter')
-        expect(tab(page, 'My board')).to_be_visible()
+        new.get_by_role('button', name='Board').click()
+        expect(tab(page, 'My board')).to_have_attribute('aria-selected', 'true')
+        menu = page.get_by_role('dialog', name='View', exact=True)
 
         page.get_by_role('button', name='View settings', exact=True).click()
         panel = page.get_by_role('dialog', name='View settings')
@@ -115,6 +115,14 @@ def test_every_settings_page_opens_and_keeps_the_keyboard(browser, live_server, 
         page.evaluate("views.open('size')")
         page.get_by_role('radio', name='Large').click()
         expect(page.get_by_role('radio', name='Large')).to_be_focused()
+        if kind == 'schedule':  # Month: rows for everybody, and what its days hold as names, codes or counts
+            page.evaluate("views.store.change(v => {v.layout = 'month'; v.monthShow = 'names';}); views.open('main')")
+            days, cells = page.get_by_role('radiogroup', name='Each day shows'), page.get_by_role('radiogroup', name='Cells show')
+            expect(cells.get_by_role('radio')).to_have_text(['Names', 'Codes', 'Counts'])
+            days.get_by_role('radio', name='Rows').click()
+            expect(cells.get_by_role('radio')).to_have_text(['Names', 'Counts'])
+            days.get_by_role('radio', name='Icons').click()
+            expect(cells).to_have_count(0)
         if role == 'staff':
             page.evaluate("views.open('main')")
             expect(page.get_by_role('radio', name='Coverage')).to_have_count(0)
@@ -275,5 +283,116 @@ def test_what_is_hidden_is_said_and_tabs_move_with_the_keyboard(browser, live_se
         page.keyboard.press('Alt+ArrowRight')
         expect(page.get_by_role('tab').nth(1)).to_have_accessible_name(re.compile('^Week( ?,|$)'))
         expect(tab(page, 'Week')).to_be_focused()
+    finally:
+        context.close()
+
+
+def second_window(context, page):
+    other = context.new_page()
+    other.goto(page.url)
+    reads_settled(other)
+    other.evaluate(MOUNT, ['schedule', True])
+    return other
+
+
+def test_a_view_changed_shared_or_deleted_elsewhere_says_so_and_can_be_shown(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        made = page.evaluate("(async () => {await views.store.add('Ours', 'star', {layout: 'list'}); return views.store.meta.id;})()")
+        other = second_window(context, page)
+        other.evaluate("id => {views.store.open(id); views.store.change(v => {v.size.density = 'roomy';}); return views.store.save();}", made)
+        # A save over it is refused in one message that says why; what is on screen stays until it is chosen again.
+        page.evaluate("views.store.change(v => {v.head.wish = false;})")
+        page.get_by_role('button', name='Save', exact=True).click()
+        messages = page.get_by_role('region', name='Messages')
+        expect(messages).to_contain_text('“Ours” was changed by someone else.')
+        expect(messages.get_by_text('This record changed')).to_have_count(0)
+        expect(page.get_by_role('button', name='Save as new')).to_be_visible()
+        page.get_by_role('button', name='Undo changes to this view').click()
+        assert page.evaluate('[views.store.view.size.density, views.store.meta.changed, views.store.dirty]') == ['roomy', False, False]
+
+        # The menu of all views reads them again, brings one shared since, and stays open.
+        other.evaluate("(async () => {views.store.change(v => {v.size.density = 'cosy';}); await views.store.save(); await views.store.add('Brought', 'star', {layout: 'board'}); await views.store.share(true);})()")
+        # A list read moments ago is not asked for again (table_view.ts viewsNow): this one was asked longer ago.
+        page.evaluate('fresh => {const now = Date.now; Date.now = () => now() + fresh;}', WEB_KEPT_READS['fresh_ms'])
+        page.get_by_role('button', name='All views').click()
+        page.wait_for_function("() => views.store.tabs.some(t => t.name === 'Brought')")
+        expect(page.get_by_role('menuitemradio', name='Ours')).to_be_visible()
+        expect(page.get_by_role('menuitemradio', name='Brought')).to_be_visible()
+        page.keyboard.press('Escape')
+
+        # Deleted elsewhere: the reason, and what is on screen is kept.
+        page.evaluate("id => {views.store.open('month'); views.store.open(id); views.store.change(v => {v.head.wish = false;});}", made)
+        other.evaluate("id => {views.store.open(id); return views.store.remove();}", made)
+        page.get_by_role('button', name='Save', exact=True).click()
+        expect(tab(page, 'Ours')).to_have_accessible_name(re.compile('deleted by someone else'))
+        expect(messages).to_contain_text('“Ours” was deleted by someone else. Save it as a new view')
+        assert page.evaluate('views.store.view.head.wish') is False
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_an_undo_of_ones_own_save_is_not_somebody_elses_change(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("(async () => {await views.store.add('Ours', 'star', {layout: 'list'}); views.store.change(v => {v.size.density = 'roomy';}); await views.store.save();})()")
+        page.get_by_role('button', name='Undo', exact=True).click()
+        page.wait_for_function("() => views.store.view.size.density !== 'roomy'")
+        assert page.evaluate('!!views.store.meta.changed') is False
+        page.evaluate("views.store.change(v => {v.head.wish = false;})")
+        page.evaluate('views.store.save()')
+        assert page.evaluate('[views.store.dirty, views.store.view.head.wish]') == [False, False]
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_a_link_keeps_the_draft_and_the_keyboard_is_never_lost(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        assert page.evaluate("""() => {const was = location.href; history.replaceState(null, '', '#schedule?edit=synthetic-draft&view=old');
+          const link = views.store.link(); history.replaceState(null, '', was); return link.split('#')[1];}""") == 'schedule/v.week?edit=synthetic-draft'
+        # Filter and Sort opened from the toolbar close with one Escape; from the settings they go back to them first.
+        page.get_by_role('button', name=re.compile('^Sort')).click()
+        page.get_by_role('dialog', name='Sort').get_by_role('button', name='Location').press('Escape')
+        expect(page.locator('.wb-panel')).to_be_hidden()
+        page.evaluate("views.open('main')")
+        page.locator('.wb-panel').get_by_role('button', name=re.compile('^Sort')).click()
+        page.locator('.wb-panel').get_by_role('button', name='Location').press('Escape')
+        expect(page.locator('.wb-page[data-settings=main]')).to_be_visible()
+        page.evaluate("views.open('')")
+
+        page.evaluate("views.store.change(v => {v.search = 'night'; v.status = ['open'];})")
+        strip = page.locator('.wb-strip')
+        strip.get_by_role('button', name='Remove Search: night').press('Enter')
+        expect(strip.locator('.wb-chip')).to_be_focused()
+        strip.get_by_role('button', name='Show all').press('Enter')
+        expect(page.locator('.wb-tool[data-page=filter]')).to_be_focused()
+        page.evaluate("views.store.change(v => {v.head.wish = false;})")
+        page.get_by_role('button', name='Undo changes to this view').press('Enter')
+        assert page.evaluate("document.activeElement.matches('.wb-tools button')")
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_the_open_tab_fits_a_narrow_window_and_forced_colours_show_the_choice(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("views.store.change(v => {v.head.wish = false;})")
+        for width in (1000, 810, 768, 744, 721):
+            page.set_viewport_size({'width': width, 'height': 900})
+            page.wait_for_function("""() => {const t = document.querySelector('.wb-tab[aria-selected=true]').getBoundingClientRect(), l = document.querySelector('.wb-tab-list').getBoundingClientRect();
+              return t.width >= 90 && t.right <= l.right + 1 && t.left >= l.left - 1;}""", timeout=5000)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        page.emulate_media(forced_colors='active')
+        page.evaluate("views.open('main')")
+        shown = page.locator('.wb-panel')
+        for picked in (shown.locator('.wb-tiles>button[aria-checked=true]').first, shown.locator('.wb-chip[aria-pressed=true]').first, shown.locator('.segmented [aria-checked=true]').first):
+            look = 'n => {const s = getComputedStyle(n); return [s.outlineStyle, s.outlineWidth, s.backgroundColor, s.borderColor].join();}'
+            others = picked.evaluate("n => {const o = [...n.parentElement.children].find(x => x !== n && x.matches('button') && x.getAttribute('aria-checked') !== 'true' && x.getAttribute('aria-pressed') !== 'true'); return o ? (%s)(o) : '';}" % look)
+            assert picked.evaluate(look) != others
     finally:
         context.close()

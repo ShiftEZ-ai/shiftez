@@ -8,9 +8,14 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import independence, rule_catalogue
 from packages.contracts.schemas import PolicyDefinition
-from packages.domain.rule_no_effect import covered_words, settled, without_effect
+from packages.domain.rule_no_effect import covered_words, last_change, settled, without_effect
+from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, finding_observations
 
 SITE, ROOM, ELSEWHERE = (f'00000000-0000-4000-8000-0000000000{n}' for n in ('a1', 'a2', 'a3'))
@@ -219,18 +224,27 @@ def test_a_blank_strength_covers_nothing_unless_its_kind_always_must_hold(h):
 
 
 def test_people_whose_groups_change_in_the_time_are_not_settled():
-    rows = [{'person_id': 'joins', 'starts_on': '2026-10-05', 'ends_on': None}, {'person_id': 'leaves', 'starts_on': '2020-01-01', 'ends_on': '2026-10-09'},
-            {'person_id': 'stays', 'starts_on': '2020-01-01', 'ends_on': '2026-10-31'}, {'person_id': 'stays', 'starts_on': '2026-10-01', 'ends_on': None}]
-    data = {'people': {p: {} for p in ('joins', 'leaves', 'stays', 'nothing')}, 'memberships': rows[:2], 'rotations': rows[2:]}
-    assert settled(data, '2026-10-01', '2026-10-31') == {'stays', 'nothing'}
-    assert settled(data, '2026-10-05', '2026-10-06') == set(data['people'])
+    def at(day):
+        return local_midnight(day, 'Europe/Berlin')
+
+    def row(person, starts_on, ends_on=None, **what):
+        return {'person_id': person, 'starts_on': starts_on, 'ends_on': ends_on, **what}
+    data = {'organisation': {'timezone': 'Europe/Berlin'}, 'people': {p: {} for p in ('joins', 'leaves', 'stays', 'nothing', 'rank ends')},
+            'categories': {'old': {'starts_on': '2020-01-01', 'ends_on': '2026-10-20'}},
+            'memberships': [row('joins', '2026-10-05'), row('leaves', '2020-01-01', '2026-10-09'), row('rank ends', '2020-01-01', category_id='old')],
+            'rotations': [row('stays', '2020-01-01', '2026-10-31'), row('stays', '2026-10-01')]}
+    assert settled(data, at('2026-10-01'), at('2026-10-31')) == {'stays', 'nothing'}  # a rank that ends itself changes who holds it
+    assert settled(data, at('2026-10-05'), at('2026-10-06')) == set(data['people'])
+    assert last_change(data, at('2026-10-01'), at('2027-01-01')) == at('2026-10-31')
+    assert last_change(data, at('2026-11-01'), at('2027-01-01')) == at('2026-11-01')
 
 
 def test_the_sentence_is_one_and_the_same_everywhere():
-    lines = [line('max', 2), line('min', 3), line('max', 1.5)]
-    said = [covered_words(lines, behind) for behind in ({'max': [0]}, {'min': [1]}, {'max': [0, 2]}, {'max': [0], 'min': [1]})]
+    lines = [line('max', 2), line('min', 3), line('max', 1.5), line('max', 0)]
+    said = [covered_words(lines, behind) for behind in ({'max': [0]}, {'min': [1]}, {'max': [0, 2]}, {'max': [0], 'min': [1]}, {'max': [3]})]
     assert said == ['Covered by line 1: at most 2 is always reached first', 'Covered by line 2: at least 3 always asks for as much',
-                    'Covered by line 1 and line 3: at most 2 and at most 1.5 are always reached first', 'Covered by line 1 and line 2: at most 2 and at least 3 always come first']
+                    'Covered by line 1 and line 3: at most 2 and at most 1.5 are always reached first', 'Covered by line 1 and line 2: at most 2 and at least 3 always come first',
+                    'Covered by line 4: not allowed at all']
 
 
 @pytest.mark.parametrize('seed', range(4))
@@ -269,13 +283,130 @@ def test_without_a_covered_line_the_verdict_stays_and_only_its_own_findings_go(h
     assert named > 15 and spoken > 5 and several > 2
 
 
+@pytest.mark.parametrize('seed', range(5))
+def test_a_covered_line_among_blank_strengths_changes_no_verdict(h, rota, seed):
+    """Everyone's, a rank's and one person's limit at one place, most of them blank, beside a must around them: who takes a number
+    from whom then hangs on the person."""
+    rng, (a, b, c), clinics = random.Random(seed), h.seed['people'], h.seed['services'][:2]
+    spoken = blank = 0
+    while blank < 20:
+        key, entry, week = 'max', rng.choice(ADVISED), {'settings': WEEK}
+        same = {'where': rng.choice([one('service_ids', clinics[0]), one('location_ids', SITE)]), **(week if entry == 'workload_limit' else {})}
+        strength = lambda: rng.choice([None, None, None, 'mandatory', 'medium'])  # noqa: E731
+        lines = [line(key, rng.randint(1, 4), strength(), **same), line(key, rng.randint(1, 4), strength(), who=one('category_ids', h.seed['category']), **same),
+                 line(key, rng.randint(1, 4), strength(), who=one('person_ids', a), **same),
+                 line(key, rng.randint(1, 3), who=rng.choice([None, one('person_ids', b, c)]), **{k: v for k, v in same.items() if k != 'where'})]
+        policy = rule(entry, lines, 'd')
+        ids = [lines[n]['id'] for n in without_effect(policy, reach(policy, [a, b, c]), PLACES)]
+        if not ids or all(number['level'] for row in lines for number in row['numbers'].values()):
+            continue
+        blank += 1
+        for _ in range(2):
+            data = with_shifts(rota, [(rng.randint(4, 9), rng.choice([8, 13, 18]), clinics[0], ROOM, [a, *rng.sample([b, c], rng.randint(0, 2))]) for _ in range(8)])
+            spoken += bool(assert_covered(data, entry, lines, set(ids)))
+    assert spoken > 5
+
+
 def test_the_check_says_it_once_on_the_line(h):
     a = h.seed['people'][0]
     lines = [line('max', 2, settings=WEEK), line('max', 4, settings=WEEK, who=one('person_ids', a), weekdays=[0, 1, 2, 3, 4])]
     found = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines}).json()
     assert [(w['kind'], w['line_id'], w['other_id'], w['behind'], w['message']) for w in found['warnings']] == [
-        ('no_effect', lines[1]['id'], lines[0]['id'], [lines[0]['id']], 'Covered by line 1: at most 2 is always reached first')]
+        ('no_effect', lines[1]['id'], lines[0]['id'], [lines[0]['id']], 'Covered by line 1: at most 2 is always reached first, as planned today')]
     # Rest of one person below the rest of all is said already, as weaker.
     rest = [line('min', 20), line('min', 8, who=one('person_ids', a))]
     found = h.client('coordinator').post('/api/rules/catalogue/duty_spacing/check', json={'catalogue_version': 2, 'lines': rest}).json()
     assert [w['kind'] for w in found['warnings']] == ['weaker']
+
+
+def checked(h, lines, entry='workload_limit'):
+    response = h.client('coordinator').post(f'/api/rules/catalogue/{entry}/check', json={'catalogue_version': 2, 'lines': lines})
+    assert response.status_code == 200 and response.json()['issues'] == [], response.text
+    return response.json()
+
+
+def covered_in(found):
+    return {w['line_id'] for w in found['warnings'] if w['kind'] == 'no_effect'}
+
+
+@pytest.fixture
+def after(h):
+    """A day so many days from today, as the check counts it."""
+    with transaction(h.app.state.engine) as db:
+        today = independence.today(db, h.seed['department_id'])
+    return lambda days: today + timedelta(days=days)
+
+
+def test_a_line_is_not_covered_when_its_person_leaves_the_rank_later(h, after):
+    """The rank's limit comes first today. From the day this person has another rank only their own line limits them."""
+    a, clinic = h.seed['people'][0], h.seed['services'][0]
+    own = line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))
+    lines = [line('max', 2, settings=WEEK, who=one('category_ids', h.seed['category'])), own]
+    assert covered_in(checked(h, lines)) == {own['id']}  # nothing is planned to change
+    with transaction(h.app.state.engine) as db:
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == a)):
+            row.ends_on = after(30)
+        db.add(m.Membership(person_id=a, department_id=h.seed['department_id'], category_id=h.seed['trainee_category'], starts_on=after(30)))
+    found = checked(h, lines)
+    assert covered_in(found) == set()
+    # It holds whatever rank this person has when the tighter line is everyone's, and up to that day when the line ends before.
+    assert covered_in(checked(h, [line('max', 2, settings=WEEK), own])) == {own['id']}
+    assert covered_in(checked(h, [lines[0], {**own, 'ends_on': str(after(20))}])) == {own['id']}
+
+
+def test_a_line_is_not_covered_when_the_rank_itself_ends_later(h, after):
+    a, clinic = h.seed['people'][0], h.seed['services'][0]
+    own = line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))
+    lines = [line('max', 2, settings=WEEK, who=one('category_ids', h.seed['category'])), own]
+    with transaction(h.app.state.engine) as db:
+        db.get(m.Category, h.seed['category']).ends_on = after(30)
+    assert covered_in(checked(h, lines)) == set()
+
+
+def test_a_line_is_not_covered_when_an_exception_begins_after_the_other_dated_lines(h, after):
+    """Everyone's 2 comes before this person's 4 until their own 6 begins; the check's other hints read an earlier window."""
+    a, b = h.seed['people'][:2]
+    at = one('service_ids', h.seed['services'][0])
+    own = line('max', 4, settings=WEEK, who=one('person_ids', a), where=at)
+    dated = line('max', 3, settings=WEEK, who=one('person_ids', b), where=at, starts_on=str(after(30)), ends_on=str(after(60)))
+    later = line('max', 6, settings=WEEK, who=one('person_ids', a), starts_on=str(after(60)))
+    everyone = line('max', 2, settings=WEEK)
+    assert covered_in(checked(h, [everyone, own, dated])) == {own['id'], dated['id']}
+    assert covered_in(checked(h, [everyone, later, own, dated])) == {dated['id']}
+
+
+def test_only_this_hint_reads_every_day_and_only_when_two_lines_could_cover(h, after, monkeypatch):
+    a, b = h.seed['people'][:2]
+    asked, read = [], rule_catalogue._on_every_day
+    monkeypatch.setattr(rule_catalogue, '_on_every_day', lambda *args: asked.append(1) or read(*args))
+    exception = [line('max', 2, settings=WEEK, who=one('category_ids', h.seed['category'])), line('max', 4, settings=WEEK, who=one('person_ids', a, b))]
+    before = checked(h, exception)
+    assert asked == [] and [row['people'] for row in before['overlaps']] == [2]
+    with transaction(h.app.state.engine) as db:  # leaves the rank next month: today both are still in it
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == a)):
+            row.ends_on = after(30)
+    assert checked(h, exception) == before and asked == []
+    checked(h, [*exception, line('max', 5, settings=WEEK, who=one('person_ids', b), weekdays=[0, 1])])
+    assert asked == [1]  # once for the whole rule
+
+
+def test_a_copy_beside_a_covered_line_only_moves_the_numbers(h):
+    """The hint reads the lines without their copies and counts them as they were sent."""
+    a, b = h.seed['people'][:2]
+    at = one('service_ids', h.seed['services'][0])
+    third, everyone, own = lines = [line('max', 1, settings=WEEK, who=one('person_ids', b), where=at), line('max', 2, settings=WEEK),
+                                    line('max', 4, settings=WEEK, who=one('person_ids', a), where=at)]
+
+    def hint(sent):
+        response = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': sent})
+        assert response.status_code == 200 and len(response.json()['duplicates']) == len(sent) - len(lines), response.text
+        [found] = [w for w in response.json()['warnings'] if w['kind'] == 'no_effect']
+        assert sent[found['line']]['id'] == found['line_id'] and sent[found['other']]['id'] == found['other_id'] == found['behind'][0]
+        assert found['message'] == f"Covered by line {found['other'] + 1}: at most 2 is always reached first, as planned today"
+        return found['line_id'], found['other_id']
+    assert hint(lines) == (own['id'], everyone['id'])
+    for place in range(4):
+        assert hint([*lines[:place], {**third, 'id': str(uuid.uuid4())}, *lines[place:]]) == (own['id'], everyone['id']), place
+    # Of two alike that are both new, the first stands: it is the one that covers.
+    first = {**everyone, 'id': str(uuid.uuid4())}
+    assert hint([first, *lines]) == (own['id'], first['id'])

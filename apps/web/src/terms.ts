@@ -32,8 +32,10 @@ export const onlyRotaCoordinator = (action: RotaCoordinatorAction) => `Only ${RO
 
 const safetyProtection = 'Rota adjustments may only tighten protection. Reducing mandatory department protection needs independent approval.';
 
+/** What a maximum of 0 says in place of a number. */
+export const ZERO_MAX_LABEL = 'Not allowed';
 /** A covered line's mark names what covers it, by its numbers: "Covered by ≤ 4". */
-export const coveredBy = (numbers: string) => numbers ? `Covered by ${numbers}` : TERMS.covered;
+export const coveredBy = (numbers: string) => numbers ? `Covered by ${numbers.replace(ZERO_MAX_LABEL, `“${ZERO_MAX_LABEL}”`)}` : TERMS.covered;
 
 export const TERMS = {
   // A line a tighter must always comes before (packages/domain/rule_no_effect.py, whose sentence is shown as it is). Never

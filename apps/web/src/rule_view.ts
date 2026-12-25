@@ -11,13 +11,14 @@ import type {PersonAmount} from './generated.js';
 import {bindsNote,type MapRule} from './planner_rules.js';
 import {goalSentence} from './balance_goal.js';
 import {isOrder,catalogueEntryOf} from './forms.js';
+import {ZERO_MAX_LABEL} from './terms.js';
 
 type Name=(kind:string,id:string)=>string;
 export type Limits={min:number|null;max:number|null;target:number|null;unit:string;strength?:string|null};
 const num=(v:unknown)=>v==null||v===''||Number.isNaN(Number(v))?null:Number(v);
 const isZero=(v:unknown)=>num(v)===0;
 /** Plain-language label when a maximum is zero with no positive minimum or target (a prohibition, never "≤ 0"). */
-export const ZERO_MAX_LABEL='Not allowed';
+export {ZERO_MAX_LABEL};
 /** True when a rule or line sets a zero maximum with no positive minimum or target (a prohibition, not a numeric cap). */
 export const isZeroMax=(min:unknown,max:unknown,target?:unknown):boolean=>
   isZero(max)&&(num(min)===null||isZero(min))&&(num(target)===null||isZero(target));

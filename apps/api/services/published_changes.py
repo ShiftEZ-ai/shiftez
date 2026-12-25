@@ -1280,9 +1280,9 @@ def continue_swaps(db, actor, previous, publication):
         if not (row.open_offer and row.recipient_person_id is None):
             swaps.carry_on(db, row, publication, same, reason)
             continue
+        replacement = swaps.successor(row, publication, same) if reason is None else None  # as it stood before it is closed
         row.status, row.revision = 'withdrawn', row.revision + 1
-        if reason is None:
-            replacement = swaps.successor(row, publication, same)
+        if replacement is not None:
             db.add(replacement)
             db.flush()
             swaps.event(db, actor, replacement, 'reopened', 'Unchanged offered duty continued on the successor publication')

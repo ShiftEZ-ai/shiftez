@@ -3,8 +3,8 @@
     "target": "ES2022", "module": "ES2022", "moduleResolution": "Bundler",
     "lib": ["ES2022", "DOM", "DOM.Iterable"], "strict": true,
     "noUnusedLocals": false, "noUnusedParameters": false,
-    "noFallthroughCasesInSwitch": true, "removeComments": true, "outDir": "dist/assets", "rootDir": "src",
-    "sourceMap": false, "skipLibCheck": true, "forceConsistentCasingInFileNames": true
+    "noFallthroughCasesInSwitch": true, "outDir": "dist/assets", "rootDir": "src",
+    "sourceMap": false, "removeComments": true, "skipLibCheck": true, "forceConsistentCasingInFileNames": true
   },
   "include": ["src/**/*.ts"]
 }

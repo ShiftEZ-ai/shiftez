@@ -3165,7 +3165,7 @@ def test_autocheck_settle_reschedules_only_when_its_own_redraw_was_held_and_neve
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     show_block = cut(
         source,
-        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*// Redraw immediately",
+        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*show\(\);",
     )
     got = node(r"""
 async function run(mode) {

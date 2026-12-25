@@ -10,12 +10,14 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_new_schedule_people import show_new, tab
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
 from .test_browser_people_row_height import doubled  # noqa: F401
 from .test_browser_schedule import settled
 
 pytestmark = pytest.mark.browser
 MANY = 120
+VIEWS = ('People', 'People by rank')  # drawn by planner_people.ts and schedule_grid.ts
 GRID = '#schedule-view .people-grid'
 # Rows put into a grid that is already in the page, one entry a write.
 WRITES = """window.rowWrites=[];new MutationObserver(l=>{for(const r of l)if(r.target.classList?.contains('people-grid')){
@@ -54,19 +56,25 @@ def many(all_roles, doubled):
     return doubled
 
 
-def opened(browser, live_server, w, day):
+def opened(browser, live_server, w, day, view):
     context, page = sign_in(browser, live_server, 'coordinator')
     context.add_init_script(WRITES)
     page.reload()
-    navigate(page, f"schedule/people/{day}?edit={w['id']}", alert=True)
+    if view == 'People':
+        navigate(page, f"schedule/people/{day}?edit={w['id']}", alert=True)
+    else:
+        show_new(page, f"schedule/week/{day}?edit={w['id']}&look=new")
+        tab(page, view)
     page.wait_for_function(f"n => document.querySelectorAll('{GRID}>.person-group').length >= n", arg=MANY, timeout=PAGE_LOAD_MS)
     settled(page)
+    assert page.locator(GRID).evaluate('g => g.matches(".sg-grid")') == (view != 'People')
     return context, page
 
 
-def test_rows_away_from_the_view_are_not_drawn_and_go_in_together(browser, live_server, many):
+@pytest.mark.parametrize('view', VIEWS)
+def test_rows_away_from_the_view_are_not_drawn_and_go_in_together(browser, live_server, many, view):
     w, person, day, _ = many
-    context, page = opened(browser, live_server, w, day)
+    context, page = opened(browser, live_server, w, day, view)
     try:
         page.wait_for_function(f'() => {{const d = ({DRAWN})(); return d.some(x => x) && d.some(x => !x);}}')
         drawn = page.evaluate(DRAWN)
@@ -82,14 +90,15 @@ def test_rows_away_from_the_view_are_not_drawn_and_go_in_together(browser, live_
         context.close()
 
 
-def test_the_keys_reach_a_row_that_is_not_drawn(browser, live_server, all_roles, many):
+@pytest.mark.parametrize('view', VIEWS)
+def test_the_keys_reach_a_row_that_is_not_drawn(browser, live_server, all_roles, many, view):
     h = all_roles
     w, person, day, _ = many
     with transaction(h.app.state.engine) as db:
         far = db.query(m.Person).filter_by(short_code=f'F{MANY - 1:03}').one().id
     w = h.detail(w)['workspace']
     h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[far])
-    context, page = opened(browser, live_server, w, day)
+    context, page = opened(browser, live_server, w, day, view)
     try:
         grid = page.locator(GRID)
         grid.locator('button.pg-chip').first.focus()
@@ -105,9 +114,10 @@ def test_the_keys_reach_a_row_that_is_not_drawn(browser, live_server, all_roles,
         context.close()
 
 
-def test_a_printed_page_has_every_row(browser, live_server, many):
+@pytest.mark.parametrize('view', VIEWS)
+def test_a_printed_page_has_every_row(browser, live_server, many, view):
     w, person, day, _ = many
-    context, page = opened(browser, live_server, w, day)
+    context, page = opened(browser, live_server, w, day, view)
     try:
         page.emulate_media(media='print')
         page.wait_for_function(f'() => ({DRAWN})().every(x => x)')

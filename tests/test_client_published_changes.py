@@ -253,3 +253,22 @@ process.exit(0);
     assert 'This session is no longer on the rota' in second and 'NowRemoved' in second
     assert 'YoursStaff 1 → Staff 3 · Hours or other details' in third
     assert got['none'] == '' and got['chip'] == '1 change · not sent · 1 ended' and got['seen'] is None
+
+
+def test_the_approver_sees_that_a_session_changed_after_its_change_was_prepared(client_modules):
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+globalThis.HTMLAnchorElement = class extends N { constructor() { super('a'); } };
+const pc = await import(__PC_URI__);
+const row = (id, changed) => ({before: {id, participants: [{person_id: 'p-2'}]}, after: {id, start: '2026-10-05T08:00:00Z',
+  end: '2026-10-05T12:00:00Z', type_snapshot: {name: 'Clinic'}, participants: [{person_id: 'p-2'}, {person_id: 'p-3'}]},
+  changes: [{kind: 'add', ...(changed ? {session_changed: true} : {})}]});
+const box = pc.changedSessions({sessions: [row('s', true), row('t', false)]}, {zone: 'UTC', name: id => 'Staff ' + id.slice(-1), place: () => 'Room'});
+console.log(JSON.stringify([...box.querySelectorAll('li')].map(r => r.textContent)));
+process.exit(0);
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    changed, same = json.loads(out.stdout)
+    assert 'Staff 3' in changed and 'Session changed since' in changed and 'Session changed since' not in same

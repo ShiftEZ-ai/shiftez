@@ -491,7 +491,8 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None):
             for sid in {sh['id'] for sh in c['after']} | set(c.get('submitted_session_ids', {}).values()):
                 disclosed = _disclosed_change(c, db, actor)
                 why.setdefault(sid, []).append({'kind': disclosed['kind'], **(
-                    {'absence_reason': disclosed['absence_reason']} if disclosed.get('absence_reason') else {})})
+                    {'absence_reason': disclosed['absence_reason']} if disclosed.get('absence_reason') else {}), **(
+                    {'session_changed': True} if c.get('session_changed') else {})})
     sessions = [{**r, 'changes': why.get((r['after'] or {}).get('id'), [])} for r in sessions]
     return {'change_diff': {'base_publication_id': workspace.base_publication_id, 'sessions': sessions,
                             'first_changed_date': first.isoformat() if first else None,

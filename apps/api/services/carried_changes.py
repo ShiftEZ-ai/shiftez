@@ -12,7 +12,7 @@ from packages.domain.time import aware
 from . import schedule, swaps
 from .common import history, outbox
 from .planning_preparation import command_id
-from .published_changes import _duty_changed, mark_edited, pairs, slot
+from .published_changes import _duty_changed, mark_edited, slot
 
 WAITING = frozenset({'draft', 'submitted', 'approved'})
 # Why a change ended, as the list and the notice say it.
@@ -39,6 +39,13 @@ def waiting(row, published_workspace_id):
 
 def _lineage(row):
     return row.get('lineage_id') or row['id']
+
+
+def _same(before, after):
+    """(before, after) of each session that is in both, by its own identity. Never by its time, place or content: a twin, or
+    a new session in the same place, is not the one that is gone."""
+    later = {_lineage(row): row for row in after}
+    return [(row, later[_lineage(row)]) for row in before if _lineage(row) in later]
 
 
 def _written(row):
@@ -151,7 +158,7 @@ def _apply(db, change, matched, current):
     """Make the change on `current` (issued session id -> the successor's row). Its before and after, or None when the
     record of an older release does not say whom it put there."""
     idents = _sessions(change)
-    made = {old['id']: row for old, row in pairs([matched[ident][0] for ident in idents], change['after']) if old and row}
+    made = {old['id']: row for old, row in _same([matched[ident][0] for ident in idents], change['after'])}
     if len(made) != len(idents):
         return None
     before = [current[ident] for ident in idents]
@@ -193,8 +200,8 @@ def _now(row):
 def carry(db, changes, previous, published, rows, *, sent=frozenset(), edited=frozenset()):
     """(changes that go on, changes that ended) for the successor whose copied sessions are `rows`. `sent` and `edited`:
     ids of the changes that were sent for approval, and of those edited by hand since."""
-    matched = {old['id']: (old, new) for old, new in pairs(previous, published) if old and new}
-    copies = {new['id']: row for new, row in pairs(published, rows) if new and row}
+    matched = {old['id']: (old, new) for old, new in _same(previous, published)}
+    copies = {new['id']: row for new, row in _same(published, rows)}
     matched = {ident: pair for ident, pair in matched.items() if pair[1]['id'] in copies}
     ended = _endings(changes, matched, edited)
     current = {ident: copies[new['id']] for ident, (_, new) in matched.items()}

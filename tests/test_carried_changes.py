@@ -148,9 +148,10 @@ def test_an_absence_and_its_cover_go_on_together():
     assert people(going[1]['before'][0]) == ['dee']
 
 
-def test_a_removed_session_never_passes_its_change_to_its_twin():
-    twin = session('twin', 'bob')
-    going, ended = carried([REPLACE, ], [A, twin], [twin])
+@pytest.mark.parametrize('before', [True, False], ids=['a-twin', 'a-new-session-in-its-place'])
+def test_a_removed_session_never_passes_its_change_to_another_at_the_same_time_and_place(before):
+    twin = session('twin', 'ann')
+    going, ended = carried([REPLACE], [A, twin] if before else [A], [twin])
     assert not going and ended[0]['ended']['code'] == 'removed' and ended[0]['ended']['sessions'] == []
 
 
@@ -285,7 +286,7 @@ def test_a_prepared_addition_never_takes_back_a_published_swap(h):
     assert overtaken_notice(h, new) == []
     workspace = send(h, new)
     seen, = h.get('approver', '/api/workspaces/' + workspace['id'])['change_diff']['sessions']
-    assert [p['person_id'] for p in seen['before']['participants']] == [two]
+    assert [p['person_id'] for p in seen['before']['participants']] == [two] and seen['changes'][0]['session_changed']
     assert {p['person_id'] for p in seen['after']['participants']} == {two, three}
     final = h.lifecycle(approved(h, workspace), 'publish')['publication_id']
     assert on(h, final) == [{two, three}, {two}] and one not in on(h, final)[0]

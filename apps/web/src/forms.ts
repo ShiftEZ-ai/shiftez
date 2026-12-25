@@ -2666,7 +2666,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     form.append(compatibility);
     let checkVersion=0,checkTimer:number|undefined;
     const checkDefinition=async()=>{
-      if(!type.input.value){compatibility.replaceChildren(el('p',{class:'muted'},'Nothing to check yet: no rule type is chosen.'));return false;}
+      if(!type.input.value){compatibility.replaceChildren(emptyLine('Nothing to check yet: no rule type is chosen.'));return false;}
       // This check replaces a pending debounced one: that one would start later and discard this check's answer.
       window.clearTimeout(checkTimer);
       const version=++checkVersion,definition=readPolicy().definition;

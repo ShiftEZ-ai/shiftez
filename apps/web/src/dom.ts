@@ -3743,7 +3743,8 @@ const NOT_TYPED=['checkbox','radio','range','color','file'];
 const typedInto=(n:HTMLElement)=>n.tagName==='TEXTAREA'||n.tagName==='INPUT'&&!NOT_TYPED.includes((n as HTMLInputElement).type)&&n.getAttribute('role')!=='combobox';
 /** While a command this form sent has no answer yet, its fields only show: the window closes over the answer, so what was
  *  typed since would be lost without a word. From the moment the command leaves (api.ts) until it is refused or the save
- *  has ended (`end`); before that an edit stops the save. Cancel stays. The field in focus keeps it: keys pressed
+ *  has ended (`end`); before that an edit stops the save. What a late answer draws into the form meanwhile is held from the
+ *  moment it is there, and is let go with the rest. Cancel stays. The field in focus keeps it: keys pressed
  *  meanwhile never reach the page's shortcuts. */
 function holdWhileSent(form:HTMLFormElement):()=>void{
   let seen=ownSavesSent(),back=()=>{};const sent=new Set<unknown>();
@@ -3753,13 +3754,14 @@ function holdWhileSent(form:HTMLFormElement):()=>void{
     seen=ownSavesSent();sent.add((e as CustomEvent).detail?.payload);
     if(sent.size>1)return;
     const at=document.activeElement as HTMLElement|null,held:(()=>void)[]=[];
-    for(const n of form.querySelectorAll<HTMLElement>('input,select,textarea,button,[tabindex]')){
+    const hold=()=>{for(const n of form.querySelectorAll<HTMLElement>('input,select,textarea,button,[tabindex]')){
       if(n.closest('.form-footer'))continue;
       if(typedInto(n)){const t=n as HTMLInputElement;if(t.readOnly)continue;
         t.readOnly=true;t.dataset.sent='';held.push(()=>{delete t.dataset.sent;if(t.getAttribute('aria-disabled')!=='true')t.readOnly=false;});}
       else if(!n.inert){n.inert=true;held.push(()=>{n.inert=false;});}
-    }
-    back=()=>{for(const undo of held)undo();if(at?.isConnected&&form.contains(at)&&document.activeElement===document.body)at.focus({preventScroll:true});};
+    }};
+    hold();const drawn=new MutationObserver(hold);drawn.observe(form,{childList:true,subtree:true});
+    back=()=>{drawn.disconnect();for(const undo of held)undo();if(at?.isConnected&&form.contains(at)&&document.activeElement===document.body)at.focus({preventScroll:true});};
   };
   const answered=(e:Event)=>{if(sent.delete((e as CustomEvent).detail?.payload)&&!sent.size)release();};
   window.addEventListener('rota-saving',leaves);window.addEventListener('rota-save-settled',answered);

@@ -127,6 +127,9 @@ const wide={...cx,refresh:async()=>{},issuesAt:()=>({findings:[],must:0})};
 pt.bulkImpactDialog(wide,{workspace:{id:'w1',revision:3,status:'draft'},shifts:[]},['s1'],'remove',()=>{});
 const dialog=body.querySelector('dialog'),form=dialog.querySelector('form'),reason=form.querySelector('textarea');
 const submit=()=>form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})),wait=ms=>new Promise(r=>setTimeout(r,ms));
+// Waits for what it needs, not for a time: a busy machine answers late.
+const until=async(what,f)=>{for(let i=0;i<1000&&!f();i++)await wait(10);if(!f())throw new Error('Never came: '+what);};
+const checked=()=>until('the check',()=>form.textContent.includes('No new issues')),left=n=>until('save '+n,()=>saved.length===n);
 const ask=()=>form.querySelectorAll('button').find(b=>b.textContent==='Calculate impact');
 const type=v=>{reason.value=v;reason.dispatchEvent(new Event('input',{bubbles:true}));reason.dispatchEvent(new Event('change',{bubbles:true}));};
 """
@@ -186,17 +189,38 @@ def test_the_fields_only_show_from_the_moment_the_save_leaves_until_its_answer(c
 const quick=globalThis.fetch;let answer=null;
 globalThis.fetch=(path,options)=>String(path)==='/api/commands'?new Promise(done=>{saved.push(JSON.parse(options.body));answer=done;}):quick(path,options);
 const now=()=>({typed:reason.readOnly===true,button:ask().inert===true,cancel:form.querySelector('.form-footer').querySelectorAll('button')[0].inert===true,text:reason.value});
-await wait(150);type('First');await wait(20);const before=now();
-submit();await wait(50);const sent=now();
-answer(reply({error:{code:'DOMAIN_ERROR',message:'Not now'}},422));await wait(100);const refused={...now(),open:!!body.querySelector('dialog'),said:form.textContent.includes('Not now')};
-type('Second');await wait(20);submit();await wait(50);const again=now();
-answer(reply({workspace:{id:'w1',revision:4},shifts:[]}));await wait(100);
+await checked();type('First');await wait(20);const before=now();
+submit();await left(1);const sent=now();
+answer(reply({error:{code:'DOMAIN_ERROR',message:'Not now'}},422));await until('the refusal',()=>form.textContent.includes('Not now')&&!reason.readOnly);const refused={...now(),open:!!body.querySelector('dialog'),said:form.textContent.includes('Not now')};
+type('Second');await wait(20);submit();await left(2);const again=now();
+answer(reply({workspace:{id:'w1',revision:4},shifts:[]}));await until('the close',()=>!body.querySelector('dialog'));
 const got={before,sent,refused,again,closed:!body.querySelector('dialog'),saved:saved.map(q=>q.payload.reason)};
 """)
     free, held = {'typed': False, 'button': False, 'cancel': False}, {'typed': True, 'button': True, 'cancel': False}
     assert got['before'] == {**free, 'text': 'First'} and got['sent'] == {**held, 'text': 'First'}
     assert got['refused'] == {**free, 'text': 'First', 'open': True, 'said': True}
     assert got['again'] == {**held, 'text': 'Second'} and got['closed'] and got['saved'] == ['First', 'Second']
+
+
+def test_a_field_drawn_while_the_save_is_on_its_way_waits_as_the_others_do(client_modules):
+    """A list that answers late draws its field into a form already sent: it only shows too, so nothing typed there is lost.
+    A refusal lets it go as it was drawn; one drawn after that is never held."""
+    got = show(client_modules, MOVING + r"""
+const quick=globalThis.fetch;let answer=null;const watching=new Set();
+globalThis.fetch=(path,options)=>String(path)==='/api/commands'?new Promise(done=>{saved.push(JSON.parse(options.body));answer=done;}):quick(path,options);
+globalThis.MutationObserver=class{constructor(f){this.f=f;}observe(n){if(n===form)watching.add(this);}disconnect(){watching.delete(this);}};
+const draw=(tag,own=false)=>{const n=new N(tag);n.readOnly=own;form.append(n);for(const w of [...watching])w.f([]);return n;};
+const now=(...ns)=>ns.map(n=>n.tagName==='SELECT'?n.inert===true:n.readOnly===true);
+await checked();type('First');await wait(20);submit();await left(1);
+const text=draw('textarea'),pick=draw('select'),fixed=draw('textarea',true),sent=now(text,pick,fixed,reason);
+answer(reply({error:{code:'DOMAIN_ERROR',message:'Not now'}},422));await until('the refusal',()=>form.textContent.includes('Not now')&&!reason.readOnly);
+const refused=now(text,pick,fixed,reason),later=now(draw('textarea'),draw('select'));
+submit();await left(2);const again=now(text,pick,fixed,reason);
+const got={sent,refused,later,again,watching:watching.size,marked:text.dataset.sent===''&&fixed.dataset.sent===undefined};
+""")
+    assert got['sent'] == [True, True, True, True] and got['again'] == [True, True, True, True], got
+    assert got['refused'] == [False, False, True, False] and got['later'] == [False, False], got  # the read-only one stays so
+    assert got['marked'] and got['watching'] == 1, got
 
 
 def test_a_bulk_change_that_could_not_be_checked_never_offers_to_save_without_the_check(client_modules):

@@ -5,7 +5,8 @@ import re
 from playwright.sync_api import expect
 import pytest
 
-from packages.domain.time import now
+from apps.api import models as m
+from apps.api.db import transaction
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -62,3 +63,38 @@ def test_a_closure_is_changed_only_at_its_current_revision_and_never_by_staff(h)
     h.command('coordinator', 'closure.remove', {'reason': 'Stale page'}, row['id'], row['revision'], status=409)
     h.command('staff', 'closure.remove', {'reason': 'Not theirs'}, row['id'], saved['record']['revision'], status=403)
     assert [c['id'] for c in closures(h)] == [row['id']]
+    h.command('admin', 'closure.remove', {'reason': 'Work finished'}, row['id'], saved['record']['revision'])
+    name = next(place['name'] for place in h.get('coordinator', '/api/catalogues')['locations'] if place['id'] == value['location_id'])
+    logged = {e['action']: e for e in h.get('auditor', '/api/audit')['events'] if e['kind'] == 'closure'}
+    assert name in logged['closure.remove']['summary'], 'the audit log says which location, though the closure is gone'
+    assert logged['closure.update']['detail']['changes'] == [
+        {'field': 'reason', 'before': 'Synthetic closure', 'after': 'Longer work'}]
+    gone = {c['field']: (c['before'], c['after']) for c in logged['closure.remove']['detail']['changes']}
+    assert gone['location'] == (name, None) and gone['reason'] == ('Longer work', None)
+    assert gone['start'][0].startswith('2026-10-06T08:00:00') and gone['end'][0].startswith('2026-10-07T08:00:00')
+
+
+@pytest.fixture
+def midnight_change(h):
+    """Clocks go from 00:00 to 01:00 on 30 April 2027."""
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
+
+
+def test_whole_days_start_when_the_day_does(midnight_change, browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'configuration/closures')
+        page.get_by_role('button', name='Close a location').click()
+        dialog = page.get_by_role('dialog', name='Close a location')
+        dialog.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
+        for label in ('Last day closed', 'First day closed'):
+            dialog.get_by_label(label, exact=True).fill('30 Apr 2027')
+            dialog.get_by_label(label, exact=True).press('Tab')
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic building work')
+        dialog.get_by_role('button', name='Close location').click()
+        page.get_by_role('button', name=re.compile('^Edit closure')).click()
+        expect(page.get_by_role('dialog', name='Edit closure').get_by_label('Whole days', exact=True)).to_be_checked()
+        assert closures(h)[0]['start'].startswith('2027-04-29T22:00')
+    finally:
+        context.close()

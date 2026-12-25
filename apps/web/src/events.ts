@@ -31,14 +31,14 @@ export function eventWhen(o:{start:string;end:string},zone:string):string{
   const same=day(o.start,zone)===day(o.end,zone);
   return `${formatDay(o.start,zone)} · ${formatTime(o.start,zone)}–${same?'':formatDay(o.end,zone)+' '}${formatTime(o.end,zone)}`;
 }
-const placeOf=(ctx:Context,d:EventData)=>[(ctx.catalogues.locations||[]).find(l=>l.id===d.location_id)?.name,d.place].filter(Boolean).join(', ')||(d.format==='online'?'Online':'');
+const placeOf=(o:EventOccurrenceRow)=>[...new Set([o.location_name,dataOf(o).place])].filter(Boolean).join(', ')||(dataOf(o).format==='online'?'Online':'');
 
 // ---- Home: the events a person is asked to, and their answer ----
 const HOME_DAYS=60,HOME_SHOWN=4;
 export const myEvents=(today:string)=>read(today,addDays(today,HOME_DAYS),true);
 /** One event as the people it is for see it. */
-export function eventItem(ctx:Context,o:EventOccurrenceRow,zone:string):HTMLElement{
-  const d=dataOf(o),place=placeOf(ctx,d);
+export function eventItem(o:EventOccurrenceRow,zone:string):HTMLElement{
+  const d=dataOf(o),place=placeOf(o);
   const item=el('li',{class:o.cancelled?'cancelled':'','data-event-id':o.id},
     el('strong',{},o.cancelled?badge('Cancelled','neutral'):null,d.heading),
     el('p',{},[eventWhen(o,zone),place].filter(Boolean).join(' · ')),
@@ -55,10 +55,10 @@ export function eventItem(ctx:Context,o:EventOccurrenceRow,zone:string):HTMLElem
   return item;
 }
 /** The list on Home: a few at a glance, the rest on request. */
-export function eventList(ctx:Context,rows:EventOccurrenceRow[],zone:string):HTMLElement[]{
-  const list=el('ul',{class:'home-event-list'},...rows.slice(0,HOME_SHOWN).map(o=>eventItem(ctx,o,zone)));
+export function eventList(rows:EventOccurrenceRow[],zone:string):HTMLElement[]{
+  const list=el('ul',{class:'home-event-list'},...rows.slice(0,HOME_SHOWN).map(o=>eventItem(o,zone)));
   if(rows.length<=HOME_SHOWN)return [list];
-  const more=button(`Show all ${rows.length}`,()=>{const rest=rows.slice(HOME_SHOWN).map(o=>eventItem(ctx,o,zone));list.append(...rest);more.remove();rest[0].tabIndex=-1;rest[0].focus();},'secondary small',{'aria-label':`Show all ${rows.length} events`});
+  const more=button(`Show all ${rows.length}`,()=>{const rest=rows.slice(HOME_SHOWN).map(o=>eventItem(o,zone));list.append(...rest);more.remove();rest[0].tabIndex=-1;rest[0].focus();},'secondary small',{'aria-label':`Show all ${rows.length} events`});
   return [list,more];
 }
 
@@ -86,7 +86,7 @@ export async function eventsPage(target:HTMLElement,ctx:Context,zone:string,toda
       {key:'heading',label:'Event',text:o=>dataOf(o).heading,sort:o=>dataOf(o).heading,cell:o=>el('span',{class:'ct-name'},el('h3',{},dataOf(o).heading),o.overridden?el('small',{},'Changed for this date'):null)},
       {key:'when',label:'When',text:o=>eventWhen(o,zone),sort:o=>o.start,cell:o=>eventWhen(o,zone)},
       {key:'type',label:'Type',text:o=>dataOf(o).type.name,facet:o=>dataOf(o).type.name,cell:o=>dataOf(o).type.name},
-      {key:'place',label:'Place',text:o=>placeOf(ctx,dataOf(o)),cell:o=>placeOf(ctx,dataOf(o))||'—'},
+      {key:'place',label:'Place',text:placeOf,cell:o=>placeOf(o)||'—'},
       {key:'reached',label:'Answers and reads',text:o=>countWords(o.counts||{},{answers:!!dataOf(o).type.rsvp}).join(' · '),cell:o=>countWords(o.counts||{},{answers:!!dataOf(o).type.rsvp}).join(' · ')},
       {key:'status',label:'Status',text:status,facet:status,cell:o=>badge(status(o),o.cancelled?'neutral':status(o)==='Now'?'info':status(o)==='Planned'?'ok':'neutral')}],
     defaults:{sort:['when','asc']},
@@ -161,7 +161,7 @@ function eventForm(ctx:Context,zone:string,today:string,types:EventType[],done:(
     const limitShown=()=>{limit.wrap.hidden=!typeOf(type.input.value)?.rsvp;};
     for(const x of [format.input,location.input,type.input])x.addEventListener('change',online);place.input.addEventListener('input',online);online();
     // How it repeats: read from the first day, so the first date is always one of the dates.
-    const repeat=on.occurrence?null:repeatFields(given,()=>dateValue(startDay.input));
+    const repeat=on.occurrence?null:repeatFields(given,zone,()=>dateValue(startDay.input));
     for(const x of [startDay.input,startTime.input])x.addEventListener('change',()=>{if(!ownEnd)usualEnd();repeat?.sync();});
     for(const x of [endDay.input,endTime.input])x.addEventListener('change',()=>{ownEnd=true;});
     inlineCheck(endTime,()=>{const s=`${dateValue(startDay.input)}T${startTime.input.value}`,e=`${dateValue(endDay.input)}T${endTime.input.value}`;
@@ -188,7 +188,7 @@ function eventForm(ctx:Context,zone:string,today:string,types:EventType[],done:(
 }
 
 /** Does not repeat, every few weeks on chosen weekdays, or monthly on the first day's weekday. */
-function repeatFields(given:EventInput|undefined,firstDay:()=>string){
+function repeatFields(given:EventInput|undefined,zone:string,firstDay:()=>string){
   const old=given?.repeat as SeriesDefinition|null|undefined,weeks=[...new Set([1,2,3,4,...(old&&!old.month_occurrence?[old.interval_weeks??1]:[])])].sort((a,b)=>a-b);
   const how=select('Repeats',[{value:'once',label:'Does not repeat'},...weeks.map(n=>({value:String(n),label:n===1?'Every week':`Every ${n} weeks`})),{value:'month',label:'Every month'}],
     old?old.month_occurrence?'month':String(old.interval_weeks??1):'once');
@@ -198,22 +198,31 @@ function repeatFields(given:EventInput|undefined,firstDay:()=>string){
   const days=el('fieldset',{class:'multi-field span-2'},el('legend',{},'On'),el('div',{class:'switch-group'},...boxes.map(b=>b.wrap)));
   const until=field('Repeats until (included)','date',given?.repeat_until||'');lastDayIncluded(until.input);
   const monthly=note('','info'),root=el('div',{class:'span-2 form-grid'},how.wrap,until.wrap,days,monthly);
+  // Days with times of their own (the form has one pair for all) keep them, and say so.
+  const oldZone=old?.timezone||zone,usual=given?[clock(given.start,oldZone),clock(given.end,oldZone)].join():'';
+  const own=(old?.days||[]).filter(d=>[d.start_time.slice(0,5),d.end_time.slice(0,5)].join()!==usual),ownTimes=note('','info');
+  const kept=(w:number)=>own.filter(d=>d.weekday===w&&w!==weekdayOf(firstDay()));
   const nth=()=>Math.ceil(Number(firstDay().slice(8,10))/7);
   let must=-1;
+  const sayOwn=()=>{
+    const lines=!chosenRepeat()||how.input.value==='month'?[]:boxes.filter(b=>b.input.checked).flatMap(b=>kept(Number(b.input.dataset.day)));
+    ownTimes.hidden=!lines.length;ownTimes.textContent=lines.map(d=>`${WEEKDAYS[d.weekday]} keeps its own time, ${d.start_time.slice(0,5)}–${d.end_time.slice(0,5)}.`).join(' ');
+  };
   const sync=()=>{
     const mode=chosenRepeat(),first=firstDay();until.wrap.hidden=!mode;days.hidden=!mode||mode==='month';monthly.hidden=mode!=='month'||!first;
     if(!first)return;
     // The first day is always one of the dates (the server's own rule), so its weekday stays on.
     const now=weekdayOf(first);
     for(const b of boxes){const w=Number(b.input.dataset.day);if(w===must&&w!==now&&!chosen.has(w))b.input.checked=false;if(w===now)b.input.checked=true;b.input.disabled=w===now;}
-    must=now;monthly.textContent=`On the ${old?.month_occurrence===-1&&day(given!.start,old.timezone||'UTC')===first?'last':ORDINALS[nth()-1]} ${WEEKDAYS[now]} of each month.`;
+    must=now;sayOwn();monthly.textContent=`On the ${old?.month_occurrence===-1&&day(given!.start,old.timezone||'UTC')===first?'last':ORDINALS[nth()-1]} ${WEEKDAYS[now]} of each month.`;
   };
+  root.append(ownTimes);days.addEventListener('change',sayOwn);
   how.input.addEventListener('change',sync);sync();
   return {root,sync,on:()=>!!chosenRepeat(),
     read:(start_time:string,end_time:string):Pick<EventInput,'repeat'|'repeat_until'>=>{
       const mode=chosenRepeat(),first=firstDay();if(!mode)return {repeat:null,repeat_until:null};
       const last=old?.month_occurrence===-1&&day(given!.start,old.timezone||'UTC')===first;
       const weekdays=mode==='month'?[weekdayOf(first)]:boxes.filter(b=>b.input.checked).map(b=>Number(b.input.dataset.day)).sort();
-      return {repeat:{...(old||{}),anchor:first,interval_weeks:mode==='month'?1:Number(mode),month_occurrence:mode==='month'?(last?-1:nth() as 1|2|3|4|5):null,
-        days:weekdays.map(weekday=>({weekday,start_time,end_time}))} as SeriesDefinition,repeat_until:dateValue(until.input)||null};}};
+      return {repeat:{...(old||{}),timezone:zone,anchor:first,interval_weeks:mode==='month'?1:Number(mode),month_occurrence:mode==='month'?(last?-1:nth() as 1|2|3|4|5):null,
+        days:weekdays.flatMap(weekday=>mode!=='month'&&kept(weekday).length?kept(weekday):[{weekday,start_time,end_time}])} as SeriesDefinition,repeat_until:dateValue(until.input)||null};}};
 }

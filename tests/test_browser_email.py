@@ -116,3 +116,23 @@ def test_announcement_email_choice_receipts_reminder_and_draft(browser, live_ser
         assert downloaded.value.suggested_filename == 'announcement.eml'
     finally:
         context.close()
+
+
+def test_a_sender_that_was_turned_off_does_not_keep_an_announcement_from_being_edited(browser, live_server, h):
+    both = {'smtp_enabled': True, 'smtp_host': 'smtp.example.test', 'sender_address': 'rota@example.test',
+            'm365_enabled': True, 'm365_tenant_id': TENANT, 'm365_client_id': CLIENT}
+    email_settings(h, **both)
+    row = announce(h, also_email=True, email_sender='microsoft')['record']
+    email_settings(h, **{**both, 'm365_enabled': False})
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'configuration/announcements')
+        page.locator('.config-pane tbody tr').filter(has_text='Synthetic notice').get_by_role('button', name='Edit').click()
+        dialog = page.get_by_role('dialog', name='Edit announcement')
+        expect(dialog.get_by_label('Email', exact=True)).to_be_visible()
+        dialog.get_by_role('button', name='Save version').click()
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+    saved = next(r for r in h.get('coordinator', '/api/content')['items'] if r['id'] == row['id'])
+    assert saved['also_email'] is True and saved['email_sender'] is None and saved['email_sender_identity_id'] is None

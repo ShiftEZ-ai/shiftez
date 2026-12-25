@@ -2293,6 +2293,7 @@ export type EventOccurrenceRow = {
   "data": Record<string, unknown>;
   "overridden": boolean;
   "cancelled": boolean;
+  "location_name"?: string | null;
   "event_type"?: Record<string, unknown> | null;
   "audience_summary"?: string;
   "counts"?: EventCounts | null;

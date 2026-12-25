@@ -39,6 +39,7 @@ function settings(target:HTMLElement,host:SettingsHost,s:EmailSettingsStatus,mai
     onOff('m365_enabled'),text('m365_tenant_id',{maxLength:253,pattern:'[A-Za-z0-9.\\-]*',spellcheck:'false'}),text('m365_client_id',{maxLength:100,pattern:'[A-Za-z0-9\\-]*',spellcheck:'false'}),
     pick('m365_cloud',choicesOf(CLOUD_WORDS)),number('oauth_flow_minutes'),
     number('batch_size'),number('send_interval_seconds'),number('timeout_seconds'),number('max_attempts'),number('retry_base_seconds'),number('retry_max_seconds')];
+  const base={dept:drawnBase({id:dept.id,revision:s.revision})};  // Undo of another section's save moves it
   const input=(k:string)=>entries.find(e=>e[0]===k)![1].named as HTMLInputElement;
   // What only whoever runs the server can set: said while the setting that needs it is on.
   const password=note('The mail server’s password is not set on this server. Ask whoever runs it to set ROTA_SMTP_PASSWORD and ROTA_SMTP_HOST.','warning');
@@ -54,8 +55,8 @@ function settings(target:HTMLElement,host:SettingsHost,s:EmailSettingsStatus,mai
       input('m365_tenant_id').setCustomValidity(microsoft&&!now.m365_tenant_id?'Enter your Microsoft tenant.':'');
       input('m365_client_id').setCustomValidity(microsoft&&!now.m365_client_id?'Enter the application ID.':'');
       input('retry_max_seconds').setCustomValidity(Number(now.retry_max_seconds)<Number(now.retry_base_seconds)?'At least the wait before the second try.':'');},
-    command:'email.settings',base:{dept:drawnBase({id:dept.id,revision:s.revision})},
-    send:(value,reason)=>command('email.settings',{value,reason},dept.id,s.revision),at:[dept.updated_at]});
+    command:'email.settings',base,
+    send:(value,reason)=>command('email.settings',{value,reason},dept.id,base.dept.revision),at:[dept.updated_at]});
 }
 
 /** This person's own Microsoft mailbox: consent is given on Microsoft's page, and only they can send from it. */

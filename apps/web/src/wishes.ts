@@ -166,9 +166,14 @@ export const wishData=(day:string,person:string)=>get<WishList>(`/api/wishes?sta
 export const ROTA_WISH='Change for one rota…';
 /** A repeating wish a coordinator may leave out of one draft rota, or weigh differently there (wish.override). */
 export const rotaWish=(ctx:Context,w:Row)=>!!w.repeat&&w.status!=='withdrawn'&&ctx.permits(CAPABILITY.COORDINATOR);
+async function everyRota():Promise<Row[]>{
+  const found:Row[]=[];
+  for(let more=true;more;){const page=await get<{workspaces:Row[];total:number}>(`/api/workspaces?limit=100&offset=${found.length}`,{fresh:true});found.push(...page.workspaces);more=!!page.workspaces.length&&found.length<page.total;}
+  return found;
+}
 export async function wishForRota(ctx:Context,wish:Row,done:()=>Promise<void>){
-  const [data,list]=await Promise.all([get<WishList>(`/api/wishes?person_id=${encodeURIComponent(wish.person_id)}`,{fresh:true}),get<{workspaces:Row[]}>('/api/workspaces?limit=50&offset=0',{fresh:true})]);
-  const until=wish.repeat.ends_on as string|null,rotas=list.workspaces.filter(w=>w.status==='draft'&&!w.archived_at&&w.ends_on>wish.repeat.starts_on&&(!until||w.starts_on<=until));
+  const [data,list]=await Promise.all([get<WishList>(`/api/wishes?person_id=${encodeURIComponent(wish.person_id)}`,{fresh:true}),everyRota()]);
+  const until=wish.repeat.ends_on as string|null,rotas=list.filter(w=>w.status==='draft'&&!w.archived_at&&w.ends_on>wish.repeat.starts_on&&(!until||w.starts_on<=until));
   const now=data.wishes.find(w=>w.id===wish.id)||wish,most=Math.min(data.max_points,data.budget_points);
   if(!rotas.length){showDialog('Change for one rota','',(body,close)=>{body.append(emptyLine('No draft rota covers this wish.'),el('div',{class:'form-footer'},button('Close',close,'secondary')));});return;}
   formDialog('Change for one rota',`${fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===wish.person_id))||'Their'} · ${wishKindLabel(wish.kind)} · ${wishWhenParts(wish).join(' ')}. Other rotas keep the wish as it is.`,form=>{

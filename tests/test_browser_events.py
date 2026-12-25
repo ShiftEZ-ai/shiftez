@@ -1,8 +1,12 @@
 """Configuration › Events and Home › Events: a coordinator makes, changes, cancels and follows an event; the people it is
 for see it on Home and answer. Everything goes through the real screens; what was stored is read back through the API."""
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
 from playwright.sync_api import expect
 import pytest
 
+from packages.domain.time import now
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 from .test_events import event, event_type, occurrences
 
@@ -11,16 +15,12 @@ PHONE = {'width': 390, 'height': 844}
 
 
 def stored(h, heading):
-    from datetime import timedelta
-    from packages.domain.time import now
     day = now().date()
     return [o for o in occurrences(h, start=str(day - timedelta(days=1)), end=str(day + timedelta(days=300)))
             if o['data']['heading'] == heading]
 
 
 def ahead(days, clock):
-    from datetime import timedelta
-    from packages.domain.time import now
     return f'{now().date() + timedelta(days=days)}T{clock}:00+00:00'
 
 
@@ -145,3 +145,41 @@ def test_an_event_for_others_is_not_on_home_nor_managed_by_staff(browser, live_s
         expect(page.get_by_role('heading', name='Restricted page')).to_be_visible()
     finally:
         context.close()
+
+
+def test_staff_read_the_location_of_an_event(browser, live_server, h):
+    location = h.seed['locations'][0]
+    name = next(place['name'] for place in h.get('coordinator', '/api/catalogues')['locations'] if place['id'] == location)
+    coming(h, place='', location_id=location)
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'home')
+        expect(page.locator('.home-events')).to_contain_text(name)
+    finally:
+        context.close()
+
+
+def test_editing_the_whole_event_keeps_the_times_of_its_other_weekdays(browser, live_server, h):
+    zone = h.get('coordinator', '/api/me')['organisation']['timezone']
+    first = (now().astimezone(ZoneInfo(zone)) + timedelta(days=3)).replace(hour=9, minute=0, second=0, microsecond=0)
+    weekday = first.weekday()
+    other = {'weekday': (weekday + 2) % 7, 'start_time': '13:00', 'end_time': '14:00'}
+    typ = event_type(h, name='Synthetic seminar')
+    row = event(h, typ, start=first.isoformat(), end=first.replace(hour=10).isoformat(), repeat={'timezone': zone, 'anchor': str(first.date()),
+        'days': [{'weekday': weekday, 'start_time': '09:00', 'end_time': '10:00'}, other]})
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'configuration/events')
+        page.locator('.config-pane tbody [aria-haspopup=menu]').first.click()
+        page.get_by_role('menuitem', name='Edit the whole event').click()
+        dialog = page.get_by_role('dialog', name='Edit the whole event')
+        expect(dialog.get_by_text('keeps its own time, 13:00–14:00.')).to_be_visible()
+        dialog.get_by_label('Ends', exact=True).fill('10:30')
+        dialog.get_by_label('What changed').fill('Runs longer')
+        dialog.get_by_role('button', name='Save').click()
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+    saved = h.get('coordinator', f"/api/events/definitions/{row['id']}")['record']['repeat']['days']
+    assert {d['weekday']: (d['start_time'][:5], d['end_time'][:5]) for d in saved} == {
+        weekday: ('09:00', '10:30'), other['weekday']: ('13:00', '14:00')}

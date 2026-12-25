@@ -1100,7 +1100,7 @@ function acknowledgeNotice(item:Row,after=()=>{}){
 function eventsCard(ctx:Context,today:string){
   const node:HTMLElement=card('events','Events',async()=>{
     const {eventList,myEvents}=await import('./events.js'),rows=await myEvents(today);node.hidden=!rows.length;
-    return rows.length?eventList(ctx,rows,ctx.me.organisation.timezone):[];
+    return rows.length?eventList(rows,ctx.me.organisation.timezone):[];
   });
   node.hidden=true;
   return node;

@@ -16,15 +16,18 @@ export function emailChoice(given:EmailChoiceValue|undefined,inherits:(o:EmailOp
   const root=el('div',{class:'span-2 form-grid',hidden:true});
   let read=():EmailChoiceValue=>({...(given?.also_email!==undefined?{also_email:given.also_email}:{}),...(given?.email_sender!==undefined?{email_sender:given.email_sender}:{})});
   void emailOptions().then(o=>{
+    // An item names its own way of sending only while there are two: a choice kept from then goes back to the usual.
+    const saved=given?.email_sender??null,was=o.senders.length>1?saved:null;
+    if(saved&&!was)read=()=>({also_email:given!.also_email,email_sender:null,email_sender_identity_id:null});
     if(!o.senders.length)return;
     const send=select('Email',[{value:'usual',label:inherits(o)},{value:'yes',label:'Also send by email'},{value:'no',label:'Do not email'}],given?.also_email==null?'usual':given.also_email?'yes':'no');
     const from=o.senders.length>1?select('Emails are sent from',[{value:'usual',label:`As usual (${SENDER_WORDS[o.default_sender]})`},...choicesOf(SENDER_WORDS)],given?.email_sender||'usual'):null;
     const sync=()=>{if(from)from.wrap.hidden=send.input.value==='no';};send.input.addEventListener('change',sync);sync();
     root.append(send.wrap,...(from?[from.wrap]:[]));root.hidden=false;
     read=()=>{
-      const was=given?.email_sender??null,sender=from?(from.input.value==='usual'?null:from.input.value) as Sender|null:was;
+      const sender=from?(from.input.value==='usual'?null:from.input.value) as Sender|null:was;
       // Another way of sending starts from whoever chooses it: the mailbox picked for the earlier one does not carry over.
-      return {also_email:send.input.value==='usual'?null:send.input.value==='yes',email_sender:sender,...(sender===was?{}:{email_sender_identity_id:null})};};
+      return {also_email:send.input.value==='usual'?null:send.input.value==='yes',email_sender:sender,...(sender===saved?{}:{email_sender_identity_id:null})};};
   },()=>{root.replaceChildren(note(`${couldntLoad('the email choices')} What was saved is kept.`,'warning'));root.hidden=false;});
   return {root,read:()=>read()};
 }

@@ -1747,7 +1747,7 @@ def _closure_value(row):
 
 
 def remove_closure(db, actor, command):
-    """The location is open again. The row goes, as every evaluator reads all rows; its values stay in the audit log."""
+    """The location is open again. The row goes, as every evaluator reads all rows; the audit log keeps its values (_closure_detail)."""
     require_role(actor, "admin", "coordinator")
     s.Decision.model_validate(command.payload)
     row = scoped(db, m.LocationClosure, command.target_id, actor)

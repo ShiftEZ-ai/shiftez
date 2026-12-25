@@ -616,6 +616,8 @@ def occurrences(db, actor, starts_on, ends_on, *, mine=False):
             m.TagMember.department_id == actor.department_id, m.TagMember.kind == 'events',
             m.TagMember.member_id.in_({r.event_id for r in rows}))):
         labels.setdefault(event_id, []).append(tag_id)
+    places = dict(db.execute(select(m.Location.id, m.Location.name).where(m.Location.department_id == actor.department_id,
+        m.Location.id.in_({lid for r in rows if (lid := r.data.get('location_id'))}))).all())
     totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor and not mine else {}
     result = []
     for row in rows:
@@ -627,6 +629,7 @@ def occurrences(db, actor, starts_on, ends_on, *, mine=False):
             typ = {key: typ[key] for key in ('id', 'name', 'colour', 'attendance', 'blocks_duties',
                 'calendar', 'rsvp') if key in typ}
         result.append({**record(row), 'data': {**data, 'type': typ}, 'event_type': typ,
+            'location_name': places.get(row.data.get('location_id')),
             'audience_summary': 'Everyone' if row.data['audience'].get('everyone') else 'Configured audience',
             'receipt': receipts.get(row.id), **({'counts': totals[row.id]} if row.id in totals else {})})
     return {'occurrences': result}

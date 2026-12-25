@@ -11,7 +11,9 @@ import type {ClosureInput} from './generated.js';
 import type {Row} from './types.js';
 
 const day=(iso:string,zone:string)=>toLocal(iso,zone).slice(0,10),clock=(iso:string,zone:string)=>toLocal(iso,zone).slice(11,16);
-const wholeDays=(c:Row,zone:string)=>clock(c.start,zone)==='00:00'&&clock(c.end,zone)==='00:00';
+/** The first moment of its local day, which is not 00:00 where the clocks change at midnight. */
+const dayStarts=(iso:string,zone:string)=>day(new Date(Date.parse(iso)-1).toISOString(),zone)<day(iso,zone);
+const wholeDays=(c:Row,zone:string)=>dayStarts(c.start,zone)&&dayStarts(c.end,zone);
 /** The last day it is shut: the day before it opens again, for whole days. */
 const lastDay=(c:Row,zone:string)=>wholeDays(c,zone)?addDays(day(c.end,zone),-1):day(c.end,zone);
 function when(c:Row,zone:string){
@@ -48,7 +50,7 @@ function closureForm(ctx:Context,zone:string,today:string,row?:Row){
     form.append(location.wrap,dateRange('Closed',from,until),el('div',{class:'switch-group span-2'},whole.wrap),closes.wrap,opens.wrap,reason.wrap);
     return async()=>{
       const a=dateValue(from.input),b=dateValue(until.input),days=whole.input.checked;
-      const [start,end]=await Promise.all([instant(days?`${a}T00:00`:`${a}T${closes.input.value}`),instant(days?`${addDays(b,1)}T00:00`:`${b}T${opens.input.value}`)]);
+      const [start,end]=await Promise.all([instant(days?`${a}T00:00`:`${a}T${closes.input.value}`,days),instant(days?`${addDays(b,1)}T00:00`:`${b}T${opens.input.value}`,days)]);
       const value:ClosureInput={location_id:location.input.value,start,end,reason:reason.input.value.trim()};
       await command(row?'closure.update':'closure.create',{...value},row?.id,row?.revision);
       notify(row?'Closure saved.':'Location closed for these dates.');await ctx.refresh();};

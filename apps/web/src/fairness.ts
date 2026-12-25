@@ -1,6 +1,6 @@
 import {skeleton,observeSize} from './loading.js';
 import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,iconButton,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
-import {nameText,personName,shownName,fullNameOf} from './person_label.js';
+import {describePerson,nameText,personName,shownName,fullName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
@@ -954,6 +954,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const nameOf=(r:Row)=>{const who=r.name+(r.partner_name?' · '+r.partner_name:''),shown=personName(r.person_id,r.name)+(r.partner_name?' · '+personName(r.partner_id,r.partner_name):'');
       return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));};
     const person=(goal:Row,r:Row)=>{const b=el('button',{type:'button',class:'fx-link'},planner?nameOf(r):el('span',{class:'sr-only'},nameOf(r),' '),el('small',{class:'muted'},[countUnit(r.actual,goal.unit),past(goal,r)].filter(Boolean).join(' · ')));
+      if(!r.partner_name)describePerson(b,r.person_id,fullName(r.person_id,r.name));  // a pair names two people: its own words stay
       b.addEventListener('click',()=>sessions(goal,r));return el('li',{},b);};
     // The whole list docks beside the page (C26: lists are panels, never modals); a long one gets the panel search.
     const allOut=(goal:Row,out:Row[],over:number)=>out.length>over?button(`All ${out.length}`,()=>dockPanel({key:'fairness-goal',title:title(goal),sub:`${out.length} outside the goal · ${goal.unit}`,build:({body})=>{
@@ -1001,7 +1002,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           ...rows.slice(0,SHOWN).map(r=>{const who=personName(r.person_id,r.name),past=num(Math.abs(from(r))),days=daysOf(r),free=known&&!whole?days==null?'—':`${days} of ${rotaDays}`:'';
             const b=el('button',{type:'button',class:'fx-load','aria-label':shownName([who,free,num(r.actual),past],`${who===r.name?'':r.name+', '}${countUnit(r.actual,unit)}, ${countUnit(Math.abs(from(r)),unit)} ${cls==='above'?'over the limit':cls==='below'?'under the minimum':'below the limit'}${days==null?'':`, available ${days} of ${plural(rotaDays,'day')}`}. Show sessions`)},
               nameOf(r),free?el('span',{class:'fx-load-days'},free):null,load(r),el('span',{class:'fx-val'},num(r.actual)),el('span',{class:'fx-load-past'},past));
-            b.addEventListener('click',()=>sessions(goal,r));return el('li',{},b);})),all):null;
+            b.addEventListener('click',()=>sessions(goal,r));return el('li',{},describePerson(b,r.person_id,fullName(r.person_id,r.name)));})),all):null;
       const lists=[list('above','Over the limit','Over by',above,goalExcess,allOut(goal,above,SHOWN)),list('below','Under the minimum','Under by',below,goalExcess,allOut(goal,below,SHOWN)),
         list('light','Lightest loads','Below limit by',light,r=>(r.high??r.expected)-r.actual,null)].filter((x):x is HTMLElement=>!!x);
       const draft=g.workspace.status!=='published',day=String(g.workspace.starts_on).slice(0,10);
@@ -1064,12 +1065,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         const who=personName(r.person_id,r.name),status=r.status==='above'||r.status==='below'?signed(r.value-r.expected):'';
         const b=el('button',{type:'button',class:'fx-drow','aria-label':shownName([who,num(r.value),r.expected!=null?num(r.expected):'',status],
             `${who===r.name||!r.name?'':r.name+', '}${countUnit(r.value,d.unit)}${r.expected!=null?`, expected ${num(r.expected)} (range ${num(r.low)}–${num(r.high)})${r.status==='within'?', within range':status?', '+words(r):''}`:''}. Show sessions`)},
-          el('span',{class:'fx-name truncate'},who),
+          describePerson(el('span',{class:'fx-name truncate'},who),r.person_id,fullName(r.person_id,r.name)),
           el('span',{class:'fx-track','aria-hidden':'true'},r.low!=null?el('span',{class:'fx-band'}):'',el('span',{class:'fx-fill '+(r.status||'')}),r.expected!=null?el('span',{class:'fx-exp'}):''),
           el('span',{class:'fx-val'},num(r.value)),el('span',{class:'fx-expv muted'},r.expected!=null?num(r.expected):'—'),
           el('span',{class:'fx-status '+(r.status||'')},r.status==='within'?icon('check'):r.status?icon('alert'):'',status));
         scale(b,r);marks(b,r);b.addEventListener('click',()=>void drillOf(r));
-        const item=el('div',{role:'listitem'},b);built.set(r.person_id,item);return item;
+        describePerson(b,r.person_id,fullName(r.person_id,r.name),true);const item=el('div',{role:'listitem'},b);built.set(r.person_id,item);return item;
       }));
       // A row's fill, band and expected tick, each drawn as its key entry (again after the key is cleared).
       function marks(b:HTMLElement,r:Row){const t=b.querySelector('.fx-track')!;

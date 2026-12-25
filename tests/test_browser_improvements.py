@@ -573,6 +573,9 @@ def test_subscribe_from_two_inactive_visits_keeps_the_first_installed_link(brows
     first_context, first = sign_in(browser, live_server, 'staff')
     next_context, other = sign_in(browser, live_server, 'staff')
     try:
+        # The other visit hears nothing from here on: told of the new link, it would rightly offer that one's actions instead.
+        other.route(re.compile(r'/api/(events|pulse)'), lambda route: route.abort('failed'))
+        other.reload()
         for page in (other, first):
             navigate(page, 'insights/exports')
             expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()

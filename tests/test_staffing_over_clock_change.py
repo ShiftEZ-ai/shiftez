@@ -121,9 +121,20 @@ def booked(h, rows, people, **definition):
     return typ, h.shift(w, START, END, people=people, typ=typ['id'], seed_restricted=True)['workspace']
 
 
-def gaps(findings):
-    return sorted((aware(f['start']), aware(f['end']), f['detail']['required'], f['detail']['available'])
-                  for f in findings if f['code'] == 'COVERAGE_GAP')
+def gaps(found):
+    """Missing people as whole stretches: the check reports a gap in parts, cut at midnight."""
+    whole = []
+    for start, end, *people in sorted(found):
+        if whole and whole[-1][1] == start and whole[-1][2:] == people:
+            whole[-1][1] = end
+        else:
+            whole.append([start, end, *people])
+    return [tuple(gap) for gap in whole]
+
+
+def cover_gaps(findings):
+    return gaps((aware(f['start']), aware(f['end']), f['detail']['required'], f['detail']['available'])
+                for f in findings if f['code'] == 'COVERAGE_GAP')
 
 
 @pytest.mark.parametrize('rows,since', [([row(0, 720, 2)], START), ([row(0, 660, 1), row(660, 720, 2)], SEVEN)])
@@ -132,18 +143,17 @@ def test_a_missing_person_is_missing_until_the_end_of_the_night(london, rows, si
     h = london
     _, w = booked(h, rows, h.seed['people'][:1])
     shown = h.detail(w)['workspace']['validation']
-    assert gaps(shown['findings']) == [(at(since), at(END), 2, 1)]
+    assert cover_gaps(shown['findings']) == [(at(since), at(END), 2, 1)]
     short = [c for c in shown['coverage'] if c.get('places_open')]
-    assert [(aware(c['start']), aware(c['end']), c['required'], c['places_open']) for c in short] == [(at(since), at(END), 2, 1)]
+    assert gaps((aware(c['start']), aware(c['end']), c['required'], c['places_open']) for c in short) == [(at(since), at(END), 2, 1)]
     assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
 
 
 def test_the_larger_first_part_lasts_until_its_time_on_the_wall(london):  # noqa: F811
     h = london
     _, w = booked(h, [row(0, 600, 3), row(600, 720, 2)], h.seed['people'][:2])
-    found = gaps(h.detail(w)['workspace']['validation']['findings'])
-    assert (min(g[0] for g in found), max(g[1] for g in found)) == (at(START), at('2027-10-31T06:00:00+00:00'))
-    assert {g[2:] for g in found} == {(3, 2)}
+    found = cover_gaps(h.detail(w)['workspace']['validation']['findings'])
+    assert found == [(at(START), at('2027-10-31T06:00:00+00:00'), 3, 2)]
 
 
 @pytest.mark.parametrize('last,codes', [(780, set()), (781, {'REQUIREMENT_OUTSIDE_SHIFT'})])

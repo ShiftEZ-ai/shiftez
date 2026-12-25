@@ -509,6 +509,11 @@ def _effective_type_definition_parts(data, shift):
 
 def _effective_type_definition_view(data, shift):
     """Read-only view for internal domain readers that never mutate the resolved definition."""
+    return on_its_date(data, shift, _stored_type_definition_view(data, shift))
+
+
+def _stored_type_definition_view(data, shift):
+    """The same settings with their minutes as stored: what the contract validates. A converted row may pass the maximum."""
     issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
     cache = data.get('_line_index_cache')
     if cache is not None:
@@ -516,7 +521,7 @@ def _effective_type_definition_view(data, shift):
         key = id(issued), id(current), operational, published
         entry = views.get(key)
         if entry is not None and entry[0] is issued and entry[1] is current:
-            return on_its_date(data, shift, entry[2])
+            return entry[2]
     if operational and published:
         effective = effective_issued_definition(issued, current)
     else:
@@ -525,7 +530,7 @@ def _effective_type_definition_view(data, shift):
         effective['requirements'] = list(effective.get('requirements') or [])
     if cache is not None:
         views[key] = issued, current, effective
-    return on_its_date(data, shift, effective)
+    return effective
 
 
 def effective_type_definition(data, shift):
@@ -1965,7 +1970,7 @@ def _closures_by_location(data):
 
 
 def validate_session_setup(data, shift, shifts, definition, add):
-    """Assignment-independent checks shared by validation and solver preflight."""
+    """Assignment-independent checks shared by validation and solver preflight. `definition`: as stored, not on its date."""
     zone = data['organisation']['timezone']
     focus = data.get('_focus_set')
     if focus is None:
@@ -3653,11 +3658,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if extra_cover and person_ids and '_overtime_originals' not in data:
             data['_overtime_originals'] = {p['id']: p for p in raw_policies}
         if setup_cache is None:
-            validate_session_setup(data, shift, shifts, definition, add)
+            validate_session_setup(data, shift, shifts, _stored_type_definition_view(data, shift), add)
         else:
             if sid not in setup_cache:
                 setup = []
-                validate_session_setup(data, shift, shifts, definition,
+                validate_session_setup(data, shift, shifts, _stored_type_definition_view(data, shift),
                                        lambda *args, **kwargs: setup.append((args, kwargs)))
                 setup_cache[sid] = setup
             for args, kwargs in setup_cache[sid]:

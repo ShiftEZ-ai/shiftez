@@ -150,6 +150,60 @@ def test_a_row_after_the_end_on_the_wall_is_reported_as_outside(london):  # noqa
     assert 'REQUIREMENT_OUTSIDE_SHIFT' in {f['code'] for f in h.detail(w)['workspace']['validation']['findings'] if f['severity'] == 'error'}
 
 
+@pytest.mark.parametrize('starts,ends', [('01:30', '01:30'), ('01:45', '01:15')])
+def test_a_duty_without_time_on_the_wall_keeps_its_rows(starts, ends):
+    """From the first 01:30 to the second is one real hour and none on the wall."""
+    moment = lambda clock, fold: aware(datetime.combine(date(2027, 10, 31), datetime.strptime(clock, '%H:%M').time(), ZoneInfo('Europe/London')).replace(fold=fold))
+    rows = [row(0, 15, 1), row(15, None, 2)]
+    assert duty_minutes(rows, moment(starts, 0), moment(ends, 1), 'Europe/London') is rows
+
+
+SATURDAYS = [('2027-10-23T20:00:00+01:00', '2027-10-24T08:00:00+01:00'), (START, END)]
+
+
+def test_a_row_that_begins_in_the_last_hour_of_the_maximum_is_published(london):  # noqa: F811
+    """At most 12 hours, "0 to 660 at least 1, then until the end at least 2": the second row begins at 720 real minutes."""
+    h = london
+    typ, _ = nights(h, requirements=[row(0, 660, 1), row(660, None, 2)])
+    w = h.workspace(start='2027-10-18', end='2027-11-08')
+    for start, end in SATURDAYS:
+        w = h.shift(w, start, end, people=h.seed['people'][:2], typ=typ['id'], seed_restricted=True)['workspace']
+    assert h.detail(w)['workspace']['validation']['findings'] == []
+    assert h.publish(w)['publication_id']
+
+
+def test_generated_types_with_a_maximum_of_the_duty_length_give_both_nights_the_same_findings(london, monkeypatch):  # noqa: F811
+    """Rows and reservations up to the last minute, on a type that allows just that night. The contract sees stored rows only."""
+    from packages.domain import validation
+    from .test_resources_calendars import pool
+    h = london
+    item = pool(h, capacity=2)
+    typ, _ = nights(h)
+    w = h.workspace(start='2027-10-18', end='2027-11-08')
+    for start, end in SATURDAYS:
+        w = h.shift(w, start, end, people=h.seed['people'][:2], typ=typ['id'], seed_restricted=True)['workspace']
+    data, rng, seen = h.snapshot(w), Random(720), set()
+    kept, stored = validation._validated_type_definition, []
+    monkeypatch.setattr(validation, '_validated_type_definition',
+                        lambda authored, **more: (stored.append((authored['requirements'], authored['resources'])), kept(authored, **more))[1])
+    for _ in range(60):
+        late = rng.randrange(661, 720)
+        edges = [0, *sorted(rng.sample(range(30, 660, 30), rng.randint(0, 2))), rng.choice((660, late)), rng.choice((None, 720))]
+        rows = [row(x, y, rng.randint(0, 3), maximum=rng.choice((None, 3, 4))) for x, y in zip(edges, edges[1:])]
+        need = [{'resource_pool_id': item['id'], 'units': rng.randint(1, 3), 'from_minute': x, 'to_minute': y} for x, y in zip(edges, edges[1:])]
+        for holder in (data['types'][typ['id']], *(s['type_snapshot'] for s in data['shifts'])):
+            holder['definition'] = {**holder['definition'], 'maximum_duration_minutes': 720, 'requirements': rows, 'resources': need}
+        for operational in (False, True):
+            found = [f for f in evaluate({**data, 'operational': operational})['findings']]
+            clock = lambda text: aware(text).astimezone(ZoneInfo('Europe/London')).strftime('%H:%M') if text else None
+            by_night = [sorted((f['code'], clock(f['start']), clock(f['end']), str(f['detail'].get('required'))) for f in found if f['shift_id'] == s['id'])
+                        for s in sorted(data['shifts'], key=lambda s: s['start'])]
+            assert by_night[0] == by_night[1], rows
+            seen |= {code for code, *_ in by_night[1]}
+    assert seen == {'COVERAGE_GAP', 'POOLED_RESOURCE_CAPACITY'} and stored
+    assert all(max(r['from_minute'] for r in [*requirements, *resources]) < 720 for requirements, resources in stored)
+
+
 @pytest.mark.parametrize('engine', ['cp_sat', 'generation'])
 def test_both_schedulers_fill_the_last_hour(london, engine):  # noqa: F811
     from importlib import import_module
@@ -294,6 +348,40 @@ READERS = {
                                                     'ResourceRequirement.ordered', 'TypeDefinition.combinations', 'requirement_key'), SETTING)}
 # The client edits and names the setting; every figure of a duty comes from the server.
 CLIENT = {'duty_staffing.ts', 'forms.ts', 'resource_forms.ts', 'generated.ts'}
+
+
+# The contract refuses a row beyond the type's maximum, and a converted row may lie there: 660 is 720 on that night. So
+# whatever validates a duty type gets it as stored. Each call, by the function it is in: the argument with the definition.
+VALIDATES = {'model_validate': 0, 'attribute_finding': 0, '_validated_type_definition': 0, 'validate_session_setup': 3}
+STORED = {
+    'packages/domain/validation.py': {'_validated_type_definition': {'authored', 'canonical'}, 'attribute_finding': {'authored'},
+                                      'validate_session_setup': {'authored'}, 'evaluate': {'_stored_type_definition_view(data, shift)'}},
+    'packages/domain/finding_causes.py': {'pattern': {'writer'}},
+    'packages/domain/cp_sat.py': {'_prepare': {"shift['type_snapshot']['definition']"}},
+    'apps/api/workspace_baselines.py': {'_series_attribute_changes': {"duty.get('definition')"}},
+    'apps/api/services/catalogue.py': {'validate_references': {'typ.definition'}},
+    'apps/api/services/imports.py': {'parse_custom_fields': {'typ.definition'}},
+    'apps/api/services/planning.py': dict.fromkeys(('write_shift', 'series_left_out', 'shift_action'), {'typ.definition'})}
+
+
+def test_only_stored_settings_are_validated():
+    found = {}
+
+    def walk(node, function, calls):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call):
+                name = getattr(child.func, 'id', getattr(child.func, 'attr', None))
+                if name in VALIDATES and (name != 'model_validate' or ast.unparse(child.func.value).endswith('TypeDefinition')):
+                    calls.setdefault(function, set()).add(ast.unparse(child.args[VALIDATES[name]]))
+            walk(child, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else function, calls)
+    for path in sorted([*ROOT.glob('packages/**/*.py'), *ROOT.glob('apps/**/*.py')]):
+        text = path.read_text(encoding='utf-8')
+        if 'TypeDefinition' in text or any(name in text for name in VALIDATES if name != 'model_validate'):
+            calls = {}
+            walk(ast.parse(text), None, calls)
+            if calls:
+                found[path.relative_to(ROOT).as_posix()] = calls
+    assert found == STORED
 
 
 def test_every_reader_of_the_stored_minutes_is_known():

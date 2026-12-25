@@ -247,6 +247,8 @@ def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str) ->
     start = aware(start)
     clock, real = start.astimezone(local).replace(tzinfo=None), (aware(end) - start) // minute
     wall = real - repeated // minute
+    if wall <= 0:  # from the first 01:30 to the second: no time on the wall passes
+        return rows
 
     def moment(value):
         return ((clock + value * minute).replace(tzinfo=local, fold=0).astimezone(UTC) - start) // minute

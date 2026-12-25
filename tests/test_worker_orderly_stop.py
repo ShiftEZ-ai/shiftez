@@ -731,8 +731,11 @@ def test_a_signal_in_the_moment_the_handler_is_set_is_not_lost(monkeypatch):
 @pytest.mark.parametrize('moment', ['being prepared', 'searching', 'storing the result'])
 def test_the_schedule_is_as_good_as_without_the_stop(h, two, monkeypatch, moment):
     """The same rota twice: once in one go, once with the worker stopped and another one going on. Real solver."""
+    from apps.api.main import create_app
     from packages.domain.solver_control import SolverControl
-    settings = replace(h.settings, generation_engine='cp_sat')
+    settings = h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(settings, engine=h.app.state.engine)  # the app freezes the scheduler into the run
+    h.clients.clear()
     typ = h.configure('assignment_types', {'name': 'Synthetic duty for two', 'starts_on': '2020-01-01',
                                            'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
 

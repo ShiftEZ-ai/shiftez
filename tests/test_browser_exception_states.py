@@ -84,6 +84,7 @@ def test_which_rule_applies_shows_the_exception_instead_of_the_number(browser, l
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_exceptions_say_when_their_rule_changed_or_their_last_day_passed(browser, live_server, h):
     kept = h.policy({'kind': 'max_duties', 'maximum': 3}, exception=True)
     changed = h.policy({'kind': 'max_duties', 'maximum': 4}, exception=True)

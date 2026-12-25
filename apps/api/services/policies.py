@@ -498,11 +498,12 @@ def sessions_of_day(db, actor, day, zone, *, past_midnight=False):
     return [row for row in rows if a <= aware(row['start']) < b and (not past_midnight or aware(row['end']) > b)]
 
 
-def rules_for_person(db, actor, person_id, day, *, view=False):
+def rules_for_person(db, actor, person_id, day, *, partial=False, view=False):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
-    to try; `incomplete` names the rules with a line that it could not settle, so no line is missing without a word.
+    to try. A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
+    names the rules with such a line. A reader who does not know that field never takes a part for the whole.
 
     `view` gives what the window draws instead: `lines`, every line about the person with whether it holds, was replaced
     or is covered; and `sessions`, how many people each kind of session of the day needs."""
@@ -523,7 +524,7 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
     b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):
-        return {"person_id": person.id, "day": day.isoformat(), **({"lines": [], "sessions": []} if view else {"rules": []}), "incomplete": []}
+        return {"person_id": person.id, "day": day.isoformat(), **({"lines": [], "sessions": []} if view else {"rules": []}), **({"incomplete": []} if partial else {})}
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
@@ -544,6 +545,8 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
                 if not answers[key] and (duty := night_duty(data, copy, person.id, duties)) is not None:
                     answers[key], until[key] = True, duty['end'].astimezone(zone_info(zone))
             except ScopeContextLimit:
+                if not partial:
+                    raise
                 answers[key] = None
         return answers[key]
     def unknown(copies):
@@ -592,7 +595,7 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
                        **extra, "why": why})
     reply = {"person_id": person.id, "day": day.isoformat()}
     if not view:
-        return {**reply, "rules": result, "incomplete": incomplete}
+        return {**reply, "rules": result, **({"incomplete": incomplete} if partial else {})}
     names |= {p["id"]: p["name"] for p in policies}
     # The older rules answer whole: one that another rule replaces is told by `rules`, with the rules that do.
     held = [c for c in data["policies"] if matched(c)]
@@ -605,7 +608,8 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
                        'severity': copy['definition']['severity'], 'strength': copy['definition'].get('strength'),
                        **{key: row[key] for key in ('state', 'behind', 'group')}, **night(copy)[0]} for row in lines]
     reply['sessions'] = session_needs(data, policies, sessions, day)
-    reply['incomplete'] = [{'policy_id': p['id'], 'name': p['name']} for p in sorted(policies, key=lambda p: p['name'].casefold()) if p['id'] in unsettled]
+    if partial:
+        reply['incomplete'] = [{'policy_id': p['id'], 'name': p['name']} for p in sorted(policies, key=lambda p: p['name'].casefold()) if p['id'] in unsettled]
     return reply
 
 

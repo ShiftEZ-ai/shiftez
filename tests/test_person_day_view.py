@@ -13,8 +13,8 @@ from .test_rule_catalogue_api import approve, line, propose
 SUNDAY, MONDAY = date(2026, 10, 4), date(2026, 10, 5)
 
 
-def view(h, person, day, role='coordinator', status=200):
-    return h.get(role, f'/api/policies/applies?person_id={person}&day={day}&view=true', status=status)
+def view(h, person, day, role='coordinator', status=200, more='&partial=true'):
+    return h.get(role, f'/api/policies/applies?person_id={person}&day={day}&view=true{more}', status=status)
 
 
 def states(answer):
@@ -165,3 +165,5 @@ def test_a_used_up_budget_never_calls_a_line_replaced_or_covered_by_guess(h, mon
         assert unsettled and all(found.get(rule) == rows or rule in unsettled for rule, rows in whole.items())
         assert all(row in whole[rule] or rule in unsettled and row[1] == 'holds' for rule, rows in found.items() for row in rows)
         assert all(row[1] == 'holds' for rule in unsettled for row in found.get(rule, []) if rule == made['id'])
+    monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', enough - 1)
+    view(h, person, MONDAY, status=422, more='')  # who did not ask for a part is refused

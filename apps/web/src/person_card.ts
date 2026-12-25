@@ -40,7 +40,7 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
     const mine=++serial;box.replaceChildren(skeleton('lines','Loading…'));
     try{
       const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
-      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card`),
+      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card?partial=true`),
         admin||own?get<{contact_types:ContactType[]}>('/api/contact-types').then(r=>r.contact_types):Promise.resolve([] as ContactType[])]);
       if(mine!==serial||generation!==sessionKey()||!box.isConnected)return;
       box.replaceChildren(...draw(ctx,p,card,types,hooks));

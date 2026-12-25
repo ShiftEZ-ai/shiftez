@@ -9213,7 +9213,7 @@ function whichRuleLookup(personId='',pickPerson=true,at:RuleDay={}):HTMLElement{
     if(!person||!on){out.replaceChildren();return;}
     out.replaceChildren(working('Finding applicable rules…'));
     try{
-      const result=await get<DayView>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}&view=true`);
+      const result=await get<DayView>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}&view=true&partial=true`);
       if(current!==request||!out.isConnected)return;
       out.replaceChildren(personDayView(result,{person,name,marked:at.marked,
           open:(id,lineId)=>{leave();void openRuleSource(id,{lineId:lineId||undefined,personId:person}).catch(reportError);}}),

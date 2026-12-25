@@ -175,8 +175,8 @@ def local_clock(day: date, clock: str, zone: str, *, end: bool = False) -> datet
     first that exists after it, a time that comes twice is the first of the two. An exact time a person typed goes
     through local_stamp, which refuses both.
 
-    `end`: the end of time somebody named as taken. It is the second of the two, so that nothing is planned in the
-    repeated hour; midnight stays the end of its day."""
+    `end`: the end of the hours is the second of the two, so that the repeated hour stays protected; midnight stays the
+    end of its day."""
     try:
         return local_stamp(day, clock, zone)
     except LocalTimeUnresolved as unresolved:

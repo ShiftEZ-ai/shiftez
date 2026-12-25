@@ -1,5 +1,5 @@
-"""One line's hours at a clock change never stop a check: a time that the clocks skip is the first that exists after it, and
-a time that comes twice is the first of the two, for the check and Auto-schedule alike."""
+"""One line's hours at a clock change never stop a check: a time that the clocks skip is the first that exists after it. Of a
+time that comes twice, the first is the start and the second is the end, for the check and Auto-schedule alike."""
 import copy
 from datetime import date, timedelta
 
@@ -65,7 +65,7 @@ CASES = [
     pytest.param(NEW_YORK, ('01:30', '05:00'), [('2027-11-07T01:00:00-04:00', '2027-11-07T01:30:00-04:00'),
                  ('2027-11-07T01:30:00-04:00', '2027-11-07T01:50:00-04:00'), ('2027-11-07T01:00:00-05:00', '2027-11-07T01:20:00-05:00')], [1, 2], id='start-comes-twice'),
     pytest.param(NEW_YORK, ('00:00', '01:30'), [('2027-11-07T01:00:00-04:00', '2027-11-07T01:30:00-04:00'),
-                 ('2027-11-07T01:30:00-04:00', '2027-11-07T03:00:00-05:00')], [0], id='end-comes-twice'),
+                 ('2027-11-07T01:00:00-05:00', '2027-11-07T01:20:00-05:00'), ('2027-11-07T01:30:00-05:00', '2027-11-07T03:00:00-05:00')], [0, 1], id='end-comes-twice'),
     pytest.param(CAIRO, ('00:00', '06:00'), [('2027-04-29T22:00:00+02:00', '2027-04-30T01:00:00+03:00'),
                  ('2027-04-30T01:00:00+03:00', '2027-04-30T02:00:00+03:00')], [1], id='skipped-midnight-start'),
     pytest.param(CAIRO, ('18:00', '24:00'), [('2027-04-29T20:00:00+02:00', '2027-04-29T22:00:00+02:00'),
@@ -99,6 +99,36 @@ def test_auto_schedule_reads_the_same_hours(working_data, zone, hours, slots, in
         assert solve(data) == 'INFEASIBLE'
 
 
+@pytest.mark.parametrize('day,clock,zone,instant', [
+    (TWICE, '01:30', NEW_YORK, '2027-11-07T01:30:00-05:00'), (TWICE, '02:00', NEW_YORK, '2027-11-07T02:00:00-05:00'),
+    (SKIPPED, '02:30', NEW_YORK, '2027-03-14T03:00:00-04:00'), (date(2027, 4, 4), '01:45', 'Australia/Lord_Howe', '2027-04-04T01:45:00+10:30'),
+    (date(2027, 10, 28), '23:30', CAIRO, '2027-10-28T23:30:00+02:00'), (date(2027, 10, 28), '24:00', CAIRO, '2027-10-29T00:00:00+02:00'),
+    (date(2025, 11, 1), '24:00', 'America/Havana', '2025-11-02T00:00:00-04:00')])  # midnight itself comes twice: the day ends with the first
+def test_hours_end_at_the_second_of_two_times(day, clock, zone, instant):
+    assert local_clock(day, clock, zone, end=True) == aware(instant)
+
+
+HOURS = {'start_time': '00:30', 'end_time': '01:30'}
+
+
+@pytest.mark.parametrize('rule,scope,booked,code', [
+    pytest.param({'kind': 'restriction', 'weekdays': list(range(7)), **HOURS}, {}, True, 'RESTRICTION', id='no-duties'),
+    pytest.param({'kind': 'max_duties', 'window': 'week', 'maximum': 0}, HOURS, True, 'MAX_DUTIES', id='at-most-0-duties'),
+    pytest.param({'kind': 'minimum_cover', 'minimum': 1}, HOURS, False, 'SCOPED_COVERAGE_GAP', id='at-least-1-person'),
+    pytest.param({'kind': 'maximum_participants', 'maximum': 0}, HOURS, True, 'SCOPED_PARTICIPANT_LIMIT', id='at-most-0-people'),
+    pytest.param({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0}, HOURS, True, 'QUOTA_ABOVE_MAXIMUM', id='quota')])
+@pytest.mark.parametrize('start,inside', [('01:00', True), ('01:30', False)])
+def test_every_kind_of_rule_covers_the_repeated_hour(working_data, rule, scope, booked, code, start, inside):  # noqa: F811
+    """Hours from 00:30 to 01:30 and one session in the second 01:00 to 01:20, or after the second 01:30."""
+    begin = aware(f'2027-11-07T{start}:00-05:00')
+    data, pid, sessions = rota(working_data, NEW_YORK, (begin.isoformat(), (begin + timedelta(minutes=20)).isoformat()))
+    if rule['kind'] == 'block_quota':
+        rule = {**rule, 'starts_on': data['workspace']['starts_on'], 'ends_on': data['workspace']['ends_on']}
+    odd = policy(data, rule, scope, name='hours')
+    found = {f['code'] for f in evaluate(book(data, pid, sessions) if booked else data)['findings'] if f.get('rule_id') == odd['id']}
+    assert found == ({code} if inside else set())
+
+
 def test_a_quota_period_begins_with_the_first_moment_of_its_day():
     period = {'definition': {'rule': {'starts_on': '2027-04-30', 'ends_on': '2027-05-07'}}}
     assert period_bounds(period, CAIRO) == (aware('2027-04-30T01:00:00+03:00'), aware('2027-05-07T00:00:00+03:00'))
@@ -128,7 +158,12 @@ def test_a_check_stored_before_this_reading_is_renewed(h, monkeypatch):
             before.setattr(module, 'ENGINE_VERSION', 'manual-core-75')
         stored = h.lifecycle(draft, 'validate')
         assert 'QUOTA_TIME_AMBIGUOUS' in quota_codes(stored) and fresh(stored['workspace'])
+        old_report = stored['validation']['quota_report']
+        assert old_report['rows'] == []
     assert not fresh(stored['workspace'])
     renewed = h.lifecycle(h.detail(draft)['workspace'], 'validate')
     assert 'QUOTA_TIME_AMBIGUOUS' not in quota_codes(renewed) and fresh(renewed['workspace'])
-    assert renewed['validation']['quota_report']['rows']
+    # The report is counted anew, in the same format: its own version stays.
+    report = renewed['validation']['quota_report']
+    assert report['rows'] and report['metric_version'] == old_report['metric_version']
+    assert h.detail(draft)['workspace']['validation']['quota_report'] == report

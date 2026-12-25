@@ -374,7 +374,7 @@ def _cell(column, index, value, style=0):
     if isinstance(value, date):
         timed = isinstance(value, datetime)
         days = ((value if timed else datetime(value.year, value.month, value.day)) - _EPOCH).total_seconds() / 86400
-        return f'<c r="{address}" s="{_TIME_STYLE if timed else _DATE_STYLE}"><v>{round(days, 9):.10g}</v></c>'
+        return f'<c r="{address}" s="{_TIME_STYLE if timed else _DATE_STYLE}"><v>{days!r}</v></c>'
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         num = clean_unit_number(value) if isinstance(value, float) else value
         return f'<c r="{address}"><v>{num}</v></c>'
@@ -445,10 +445,25 @@ def _sheet_rows(rows):
     yield from (tuple(shown(i, row[i]) for i in order) for row in body)
 
 
-def schedule_xlsx(rows, *, findings=None):
+def _finding_rows(findings, timezone):
+    """The findings with their start and end by the department's clock, as the schedule beside them has its times."""
+    zone, timed = ZoneInfo(timezone), {FINDING_COLUMNS.index("Start"), FINDING_COLUMNS.index("End")}
+
+    def shown(value):
+        try:
+            at = datetime.fromisoformat(value)
+        except ValueError:
+            return value  # empty, or not an instant: as the check wrote it
+        return at.date() if len(value) == 10 else at.astimezone(zone).replace(tzinfo=None) if at.tzinfo else at
+
+    yield FINDING_COLUMNS
+    yield from (tuple(shown(cell) if i in timed else cell for i, cell in enumerate(row)) for row in finding_summary_rows(findings))
+
+
+def schedule_xlsx(rows, *, findings=None, timezone="UTC"):
     sheets = [(SHEET, _sheet_rows(rows))]
     if findings is not None:
-        sheets.append(("Findings", chain((FINDING_COLUMNS,), finding_summary_rows(findings))))
+        sheets.append(("Findings", _finding_rows(findings, timezone)))
     return _xlsx_workbook(sheets, tables=True)
 
 

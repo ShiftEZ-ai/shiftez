@@ -163,7 +163,7 @@ def _xlsx(data, prepared):
             shared = [''.join(t.text or '' for t in el.findall('.//{*}t')) for el in _xml(archive, shared_path)]
         styles_path = next((targets[r.get('Id')] for r in relationships
                             if r.get('Type', '').endswith('/styles')), 'xl/styles.xml')
-        date_styles, time_styles = set(), set()
+        date_styles, time_styles, stamp_styles = set(), set(), set()
         if styles_path in archive.namelist():
             styles = _xml(archive, styles_path)
             formats = {int(el.get('numFmtId')): el.get('formatCode', '')
@@ -173,6 +173,8 @@ def _xlsx(data, prepared):
                 pattern = re.sub(r'"[^"]*"|\\.|\[[^]]*\]', '', formats.get(fmt, '')).lower()
                 if fmt in {*range(14, 18), 22, *range(27, 37), *range(50, 59)} or re.search('[yd]', pattern):
                     date_styles.add(index)
+                    if fmt == 22 or re.search('[hs]', pattern):
+                        stamp_styles.add(index)  # shows a time beside its date
                 elif fmt in {*range(18, 22), 45, 46, 47} or re.search('[hs]', pattern):
                     time_styles.add(index)
         props = workbook.find('./{*}workbookPr')
@@ -216,7 +218,11 @@ def _xlsx(data, prepared):
                                 if epoch is None and int(number) == 60:
                                     raise ValueError  # Excel's fictional 1900-02-29.
                                 base = epoch or (date(1899, 12, 31) if number < 60 else date(1899, 12, 30))
-                                raw = (base + timedelta(days=int(number))).isoformat()
+                                # Kept to the minute, as a time of its own is; the last half minute of a day is the next day's.
+                                minutes = round((number - int(number)) * 1440) if style in stamp_styles else 0
+                                raw = (base + timedelta(days=int(number) + minutes // 1440)).isoformat()
+                                if style in stamp_styles:
+                                    raw += f' {minutes % 1440 // 60:02}:{minutes % 60:02}'
                             elif 0 <= number <= 1 and abs(number * 1440 - round(number * 1440)) < .00001:
                                 minutes = round(number * 1440)
                                 raw = f'{minutes // 60:02}:{minutes % 60:02}'
@@ -373,6 +379,8 @@ def _header(value):
 
 def _date(value, month=None, *, day_first=False):
     value = value.strip()
+    # A workbook cell with a date and a time says its day as one with a date alone does.
+    value = re.sub(r'(?<=^\d{4}-\d\d-\d\d) (?:[01]\d|2[0-3]):[0-5]\d$', '', value)
     try:
         return date.fromisoformat(value)
     except ValueError:

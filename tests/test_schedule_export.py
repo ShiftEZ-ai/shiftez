@@ -2,6 +2,7 @@
 from collections import Counter
 import copy
 import csv
+import re
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO, StringIO
 from urllib.parse import unquote
@@ -677,3 +678,35 @@ def test_the_workbook_shows_dates_by_the_departments_clock_and_stays_one_table()
         assert [part.tag.split("}")[1] for part in sheet] == ["sheetViews", "cols", "sheetData", "autoFilter"]  # the order Excel requires
         assert sheet.find("{*}autoFilter").attrib["ref"] == "A1:U2" and sheet.find(".//{*}pane").attrib["state"] == "frozen"
     assert workbook_rows(files.schedule_xlsx([])) == {"Schedule": []}
+
+
+def _stored(content, column):
+    """The numbers written in a column of the first sheet, as they are in the file."""
+    with ZipFile(BytesIO(content)) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    return [cell.find("{*}v").text for cell in sheet.findall(".//{*}c") if re.fullmatch(column + r"(?!1$)\d+", cell.attrib["r"])]
+
+
+def test_every_minute_is_stored_as_itself_and_never_a_moment_before():
+    """A program that shows a time cuts off what is under the minute, so 07:59:59.7 reads 07:59. Each minute of a day, and of both
+    nights the clocks change, is stored to less than a thousandth of a second."""
+    zone = ZoneInfo("Europe/Oslo")
+    for night in ("2026-12-21", "2026-03-29", "2026-10-25"):
+        begins = datetime.fromisoformat(night).replace(tzinfo=zone).astimezone(timezone.utc)
+        instants = [begins + timedelta(minutes=n) for n in range(1440)]
+        shifts = [{"id": f"s{n:04}", "start": at.isoformat(), "end": (at + timedelta(hours=8)).isoformat(), "type_snapshot": {"name": "Duty", "definition": {}},
+                   "location_id": "l", "service_ids": [], "participants": []} for n, at in enumerate(instants)]
+        stored = _stored(files.schedule_xlsx(list(files.presence_rows(shifts, {}, {"l": "Room"}, {}, "Europe/Oslo"))), "F")
+        wall = [at.astimezone(zone).replace(tzinfo=None) for at in instants]
+        assert len(stored) == 1440 and len({(w.hour, w.minute) for w in wall}) == {"2026-03-29": 1380}.get(night, 1440 if night == "2026-12-21" else 1380)
+        for text, at in zip(stored, wall):
+            seconds = float(text) * 86400
+            whole = (at - datetime(1899, 12, 30)).total_seconds()
+            assert abs(seconds - whole) < .001 and int(seconds + .0005) // 60 == whole // 60, (text, at)
+
+
+def test_findings_in_the_workbook_have_the_departments_clock_too():
+    finding = {"code": "MAX_DUTIES", "severity": "warning", "message": "Synthetic", "start": "2026-10-25T00:30:00Z", "end": "2026-10-25T07:00:00+00:00", "finding_key": "k"}
+    dated = {**finding, "start": "2026-10-04", "end": ""}
+    rows = workbook_rows(files.schedule_xlsx([], findings=[finding, dated], timezone="Europe/Oslo"))["Findings"]
+    assert [(r["Start"], r["End"]) for r in rows] == [("2026-10-25 02:30", "2026-10-25 08:00"), ("2026-10-04", "")]

@@ -4,7 +4,9 @@ import csv
 import io
 import json
 import subprocess
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from packages.domain import reports, schedule_export as files
 from .test_client_schedule_print import PRINT_DOM
@@ -202,7 +204,9 @@ def test_schedule_csv_and_xlsx_session_units_and_xlsx_findings_sheet(h):
     lines = csv_with_findings.content.decode('utf-8-sig').splitlines()
     marker = lines.index('"Validation findings"')
     csv_findings = list(csv.DictReader(io.StringIO('\n'.join(lines[marker + 1:]))))
-    assert findings_sheet == csv_findings
+    local = lambda v: datetime.fromisoformat(v).astimezone(zone).strftime('%Y-%m-%d %H:%M') if 'T' in v else v
+    zone = ZoneInfo(h.get('coordinator', '/api/me')['organisation']['timezone'])
+    assert findings_sheet == [{**row, 'Start': local(row['Start']), 'End': local(row['End'])} for row in csv_findings]
 
     # Retract the blocking leave so the rota can publish with the advisory MAX_DUTIES findings intact.
     h.command('coordinator', 'availability.retract', {'reason': 'Synthetic test retraction'},

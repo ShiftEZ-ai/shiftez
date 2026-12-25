@@ -1,4 +1,4 @@
-"""Browser tests for Issue #3003: Schedule Export dialog UI for whole-rota 3-sheet Excel (.xlsx)
+"""Browser tests for Issue #3003: Schedule Export dialog UI for whole-rota Excel (.xlsx)
 and segmented CSV (As in the list, By day, By person, By service) via POST /api/schedule/export."""
 import csv
 import io
@@ -82,7 +82,7 @@ def test_progressive_disclosure_between_pdf_png_csv_and_xlsx(browser, live_serve
         expect(preview).to_contain_text('CSV · By day')
         expect(dialog.get_by_role('radiogroup', name='What', exact=True)).to_be_visible()
 
-        # 4. Excel (.xlsx): hides Rows, Preset, and all print sections; shows 3-sheet workbook hint.
+        # 4. Excel (.xlsx): hides Rows, Preset, and all print sections; shows what the workbook holds.
         formats.get_by_role('radio', name='Excel (.xlsx)', exact=True).click()
         expect(dialog.get_by_role('button', name=re.compile('^Preset: '))).to_have_count(0)
         expect(dialog.get_by_role('region', name='Page', exact=True)).to_have_count(0)

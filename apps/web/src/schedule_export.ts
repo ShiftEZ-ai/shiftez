@@ -75,7 +75,7 @@ export interface ExportHost{
    *  ones first; `filtered` false holds everyone), whether a view draws People × Days (null: the one on screen), and
    *  whether this role reads leave. */
   groups?:{views:{id:string;name:string;filtered:boolean}[];people:(view_id:string|null)=>boolean;leave:boolean};
-  /** Server-side schedule export (3-sheet .xlsx workbook and grouped CSV via POST /api/schedule/export). */
+  /** Server-side schedule export (an .xlsx workbook and grouped CSV via POST /api/schedule/export). */
   serverExport?:ServerExportContext;
   /** A host that draws its own pages (Rules): the formats, built-in presets, views and Include labels it offers, the
    *  settings it keeps for the session, and the pages or text for settings. Range, Page break, Scale, Colour and saved

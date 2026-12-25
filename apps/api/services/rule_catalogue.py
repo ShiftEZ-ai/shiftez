@@ -898,6 +898,30 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
             'person_exception_count': person_exception_count}
 
 
+def _on_every_day(db, actor, row, today):
+    """For the hint that a line is covered, and for nothing else: (the people each line reaches on some day from today, or from
+    its own first day before that, those whose groups stay the same all that time), with every change that is planned today. The
+    other checks read a day or the dates of the lines: a rank that ends next month is not in that."""
+    from packages.domain.conditions import ScopeContextLimit
+    from packages.domain.rule_lines import when
+    from packages.domain.rule_no_effect import last_change, settled
+    from packages.domain.time import local_midnight
+    from .policies import people_period
+    rule = row['definition']['rule']
+    spans = [when(rule, line) for line in rule['lines']]
+    first = min([today, *(date.fromisoformat(str(start)) for start, _ in spans if start)])
+    data, a, far = people_period(db, actor, first, date(9999, 1, 1))
+    data = {k: v for k, v in data.items() if k not in ('scheduling_facts', 'source_bindings', '_catalogue_v2_materialized')}
+    ends, zone = [date.fromisoformat(str(end)) for _, end in spans if end], data['organisation']['timezone']
+    b = max(last_change(data, a, far), *(local_midnight(day, zone) for day in (today, first, *ends))) + timedelta(days=1)
+    if len(ends) == len(spans):  # after the last of them nothing holds
+        b = min(b, max(local_midnight(max(ends), zone), a + timedelta(days=1)))
+    try:
+        return _reach(data, [row], a, b, include_held=False)[0], settled(data, a, b)
+    except ScopeContextLimit:
+        return {}, set()  # who they reach cannot be told, so nothing is said to be covered
+
+
 def _winning(row, would, by_number=None):
     """{line index: {winning line index: the people it takes a number from today}}, without a pair in which the narrower
     line's strength lets it win at another moment only."""
@@ -2090,7 +2114,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     lines = definition["rule"]["lines"]
     counting = counting_attention({'definition': definition, 'ends_on': policy_ends_on})
     from packages.domain.rule_lines import duplicates as same_lines
-    from packages.domain.rule_no_effect import covered_words, settled, without_effect
+    from packages.domain.rule_no_effect import covered_words, without_effect
     issues = ended + definition_issues(value, stored_quota=stored)
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
@@ -2275,13 +2299,13 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                                                     f"safety lines all apply, so line {k + 1} still binds"})
         # A line that a must of the same rule always comes before, such as an exception that never helps.
         said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _ in both for pair in ((k, n), (n, k))}
-        for n, first in without_effect(row, would, {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()},
-                                       settled(data, first, last)).items():
+        for n, first in without_effect(row, lambda: _on_every_day(db, actor, row, today),
+                                       {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()}).items():
             behind = sorted({k for ks in first.values() for k in ks})
             if not any((n, k) in said for k in behind):
                 warnings.append({'kind': 'no_effect', 'line': n, 'line_id': lines[n]['id'], 'other': behind[0], 'other_id': lines[behind[0]]['id'],
                                  'behind': [lines[k]['id'] for k in behind], 'numbers': sorted(first),
-                                 'message': covered_words(lines, first)})
+                                 'message': covered_words(lines, first) + ', as planned today'})
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],

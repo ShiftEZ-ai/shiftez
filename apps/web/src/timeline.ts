@@ -1,4 +1,4 @@
-import {shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
+import {opens,opensForm,shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
 import {spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
 import {segment} from './view_settings.js';
@@ -232,7 +232,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     // A short form ("Emer · GM") is said first, then the full words it stands for.
     const aria=words&&!b.aria.includes(words)?shownName([words],b.aria):b.aria;
     const n=el('button',{type:'button',class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.draft?' draft':''}${b.external?' ext':''}${p.joined?' joined':''}${p.mode==='thin'||p.mode==='bare'?' '+p.mode:''}`,'data-bar':b.id,
-      'aria-label':aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);
+      'aria-label':aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);if(b.card&&!b.open&&!canHover())opens(n,'dialog');
     place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
     if(b.card){hoverCard(n,b.card);
       // A tap (no hover) opens the same card.
@@ -264,6 +264,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       if(spec.drag?.movable(b.id,r.id)){n.dataset.start=b.start;n.dataset.end=b.end;n.classList.add('movable');
         n.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft Alt+ArrowRight Control+D');}
       if(b.open)n.addEventListener('click',b.open);
+      if(b.open&&b.style==='plan')opensForm(n);
       if(b.card&&canHover())hoverCard(n,b.card);
       stamp(n,b.keys);lane.append(n);
       if(p.mode==='side'&&away){const o=el('span',{class:'tl-side','aria-hidden':'true'},`${b.label} · ${lengthWords(b.start,b.end)}`);

@@ -44,7 +44,7 @@ def cause(i, level, checks, sentence, meta, kind, acknowledgeable=True, **extra)
             'acknowledgeable': acknowledgeable, 'acknowledgement': None, **extra}
 
 
-def fix_list(workspace_id, must=True, acknowledged=False, safety=False, rank=None, shift=None):
+def fix_list(workspace_id, must=True, acknowledged=False, safety=False, rank=None, shift=None, scopes=()):
     causes = []
     if must:
         causes += [
@@ -59,6 +59,8 @@ def fix_list(workspace_id, must=True, acknowledged=False, safety=False, rank=Non
                   'autoschedule_scoped')]
         if shift:
             causes[1]['action']['scope']['shift_ids'] = [shift]
+        for c, scope in zip((causes[0], causes[2]), scopes):  # the two one scoped run can take
+            c['action']['scope'].update(scope)
         if acknowledged:
             for c, why in zip(causes, ['Look-back week; programme lead agreed.', 'Cap change proposed today.', 'Both start late.']):
                 c['acknowledgement'] = {'cause_id': c['id'], 'reason': why, 'at': '2026-10-02T07:14:00Z'}
@@ -205,14 +207,26 @@ def test_fix_list_page_two_levels_one_action_each_and_evidence_behind_details(br
 
 
 def test_a_cause_action_opens_auto_schedule_scoped_to_its_people_and_dates(browser, live_server, h):
-    w = h.shift(h.workspace('Fix list action'), people=[])['workspace']
+    w = h.shift(h.workspace('Fix list action'), '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00', people=[])['workspace']  # after the causes' dates
+    inside, _ = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
+    first, second = h.seed['people'][:2]
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
-        serve(page, w['id'])
+        serve(page, w['id'], scopes=[{'person_ids': [first], 'starts_on': '2026-10-05', 'ends_on': '2026-10-06'},
+                                     {'person_ids': [second], 'starts_on': '2026-10-06', 'ends_on': '2026-10-08'}])
         navigate(page, f'schedule/issues?draft={w["id"]}')
         page.locator('#main .fix-level .button.primary').click()  # Auto-schedule 2 of these
-        expect(page.locator('#auto-panel')).to_be_visible()
+        panel = page.locator('#auto-panel')
+        expect(panel).to_be_visible()
         expect(page).to_have_url(re.compile(f'edit={w["id"]}'))
+        # The run it leads to is the two causes' together: their people, the sessions of their days, existing duties kept.
+        with page.expect_request(lambda r: r.url.endswith('/api/commands') and r.post_data_json['kind'] == 'job.create') as run:
+            panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        sent = run.value.post_data_json['payload']
+        assert sent['session_ids'] == [inside['id']]
+        assert sent['generation_scope'] == {'protection': 'keep_existing', 'conditions': {
+            'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [first, second]}]}}
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

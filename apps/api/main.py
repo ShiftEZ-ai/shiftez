@@ -575,8 +575,10 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import branding
         with transaction(engine) as db:
             row = branding.published_image(db, image_id)
+            # A published image is public and its id never gets another picture; a refusal stays uncached (no-store).
             return Response(row.content, media_type='image/png', headers={
-                'ETag': '"' + row.sha256 + '"', 'X-Content-Type-Options': 'nosniff'})
+                'ETag': '"' + row.sha256 + '"', 'X-Content-Type-Options': 'nosniff',
+                'Cache-Control': 'public, max-age=31536000, immutable'})
 
     def current_pwa_response(respond):
         from .services import pwa

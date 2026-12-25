@@ -4,12 +4,12 @@
  *  with its reason; History restores any earlier version (a new version too) and every save has Undo. The Rota
  *  Coordinators (who change session definitions and schedule people in no group) and the private-draft limits are the
  *  department's planning settings, versioned the same way. Admins change them (`planning.configure`); planners read. */
-import {formButton,el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,footerStatus,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,roleMenuAction,holders,onlyHolders} from './dom.js';
+import {formButton,helpHeading,el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,footerStatus,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,roleMenuAction,holders,onlyHolders} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
 import {dataTable} from './table_view.js';
-import {kindLabel,purposeOf,createLabel} from './config_kinds.js';
+import {kindLabel,emptyLineOf,helpOf,createLabel} from './config_kinds.js';
 import {GENERATION_SCOPE_CAPABILITY,type Conditions,type PlanningSettingsDefinition} from './generated.js';
 import type {Me} from './types.js';
 
@@ -81,10 +81,10 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
   const settingsBox=el('section',{class:'panel planning-settings','aria-label':'Rota Coordinators and private drafts'},
     sectionHead('Rota Coordinators and private drafts','',...(admin?[formButton('Edit',()=>settingsForm(),'secondary small'),withIcon(formButton('History',()=>settingsHistory(),'ghost small'),'history')]:[])),facts);
 
-  // One empty state everywhere (C-03): the kind's purpose and its one Create, never also in the head.
+  // One empty state everywhere (C-03): the kind's line and its one Create, never also in the head.
   const create=()=>admin?withIcon(formButton(createLabel('scheduling_groups'),()=>groupForm(),'primary'),'plus'):null;
-  target.append(sectionHead(kindLabel('scheduling_groups'),'',groups.length?create():null));
-  if(!groups.length){target.append(empty('No scheduling groups yet',purposeOf('scheduling_groups'),create(),'people'),settingsBox,footerStatus(el('span',{class:'muted'},'0 scheduling groups')));return;}
+  target.append(sectionHead(helpHeading(el('h2',{},kindLabel('scheduling_groups')),helpOf('scheduling_groups',!groups.length)),'',groups.length?create():null));
+  if(!groups.length){target.append(empty('No scheduling groups yet',emptyLineOf('scheduling_groups'),create(),'people'),settingsBox,footerStatus(el('span',{class:'muted'},'0 scheduling groups')));return;}
   const status=(g:GroupVersion)=>groupStatus(g.definition,deps.today);
   const dates=(d:GroupDefinition)=>`From ${formatDate(d.starts_on,deps.zone)}${d.ends_on?' until '+formatDate(lastIncludedDate(d.ends_on),deps.zone):''}`;
   const owners=(d:GroupDefinition,g?:GroupVersion)=>g?.owner_names?.length&&!names.size?g.owner_names.join(', '):people(d.owner_identity_ids);

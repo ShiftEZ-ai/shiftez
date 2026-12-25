@@ -373,7 +373,7 @@ def safety_case(h, kind):
 
     if kind == 'restriction':
         h.policy({'kind': kind, 'weekdays': [6], 'start_time': '11:00', 'end_time': '14:00'}, whom)
-        rota, code = duty(rota, 4), 'RESTRICTION'
+        rota, code = duty(rota, 4, seed_restricted=True), 'RESTRICTION'  # the app places nobody there
         worse = lambda data: moved(own(data)[0], end=1)
     elif kind == 'min_rest':
         h.policy({'kind': kind, 'hours': 24}, whom)

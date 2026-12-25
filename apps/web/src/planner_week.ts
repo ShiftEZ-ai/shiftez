@@ -857,7 +857,9 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
       const head=panel?next.querySelector<HTMLElement>('.wk-panel-head'):null,pressed=active?.closest('.wk-panel-head')?focusKey(active):'';
       const to=head?[...head.querySelectorAll<HTMLElement>('button')].find(n=>pressed&&focusKey(n)===pressed&&!(n as HTMLButtonElement).disabled)||head.querySelector<HTMLElement>('button[aria-label^="Close"]'):panel?null:same(panelOpener)||[...document.querySelectorAll<HTMLElement>('button')].find(n=>focusKey(n)===panelOpener)||(had?same(focusKey(had)):null)||(lost?sessionButton(next,lost.shown)||next.querySelector<HTMLElement>('[role=grid] [tabindex="0"]'):null);
       if(!panel)panelOpener='';
-      if(to){if(panel)to.focus({preventScroll:true});else focusQuietly(to);}
+      if(to){if(panel)to.focus({preventScroll:true});else focusQuietly(to);
+        // The grid is wider again and its rows moved: what has the focus is never left under the headings.
+        if(!panel&&weekView.look)requestAnimationFrame(()=>requestAnimationFrame(()=>{if(document.activeElement===to)scrollPlannerTo(to,{block:'nearest',inline:'nearest'});}));}
     }};
   // A reason typed under "Break rule and assign" and not being saved: the person is asked before anything takes its place.
   let panelGuard:ReturnType<typeof guard>|null=null;

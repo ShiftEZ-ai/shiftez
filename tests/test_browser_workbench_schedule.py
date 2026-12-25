@@ -110,11 +110,20 @@ def test_people_panel_offers_a_place_once_and_keeps_the_keyboard(browser, live_s
         gap.press('Enter')
         put = bench.get_by_role('button', name=re.compile(r'^Put .* here'))
         expect(put.first).to_be_visible(timeout=30000)
-        assert page.evaluate(in_bench)
+        expect(bench.get_by_role('searchbox', name='Find a person')).to_be_focused()
         everyone = bench.get_by_role('button', name='Everyone')
         everyone.press('Enter')
         expect(everyone).to_have_count(0)
         assert page.evaluate(in_bench)
+        # Down reaches everyone, with a duty on these days or none.
+        people = bench.locator('[data-bench-person]')
+        people.first.locator('.wg-ph strong').focus()
+        page.keyboard.press('Control+Home')
+        met = set()
+        for _ in range(people.count() * 2):
+            met.add(page.evaluate("document.activeElement.closest('[data-bench-person]')?.dataset.benchPerson"))
+            page.keyboard.press('ArrowDown')
+        assert set(people.evaluate_all('rows=>rows.map(r=>r.dataset.benchPerson)')) <= met
         grid.locator('.pchip.gap[data-shift]').first.click()
         expect(put.first).to_be_visible(timeout=30000)
         expect(bench.locator('.wg-pbody')).not_to_have_attribute('aria-busy', 'true')
@@ -132,6 +141,22 @@ def test_people_panel_offers_a_place_once_and_keeps_the_keyboard(browser, live_s
         page.unroute('**/api/commands')
         expect(bench.get_by_text('Saving…')).to_have_count(0, timeout=30000)
         assert page.evaluate(in_bench)
+    finally:
+        context.close()
+
+
+def test_people_panel_on_an_upright_tablet_leaves_filling_to_the_session_panel(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 820, 'height': 1180}, has_touch=True, is_mobile=True)
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        bench = page.locator('.wg-bench')
+        expect(bench.get_by_role('button', name='Show people')).to_be_visible()
+        page.locator('.wk-grid .pchip.gap[data-shift]').first.tap()
+        # There is no room for a list under the grid: the people stand in the session panel, as on today's page.
+        expect(page.locator('.wk-panel').get_by_role('button', name=re.compile('^Assign')).first).to_be_visible(timeout=30000)
+        expect(bench.get_by_role('button', name='Show people')).to_be_visible()
     finally:
         context.close()
 

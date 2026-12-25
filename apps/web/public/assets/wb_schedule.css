@@ -123,6 +123,7 @@
 .wg-grip::before{content:'';width:var(--space-9);height:3px;border-radius:var(--r-full);background:var(--line-2)}
 .wg-grip:hover::before,.wg-grip:focus-visible::before{background:var(--accent)}
 .wg-grip:focus-visible{outline:none}
+@media (forced-colors:active){.wg-grip::before{background:CanvasText}.wg-grip:hover::before,.wg-grip:focus-visible::before{background:Highlight}}
 .wg-bench.folded>.wg-grip{display:none}
 .wg-mid{flex:none;display:flex;align-items:center;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-1) var(--space-1)}
 .wg-title{display:flex;align-items:center;gap:var(--space-2-5);min-width:0;font-size:var(--text-sm)}
@@ -154,6 +155,8 @@ button.wg-name:hover{background:var(--hover)}
 .wg-duty:hover{border-color:var(--duty)}
 .wg-duty.clash{border-color:var(--err);background:var(--err-soft);color:var(--err-text)}
 .wg-put{border:1px dashed var(--accent);background:var(--surface);color:var(--accent-text);font-weight:600}
+.wg-pr strong:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media (pointer:coarse){.wg-put,.wg-stop{min-height:40px}}
 .wg-put:hover{background:var(--accent-soft)}
 .wg-put.warn{border-color:var(--warn);color:var(--warn-text)}
 .wg-stop{background:none;color:var(--muted)}

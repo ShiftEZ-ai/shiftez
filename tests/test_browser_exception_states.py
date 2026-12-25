@@ -28,8 +28,10 @@ def approve(h, exc):
 
 
 def test_which_rule_applies_shows_the_exception_instead_of_the_number(browser, live_server, h):
-    policy = h.policy({'kind': 'max_duties', 'maximum': 3}, exception=True)
-    approve(h, ask(h, policy, day(-1), day(3)))
+    policy = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'day'}, exception=True)
+    weekly = h.policy({'kind': 'max_duties', 'maximum': 9}, exception=True)
+    for rule in (policy, weekly):
+        approve(h, ask(h, rule, day(-1), day(3)))
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
@@ -41,6 +43,10 @@ def test_which_rule_applies_shows_the_exception_instead_of_the_number(browser, l
         expect(row.locator('.ph-state')).to_have_text('Approved exception')
         expect(row.locator('.rule-num')).to_have_count(0)
         expect(dialog).to_contain_text('1 with an approved exception')
+        # Four days never hold a whole week: the week's number still counts, and says so.
+        part = dialog.locator('.which-rule-rows li').filter(has_text=weekly['name'])
+        expect(part.locator('.rule-num')).to_contain_text('9')
+        expect(part.locator('.ph-state')).to_have_text('Exception for part')
         dialog.get_by_label('Person', exact=True).select_option(h.seed['people'][1])
         expect(row.locator('.rule-num')).to_contain_text('3')
         expect(row.locator('.ph-state')).to_have_text('')

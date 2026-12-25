@@ -502,14 +502,15 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
-    to try. A rule that an approved exception lifts for them on that day still `applies`, with the `exception` and its days.
+    to try. A rule with an approved exception for them on that day still `applies`, with the `exception`, its days, and
+    `whole`: it holds the whole period the rule counts that day in, so the check lifts the rule. If not, the number still counts.
     A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
     names the rules with such a line. A reader who does not know that field never takes a part for the whole."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.time import aware, local_midnight, zone_info
-    from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval
+    from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
     person = scoped(db, m.Person, person_id, actor)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
@@ -552,9 +553,25 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     def night(copy):
         end = until.get(id(copy))
         return ({}, '') if end is None else ({'until': end.isoformat()}, f'For a duty that runs until {end:%a %H:%M}. ')
-    def lifted(copy):  # the check's own test, to the end of a duty that runs into the next day
-        found = exception_for(data, copy, person.id, a, max(b, until.get(id(copy), b)))
-        return {} if found is None else {'exception': {key: found[key] for key in ('id', 'starts_on', 'ends_on')}}
+    def lifted(copy):
+        found = exception_for(data, copy, person.id, a, b)
+        if found is None:
+            return {}
+        # The check lifts a limit only where the exception holds its whole counting period.
+        rule, lo, hi = copy['definition']['rule'], a, b
+        if rule['kind'] in ('max_hours', 'max_duties'):
+            if rule['window'] == 'rolling':  # forward from a duty's start and back from its end, by the clock
+                days = timedelta(days=rule['window_days'])
+                lo, hi = local_midnight(day - days, zone), local_midnight(day + timedelta(days=1) + days, zone)
+            else:  # a duty counts in the period it begins in, or whose hours it takes
+                (lo, hi), = workload_windows(a, b, rule, zone, data['organisation']['week_start'])
+        elif rule['kind'] == 'restriction':
+            hi = max(b, until.get(id(copy), b))
+        elif rule['kind'] != 'block_quota':
+            # Days in a row, a pair of duties, …: how far it reaches depends on the duties. (A quota's is its whole block.)
+            lo = hi = None
+        whole = lo is not None and exception_for(data, copy, person.id, lo, hi) is not None
+        return {'exception': {**{key: found[key] for key in ('id', 'starts_on', 'ends_on')}, 'whole': whole}}
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         mine = [c for c in data["policies"] if c["id"] == policy["id"]]

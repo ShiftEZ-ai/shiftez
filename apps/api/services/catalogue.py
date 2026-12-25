@@ -70,7 +70,7 @@ def exception_actions(db, actor, exceptions, policies, *, identities=None):
     today = _local_today(db, actor.department_id).isoformat()
 
     def open_row(row):
-        return row['status'] in {'proposed', 'ended'} or row['status'] == 'approved' and row['ends_on'] > today
+        return row['status'] == 'proposed' or approver and row['status'] == 'ended' or row['status'] == 'approved' and row['ends_on'] > today
 
     # Retired versions are not in the operational policies list (21e096a0d): absent counts as retired.
     retired = {r['policy_id'] for r in exceptions if open_row(r)
@@ -95,7 +95,7 @@ def exception_actions(db, actor, exceptions, policies, *, identities=None):
 
     # `stale`: waiting or approved for a rule that has changed since, so it can no longer be approved or no longer applies.
     return [{**row, 'can_approve': can_approve(row),
-             'stale': row['status'] != 'ended' and open_row(row) and not rule_holds(row),
+             'stale': row['status'] in {'proposed', 'approved'} and open_row(row) and not rule_holds(row),
              'can_end': bool(approver and row['status'] in {'approved', 'proposed'}
                              or row['status'] == 'proposed' and proposer(row)),
              'can_undo': bool(row.get('approved_by') and can_approve(row, 'ended')

@@ -291,12 +291,12 @@ def applies(h, policy, day, person=0):
 
 
 def test_which_rule_applies_names_the_exception_on_its_days_only(h):
-    policy = h.policy({'kind': 'max_duties', 'maximum': 3}, exception=True)
+    policy = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'day'}, exception=True)
     exc = request(h, policy)
     assert 'exception' not in applies(h, policy, '2026-10-05')  # only asked for
     h.command('approver', 'exception.approve', {'reason': REASON}, exc['id'], exc['revision'])
     for day in ('2026-10-04', '2026-10-10'):
-        assert applies(h, policy, day)['exception'] == {'id': exc['id'], 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+        assert applies(h, policy, day)['exception'] == {'id': exc['id'], 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'whole': True}
     assert 'exception' not in applies(h, policy, '2026-10-03')
     assert 'exception' not in applies(h, policy, '2026-10-11')
     assert 'exception' not in applies(h, policy, '2026-10-05', person=1)
@@ -315,3 +315,38 @@ def test_an_exception_whose_rule_changed_reads_stale_to_every_reader(h):
     assert row(h, 'approver', waiting)['can_approve'] is False
     withdrawn = h.command('coordinator', 'exception.end', {'reason': REASON}, waiting['id'], waiting['revision'])['record']
     assert row(h, 'coordinator', withdrawn)['stale'] is False
+
+
+@pytest.mark.parametrize('window,starts,ends', [
+    ({'window': 'day'}, '2026-10-06', '2026-10-07'),
+    ({'window': 'week'}, '2026-10-05', '2026-10-08'), ({'window': 'week'}, '2026-10-04', '2026-10-11'),
+    ({'window': 'rolling', 'window_days': 2}, '2026-10-06', '2026-10-07'),
+    ({'window': 'rolling', 'window_days': 2}, '2026-10-05', '2026-10-08'),
+    ({'window': 'rolling', 'window_days': 2}, '2026-10-04', '2026-10-09')])
+def test_an_exception_lifts_a_limit_here_exactly_when_the_check_does(h, window, starts, ends):
+    """Two duties on Tuesday 6 October break "at most 1" however it counts."""
+    policy = h.policy({'kind': 'max_duties', 'maximum': 1, **window}, exception=True)
+    w = h.shift(h.workspace(), start='2026-10-06T08:00:00+02:00', end='2026-10-06T10:00:00+02:00')['workspace']
+    w = h.shift(w, start='2026-10-06T12:00:00+02:00', end='2026-10-06T14:00:00+02:00')['workspace']
+    exc = request(h, policy, starts, ends)
+    h.command('approver', 'exception.approve', {'reason': REASON}, exc['id'], exc['revision'])
+    person = next(n for n, pid in enumerate(h.seed['people']) if pid == exc['person_id'])
+    codes = {f['code'] for f in evaluate(h.snapshot(w))['findings'] if f['rule_id'] == policy['id'] and f['person_id'] == exc['person_id']}
+    assert codes in ({'MAX_DUTIES'}, {'RULE_EXCEPTION'}, {'MAX_DUTIES', 'RULE_EXCEPTION'}), codes
+    assert applies(h, policy, '2026-10-06', person)['exception']['whole'] is (codes == {'RULE_EXCEPTION'})
+
+
+def test_a_new_version_of_the_rule_makes_its_waiting_exception_stale(h):
+    from .test_rule_catalogue_api import approve, line, propose
+    # Another number for the same catalogue rule, proposed and approved, retires the version that was asked about.
+    lines = lambda value: [line(numbers={'max': {'value': value}})]
+    first = approve(h, propose(h, 'duties_per_week', lines(5))['record'])
+    with transaction(h.app.state.engine) as db:  # as a rule brought into the catalogue keeps it
+        policy = db.get(m.Policy, first['id'])
+        policy.definition = {**policy.definition, 'exception_allowed': True}
+    exc = request(h, first)
+    assert row(h, 'approver', exc)['stale'] is False
+    approve(h, propose(h, 'duties_per_week', lines(4), policy_id=first['id'], revision=first['revision'])['record'])
+    assert row(h, 'approver', exc)['stale'] is True and row(h, 'approver', exc)['can_approve'] is False
+    refused = h.command('approver', 'exception.approve', {'reason': REASON}, exc['id'], exc['revision'], status=409)
+    assert refused['error']['code'] == 'STALE_POLICY'

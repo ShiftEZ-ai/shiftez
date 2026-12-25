@@ -229,8 +229,15 @@ def on(h, pub):
     return [{p['person_id'] for p in row['participants']} for row in sessions(h, pub)]
 
 
+def only(rows):
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
 def pending(h, pub):
-    return h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+    """The list as its page reads it: the marks of an overtaken change are there only where they apply."""
+    listed = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+    return {**listed, 'changes': [{'session_changed': False, 'send_again': False, 'ended': {'code': None}, **c} for c in listed['changes']]}
 
 
 def prepare(h, pub, shift, kind='add', **values):
@@ -282,7 +289,7 @@ def test_the_stored_change_names_the_sessions_of_the_new_list(h):
     new = swapped(h, pub, shifts[0])
     with transaction(h.app.state.engine) as db:
         row = db.scalar(select(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == new))
-        change, = row.changes
+        change = only(row.changes)
         assert change['workspace_id'] == row.workspace_id
         # As the rota's own reading projects them, which the copy made while publishing does not have yet.
         from apps.api.snapshots import project_series_shifts, workspace_shifts
@@ -297,13 +304,13 @@ def test_a_prepared_addition_never_takes_back_a_published_swap(h):
     pub, shifts = issued(h)
     prepare(h, pub, shifts[0])
     new = swapped(h, pub, shifts[0])
-    change, = pending(h, new)['changes']
+    change = only(pending(h, new)['changes'])
     assert change['status'] == 'draft' and change['session_changed'] and not change['send_again']
     assert change['sessions'][0]['before_person_ids'] == [two] and set(change['sessions'][0]['after_person_ids']) == {two, three}
     assert overtaken_notice(h, new) == []
     workspace = send(h, new)
-    seen, = h.get('approver', '/api/workspaces/' + workspace['id'])['change_diff']['sessions']
-    assert [p['person_id'] for p in seen['before']['participants']] == [two] and seen['changes'][0]['session_changed']
+    seen = only(h.get('approver', '/api/workspaces/' + workspace['id'])['change_diff']['sessions'])
+    assert [p['person_id'] for p in seen['before']['participants']] == [two] and seen['changes'][0].get('session_changed')
     assert {p['person_id'] for p in seen['after']['participants']} == {two, three}
     final = h.lifecycle(approved(h, workspace), 'publish')['publication_id']
     assert on(h, final) == [{two, three}, {two}] and one not in on(h, final)[0]
@@ -320,7 +327,7 @@ def test_a_prepared_replacement_of_somebody_who_left_ends_and_tells_its_author(h
     assert (ended['status'], ended['ended']['code'], going['status'], going['session_changed']) == ('withdrawn', 'person_left', 'draft', False)
     assert ended['ended']['sessions'][0]['person_ids'] == [two] and ended['sessions'][0]['after_person_ids'] == [three]
     # The same coordinator published the swap: they are told all the same, once, without anybody's name.
-    (reader, title, message), = overtaken_notice(h, new)
+    (reader, title, message) = only(overtaken_notice(h, new))
     assert reader == h.seed['identities']['coordinator'] and title == 'A change you prepared ended'
     assert 'Sun 04 Oct 2026 08:00' in message and ENDINGS['person_left'] in message
     # The line goes away on request; the other change is sent alone.
@@ -341,9 +348,9 @@ def test_a_sent_change_goes_back_to_the_list_when_the_rota_changes_first(h, stat
     sent = send(h, pub)
     sent = approved(h, sent) if state == 'approved' else sent
     new = h.lifecycle(swap, 'publish')['publication_id']
-    change, = pending(h, new)['changes']
+    change = only(pending(h, new)['changes'])
     assert change['status'] == 'draft' and change['send_again'] and not change['submitted_at']
-    (_, title, message), = overtaken_notice(h, new)
+    (_, title, message) = only(overtaken_notice(h, new))
     assert title == 'Send your changes again' and '1 of your changes' in message
     # What was approved was a change of the earlier rota: neither step goes on with it.
     current = h.detail(sent)['workspace']
@@ -384,8 +391,8 @@ def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
         h.lifecycle(draft, 'submit')
     new = h.publish(h.workspace('Another change', base=pub))['publication_id']
     assert on(h, new) == [{one}, {two}]
-    change, = pending(h, new)['changes']
-    (reader, title, message), = overtaken_notice(h, new)
+    change = only(pending(h, new)['changes'])
+    (reader, title, message) = only(overtaken_notice(h, new))
     assert reader == h.seed['identities']['coordinator']
     # The draft stays as its planner left it, with what was typed, and nobody can delete it from the archive.
     kept = h.detail(draft)
@@ -417,9 +424,9 @@ def test_the_kept_change_of_a_reopened_draft_goes_on_after_the_other_was_undone(
     h.command('coordinator', 'publication.change.undo', {'change_id': undone, 'reason': 'Not needed'}, target=pub,
               revision=pending(h, pub)['workspace']['revision'])
     new = h.publish(h.workspace('Another change', base=pub))['publication_id']
-    change, = pending(h, new)['changes']
+    change = only(pending(h, new)['changes'])
     assert (change['id'], change['status'], change['send_again']) == (kept, 'draft', True)
-    (_, title, _), = overtaken_notice(h, new)
+    (_, title, _) = only(overtaken_notice(h, new))
     assert title == 'Send your changes again'
     final = h.lifecycle(approved(h, send(h, new)), 'publish')['publication_id']
     assert on(h, final) == [{one}, {two, three}]
@@ -440,7 +447,7 @@ def test_a_session_with_a_waiting_change_can_be_removed(h, twin):
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['workspace']['id'], 'shift_ids': [gone['id']], 'action': 'remove',
                   'reason': 'Not needed'}, revision=w['workspace']['revision'])['workspace']
     new = h.publish(w)['publication_id']
-    change, = pending(h, new)['changes']
+    change = only(pending(h, new)['changes'])
     assert change['ended']['code'] == 'removed' and change['ended']['sessions'] == []
     assert on(h, new) == [{two}] and len(overtaken_notice(h, new)) == 1
 
@@ -463,10 +470,10 @@ def test_two_publications_at_one_moment_keep_one_and_carry_the_other(pg):
     with ThreadPoolExecutor(max_workers=2) as pool:
         by_swap, by_change = pool.map(publish, (swap, change))
     assert sorted((by_swap.status_code, by_change.status_code)) in ([200, 409], [200, 422]), (by_swap.text, by_change.text)
-    current, = [p for p in h.get('coordinator', '/api/publications')['publications'] if p['current']]
+    current = only([p for p in h.get('coordinator', '/api/publications')['publications'] if p['current']])
     if by_swap.status_code == 200:
         assert on(h, current['id']) == [{two}, {two}]
-        waiting_change, = pending(h, current['id'])['changes']
+        waiting_change = only(pending(h, current['id'])['changes'])
         assert waiting_change['send_again'] and set(waiting_change['sessions'][0]['after_person_ids']) == {two, three}
     else:
         assert on(h, current['id']) == [{h.seed['people'][0], three}, {two}]

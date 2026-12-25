@@ -2658,6 +2658,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     if(quiet&&readerBusy()){redrawOwed=true;refreshSkipped=true;if(behind.size)payWhenFree();return;}  // still marked as out of date (pressEnds)
     // Drawn from here on, by either path: an owed redraw is paid (else every pulse would refresh again).
     redrawOwed=false;
+    if(view!=='people')personPanel?.redraw();  // People redraws it with its list
     // A "Show their…" child list re-reads in place (keeps Show more; bulk_children.ts). A failed re-read shows its own
     // error and keeps the stale banner.
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
@@ -9412,10 +9413,11 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     return profileSection(title,add,...(now.length?[el('ul',{class:'ph-rows'},...now.map(row))]:[emptyLine(past.length?'None now':'None')]),...(toggle?[toggle,pastList]:[]));
   };
   const sub=(p:Row)=>[p.title,sectionLabel(p)].filter(Boolean).join(' · ');
+  let held:HTMLElement|null=null;  // the open card, moved into the redrawn panel: it follows its own answer (person_card.ts)
   const parts=(p:Row):ProfileParts=>({
     contact:()=>{
       // The card (person_card.ts): everything the server permits this reader, tags included.
-      const card=personCard(ctx(),p,{tab:k=>panelTab?.(k),
+      const card=held||personCard(ctx(),p,{tab:k=>panelTab?.(k),
         leave:may('availability.record')?()=>availabilityForm(ctx(),false,{person_id:p.id}):undefined});
       if(peopleDirectory())return card;
       const facts:[string,Child][]=[];
@@ -9458,8 +9460,14 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       root.append(body(person));
       personPanel={id:person.id,redraw:()=>{
         // Opened from a page without the people list (Home, the Schedule): the person it opened on stays.
-        const list=peopleDirectory()?directoryRows:rows('people'),p=list?list.find(x=>x.id===person.id):person;if(!p||!aside.isConnected){close();return;}
-        const inside=root.contains(document.activeElement);root.replaceChildren(body(p));setHead(fullNameOf(p),sub(p));
+        const list=peopleDirectory()?directoryRows:rows('people'),p=list?.find(x=>x.id===person.id)||(list&&view==='people'?undefined:person);if(!p||!aside.isConnected){close();return;}
+        // Another page's redraw: only its lists of records follow, and only when they say something new.
+        const card=root.querySelector<HTMLElement>('.pc'),lists=(n:Element)=>[...n.querySelectorAll('.ph-section')].map(x=>x.textContent).join('|');
+        if(view!=='people'&&(shown!=='overview'||!card||!holdsLists(catalogues)))return;
+        const place=el('div');held=card&&shown==='overview'?place:null;const next=body(p) as HTMLElement;held=null;
+        if(view!=='people'){if(lists(next)===lists(root))return;const at=root.scrollTop;keepFocus(root,()=>{place.replaceWith(card!);root.replaceChildren(next);});root.scrollTop=at;setHead(fullNameOf(p),sub(p));return;}
+        if(card)place.replaceWith(card);
+        const inside=root.contains(document.activeElement);root.replaceChildren(next);setHead(fullNameOf(p),sub(p));
         // The control that opened a form may be gone: focus lost with it goes to the open tab rather than the page.
         requestAnimationFrame(()=>{const lost=!document.activeElement||document.activeElement===document.body;if(aside.isConnected&&(inside||lost)&&!root.contains(document.activeElement))(root.querySelector<HTMLElement>('[role=tab][aria-selected=true]')||root.querySelector<HTMLElement>('a,button'))?.focus();});
       }};

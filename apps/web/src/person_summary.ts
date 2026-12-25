@@ -40,6 +40,8 @@ const cardKey=(id:string)=>`${id}|${departmentToday()}`;
  *  `partial`: rather some of the rules, with how many are left open, than a refusal of the whole card. */
 export const cardRead=(id:string,quiet=false):Promise<PersonCard>=>
   keptRead<PersonCard>(cardKey(id),()=>get<PersonCard>(`/api/people/${encodeURIComponent(id)}/card?partial=true`,{quiet}),KEPT).p;
+/** Whether this is still the answer kept for the person today: a change, a save or a new day has it read again. */
+export const cardCurrent=(id:string,card:PersonCard)=>keptAnswers(KEPT).get(cardKey(id))?.data===card;
 
 /** The hover card's content for a name: drawn at once, and again in place when the card's answer lands. */
 export function personHover(ctx:Context,target:HTMLElement,id:string,full:string):Node[]{

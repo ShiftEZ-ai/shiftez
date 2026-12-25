@@ -120,3 +120,25 @@ def test_the_inbox_measures_its_messages_without_writing_what_they_already_say(b
         assert page.evaluate('window.writes') == 0
     finally:
         context.close()
+
+
+def test_a_long_agenda_draws_only_the_sessions_near_the_screen(browser, live_server, h):
+    """A phone styles and lays out the sessions near its screen; one far below is drawn once it is scrolled to, and holds
+    its place until then."""
+    day, _ = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
+    try:
+        page.evaluate("day => {location.hash = '#schedule/week/' + day;}", day.isoformat())
+        expect(page.locator('#schedule-view .ag-item').first).to_be_visible()
+        page.evaluate("""() => {const list = document.querySelector('#schedule-view .ag-list'), one = list.firstElementChild;
+          list.append(...Array.from({length: 200}, () => one.cloneNode(true)));}""")
+        drawn = """() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(
+          [...document.querySelectorAll('#schedule-view .ag-item')].filter(n => n.checkVisibility({contentVisibilityAuto: true})).length))))"""
+        assert 0 < page.evaluate(drawn) < 60
+        last = page.locator('#schedule-view .ag-list').first.locator('.ag-item').last
+        assert last.evaluate('n => n.parentElement.getBoundingClientRect().height') >= 40
+        last.scroll_into_view_if_needed()
+        page.wait_for_function("n => n.checkVisibility({contentVisibilityAuto: true})", arg=last.element_handle())
+        assert page.evaluate(drawn) < 60
+    finally:
+        context.close()

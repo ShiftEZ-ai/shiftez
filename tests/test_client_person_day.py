@@ -22,18 +22,18 @@ def row(number, state='holds', kind='max_duties', line=0, until=None, severity='
 
 def topics(client_modules, rows):
     short = "s=>[s.text,s.where,s.who]"
-    return run(client_modules, f"m.dayTopics(i,'me',name).map(t=>({{title:t.title,unit:t.unit,mandatory:t.mandatory,holds:t.holds.map({short}),replaced:t.replaced.map({short}),idle:t.idle.map({short})}}))", rows)
+    return run(client_modules, f"m.dayTopics(i,'me',name).map(t=>({{title:t.title,unit:t.unit,mandatory:t.mandatory,holds:t.holds.map({short}),replaced:t.replaced.map({short}),idle:t.idle.map(s=>[...({short})(s),s.by])}}))", rows)
 
 
 def test_one_row_for_each_limit_with_the_strictest_first(client_modules):
     rows = [row(4, line=n, category_ids=['rank'], service_ids=[f'c{n}']) for n in (10, 2, 3)] + [
         row(5, person_ids=['me'], line=11), row(3, category_ids=['rank'], weekdays=[0, 1, 2, 3, 4], line=12), row(6, 'replaced', line=13),
-        *(row(6, 'replaced', line=14 + n, service_ids=[f'c{n}']) for n in (1, 2)), row(5, 'no_effect', person_ids=['me'], service_ids=['c1'], line=17),
+        *(row(6, 'replaced', line=14 + n, service_ids=[f'c{n}']) for n in (1, 2)), {**row(5, 'no_effect', person_ids=['me'], service_ids=['c1'], line=17), 'behind': ['max_duties-11']},
         row(20, kind='min_rest', category_ids=['rank']), row(4, kind='max_consecutive_days', severity='advisory')]
     week, rest, days = topics(client_modules, rows)
     assert week == {'title': 'This week', 'unit': 'duties', 'mandatory': True,
                     'holds': [['≤ 3', 'Mon–Fri', 'Resident'], ['≤ 4', 'each of 3 clinics', 'Resident'], ['≤ 5', 'In all', 'Own line']],
-                    'replaced': [['≤ 6', '', 'Everyone']], 'idle': [['≤ 5', 'Clinic 1', 'Own line']]}
+                    'replaced': [['≤ 6', '', 'Everyone']], 'idle': [['≤ 5', 'Clinic 1', 'Own line', 'at most 5']]}
     assert (rest['title'] + rest['unit'], rest['holds']) == ('Rest', [['≥ 20 h', '', 'Resident']])
     assert (days['title'], days['mandatory'], days['holds']) == ('Days in a row', False, [['≤ 4', '', 'Everyone']])
 
@@ -41,6 +41,15 @@ def test_one_row_for_each_limit_with_the_strictest_first(client_modules):
 def test_a_line_that_a_night_duty_brings_in_says_until_when(client_modules):
     [week] = topics(client_modules, [row(6), row(3, weekdays=[0, 1, 2, 3, 4], line=1, until='2027-03-15T06:00:00+00:00')])
     assert week['holds'][0] == ['≤ 3', 'Mon–Fri · until Mon 06:00', 'Everyone']
+
+
+def test_covered_numbers_say_by_what_and_split_when_it_differs(client_modules):
+    rows = [row(2, line=0), row(20, kind='min_rest'), {**row(4, 'no_effect', line=1, service_ids=['c1']), 'behind': ['max_duties-0']},
+            {**row(4, 'no_effect', line=2, service_ids=['c2']), 'behind': ['max_duties-0', 'max_duties-3']}, row(3, line=3, weekdays=[0]),
+            {**row(8, 'no_effect', 'min_rest', line=1, person_ids=['me']), 'behind': ['min_rest-0']}]
+    week, rest = topics(client_modules, rows)
+    assert week['idle'] == [['≤ 4', 'Clinic 1', 'Everyone', 'at most 2'], ['≤ 4', 'Clinic 2', 'Everyone', 'at most 2 and at most 3']]
+    assert rest['idle'] == [['≥ 8 h', '', 'Own line', 'at least 20 h']]
 
 
 def test_the_clinics_and_the_duty_types_that_a_number_counts_are_named(client_modules):

@@ -33,6 +33,8 @@ export const onlyRotaCoordinator = (action: RotaCoordinatorAction) => `Only ${RO
 const safetyProtection = 'Rota adjustments may only tighten protection. Reducing mandatory department protection needs independent approval.';
 
 export const TERMS = {
+  // A line a tighter must always comes before (packages/domain/rule_no_effect.py, whose sentence is shown as it is).
+  covered: 'Covered',
   leaveIncomplete: 'Leave may be incomplete for these days',
   safetyRuleProtection: 'Safety rule. '+safetyProtection,
   safetyLineProtection: 'Safety line. '+safetyProtection,

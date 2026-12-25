@@ -504,7 +504,7 @@ def rules_for_person(db, actor, person_id, day, *, view=False):
     because a duty runs into the next day also has `until`, when that duty ends.
 
     `view` gives what the window draws instead: `lines`, every line about the person with whether it holds, was replaced
-    or has no effect; and `sessions`, how many people each kind of session of the day needs."""
+    or is covered; and `sessions`, how many people each kind of session of the day needs."""
     from packages.domain.conditions import active_rules
     from packages.domain.person_day import day_lines, holds_on_day, limited, night_duties, night_duty, session_needs
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS

@@ -1,6 +1,7 @@
 /** One person, one day: which numbers hold, large; what they replaced and what never has an effect, small and struck out.
  *  The server says which is which (packages/domain/person_day.py); this only groups and draws its answer. */
 import {badge,button,el,emptyLine,plural,popover,rankColour} from './dom.js';
+import {TERMS} from './terms.js';
 import type {Row} from './types.js';
 import {daysWords,limitPill,ruleLimits,ruleSentence,whoShort} from './rule_view.js';
 
@@ -12,7 +13,7 @@ export type DayNeed={assignment_type_id:string;service_ids:string[];location_id:
 export type DayView={lines:DayLine[];sessions:DayNeed[]};
 type Name=(kind:string,id:string)=>string;
 /** Equal numbers of the same people as one: where they hold, and the lines behind them. */
-export type Shown={text:string;where:string;/** The clinics behind "each of 7 clinics". */names?:string[];who:string;/** 'own', 'all', 'group' or the rank's own tint. */tone:string;lines:DayLine[]};
+export type Shown={text:string;where:string;/** Of a covered number: the limit that is always reached first, "at most 2". */by?:string;/** The clinics behind "each of 7 clinics". */names?:string[];who:string;/** 'own', 'all', 'group' or the rank's own tint. */tone:string;lines:DayLine[]};
 export type Topic={title:string;/** What a period's numbers count: "duties", "hours". */unit:string;mandatory:boolean;holds:Shown[];replaced:Shown[];idle:Shown[];words:string[]};
 
 const one=(scope:Row,many:string,single:string):string[]=>scope[many]?.length?scope[many]:scope[single]?[scope[single]]:[];
@@ -54,14 +55,14 @@ function whoOf(scope:Row,person:string,name:Name):{who:string;tone:string}{
   return {who,tone:who==='Everyone'?'all':ranks.length===1&&who===name('categories',ranks[0])?'duty-'+rankColour(ranks[0]):'group'};
 }
 /** Lines that say the same of the same people as one. `places`: also when they differ in one clinic, "each of 7 clinics". */
-function shown(lines:DayLine[],person:string,name:Name,places:boolean):Shown[]{
+function shown(lines:DayLine[],person:string,name:Name,places:boolean,by?:(l:DayLine)=>string):Shown[]{
   const all=new Map<string,Shown&{clinics:string[];rest:string}>();
   for(const l of lines){
     const w=whereOf(l,name),{who,tone}=whoOf(l.scope,person,name),text=numberOf(l),single=w.clinics.length===1;
     const rest=[w.when,night(l.until),w.rest,single?'':few(w.clinics)].filter(Boolean).join(' · ');
-    const key=JSON.stringify(places?[text,who,rest,single]:[text,who]),had=all.get(key);
+    const cover=by?.(l),key=JSON.stringify(places?[text,who,rest,single,cover]:[text,who]),had=all.get(key);
     if(had){had.lines.push(l);if(single)had.clinics.push(w.clinics[0]);}
-    else all.set(key,{text,who,tone,lines:[l],where:'',clinics:single?[w.clinics[0]]:[],rest});
+    else all.set(key,{text,who,tone,lines:[l],where:'',...(cover?{by:cover}:{}),clinics:single?[w.clinics[0]]:[],rest});
   }
   return [...all.values()].map(({clinics,rest,...s})=>{
     const names=[...new Set(clinics)].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})),many=places&&names.length>1;
@@ -74,8 +75,11 @@ function wordsOf(l:DayLine,name:Name):string{
   const w=whereOf(l,name),place=l.rule.kind==='allocation_preference'?[few(w.clinics),w.rest,w.when]:[];
   return [ruleSentence(l.rule,{scope:l.scope} as unknown as Row,name).split('. ')[0].replace(/\.$/,''),...place,night(l.until)].filter(Boolean).join(' · ');
 }
+/** "≤ 2" and "≥ 20 h" in words. */
+const inWords=(number:string)=>number.replace(/^≤ /,'at most ').replace(/^≥ /,'at least ');
 /** One topic for each thing the server says the numbers count, the ones with a number first. */
 export function dayTopics(lines:DayLine[],person:string,name:Name):Topic[]{
+  const byId=new Map(lines.map(l=>[l.line_id,l])),coverOf=(l:DayLine)=>[...new Set(l.behind.map(id=>byId.get(id)).filter((x):x is DayLine=>!!x).map(x=>inWords(numberOf(x))))].join(' and ');
   const groups=new Map<string,DayLine[]>();
   for(const l of lines){const key=numberOf(l)?l.group||l.policy_id:l.policy_id;(groups.get(key)||groups.set(key,[]).get(key)!).push(l);}
   const topics=[...groups.values()].map((all):Topic=>{
@@ -85,7 +89,7 @@ export function dayTopics(lines:DayLine[],person:string,name:Name):Topic[]{
     if(drawn.some(s=>s.where))for(const s of drawn)s.where||='In all';
     const [title,unit]=titleOf(all[0]);
     return {title,unit,mandatory:(holds[0]||all[0]).severity==='mandatory',holds:drawn,
-      replaced:numbered?shown(of('replaced'),person,name,false).sort(order):[],idle:numbered?shown(of('no_effect'),person,name,true).sort(order):[],
+      replaced:numbered?shown(of('replaced'),person,name,false).sort(order):[],idle:numbered?shown(of('no_effect'),person,name,true,coverOf).sort(order):[],
       words:numbered?[]:[...new Set(holds.map(l=>wordsOf(l,name)))]};
   }).filter(t=>t.holds.length||t.words.length||t.replaced.length);
   // How much work first, then what lies between duties, then what is only preferred.
@@ -127,11 +131,11 @@ function press(node:HTMLElement,lines:{policy_id:string;line_id:string|null;labe
     popover(node,(panel,close)=>panel.append(...lines.map(l=>button(l.label(),()=>{close();o.open(l.policy_id,l.line_id);},'ghost small'))),{label:'Which line'});
   });
 }
-function numberEl(s:Shown,o:DayOptions,struck:boolean,hit:DayLine|null):HTMLElement{
-  const marked=!!hit&&s.lines.includes(hit),from=[s.where,s.who].filter(Boolean).join(', ');
+function numberEl(s:Shown,o:DayOptions,struck:boolean,hit:DayLine|null,sayBy=false):HTMLElement{
+  const marked=!!hit&&s.lines.includes(hit),from=[s.where,s.who,s.by&&`${TERMS.covered.toLowerCase()} by ${s.by}`].filter(Boolean).join(', ');
   const node=el('button',{type:'button',class:`pd-${struck?'old':'num'}${marked?' pd-marked':''}`,'aria-label':`${s.text}, ${from}${marked?', this finding':''}`,...(s.names?{'data-tip':s.names.join(', ')}:{})},
     struck?el('s',{},s.text):el('b',{},s.text),
-    el('span',{class:'pd-from'},s.where?el('span',{},s.where):'',el('span',{class:`pd-who ${s.tone}`},s.who)),
+    el('span',{class:'pd-from'},s.where?el('span',{},s.where):'',el('span',{class:`pd-who ${s.tone}`},s.who),sayBy&&s.by?el('span',{},`by ${s.by}`):''),
     marked?badge('This finding','warn'):'');
   press(node,s.lines.map(l=>({...l,label:()=>{const w=whereOf(l,o.name);return [s.text,...w.clinics,w.rest,w.when].filter(Boolean).join(' · ');}})),o);
   return node;
@@ -139,12 +143,16 @@ function numberEl(s:Shown,o:DayOptions,struck:boolean,hit:DayLine|null):HTMLElem
 function topicEl(t:Topic,lines:DayLine[],o:DayOptions,hits:DayLine[]):HTMLElement{
   // One line is outlined itself; of several that may be meant, only the row says so.
   const mine=hits.filter(l=>lines.includes(l)||[...t.holds,...t.replaced,...t.idle].some(s=>s.lines.includes(l))),hit=mine.length===1?mine[0]:null;
-  const small=(label:string,items:Shown[])=>items.length?el('div',{class:'pd-small'},el('em',{},label),...items.map(s=>numberEl(s,o,true,hit))):'';
+  // One limit that covers them all is said once, beside the word.
+  const small=(label:string,items:Shown[])=>{
+    if(!items.length)return '';
+    const same=items[0].by&&items.every(s=>s.by===items[0].by)?` by ${items[0].by}`:'';
+    return el('div',{class:'pd-small'},el('em',{},label+same),...items.map(s=>numberEl(s,o,true,hit,!same)));};
   const words=t.words.map(text=>{const own=lines.filter(l=>wordsOf(l,o.name)===text),marked=!!hit&&own.includes(hit);
     const node=el('button',{type:'button',class:'pd-words'+(marked?' pd-marked':'')},text);press(node,own.slice(0,1).map(l=>({...l,label:()=>text})),o);return node;});
   return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title,t.unit?el('small',{},t.unit):'',mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
     el('div',{},el('div',{class:'pd-nums'},...t.holds.map(s=>numberEl(s,o,false,hit)),...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
-      !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):''),small('Replaced',t.replaced),small('No effect',t.idle)),
+      !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):''),small('Replaced',t.replaced),small(TERMS.covered,t.idle)),
     badge(t.mandatory?'Mandatory':'Advisory','','rc-level',{'data-level':t.mandatory?'mandatory':'advisory'}));
 }
 function needEl(n:DayNeed|null,o:DayOptions):HTMLElement|string{

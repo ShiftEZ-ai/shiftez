@@ -1,5 +1,5 @@
-"""What Which rule applies? draws for one person and one day: the number that holds, what it replaced, what never has an
-effect, and what each kind of session needs. Precedence, "no effect" and "cannot be met" come from their one judge each."""
+"""What Which rule applies? draws for one person and one day: the number that holds, what it replaced, what is covered by
+another limit, and what each kind of session needs. Precedence, "covered" and "cannot be met" come from their one judge each."""
 from copy import deepcopy
 from datetime import date
 from itertools import product

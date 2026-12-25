@@ -172,7 +172,7 @@ def _numbers(copy):
 
 def day_lines(data, policies, copies, person_id, applies):
     """Every line about this person on this day, as the check reads it: `holds`; `replaced`, by the more specific lines in
-    `behind`; or `no_effect`: it applies, but the lines in `behind` always come before it (rule_no_effect.py).
+    `behind`; or `no_effect`: it applies, but is covered, as the lines in `behind` are always reached first (rule_no_effect.py).
 
     `copies`: the rule copies that hold (conditions.active_rules); `applies(data, copy)` asks the same of any copy. What
     a session needs is not about one person: `session_needs` answers that."""

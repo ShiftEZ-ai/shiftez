@@ -852,7 +852,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - Which rule applies? (approved drawing; `person_day.ts`, one person and one day): one row for each thing that is limited
   (This week with "duties" or "hours" under it, Rest, Days in a row; a rule without a number is one line of words), its Mandatory or Advisory badge at the end.
   The numbers that hold are large (`--text-5xl`), each with where or when it holds over who set it ("Own line", the rank in its tint,
-  "Everyone"). Under them, small and struck out: "Replaced" and "No effect". Lines that say the same of the same people are
+  "Everyone"). Under them, small and struck out: "Replaced" (it gives way) and "Covered by at most 2" (`TERMS.covered`: another limit is always reached first). Lines that say the same of the same people are
   one ("each of 7 clinics", the names in its tip). A press opens the line, or asks which. People in each session is folded: clinics by duty type,
   equal clinics in one row, a rank's need inside the cell, red stripes and words for what cannot be met. The server decides
   every state; the client only groups. The person's Rules tab shows the same, and a finding about one person opens it for

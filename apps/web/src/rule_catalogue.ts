@@ -75,7 +75,7 @@ export interface RuleLines{ctx:Context;entry:Entry;draft:Draft;/** The draft's l
   /** Whether the server's check of the draft as it stands is in. */checked:()=>boolean;issues:(id:string)=>{kind:string;title:string;message:string;other:string}[];pointed:()=>string|null;open:(id:string)=>void;decide:()=>void;openTag:(tag:Row)=>void;
   /** Applies a change to the draft: it is kept, checked and drawn again. */edit:(change:(d:Draft)=>void)=>void;add:(at:HTMLElement)=>void;/** A new line in the editor, already saying this. */start:(part:Partial<RuleLine>)=>void;/** Whether only lines with a finding are asked for (Show these lines). */affected:()=>boolean}
 /** The parts of an open rule's heading, each '' when this person or rule has none. */
-export interface RuleHead{entry:Entry;family:string;about:string;facts:HTMLElement;state:Child[];settings:Child;history:HTMLElement;impact:Child;review:Child;retire:Child;discard:Child;/** Proposes this rule alone, with its settings and any lead conversion. */propose:()=>Promise<void>}
+export interface RuleHead{entry:Entry;family:string;about:string;facts:HTMLElement;state:Child[];settings:Child;history:HTMLElement;impact:Child;review:Child;retire:Child;discard:Child;/** Proposes this rule alone, with its settings and any lead conversion. */propose:()=>Promise<void>;/** Why the check holds its changes back; '' when it does not. */held:()=>string}
 /** The new Rules page (wb_rules.ts) draws these parts itself; rules, drafts, checks and approvals stay in this file and
  *  rules_tree.ts, so both pages always act alike. */
 /** Days a line still holds, its last day not counted; null: no end. */
@@ -886,11 +886,11 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
     issues.replaceChildren(el('span',{},'⚠ '+parts.join(' · ')),(bare||advice)&&parts.length===1?'':toggle,more||'');
   }
+  const refusal=()=>{const n=found?draft.lines.filter(l=>issuesOf(l.id).some(x=>x.kind==='refused')).length:0;return n?`${plural(n,'line')} refused: change or remove ${n===1?'it':'them'} first.`:'';};
   const paint=()=>{const n=changes();
     headFacts.textContent=[family,isOn(e)?`reaches ${plural(reach,'person','people')}`:''].filter(Boolean).join(' · ');
-    const refusedLines=found?draft.lines.filter(l=>issuesOf(l.id).some(x=>x.kind==='refused')).length:0;
     relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');proposeTip(proposeBtn,n);discardBtn.hidden=!n;
-    const refusedWhy=refusedLines?`${plural(refusedLines,'line')} refused: change or remove ${refusedLines===1?'it':'them'} first.`:'';
+    const refusedWhy=refusal();
     if(blocked||refusedWhy)disabledWhy(proposeBtn,blocked||refusedWhy,openIt());else disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);
     status.textContent=[n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');};
   /** After any change: the draft is kept (it counts on the Rules page too), the table, the check and the panel follow. */
@@ -1054,7 +1054,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const about=[e.description,whoWins(e),balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
   const settingsShown=balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?settingsBtn:'',history=()=>button('History',()=>historyDialog(ctx,e,names),'secondary');
   const impact=live&&o.impact&&maySeeImpact(ctx)?compact(formButton('Preview impact',()=>o.impact!(live),'secondary'),'chart'):'';
-  target.append(...(o.bench?o.bench.head({entry:e,family,about,facts:headFacts,state:[draftSwitch(),onText],settings:settingsShown,history:history(),impact,review:reviewAction,retire:retire||'',discard:canEdit?discardBtn:'',propose:proposeDraft}):[
+  target.append(...(o.bench?o.bench.head({entry:e,family,about,facts:headFacts,state:[draftSwitch(),onText],settings:settingsShown,history:history(),impact,review:reviewAction,retire:retire||'',discard:canEdit?discardBtn:'',propose:proposeDraft,held:refusal}):[
     sectionHead(e.name,'',settingsShown,moreActions('More actions for this rule',[compact(history(),'clock'),impact,reviewAction,retire?compact(retire,'close'):'']),...(canEdit?[discardBtn,proposeBtn]:[])),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),

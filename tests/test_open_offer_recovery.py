@@ -14,6 +14,7 @@ from apps.api.db import bind_organisation, transaction
 from apps.api.services import swaps
 from apps.worker import main as worker
 from packages.domain.time import aware
+from .background_readers import watched
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
@@ -410,6 +411,17 @@ def test_a_paused_organisation_s_offers_wait_until_it_goes_on(two):
     assert statuses(first.owner, waiting) == {'failed'} and statuses(first.owner, other) == {'queued'}
     pause(None)
     assert worker.resume_refused_offers(engine) == 1 and statuses(first.owner, waiting) == {'queued'}
+
+
+def test_taking_up_offers_reads_guarded_rows_only_once_named(two):
+    engine, first, second = two
+    if engine.dialect.name != 'postgresql':
+        return  # only its tables are guarded
+    first.offers(1)
+    second.offers(1, dead=True)
+    with watched(engine) as seen:
+        assert worker.resume_refused_offers(engine) == 1
+    seen.check('refused offers')
 
 
 def test_an_offer_without_its_department_is_left_alone(two, monkeypatch):

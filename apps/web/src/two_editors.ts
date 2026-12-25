@@ -28,18 +28,18 @@ const DATES=['starts_on','ends_on','active','inactive_from'];
  *  the dates and the switch are one group, and so are the definition's fields that no group here names. */
 const TOGETHER:Record<string,string[][]>={
   people:[['work_phone','work_extension'],['rota_name','rota_aliases'],['directory_section','directory_order']],
-  rotations:[['person_id','cohort_id','rotation_type_id','service_id','mentor_id','department_available',...DATES]],
+  rotations:[['person_id','cohort_id','rotation_type_id','service_id','department_available',...DATES]],
   mentorships:[['person_id','mentor_id','programme_id','assignment_type_ids','service_ids','strength',...DATES]],
   programme_memberships:[['person_id','programme_id','external','home_programme',...DATES]],
   programme_calendar_entries:[['programme_id','kind',...DATES]],
   cohorts:[['programme_id',...DATES]],
   rotation_templates:[['programme_id','blocks']],
   recurring_series:[['assignment_type_id','location_id','definition',...DATES]],
-  assignment_types:[['definition.workload_credit_per_hour','definition.training_credit_per_hour','definition.session_units','definition.session_unit_basis']],
+  assignment_types:[['definition.workload_credit_per_hour','definition.training_credit_per_hour','definition.session_units']],
   event_types:[['default_start_time','default_length_minutes'],
     ['attendance','rsvp','blocks_duties','calendar','notify_inbox','also_email','default_audience','default_tag_ids']],
-  contact_types:[['kind','icon','one_tap','action_off','dial','format','visibility','person_may_change','edited_by']],
-  department_content:[['name','description','kind','url'],['audience','importance','also_email','email_sender','email_sender_identity_id']],
+  contact_types:[['kind','one_tap','action_off','dial','format','visibility','person_may_change','edited_by']],
+  department_content:[['name','description','url'],['audience','importance','also_email','email_sender','email_sender_identity_id']],
   locations:[['location_type_id','parent_id']],
   resource_pools:[['capacity','location_id','calendar_id']],
 };
@@ -50,10 +50,35 @@ const keyOf=(kind:string,path:string):string=>{
   const part=path.startsWith('definition.')?'definition':path,i=(TOGETHER[kind]||[]).findIndex(g=>g.includes(path)||g.includes(part));
   return i>=0?'group '+i:DATES.includes(path)?'dates':part==='definition'&&!ALONE.has(path)?part:path;};
 
+/** Settings a form sends (or leaves to the server) without having a control for them, by kind. Nobody can answer for what
+ *  the form does not show: they are no part of the comparison, and whichever side is chosen, the latest stored value is
+ *  sent. tests/test_client_carried_fields.py opens every form and finds them. */
+export const CARRIED:Record<string,string[]>={
+  rotations:['mentor_id'],
+  contact_types:['icon'],
+  department_content:['kind'],
+  date_sets:['entries.overrides'],
+  assignment_types:['definition.lead.most_turns','definition.lead.most_turns_per','definition.supervision.programme_required'],
+  recurring_series:['definition.close_when_all_usual_unavailable'],
+};
+/** What a form always sends the same, whatever is stored: nothing to compare or to carry. */
+export const CONSTANT=['definition.schema_version','definition.session_unit_basis'];
+/** A copy of `v` with the setting at `path` as `from` has it. A part only one of them has (a team lead) stays as it is.
+ *  In a list each item takes its own, while it still repeats in the same way: a date set's exceptions are counted in the
+ *  years of that calendar. Without `from` the setting is left out. */
+const carry=(v:unknown,[key,...rest]:string[],from?:unknown):unknown=>{
+  if(Array.isArray(v))return v.map(x=>carry(x,[key,...rest],from===undefined?from:Array.isArray(from)&&from.find(y=>y.id&&y.id===x.id&&y.repeat===x.repeat)||null));
+  if(!plain(v)||from!==undefined&&!plain(from))return v;
+  if(rest.length)return v[key]?{...v,[key]:carry(v[key],rest,from&&(from[key]??null))}:v;
+  const {[key]:_,...others}=v;return from?.[key]===undefined?others:{...others,[key]:from[key]};
+};
+const carried=<T extends Values>(kind:string,v:T,from?:Values):T=>(CARRIED[kind]||[]).reduce((x,path)=>carry(x,path.split('.'),from) as T,v);
+
 /** What the record holds now that it did not when the form opened. `was` and `latest` are the record then and now,
  *  `opened` and `now` what the form would send then and now. `meant`: fields it opened with already changed. */
 export function differences(kind:string,was:Row,latest:Row,opened:Values,now:Values,meant:readonly string[]=[]):Difference[]{
-  const w=stored(was),l=stored(latest),o=flat(opened),n=flat(now),paths=[...new Set([...Object.keys(o),...Object.keys(n)])];
+  const w=stored(carried(kind,was)),l=stored(carried(kind,latest)),o=flat(carried(kind,opened)),n=flat(carried(kind,now));
+  const paths=[...new Set([...Object.keys(o),...Object.keys(n)])].filter(p=>!CONSTANT.includes(p));
   const typed=new Set(paths.filter(p=>meant.includes(p)||exact(o[p])!==exact(n[p]))),touched=new Set([...typed].map(p=>keyOf(kind,p)));
   const all=paths.flatMap(path=>{
     if(!(path in w)&&!(path in l))return [];  // asked only when sending (send to the inbox again)
@@ -64,11 +89,12 @@ export function differences(kind:string,was:Row,latest:Row,opened:Values,now:Val
   return all.filter(d=>d.changed||typed.has(d.path)&&news.has(d.key)).map(({changed:_,...d})=>d);
 }
 
-/** What to send: this person's values with the chosen side of each difference. */
-export function merged(kind:string,opened:Values,now:Values,found:readonly Difference[],side:(d:Difference)=>Side):Values{
+/** What to send: this person's values with the chosen side of each difference. What the form does not
+ *  show goes along as stored now; in a part the other person took away and this one keeps, as it was. */
+export function merged(kind:string,was:Row,latest:Row,opened:Values,now:Values,found:readonly Difference[],side:(d:Difference)=>Side):Values{
   const o=flat(opened),n=flat(now);
   for(const d of found){
-    if(side(d)==='mine')n[d.path]=d.mine;
+    if(side(d)==='mine')n[d.path]??=d.mine;
     // Left out by the form while unchanged (a contact it cannot show): left out, the server keeps what is stored.
     else if((kind==='people'||kind==='recurring_series')&&o[d.path]===undefined)delete n[d.path];
     else n[d.path]=d.theirs;
@@ -76,7 +102,7 @@ export function merged(kind:string,opened:Values,now:Values,found:readonly Diffe
   const out:Values={},definition:Values={};
   for(const [k,v] of Object.entries(n))if(k.startsWith('definition.'))definition[k.slice(11)]=v;else out[k]=v;
   if(plain(now.definition))out.definition=definition;
-  return out;
+  return carried(kind,carried(kind,out,was),latest);
 }
 
 export interface TwoEditors{
@@ -128,7 +154,7 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
   const questions=(list:Difference[]):Question[]=>[...new Set(list.map(d=>d.key))].map(key=>({key,fields:list.filter(d=>d.key===key)}));
   /** What an answer was given to: the other person's values, and for “theirs” one's own too. A further change by either
    *  asks again, so that nothing typed after “Use theirs” is dropped. */
-  const to=({key,fields}:Question,side:Side)=>exact([Object.entries(stored(latest!)).filter(([p])=>keyOf(kind,p)===key),side==='theirs'?fields.map(d=>[d.path,d.mine]):0]);
+  const to=({key,fields}:Question,side:Side)=>exact([Object.entries(stored(carried(kind,latest!))).filter(([p])=>keyOf(kind,p)===key),side==='theirs'?fields.map(d=>[d.path,d.mine]):0]);
   const answer=(q:Question):Side|undefined=>{const a=answers.get(q.key);return a&&a.to===to(q,a.side)?a.side:q.fields[0].asks?undefined:'theirs';};
   const line=(d:Difference)=>{const key=d.path.replace('definition.',''),[mine,theirs]=say.both(kind,key,d.mine,d.theirs);return {label:say.label(kind,key),mine,theirs};};
   const state=(list:Question[])=>exact(list.map(q=>[q,answer(q)]));
@@ -148,7 +174,7 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
   for(const type of ['input','change'])form.addEventListener(type,e=>{if(latest===row)return;
     if(slot.contains(e.target as Node)){drawn=state(questions(found()));return;}draw();});
   return {
-    value:()=>{const list=found(),sides=new Map(questions(list).map(q=>[q.key,answer(q)]));return merged(kind,opened,read(),list,d=>sides.get(d.key)||'mine');},revision:()=>latest?.revision,record:()=>latest,
+    value:()=>{if(!latest||latest===row)return read();const list=found(),sides=new Map(questions(list).map(q=>[q.key,answer(q)]));return merged(kind,row!,latest,opened,read(),list,d=>sides.get(d.key)||'mine');},revision:()=>latest?.revision,record:()=>latest,
     async refused(e){
       if(!row||!(e instanceof ApiError&&e.code==='STALE_REVISION'))return false;
       const next=(await get<Catalogues>(`/api/catalogues?include=${kind}${o.department?'&people_scope=department':''}`,{fresh:true}))[kind]?.find(r=>r.id===row.id);

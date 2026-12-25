@@ -22,7 +22,7 @@ def run(client_modules, body, payload):
 
 
 MERGE = """const m=await mod('two_editors.js');console.log(JSON.stringify(p.map(c=>{const d=m.differences(c.kind,c.was,c.latest,c.opened,c.now,c.meant||[]);
-return {asks:Object.fromEntries(d.map(x=>[x.path,x.asks])),mine:m.merged(c.kind,c.opened,c.now,d,()=>'mine'),theirs:m.merged(c.kind,c.opened,c.now,d,()=>'theirs')};})));process.exit(0);"""
+return {asks:Object.fromEntries(d.map(x=>[x.path,x.asks])),mine:m.merged(c.kind,c.was,c.latest,c.opened,c.now,d,()=>'mine'),theirs:m.merged(c.kind,c.was,c.latest,c.opened,c.now,d,()=>'theirs')};})));process.exit(0);"""
 
 
 def case(kind='services', was=ROW, latest=None, opened=FORM, now=None, meant=()):
@@ -146,6 +146,65 @@ def test_a_contact_the_form_leaves_out_stays_with_the_server(client_modules):
         case('people', was, {'work_phone': '200'}, opened), case('people', was, {'work_phone': '200'}, opened, {'work_phone': '300'})])
     assert taken['asks'] == {'work_phone': False} and 'work_phone' not in taken['theirs'] and taken['mine']['work_phone'] == '100'
     assert typed['asks'] == {'work_phone': True} and 'work_phone' not in typed['theirs'] and typed['mine']['work_phone'] == '300'
+
+
+def test_what_the_form_does_not_show_never_asks_and_is_sent_as_stored_now(client_modules):
+    """A rotation's mentor, a duty type's old lead cap and a date set's exceptions have no control in their forms."""
+    rotation = {'id': 'r1', 'revision': 1, 'person_id': 'a', 'mentor_id': 'm1', 'service_id': 's1', 'starts_on': '2026-01-01', 'ends_on': '2026-03-01'}
+    form = {k: v for k, v in rotation.items() if k not in ('id', 'revision')}
+    lead = {'minimum': 1, 'maximum': 2, 'most_turns': 2, 'most_turns_per': 'month'}
+    duty = {'id': 'd1', 'revision': 1, 'name': 'Clinic', 'definition': {'lead': lead, 'supervision': {'trainees_per_supervisor': 2, 'programme_required': True}}}
+    duty_form = {'name': 'Clinic', 'definition': {'lead': lead, 'supervision': {'trainees_per_supervisor': 2}}}  # left to the server
+    later = {**lead, 'most_turns': 5, 'most_turns_per': 'week'}
+    limit = {'trainees_per_supervisor': 2}
+    entry = {'id': 'e1', 'name': 'Feast', 'repeat': 'yearly_hijri', 'first_day': '1448-10-01', 'overrides': [{'year': 1448, 'first_day': 'old'}]}
+    moved = {**entry, 'overrides': [{'year': 1448, 'first_day': 'new'}]}
+    days = {'id': 'x1', 'revision': 1, 'name': 'Feasts', 'entries': [entry]}
+    days_form = {'name': 'Feasts', 'entries': [entry]}
+
+    def definition(**changed):
+        return {'definition': {**duty_form['definition'], **changed}}
+    alone, other_person, cap, both_leads, lead_gone, repeat, renamed = run(client_modules, MERGE.replace(
+        'mine:m.merged', 'keys:JSON.stringify(d),mine:m.merged'), [
+        case('rotations', rotation, {'mentor_id': 'm2'}, form, {'service_id': 's2'}),
+        case('rotations', rotation, {'mentor_id': 'm2', 'person_id': 'b'}, form, {'service_id': 's2'}),
+        case('assignment_types', duty, {'definition': {'lead': later, 'supervision': limit}}, duty_form, {'name': 'Clinic 2'}),
+        case('assignment_types', duty, {'definition': {'lead': {**later, 'minimum': 2}, 'supervision': duty['definition']['supervision']}}, duty_form, definition(lead={**lead, 'maximum': 3})),
+        case('assignment_types', duty, {'definition': {'lead': None, 'supervision': None}}, duty_form, definition(lead={**lead, 'maximum': 3})),
+        case('date_sets', days, {'entries': [moved]}, days_form, {'entries': [{**entry, 'repeat': 'once', 'overrides': []}]}),
+        case('date_sets', days, {'entries': [{**moved, 'first_day': '1448-10-02'}]}, days_form, {'entries': [{**entry, 'name': 'Feast day'}]})])
+    # Only the mentor changed: nothing is shown or asked, and the new mentor is kept.
+    assert alone['asks'] == {} and alone['mine'] == {**form, 'service_id': 's2', 'mentor_id': 'm2'}
+    # Part of a question that is asked: the answer decides the person, not the mentor, who stays as stored now.
+    assert other_person['asks'] == {'person_id': True, 'service_id': True}
+    assert [(other_person[side]['person_id'], other_person[side]['mentor_id']) for side in ('mine', 'theirs')] == [('a', 'm2'), ('b', 'm2')]
+    assert cap['asks'] == {} and cap['mine'] == {'name': 'Clinic 2', 'definition': {'lead': later, 'supervision': limit}}
+    assert both_leads['asks'] == {'definition.lead': True}
+    assert both_leads['mine']['definition']['lead'] == {**later, 'maximum': 3} and both_leads['theirs']['definition']['lead'] == {**later, 'minimum': 2}
+    # A part that the other person took away and this one keeps comes back whole.
+    assert lead_gone['mine']['definition'] == {'lead': {**lead, 'maximum': 3}, 'supervision': duty['definition']['supervision']}
+    assert lead_gone['theirs']['definition'] == {'lead': None, 'supervision': None}
+    # Exceptions belong to the way an entry repeats: once that changes there are none.
+    assert repeat['asks'] == {} and repeat['mine']['entries'][0]['overrides'] == []
+    assert renamed['asks'] == {'entries': True} and renamed['mine']['entries'] == [{**moved, 'name': 'Feast day'}]
+    assert renamed['theirs']['entries'] == [{**moved, 'first_day': '1448-10-02'}]
+    for got in (alone, other_person, cap, both_leads, lead_gone, repeat, renamed):
+        assert not any(word in got['keys'] for word in ('mentor', 'most_turns', 'programme_required', 'overrides'))
+
+
+def test_a_further_change_of_what_the_form_does_not_show_keeps_the_answer(client_modules):
+    row = {'id': 'r1', 'revision': 1, 'name': 'Pager', 'kind': 'pager', 'icon': 'a'}
+    got = run(client_modules, r"""
+document.getElementById=()=>null;globalThis.window=globalThis;
+const m=await mod('two_editors.js'),dom=await mod('dom.js'),api=await mod('api.js');
+let record={...p,revision:2,name:'Bleep',icon:'b'};globalThis.fetch=async u=>json(String(u).includes('/api/catalogues')?{contact_types:[record]}:{});
+const form=dom.el('form',{}),typed={name:'Pager',kind:'pager',icon:'a'};document.body.append(form);
+const both=m.twoEditors(form,'contact_types',p,()=>({...typed}),(await mod('bulk_change.js')).bulkWords),stale=new api.ApiError('STALE_REVISION','x',409);
+const radios=()=>form.querySelectorAll('.two-editors input'),state=()=>[radios().map(r=>!!r.checked),both.value()];
+typed.name='Pager 2';await both.refused(stale);radios()[0].checked=true;radios()[0].dispatchEvent(new Event('change',{bubbles:true}));
+const out=[state()];record={...record,revision:3,icon:'c'};await both.refused(stale);out.push(state());
+console.log(JSON.stringify(out));process.exit(0);""", row)
+    assert got == [[[True, False], {'name': 'Pager 2', 'kind': 'pager', 'icon': 'b'}], [[True, False], {'name': 'Pager 2', 'kind': 'pager', 'icon': 'c'}]]
 
 
 def test_the_form_shows_both_versions_and_notices_a_further_change(client_modules):

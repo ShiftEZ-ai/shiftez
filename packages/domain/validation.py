@@ -21,7 +21,7 @@ from packages.contracts.schemas import (
 )
 from .input_manifest import digest
 from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
-                         has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
+                         has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources, setup_excludes,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout, without_level)
 from .patterns import SHAPE_KINDS
@@ -1205,6 +1205,8 @@ def policy_applies(data, policy, person_id, shift, a, b):
 def _policy_applies(data, policy, person_id, shift, a, b):
     if policy["status"] != "active":
         return False
+    if setup_excludes(data, policy, shift):
+        return False
     if person_id is not None:
         named = named_people(policy["definition"]["scope"])
         if named is not None and person_id not in named:
@@ -2177,6 +2179,23 @@ def staffing_applies(data, policy, shift, a, b, *, scope=None):
             and policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
             and within_dates(policy, a, b, data['organisation']['timezone'])
             and scope_matches_throughout(data, selector, None, shift, a, b))
+
+
+class SetupPolicies:
+    """The rules whose clinics, place, duty type and department can fit a duty, in rule order, worked out once for the
+    duties sharing that setup. It only drops rules that can never apply there: each reader still asks `staffing_applies`."""
+
+    def __init__(self, data, policies):
+        self.data, self.found = data, {}
+        self.policies = [policy for policy in policies if policy['status'] == 'active']
+
+    def __call__(self, shift):
+        key = shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')
+        if key not in self.found:
+            department = self.data['types'][shift['assignment_type_id']]['department_id']
+            self.found[key] = [policy for policy in self.policies if policy['department_id'] == department
+                               and not setup_excludes(self.data, policy, shift)]
+        return self.found[key]
 
 
 def cover_role_context(data, policies, *, grants=None, commitments=None):
@@ -3582,6 +3601,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     restrictions = [(p, named_people(p["definition"]["scope"])) for p in data["policies"]
                     if p["definition"]["rule"]["kind"] == "restriction"]
     staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in STAFFING_RULE_KINDS | {'staffing_combinations'}]
+    staffing_for = SetupPolicies(data, staffing)
+    spread_policies = [p for p in counted_policies if p['definition']['rule']['kind'] == 'spread_evenly']
 
     def cover_peers(policy, a, b):
         key = (staffing_key(policy), a, b)
@@ -3771,7 +3792,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             planning_demand = max([0, *[max(r['minimum'], r.get('target') or 0) for r in applicable]])
             place_requirements = []
             found_before = len(findings)  # findings only grow: this segment's are the ones after
-            for policy in staffing:
+            for policy in staffing_for(shift):
                 rule = policy["definition"]["rule"]
                 scope = policy["definition"]["scope"]
                 if not staffing_applies(data, policy, shift, a, b):
@@ -3920,7 +3941,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     sid, supervisor_id, a, b, severity='warning', rule=policy, extra=detail)
                 assignments = {trainee['person_id']: trainee.get('supervisor_person_id') for trainee in trainees}
                 for spread, members in session_spread_groups(
-                        counted_policies, lambda policy, member, duty, lo, hi:
+                        spread_policies, lambda policy, member, duty, lo, hi:
                         policy_applies(data, policy, member, duty, lo, hi), assignments, shift, a, b):
                     mandatory = spread['definition']['severity'] == 'mandatory'
                     gap = spread_gap(spread)

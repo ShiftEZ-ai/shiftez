@@ -1748,7 +1748,7 @@ def _session_answer(data, scope, shift, a, b):
     """What a scope says about part of a session and no person: True, False, or None when only the full check knows.
 
     Dates, date sets and usual people come from the session itself, so only a clock makes the answer differ between
-    parts of one session. The rest of a clock scope is still asked once: when that fails, no part can match.
+    parts of one session. The rest of a clock scope is asked once, and its clock for each part.
     Scopes that read setup alone share one answer between sessions with the same setup.
     """
     entry = data.scope_answers.get(id(scope))
@@ -1774,7 +1774,29 @@ def _session_answer(data, scope, shift, a, b):
     answer = answers.get(key)
     if answer is None:
         answer = answers[key] = all(matched for _, _, matched in scope_segments(data, any_time, None, shift, a, b))
-    return None if answer and timed else answer
+    # The clock is all that is left to ask: a scope with no programme or rotation reads its windows from the time alone.
+    return bool(_val().scope_intervals(data, scope, None, a, b)) if answer and timed else answer
+
+
+def setup_excludes(data, policy, shift):
+    """Whether the duty's clinics, place and type alone rule this rule out: then every duty with the same setup is out,
+    at any time and for anyone. False also means unknown, so callers still ask the complete question."""
+    if type(data) is not EvaluationSnapshot or shift.get('_date_projection'):
+        return False
+    v = _val()
+    scope = v.policy_session_scope(data, policy)  # Without the people it names, who would each need their own answer.
+    type_id = scope.get('assignment_type_id')
+    if type_id and type_id != shift['assignment_type_id'] or not v.service_scope_matches(scope, shift):
+        return True
+    entry, kind = data.scope_answers.get(id(scope)), data.session_kinds.get(id(shift))
+    if entry is None or kind is None or entry[4] and kind[1] not in entry[5]:
+        if is_universal_scope(scope) or not shift.get('start') or not shift.get('end'):
+            return False
+        a, b = aware(shift['start']), aware(shift['end'])
+        if a >= b or _session_answer(data, scope, shift, a, b) is not False:
+            return False
+        entry, kind = data.scope_answers[id(scope)], data.session_kinds[id(shift)]
+    return entry[4] and entry[5].get(kind[1]) is False  # Not a clock that misses this duty's own time.
 
 
 def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None):

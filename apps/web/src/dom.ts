@@ -670,6 +670,12 @@ export function duration(seconds:number):string{
   return `${m} min`;
 }
 /** Avatar letters: the first letter of the first two words that start with one ("Dr" left out): "RA", "CD". */
+const begins=(text:string,words:string)=>text.startsWith(words)&&!/^[\p{L}\p{N}]/u.test(text.slice(words.length));
+/** A control's accessible name (WCAG 2.5.3): the words it shows, in the order shown, then what they leave out. `more` may
+ *  begin with the first of them, which is then not said twice. Put a space between the shown parts in the DOM too. */
+export const shownName=(shown:unknown[],more='')=>{const words=shown.map(x=>String(x??'').trim()).filter(x=>x&&x!=='—'),seen=words.join(', ');
+  if(!seen||!more||begins(more,seen))return more||seen;
+  return `${seen}: ${begins(more,words[0])?more.slice(words[0].length).replace(/^[\s,:·]+/,''):more}`;};
 /** The one avatar (audit C19): a person's initials in a disc, beside their name (so hidden from screen readers).
  *  `cls`: its variant (app.css .avatar.duty, .muted, .me). tests/test_name_guard.py keeps it the only one. */
 export const avatar=(name:string,cls='')=>el('span',{class:'avatar'+(cls?' '+cls:''),'aria-hidden':'true'},initials(name));

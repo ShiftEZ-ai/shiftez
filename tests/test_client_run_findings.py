@@ -143,11 +143,13 @@ def test_what_the_run_relaxed_stands_apart_with_one_reason_and_every_cause_is_re
         job(listed(2, 0, 0, []), after, breaks=[{'rule_id': 'r1', 'session_id': 's1', 'person_id': 'p1'}],
             conflict={'message': 'These requirements cannot all be met.', 'causes': []}))
     relaxed, found = got['groups']
-    assert relaxed['text'].startswith('Relaxed by this run 1 must fixThese requirements cannot all be met.') and relaxed['causes'] == ['relaxed']
-    assert found['text'].startswith('Found by its last check 2 must fix') and found['causes'] == ['left']  # the next step, the other counted
-    assert '1 of 2' in found['text']
-    for words in ('Rule r1', 'Morning clinic · Mon 5 Oct', 'person p1', 'person p2'):  # every occurrence, by its rule, session and person
-        assert words in relaxed['text']
+    assert relaxed['text'].startswith('Relaxed by this run 1 findingThese requirements cannot all be met.') and relaxed['causes'] == ['relaxed:relaxed']
+    assert '1 of 2 findings' in relaxed['text'] and 'person p1' in relaxed['text'] and 'person p2' not in relaxed['text']
+    # The same cause's other place was not relaxed: the last check found it, like the other two causes (the next step first).
+    assert found['text'].startswith('Found by its last check 3 findings') and found['causes'] == ['relaxed:found']
+    assert '1 of 3' in found['text'] and 'person p2' in found['text'] and 'person p1' not in found['text']
+    for words in ('Rule r1', 'Morning clinic · Mon 5 Oct'):  # every occurrence by its rule and session
+        assert words in relaxed['text'] and words in found['text']
     allowed = ('Show evidence', 'Show 50 more', 'Show all', 'Show', '?', 'About')
     assert all(name.startswith(allowed) or not name for name in got['names']), got['names']
     assert not any('Fix list' in name for name in got['names'])
@@ -160,3 +162,34 @@ def test_a_level_with_nothing_on_either_side_is_not_said(client_modules):
     # No open places beside something that must be fixed: both are said, so it never reads as all is well.
     got = node(client_modules, "console.log(JSON.stringify(tiles(draw(a))));", job(listed(2, 0, 0, []), listed(1, 0, 0, [cause('left', finding('r2', 's3'))])))
     assert got['Must fix'] == '1 −1 from 2' and got['Open places'].startswith('0')
+
+
+def test_every_mandatory_finding_stands_in_exactly_one_group_whatever_the_run_relaxed(client_modules):
+    """Two causes of three and one places, and a break for every choice of them (and one that names nothing of the result)."""
+    rows = [finding('r1', 's1', 'p1'), finding('r1', 's2'), finding('r1', 's3', 'p3'), finding('r2', 's1', 'p1')]
+    at = lambda e: {'rule_id': e['rule_id'], 'session_id': e['shift_id'], **({'person_id': e['person_id']} if e['person_id'] else {})}
+    choices = [[row for n, row in enumerate(rows) if chosen >> n & 1] for chosen in range(16)]
+    after = listed(2, 0, 0, [cause('three', *rows[:3]), cause('one', rows[3])])
+    data = [job(listed(0, 0, 0, []), after, breaks=[at(e) for e in chosen]) for chosen in choices]
+    data.append(job(listed(0, 0, 0, []), after, breaks=[at(rows[0]), {'rule_id': 'gone', 'session_id': 's9'}]))
+    got = node(client_modules, """
+        const at=e=>[e.rule_id,e.shift_id,e.person_id||null],all=cs=>cs.flatMap(c=>c.evidence.map(at)),ids=cs=>cs.map(c=>c.id);
+        console.log(JSON.stringify(a.map(j=>{const x=m.relaxedApart(r.runFacts(j),j.result.breaks);
+          return {relaxed:all(x.relaxed),found:all(x.found),ids:[...ids(x.relaxed),...ids(x.found)],listed:x.listed};})));""", data)
+    key = lambda e: [e['rule_id'], e['shift_id'], e['person_id']]
+    order = lambda found: sorted(found, key=str)
+    for chosen, said in zip(choices, got):
+        assert order(said['relaxed']) == order(key(e) for e in chosen)
+        assert order(said['found']) == order(key(e) for e in rows if e not in chosen)
+        assert len(set(said['ids'])) == len(said['ids'])  # two halves of a cause open apart
+        assert said['listed'] is bool(chosen)
+    assert got[-1]['listed'] is False  # a break the findings do not name keeps its own line
+
+
+def test_only_a_result_without_names_of_its_own_says_whose_names_it_shows(client_modules):
+    after = lambda **named: listed(2, 0, 0, [cause('left', finding('r1', 's1', 'p1', **named)), cause('too', finding('r2', 's2', 'p2', **named))])
+    got = node(client_modules, """
+        console.log(JSON.stringify(a.map(j=>{const n=m.runFindings(j,r.runFacts(j),{person:x=>x,at:'dialog'}).note;return n&&n.textContent;})));""",
+        [job(listed(0, 0, 0, []), after()), job(listed(0, 0, 0, []), after(person_name='Staff 01')),
+         job(listed(0, 0, 0, []), listed(1, 0, 0, [cause('nobody', finding('r1', 's1'))]))])
+    assert got == ['Names and times as in the draft of now', '', '']

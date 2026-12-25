@@ -323,6 +323,25 @@ def test_the_saved_drafts_place_is_only_for_a_draft_and_never_says_a_score_that_
         ['', '', ''], ['', '', '']]
 
 
+def test_who_may_read_the_drafts_fix_list_has_the_way_there_and_only_a_coordinator_the_fixes(client_modules):
+    """What the run had to keep is shown with its fixes only to who may edit the draft, and only while it is still so there."""
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    source = ''.join(cut(app, rf'\n(function {name}\(.*?\n\}})') + ';' for name in ('savedDraft', 'stillKept'))
+    roles = ['coordinator', 'approver', 'programme_lead', 'auditor', 'staff', 'admin', 'credentialer']
+    draft = {'workspace': {'id': 'w1', 'status': 'draft'}, 'shifts': [{'id': 's1', 'participants': [{'person_id': 'p1'}]}]}
+    got = run(client_modules, "const {el,badge,button}=await import(new URL('dom.js',a.modules).href);let role='';const permits=(...c)=>c.includes(role),"
+              "CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead',AUDITOR:'auditor'},"
+              "shownScore=x=>x.score,issueList=()=>'Pick someone else',openIssues=()=>{};" + source
+              + ";const said=a.roles.map(x=>{role=x;const n=savedDraft(a.draft,{close(){},kept:{}});return n&&n.textContent;});"
+              "const kept=(shift_id,person_id,now=a.draft)=>stillKept(now,{shift_id,person_id});"
+              "console.log(JSON.stringify({said,kept:[kept('s1','p1'),kept('s1','p2'),kept('s2','p1'),kept('s1','p1',null),stillKept(a.draft,undefined)]}));",
+              {'roles': roles, 'draft': draft, 'modules': client_modules.as_uri() + '/'})
+    reads = 'In the saved draftOpen Fix list'
+    assert dict(zip(roles, got['said'])) == {'coordinator': reads + 'Pick someone else', 'approver': reads, 'programme_lead': reads,
+                                             'auditor': reads, 'staff': '', 'admin': '', 'credentialer': ''}
+    assert got['kept'] == [True, False, False, False, False]  # taken off, or the session gone, since the run: nothing to do
+
+
 def test_changes_say_what_the_run_does_and_count_what_apply_counts(client_modules):
     """LIVE-24: Apply's number (app.ts changeCount) is the sum of the rows, a person put back on their session being one
     change. Each row says what the run does and on which days, never the problem it works on (issue 4548)."""

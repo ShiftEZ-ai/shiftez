@@ -115,7 +115,7 @@ import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem
 import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {runFindings,runDid,relaxedApart,draftFindingsThen} from './run_findings.js';
+import {runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote} from './run_findings.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
@@ -11568,8 +11568,10 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // rota that changed during the run are said in either layout.
   // `applied`: the run is history; what the draft did after it is said beside the saved draft (savedDraft).
   const facts=runFacts(job),saved=s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
+  const mayEdit=!!now&&now.workspace.status==='draft'&&!now.workspace.archived_at&&permits(CAPABILITY.COORDINATOR);
   const retained=data&&o.panel&&absence?runIssueCard(data,absence,byId.get(absence.shift_id),close,o.strict):undefined;
-  const clash=isClash(facts)&&now?clashCard(facts.conflict!,{...clashHooks(now,close),...(data&&o.strict!==false||applied?{}:{again:()=>{close();setUpRun(job.workspace_id);}})}):'';
+  // Its choices act on the draft: a result that no longer fits offers them only to who may edit that draft.
+  const clash=isClash(facts)&&now&&(data||mayEdit)?clashCard(facts.conflict!,{...clashHooks(now,close),...(data&&o.strict!==false||applied||!mayEdit?{}:{again:()=>{close();setUpRun(job.workspace_id);}})}):'';
   // Everything the review counts and lists is the run's own; the saved draft has its own place after it (savedDraft).
   const found=runFindings(job,facts,{person:id=>name('people',id),why:!clash,at:o.panel?'panel':'dialog'});
   const fixed=resultHead(facts,{changes,scoreDelta:saved?scoreDelta(s.score_before,saved):null,stale:drifted(job)||!data,optimality:o.optimality,strict:o.strict,nextIssue:retained?.words,kept,from:found.from});
@@ -11615,9 +11617,9 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   const rationale=solverRationale(job,{zone:zone(),name:(kind,id)=>kind==='people'?personName(id):name(kind,id)})||'';
   // The outcome leads (A3); the breaks, like the basic scheduler's fact, are the line after the numbers, unless the
   // findings already list what the run relaxed.
-  if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,applyLimits,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),found.before,relaxedApart(facts,(r.breaks||[]) as Row[]).relaxed.length?'':breaks,basicFact,clash,supervision,
+  if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,applyLimits,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),found.note,found.before,relaxedApart(facts,(r.breaks||[]) as Row[]).listed?'':breaks,basicFact,clash,supervision,
     found.still,completionLine(job),
-    o.panel?runDid(changeGroups(r,draftFindingsThen(facts))):'',savedDraft(now,{applied:applied?r.applied_content_revision:null,close,kept:retained}),rationale,basicHow);
+    o.panel?runDid(changeGroups(r,draftFindingsThen(facts))):'',savedDraft(now,{applied:applied?r.applied_content_revision:null,close,kept:retained&&stillKept(now,absence)?retained:undefined}),rationale,basicHow);
   // #1160: a stopped run's score is unfinished (the solver receipt says so): no Score of its own beside it.
   const reviewStatus=facts.fixListMissing
     ?outcome('warn','Only the result is known · no Fix list')
@@ -11626,6 +11628,8 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     basicFact,resultMetrics(r.score_completed===false?{...s,score_saved:null,score:null}:s,changes,Number(r.validation?.error_count??findings.filter(f=>f.severity==='error').length),o.strict!==false),
     o.panel?changesSection(changeGroups(r,draftFindingsThen(facts))):'',
     needs?el('section',{class:'auto-needs'},el('h3',{},`Needs you · ${head}`),
+      // This older layout reads people and sessions of its findings from the draft: said, as they may have changed since.
+      mandatory.some(f=>f.shift_id||f.person_id)||places.some(p=>(p.people||[]).length)?borrowedNote():'',
       places.length>1&&rankedReasons(s).length>1?mainReasons(s):'',issueList([...cards,...problems],{label:'Needs you',done:close,interactive:false})/* a proposal's problems: each card's own fixes; no Open all into the draft's Fix list */,
       openCount>places.length?el('p',{class:'muted'},`${plural(openCount-places.length,'more session')} with open places ${openCount-places.length===1?'is':'are'} in Review latest result.`):''):'',
     // Advisory findings appear by rule; approved Apply deficit limits have their own outcome above.
@@ -11635,13 +11639,18 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
 }
 /** The one way from a run's review into the saved draft: apart from the run's own findings and named, with what the run
  *  had to keep there (`kept`). Never a number of the run's: the draft may hold other causes. `applied`: the draft's
- *  content revision this run made; an edit after it is said here (before Apply, the drift note above says it). */
+ *  content revision this run made; an edit after it is said here (before Apply, the drift note above says it). For all
+ *  who may read the draft's Fix list; what changes something (`kept`) only for who may edit the draft. */
 function savedDraft(now:WorkspaceData|null,o:{applied?:number|null;/** The run has no score to show: the draft's, said as the draft's, while its own check is current. */score?:boolean;close:()=>void;kept?:Issue}):HTMLElement|string{
-  if(!now||now.workspace.status!=='draft'||now.workspace.archived_at||!permits(CAPABILITY.COORDINATOR))return '';
+  if(!now||now.workspace.status!=='draft'||now.workspace.archived_at||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR))return '';
   const score=o.score&&now.workspace.validation_current===true&&now.workspace.validation?.score?shownScore(now.workspace.validation.score):null;
   return el('section',{class:'auto-draft','aria-label':'In the saved draft'},el('div',{class:'auto-draft-head'},el('h3',{},'In the saved draft'),score!=null?el('span',{class:'muted'},`Score ${score}`):'',
     o.applied!=null&&o.applied!==now.workspace.content_revision?badge('Changed since','warn'):'',button('Open Fix list',()=>{o.close();openIssues(now.workspace.id);},'secondary small')),
-    o.kept?issueList([{...o.kept,key:undefined}]):'');
+    o.kept&&permits(CAPABILITY.COORDINATOR)?issueList([{...o.kept,key:undefined}]):'');
+}
+/** The person a run had to keep on a session while away is on it still in the draft of now: else there is nothing to do. */
+function stillKept(now:WorkspaceData|null,absence:Row|undefined):boolean{
+  return !!absence&&!!now?.shifts.find(x=>x.id===absence.shift_id)?.participants.some(p=>p.person_id===absence.person_id);
 }
 /** The clash card's choices (D1, D16, R4): relax the non-safety cap for this rota inline, ask a credentialer to make
  *  people eligible, open the rules. Nothing changes without the coordinator's press; a relax re-reads the rota. */

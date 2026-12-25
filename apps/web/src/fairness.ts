@@ -660,6 +660,11 @@ export function workloadAnswer(rows:Row[],grouping:string):{text:string;more:str
 /** The goal most people are outside of, else the first that applies to anybody: the page's own answer. */
 const leadGoal=(goals:Row[])=>goals.filter(g=>!g.pairs?.length&&g.people?.length).reduce<Row|undefined>((a,b)=>!a||outside(b)>outside(a)?b:a,undefined);
 const outside=(g:Row)=>((g.people||[]) as Row[]).filter(r=>r.status!=='within').length;
+/** Whether two reads of one goal count the same people with the same figures, so that their answers are one fact. */
+export function sameFigures(a:Row,b:Row):boolean{
+  const told=(g:Row)=>((g.people||[]) as Row[]).map(r=>[r.person_id,num(r.actual),r.status].join(' ')).sort().join();
+  return told(a)===told(b);
+}
 /** The parts under Look closer that this person left open, for this account on this device (forgotten at sign-out). */
 const openParts=()=>new Set(keptPageState<Section[]>('insights')||[]);
 const keepPart=(k:Section,on:boolean)=>{const kept=openParts();if(on)kept.add(k);else kept.delete(k);keepPageState('insights',[...kept]);};
@@ -766,12 +771,13 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const fold=(k:Section,answer:Child)=>{const slot=slots[k],h=slot.firstElementChild,h2=h?.querySelector('h2');
       if(!h||!h2||[...slot.children].some(n=>n.classList.contains('notice'))){slot.classList.remove('folded');return;}
       const b=el('button',{type:'button',class:'fx-fold','aria-expanded':'false'},...h2.childNodes),show=(on:boolean)=>{slot.classList.toggle('folded',!on);b.setAttribute('aria-expanded',String(on));};
-      h2.replaceChildren(b);(h2.closest('.fx-title')||h2).after(answer instanceof Node?answer:el('p',{class:'fx-answer none'},String(answer||'')));show(open.has(k));
+      h2.replaceChildren(b);if(answer)(h2.closest('.fx-title')||h2).after(answer instanceof Node?answer:el('p',{class:'fx-answer none'},String(answer)));show(open.has(k));
       b.addEventListener('click',()=>{const on=!open.has(k);if(on)open.add(k);else open.delete(k);show(on);keepPart(k,on);});
       b.addEventListener('unfold',()=>show(true));};
     /** What a part without figures says instead of its answer: its own empty line. */
     const none=(k:Section)=>slots[k].querySelector('.empty-state h2')?.textContent||'None';
-    const done=(k:Section,build:()=>Child[],answer?:()=>Child)=>{if(!live())return;const t=performance.now();slots[k].removeAttribute('aria-busy');slots[k].replaceChildren(...build().filter(Boolean) as Node[]);if(answer)fold(k,answer()||none(k));else slots[k].classList.remove('folded');renderMs+=performance.now()-t;settle();};
+    /** `answer` gives false when the page says it already, above this part: then the row is its heading alone. */
+    const done=(k:Section,build:()=>Child[],answer?:()=>Child|false)=>{if(!live())return;const t=performance.now();slots[k].removeAttribute('aria-busy');slots[k].replaceChildren(...build().filter(Boolean) as Node[]);if(answer){const said=answer();fold(k,said===false?null:said||none(k));}else slots[k].classList.remove('folded');renderMs+=performance.now()-t;settle();};
     if(kinds.length>1&&!WISH(view.metric)){for(const k of (['distribution','people','trends','exposure'] as Section[]).filter(show))done(k,()=>[note('Count one kind of session: duty types, clinics or locations. Change it under Filter.','warning')]);}
     const need=(k:Section)=>show(k)&&!slots[k].querySelector('.notice');
     // This report uses publications, including when its score and goals sections are hidden.
@@ -837,8 +843,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       try{d=await read(goal?'/api/fairness/distribution?'+query({...common,goal_id:goal,workspace_id:workspace}):grouped);}
       catch(error){if(!goal||(error as ApiError).status!==404)throw error;if(live()){goalPick='';draw(true);}return;}  // the goal is gone: back to the general guide
       const counted=new Set(((d.people||[]) as Row[]).map(r=>r.person_id)),left=goal?((await everyone)?.people||[]).filter((r:Row)=>!counted.has(r.person_id)).length:0;
+      const above=goal&&need('goals')?leadGoal(visibleGoals(((await goalsRead.catch(()=>null))?.goals||[]) as Row[]).shown):undefined;
       done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[]),left),
-        ()=>{const a=fairnessAnswer(d,planner);return a&&answerLine(a);});
+        ()=>{const a=fairnessAnswer(d,planner);return a&&!a.more&&above&&String(above.goal_id)===goal&&sameFigures(above,d)?false:a&&answerLine(a);});
       if(bring&&live()){bring=false;slots.distribution.scrollIntoView({block:'start'});slots.distribution.querySelector<HTMLElement>('.fx-fold')?.focus({preventScroll:true});}
     }).catch(fail('distribution'));
     if(need('people')){const answers=keptAnswers(PUBLISHED_READS),url=chosen?spreadUrl(chosen,''):answers.has(plain)||!need('distribution')?plain:grouped;

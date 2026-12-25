@@ -257,7 +257,7 @@ def test_insights_exports_removes_row_sentences_and_repeated_person_prompt(clien
 const dom = await import({dom_url});
 const {{skeleton}} = await import({loading_url});
 const {{exportDownloadRow, personalCalendarExportRow, EXPORTS_UNLINKED_LINE}} = await import({fairness_url});
-const {{el, icon, select, button, withIcon}} = dom;
+const {{el, icon, iconButton, helpButton, select, button, withIcon}} = dom;
 let me = {{person_id: null}};
 let catalogues = {{people: [{{id: 'p1', display_name: 'Dr Alex'}}]}};
 const holdsLists = () => true;
@@ -288,7 +288,7 @@ const rows = target.querySelectorAll('.export-row').map(li => ({{
 console.log(JSON.stringify({{rows, text: target.textContent, failures}}));
 """)
     assert got['failures'] == [], got
-    assert [r['title'] for r in got['rows']] == ['Hours per person', 'Every duty', 'Commitments', 'One person’s duties', 'The rota as it looks', 'Full report']
+    assert [r['title'] for r in got['rows']] == ['Hours per person', 'Every duty', 'Commitments', 'One person’s duties', 'Printed rota', 'Full report']
     # Under each name only what the file is and what it holds: never a sentence.
     for row in got['rows']:
         [line] = row['smalls']

@@ -69,6 +69,13 @@ def test_the_goal_answers_how_many_are_over_and_leaves_the_figures_to_its_chart(
     assert one == {'tone': 'out', 'text': '1 of 1 over the limit', 'more': '74 h · Up to 72.5 h'}
 
 
+def test_two_reads_of_a_goal_are_one_fact_only_with_the_same_figures(client_modules):
+    said = goal(share('Ana', 74, 'above'), share('Bo', 31.5, 'within'))
+    assert run(client_modules, 'sameFigures', said, goal(share('Bo', 31.5, 'within'), share('Ana', 74, 'above'))) is True
+    assert run(client_modules, 'sameFigures', said, goal(share('Ana', 80, 'above'), share('Bo', 31.5, 'within'))) is False
+    assert run(client_modules, 'sameFigures', said, goal(share('Ana', 74, 'above'))) is False
+
+
 def test_a_goal_with_both_limits_counts_each_side(client_modules):
     duty = {'expected': 3, 'low': 2, 'high': 4}
     got = run(client_modules, 'goalVerdict', goal(share('Ana', 6, 'above', **duty), share('Bo', 1, 'below', **duty), share('Cy', 3, 'within', **duty),

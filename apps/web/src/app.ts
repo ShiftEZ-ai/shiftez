@@ -10850,7 +10850,7 @@ async function exportsPage(target:HTMLElement){
       kind(personalCalendarExportRow({full,base,selfPersonId:me?.person_id,people,failed,onDownload:download}),'calendar');
     const pending=full||me?.person_id?calendar(null):'';
     // I-20: a staff member (no people list) needs their own calendar only; the department's files are the planners'.
-    page.append(el('section',{class:'panel export-panel'},el('h2',{class:'panel-title'},full?'Take this rota with you':'A copy for your calendar'),
+    page.append(el('section',{class:'panel export-panel'},el('h2',{class:'panel-title'},'Downloads'),
       el('ul',{class:'export-list'},
       ...(full?[kind(row('Hours per person','Spreadsheet','scheduled-workload.csv',()=>`${base}?format=csv${q()}`,grouping),'chart'),
         kind(row('Every duty','Spreadsheet','published-assignments.csv',()=>`${base}?format=assignments`),'rules'),
@@ -10858,8 +10858,8 @@ async function exportsPage(target:HTMLElement){
         pub.has_quota_report?kind(row('Commitments','Spreadsheet','published-commitments.csv',()=>`${base}?format=quotas`),'target'):'']:[]),
       pending,
       // Only for a role that has the Schedule, whose own print dialog makes the paper copy.
-      full&&allowed('schedule')?kind(el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},'The rota as it looks'),el('small',{class:'muted'},'Paper or PDF')),
-          withIcon(button('Open Schedule',()=>{publicationId=pub.id;navigate('published');},'secondary',{'aria-label':'Open Schedule to print this rota'}),'calendar')),'printer'):'',
+      full&&allowed('schedule')?kind(el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},'Printed rota'),el('small',{class:'muted'},'PDF')),
+          iconButton('Open Schedule to print this rota','chevronRight',()=>{publicationId=pub.id;navigate('published');},{class:'secondary','data-tip':'Open Schedule to print'})),'printer'):'',
       ...(full?[kind(row('Full report','JSON','publication-report.json',()=>`${base}?format=json${q()}`),'layers')]:[]))));
     // Not awaited: the page is shown, and every other download works, while the people load (I-13). A row from a page
     // since replaced is detached, so a late answer changes nothing; a changed session is the shell's to handle.
@@ -10870,7 +10870,7 @@ async function exportsPage(target:HTMLElement){
   if(subscription&&full)page.append(subscription);
   // An account that is nobody's own has no duties to subscribe to: said here, with who can link it.
   if(!me?.person_id)page.append(el('section',{class:'panel subscription-unlinked'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
-    el('p',{class:'muted'},EXPORTS_UNLINKED_LINE),...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
+    el('p',{class:'muted'},'Account not linked to a person',helpButton('About linking your account',EXPORTS_UNLINKED_LINE,'page-info')),...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
 }
 /** Subscribe once: a private link your calendar app refreshes, so amendments and swaps appear by themselves.
  *  Two rows once subscribed (I-21): the calendar apps, then the link with Copy and a ⋯ menu; replacing or stopping the

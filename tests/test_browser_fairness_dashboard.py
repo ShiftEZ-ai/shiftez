@@ -392,17 +392,21 @@ def test_staff_see_only_their_own_numbers_and_phone_fits(browser, live_server, h
         expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=60_000)
         others = [p['name'] for p in h.get('coordinator', '/api/fairness/distribution?starts_on=2026-10-01&ends_on=2026-11-01')['people'] if p['name'] != long_name]
         assert len(others) == 2
-        answers = page.locator('.fx-section.folded .fx-answer')
-        expect(answers).to_have_count(4)
+        folded = page.locator('.fx-section.folded')
+        expect(folded).to_have_count(4)
+        assert not [t for t in folded.all_inner_texts() if any(n in t for n in others)]
+        answers = folded.locator('.fx-answer')
+        expect(answers).to_have_count(3)  # the first part would repeat the goal above it
         said = answers.all_inner_texts()
         assert not [t for t in said if re.search(r'\d+ of \d+|[Ee]veryone|people|person', t) or any(n in t for n in others)], said
-        # The first is their own row of the goal above it, as the server answers them.
+        # The goal above says their own figure once, as the server answers them; the part under it does not repeat it.
         own_goals = h.get('staff', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')['goals']
         assert all([p['name'] for p in g['people']] == [long_name] for g in own_goals)
         lead = max(own_goals, key=lambda g: g['people'][0]['status'] != 'within')
         mine = lead['people'][0]
-        assert said[0].startswith(f"{mine['actual']:g} ") and said[0].endswith(f"{mine['status']} the goal’s range"), (said, mine)
-        assert said[2] == '1 overtime duty', said
+        expect(page.locator('[data-section=distribution] .fx-answer')).to_have_count(0)
+        expect(page.locator('.fx-verdict strong')).to_have_text(re.compile(rf"^{mine['actual']:g} "))
+        assert said[1] == '1 overtime duty', said
         dist = section(page, 'distribution')
         expect(dist.locator('.fx-drow')).to_have_count(1)
         expect(dist).to_contain_text(long_name)
@@ -1056,11 +1060,13 @@ def test_look_closer_is_folded_with_its_answers_and_holds_one_standard(browser, 
         expect(parts).to_have_count(4)
         for part in parts.all():
             expect(part.locator('.fx-fold')).to_have_attribute('aria-expanded', 'false')
-            expect(part.locator('.fx-answer')).to_have_text(re.compile(r'\S'))
             assert part.bounding_box()['height'] < 64
         expect(page.locator('.fx-dist')).to_be_hidden()
-        expect(page.locator('[data-section=distribution] .fx-answer')).to_contain_text(
-            f"{out(lead)} of {len(lead['people'])} outside")
+        # One fact once: the goal above says how many are outside it, so the part that compares with it does not say it again.
+        expect(page.locator('.fx-verdict strong')).to_have_text(re.compile(f"^{out(lead)} of {len(lead['people'])} "))
+        answer = page.locator('[data-section=distribution] .fx-answer')
+        expect(answer).to_have_count(0)
+        expect(page.locator('.fx-section.folded .fx-answer')).to_have_text([re.compile(r'\S')] * 3)
         opener = page.locator('[data-section=distribution] .fx-fold')
         expect(opener).to_have_text('Workload per person')
         opener.click()
@@ -1079,6 +1085,8 @@ def test_look_closer_is_folded_with_its_answers_and_holds_one_standard(browser, 
         section(page, 'goals').locator('.fx-goal:not(.lead) h3').get_by_role('button').click()
         compared(duties)
         expect(opener).to_be_focused()
+        # Compared with another goal than the one that leads, the part has its own answer again.
+        expect(answer).to_contain_text(f"{out(duties)} of {len(duties['people'])} outside" if out(duties) else 'Everyone is within')
         # A chosen measure asks for the goal that counts it; without one the general guide stands.
         measure = page.get_by_label('Measure', exact=True)
         measure.select_option('hours')

@@ -236,7 +236,7 @@ def test_workload_folds_extra_figures_into_columns_and_downloads_live_on_exports
         assert len(loads) <= 1, loads
         navigate(page, 'insights/exports')
         # No commitments report in this version: that row is left out (I-20).
-        expect(page.locator('#main .export-row strong')).to_have_text(['Hours per person', 'Every duty', 'One person’s duties', 'The rota as it looks', 'Full report'])
+        expect(page.locator('#main .export-row strong')).to_have_text(['Hours per person', 'Every duty', 'One person’s duties', 'Printed rota', 'Full report'])
         assert not errors
     finally:
         context.close()

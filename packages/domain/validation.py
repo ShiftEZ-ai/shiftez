@@ -61,7 +61,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 93: only sessions that take place count for a shared team lead, over midnight too (#4837).
 # 93: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
 # 93: a person's own quota line with dates takes the broader line away on those dates only (#4887).
-ENGINE_VERSION = "manual-core-93"
+# 94: a blank strength is taken for each choice of "Count: Each", from the days that choice counts (#4933).
+ENGINE_VERSION = "manual-core-94"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

@@ -122,3 +122,46 @@ def test_another_departments_lists_leave_a_waiting_rota_alone(h):
                                                                       'last_day': HOLIDAY[1]}]}, role='separate-admin')
     assert '_current_safety_scope_inputs' not in h.snapshot(rota)
     assert step(h, rota, 'publish') == 'accepted'
+
+
+@pytest.mark.parametrize('first', ['the draft', 'today'])
+def test_a_kept_strength_is_not_carried_between_the_lists_of_the_draft_and_of_today(h, first):
+    """A person's line leaves its strength blank. By the draft's ranks it stands under advice, by today's under a must."""
+    from packages.domain.conditions import INHERITED_LEVEL, _inherited_level, active_rules, safety_scope_inputs
+    from packages.domain.time import aware
+    from .test_rule_catalogue_api import approve, line, propose
+    person, rank = h.seed['people'][0], h.configure('categories', {'name': 'Synthetic rank', 'starts_on': '2020-01-01'})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': rank, 'starts_on': '2020-01-01'})
+    week = {'max_duties': {'window': 'week'}}
+    lines = [line(numbers={'max': {'value': 6, 'level': 'high'}}, settings=week),
+             line(numbers={'max': {'value': 6, 'level': 'mandatory'}}, settings=week, who=named('category_ids', rank)['conditions']),
+             line(numbers={'max': {'value': 1, 'level': 'mandatory'}}, settings=week, who=named('person_ids', person)['conditions'])]
+    record = approve(h, propose(h, 'workload_limit', lines, catalogue_version=2, acknowledged=[row['id'] for row in lines])['record'])
+    snapshot = dict(h.snapshot(worked(h, days=(FRIDAY,))))
+    [policy] = [row for row in snapshot['policies'] if row['id'] == record['id']]
+    next(row for row in policy['definition']['rule']['lines'] if row['id'] == lines[2]['id'])['numbers']['max']['level'] = None
+    today = {**snapshot['categories'], rank: {**snapshot['categories'][rank], 'ends_on': None}}
+    snapshot.update(categories={**today, rank: {**today[rank], 'ends_on': '2026-01-01'}}, _current_safety_scope_inputs={'categories': today})
+    snapshot['policies'] = active_rules([policy], context=snapshot)
+
+    def selectors(node):
+        if isinstance(node, dict):
+            if node.get('field') == INHERITED_LEVEL:
+                yield from node['values']
+            for value in node.values():
+                yield from selectors(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from selectors(value)
+    asked = sorted({value for copy in snapshot['policies'] for value in selectors(copy['definition']['scope'])})
+    duty = snapshot['shifts'][0]
+    start, end = aware(duty['start']), aware(duty['end'])
+
+    def answers(which, data):
+        data = safety_scope_inputs(data, {'_current_safety_scope': which == 'today'})
+        return [_inherited_level(data, value, person, start, end, shift=duty) for value in asked]
+    alone = {which: answers(which, {**snapshot, '_line_index_cache': {}, '_person_dates_cache': {}}) for which in ('the draft', 'today')}
+    assert asked and alone['the draft'] != alone['today']
+    shared = {**snapshot, '_line_index_cache': {}, '_person_dates_cache': {}}
+    for which in (first, *({'the draft', 'today'} - {first}), first):
+        assert answers(which, shared) == alone[which], which

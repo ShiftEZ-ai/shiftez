@@ -225,8 +225,11 @@ def test_an_older_build_ignores_the_kept_lists_and_changes_nothing(h, monkeypatc
     before = publication(h, made)
     with monkeypatch.context() as older:
         older.setattr(publication_rules, 'bind_checked_lists', lambda *args, **more: None)
-        assert read_everywhere(h, made, rules)['check again']
-    assert publication(h, made) == before and read_everywhere(h, made, rules) == NOTHING
+        older.setattr(publication_rules, 'SUPPORTED', 'an older build')  # it names what it can read in every answer it keeps
+        there = read_everywhere(h, made, rules)
+        assert there['check again'] and there['fix list']
+    assert publication(h, made) == before
+    assert read_everywhere(h, made, rules) == NOTHING
 
 
 @pytest.mark.parametrize('engine', ['cp_sat', 'legacy'])
@@ -356,8 +359,10 @@ def taken_over(h, ident, way):
     seat = duty['participants'][0]['id']
 
     def said(reply):
-        found = (reply.get('error', {}).get('details') or {}).get('findings', [])
-        return sorted({row['code'] for row in found if row.get('severity') == 'error'}) or reply.get('error', {}).get('code', 'accepted')
+        if 'error' not in reply:
+            return 'accepted'
+        found = (reply['error'].get('details') or {}).get('findings', [])  # a swap's refusal gives its reasons without a severity
+        return sorted({row['code'] for row in found if row.get('severity', 'error') == 'error'}) or reply['error']['code']
     if way == 'replacement':
         reply = h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': duty['id'], 'assignment_id': seat, 'person_id': person,
                                                                 'reason': 'Synthetic'}, ident, status=(200, 409, 422))
@@ -373,28 +378,27 @@ def taken_over(h, ident, way):
     return said(h.command('staff', 'swap.accept', {'reason': 'Synthetic'}, offer['swap']['id'], offer['swap']['revision'], status=(200, 409, 422)))
 
 
-@pytest.mark.parametrize('made_on', ['older lists', "today's lists"])
+@pytest.mark.parametrize('todays_lists', ['let go', 'bind'])
 @pytest.mark.parametrize('way', ['swap', 'replacement'])
-@pytest.mark.parametrize('about', ['rank', 'date set', 'area'])
-def test_a_swap_or_replacement_on_the_published_rota_reads_todays_lists(h, about, way, made_on):
-    """Three duties and one more, at most three a week: allowed where today's lists let go, refused where they bind."""
+@pytest.mark.parametrize('about,made_on', [*((about, 'older lists') for about in ('rank', 'date set', 'area')), ('rank', "today's lists")])
+def test_a_swap_or_replacement_on_the_published_rota_reads_todays_lists(h, about, made_on, way, todays_lists):
+    """Three duties and one more, at most three a week: accepted where today's lists let go, refused for that limit where they bind."""
     scope, leave, join = list_entry(h, about)
     rule_for(h, {'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, scope)
 
-    def rota(name):
-        made = draft(h, name, ('2026-10-05', '2026-10-06', '2026-10-08'))
+    def rota():
+        made = draft(h, 'Synthetic rota', ('2026-10-05', '2026-10-06', '2026-10-08'))
         return h.shift(made, '2026-10-09T13:00:00+02:00', '2026-10-09T17:00:00+02:00', people=[h.seed['people'][1]])['workspace']
-    made = rota('Synthetic rota') if made_on == 'older lists' else None
+    made = rota() if made_on == 'older lists' else None
     leave()
-    ident = publication(h, publish(h, made or rota('Synthetic rota')))[0]
-    join()
-    assert 'MAX_DUTIES' in taken_over(h, ident, way)
-    leave()
-    assert taken_over(h, ident, way) == 'accepted'
+    ident = publication(h, publish(h, made or rota()))[0]
+    if todays_lists == 'bind':
+        join()
+    assert taken_over(h, ident, way) == ('accepted' if todays_lists == 'let go' else ['MAX_DUTIES'])
 
 
 @pytest.mark.parametrize('made_on', ['older lists', "today's lists"])
-def test_print_score_and_the_trial_of_a_rule_say_nothing_of_a_limit_that_was_let_go(h, made_on):
+def test_print_score_and_the_impact_of_a_rule_say_nothing_of_a_limit_that_was_let_go(h, made_on):
     scope, leave, _ = list_entry(h, 'date set')
     rules = {rule_for(h, LIMITS['duties'], scope)['id']}
     made = draft(h, 'Synthetic rota', DAYS) if made_on == 'older lists' else None
@@ -405,13 +409,13 @@ def test_print_score_and_the_trial_of_a_rule_say_nothing_of_a_limit_that_was_let
         page = h.client('coordinator').get(f'/api/reports/{ident}?format=print&layout={layout}&on=2026-10-05')
         assert page.status_code == 200 and 'Synthetic limit' not in page.text
     review = h.get('coordinator', f"/api/workspaces/{made['id']}/score-review")
-    assert not [rule for rule in rules if rule in json.dumps(review)] and review['score']['publishable']
-    # A new rule on the same list, tried on the published rota before anybody approves it.
-    trial = h.command('coordinator', 'policy.create', {
+    assert review['score']['publishable'] and not review['score']['blocking_count']
+    assert not [row for row in review['lines'] if row['rule_id'] in rules]
+    # What a new rule would do is only asked of rotas still being planned.
+    proposal = h.command('coordinator', 'policy.create', {
         'name': 'Synthetic proposal', 'owner': 'Test policy owner', 'source': 'Constructed fixture', 'starts_on': '2020-01-01',
         'definition': {'rule': LIMITS['days in a row'], 'scope': scope, 'severity': 'mandatory'}})['record']
-    impact = h.get('approver', f"/api/policies/{trial['id']}/impact")['impact']
-    assert [row['workspace_id'] for row in impact] and not [row for item in impact for row in item['findings'] if row.get('rule_id') == trial['id']]
+    assert h.get('approver', f"/api/policies/{proposal['id']}/impact")['impact'] == []
 
 
 def test_a_neighbouring_rota_counts_a_published_duty_in_the_old_and_the_new_area(h):

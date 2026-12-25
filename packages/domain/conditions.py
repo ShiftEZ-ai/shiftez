@@ -454,6 +454,9 @@ def safety_scope_inputs(data, selector):
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
                                    '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
+    if (lines := data.get('_line_index_cache')) is not None:
+        # Kept strengths are named by person, not by the lists they were read with: each set of lists keeps its own.
+        view['_line_index_cache'] = lines.setdefault(('today', id(current)), (current, {}))[1]
     if owned:
         view = data.safety_view = EvaluationSnapshot(view)  # Its own facts, so its own answers.
     elif cache is not None:

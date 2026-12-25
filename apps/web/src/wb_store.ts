@@ -264,7 +264,7 @@ const NOT_NOW=new Set([401,408,409,429]);
 /** The newest save of each page's tabs: a page left and opened again waits for the save it left behind. */
 const tabSaves=new Map<Page,Promise<void>>();onSessionReset(()=>tabSaves.clear());
 /** The session the server has ended. Until somebody signs in again it is still the one the page has, and whoever that is gets another. */
-let ended=-1;window.addEventListener('session-expired',()=>{ended=sessionKey();});
+let ended=-1;if(typeof window!=='undefined')window.addEventListener('session-expired',()=>{ended=sessionKey();});
 /** Pages opened in this visit: a return shows the view that was left open, a first visit the default. */
 const visited=new Set<Page>();onSessionReset(()=>visited.clear());
 /** `asked`: the view the address names. `planner`: whether this person plans drafts (some built-in views need it). */

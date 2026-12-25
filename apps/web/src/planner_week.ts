@@ -218,8 +218,8 @@ export const collapsed=new Set<string>();
 export const ROW_FACTS=['time','location','service','hours'] as const;
 /** Whether supervision teams show as team boxes (the view's Supervisor property, for the kind of item drawn). */
 export const showPairs=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='supervisor'&&p.on);
-/** View › Supervision teams: Tree | Box (the property's form; the contract's first form when the view names none). */
-export const teamLayout=():TeamLayout=>{const f=propertiesOf(weekView.props).find(p=>p.key==='supervisor')?.form;return f==='tree'||f==='box'?f:TEAM_LAYOUT_DEFAULT;};
+/** View › Supervision teams: Tree | Box (the property's form; when the view names none, Box in the new look and the contract's first form in today's). */
+export const teamLayout=():TeamLayout=>{if(weekView.look&&!weekView.props?.some(p=>p.key==='supervisor'))return 'box';const f=propertiesOf(weekView.props).find(p=>p.key==='supervisor')?.form;return f==='tree'||f==='box'?f:TEAM_LAYOUT_DEFAULT;};
 /** View › Rule marks: could-improve markers too (D78). Must-fix markers always show: an essential conflict stays visible (AGENTS §2). */
 export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='rule'&&p.on);
 /** A session's open-place findings: their marker sits beside its "1 open" place, every other one at the cell's top right. */

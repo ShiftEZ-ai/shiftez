@@ -71,8 +71,8 @@
 .wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:0}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-first:not(.team-box),.wb-schedule .wk-grid:not(.mo) .wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:0}
 .wb-schedule .wk-cell .pchip{padding-inline:var(--space-1-5)}
-.wb-schedule .wk-cell>.team-box{flex:0 1 auto;flex-flow:row wrap;gap:var(--space-px);border:0;padding:0}
-.wb-schedule .wk-cell>.team-box>.tm-kids{flex-flow:row wrap;gap:var(--space-px);margin:0;padding:0;border:0}
+.wb-schedule .wk-cell>.team-box.box{flex:0 1 auto;flex-flow:row wrap;gap:var(--space-px);border:0;padding:0}
+.wb-schedule .wk-cell>.team-box.box>.tm-kids{flex-flow:row wrap;gap:var(--space-px);margin:0;padding:0;border:0}
 .wb-schedule .wk-cell>.team-box .tm-kids .pchip{background:color-mix(in srgb,var(--duty-bg) 45%,var(--surface))}
 
 .wg-rank{flex:none;display:inline-grid;place-items:center;min-width:14px;font-size:var(--text-3xs);font-weight:700;opacity:.75;color:var(--duty-ink)}

@@ -95,11 +95,10 @@ def test_a_phone_month_of_my_duties_fits_with_codes_and_the_day_grid_says_each_f
         expect(row).to_contain_text('North consulting room')
         # The row already says the time, so the chip says only the place (S-12, C4-F03 in test_browser_schedule_views).
         expect(day.locator('.pchip-name')).to_have_text(['North consulting room'])
-        # Exercise the shared builder: extra entries must remain usable through +N on one line below the content.
-        key = page.locator('.view-legend:visible').last
-        with legend_entries(page, '.view-legend', index=-1):
-            pass
-        key.evaluate("""async k => {
+        # A day whose marks all say themselves draws no key. Exercise the shared builder: its extra entries must remain
+        # usable through +N on one line below the content.
+        expect(page.locator('.view-legend:visible')).to_have_count(0)
+        page.locator('#schedule-view .wk-grid').last.evaluate("""async k => {
             const {legend} = await window.importBundle('dom.js'), long = legend('Long key');
             for (let i = 0; i < 4; i++) long.mark(document.createElement('span'), 'long-' + i, 'lg-weekend', 'A long key entry ' + i);
             k.after(long.root);
@@ -171,6 +170,10 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
         page.route('**/api/publications/*/coverage', lambda route: held.append(route))
         navigate(page, 'schedule/week/2026-10-05')
         wait_held(page, held)
+        # A phone's tools are behind one button: opened with no mouse or key, as either would decide the focus read below.
+        fold = page.locator('#main .dt-fold').and_(page.get_by_role('button', name=re.compile('^Search, view and filters')))
+        if viewport['width'] < 768:
+            fold.evaluate('b => b.click()')
         target = page.locator('#main button.dt-tool').and_(page.get_by_role('button', name=re.compile('^View settings')))
         expect(target).to_be_visible()
         tip = target.get_attribute('data-tip')

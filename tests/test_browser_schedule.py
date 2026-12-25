@@ -15,7 +15,7 @@ from playwright.sync_api import expect
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
+from .test_browser import browser, unfold, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -143,7 +143,8 @@ def show(page, route):
     # A redraw already under way (e.g. live coverage arriving) can finish first: wait for the view this address names.
     parts = route.split('?')[0].split('/')
     if parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
-        expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
+        # On a phone the button waits in the folded row (Search, view and filters): its name still says the view drawn.
+        expect(page.locator('.planner-toolbar .dt-glyph')).to_have_attribute('aria-label', re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
         settled(page)
 
 
@@ -151,6 +152,7 @@ VIEWS = ('year', 'month', 'week', 'day', 'people', 'coverage', 'list')
 
 
 def view_button(page):
+    unfold(page)
     return page.get_by_role('button', name=re.compile(r'^View settings: '))
 
 
@@ -558,6 +560,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         close_popover(page)
         expect(first_item).to_be_visible()
         expect(second_item).to_be_visible()
+        unfold(page)
         search = page.get_by_role('searchbox', name='Search sessions')
         search.fill(colleague_name)
         expect(agenda.locator(f'.ag-item[data-session="{own_only["shift_id"]}"]')).to_have_count(0)
@@ -958,6 +961,7 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
     try:
         show(page, 'schedule/week/2026-10-12')
         toolbar = page.locator('.planner-toolbar')
+        unfold(page)
         planner_bar = page.locator('.planner-bar')
         for width in (390, 1440, 1280, 1024):  # the phone has no panel; the wider screens keep it open
             page.set_viewport_size({'width': width, 'height': 900})

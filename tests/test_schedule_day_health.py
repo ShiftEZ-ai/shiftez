@@ -14,6 +14,7 @@ globalThis.window.addEventListener = globalThis.window.addEventListener || (() =
 globalThis.window.removeEventListener = globalThis.window.removeEventListener || (() => {});
 globalThis.window.matchMedia = globalThis.window.matchMedia || (() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 globalThis.window.innerWidth = 1280;
+if (!('childNodes' in N.prototype)) Object.defineProperty(N.prototype, 'childNodes', { get() { return this.kids; } });
 if (!globalThis.document.addEventListener) globalThis.document.addEventListener = () => {};
 if (!globalThis.document.removeEventListener) globalThis.document.removeEventListener = () => {};
 N.prototype.after = function(...ns) {

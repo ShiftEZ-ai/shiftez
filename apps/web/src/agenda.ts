@@ -1,5 +1,5 @@
 import {sessionChanged} from './api.js';
-import {departmentTimeZone,departmentToday,el,icon,toLocal} from './dom.js';
+import {departmentTimeZone,departmentToday,el,icon,plural,toLocal} from './dom.js';
 import type {DutyTurnaround} from './generated.js';
 import {addDays} from './planner_logic.js';
 import type {Context} from './forms.js';
@@ -13,11 +13,6 @@ export const TIGHT_TURNAROUND_HOURS=12;
 const byStart=(a:Row,b:Row)=>Date.parse(a.start)-Date.parse(b.start);
 const roundHours=(hours:number)=>Math.round(Math.max(0,hours)*100)/100;
 const defaultKey=(duty:DutySpan,index:number)=>String(duty.id??duty.assignment_id??index);
-
-/** Format an exact non-negative rest-hour duration concisely for 390 px phone rows (e.g. "11.5 h", "16 h"). */
-export function formatRestHours(hours:number):string{
-  return `${roundHours(hours)} h`;
-}
 
 /** Compute exact adjacent rest-hour gaps and consecutive-duty streak lengths for one person's own duties.
  *  Matches apps/api/services/person_workload.py without mutating caller objects. */
@@ -75,41 +70,28 @@ export function computeDutyTurnarounds<T extends DutySpan>(
   return out;
 }
 
-/** Structured rest-gap and consecutive-duty streak text parts for agenda rows and swap offer cards. */
-export function turnaroundParts(
-  t:DutyTurnaround|null|undefined,
-  o:{includeIsolated?:boolean}={},
-):{tight:boolean;parts:string[]}|null{
+/** The rest around one duty, in plain words, everywhere it is said (Home, the Schedule on a phone, swaps):
+ *  "43 hours of rest before this · 3 days in a row with a duty". A list says the gap `before` each duty, so no gap is said
+ *  twice; a swap says `both`, or that no duty is near. A short gap ("Only 11.5 hours of rest after it") is always said. */
+export function restWords(t:DutyTurnaround|null|undefined,which:'before'|'after'|'both'='both'):{text:string;tight:boolean}|null{
   if(!t)return null;
-  const before=t.rest_before_hours!=null?`${formatRestHours(t.rest_before_hours)} before`:'';
-  const after=t.rest_after_hours!=null?`${formatRestHours(t.rest_after_hours)} after`:'';
-  const days=Math.max(1,Math.round(t.consecutive_duty_days||1));
-  const streak=days>=2?`${days} days in a row`:'1 day';
-  if(!before&&!after&&days<2)return o.includeIsolated?{tight:false,parts:['No adjacent duties','1 day']}:null;
-  return {tight:Boolean(t.tight_turnaround),parts:[before,after,streak].filter(Boolean)};
+  const gaps=[t.rest_before_hours,t.rest_after_hours].filter((h):h is number=>h!=null),run=Math.round(t.consecutive_duty_days||1);
+  // The server's own limit can be above 12 hours (the department's rest rule): then its shortest gap is the short one.
+  const limit=Math.max(TIGHT_TURNAROUND_HOURS,t.tight_turnaround?Math.min(...gaps):0);let tight=false;
+  const gap=(hours:number|null|undefined,side:'before'|'after')=>{
+    if(hours==null)return '';
+    const short=hours<=limit;if(!short&&which!=='both'&&which!==side)return '';
+    tight||=short;return `${short?'Only ':''}${plural(roundHours(hours),'hour')} of rest ${side==='before'?'before this':'after it'}`;};
+  const parts=[gap(t.rest_before_hours,'before'),gap(t.rest_after_hours,'after'),run>2?`${run} days in a row with a duty`:''].filter(Boolean);
+  if(!parts.length&&which==='both')parts.push('No duty just before or after it');
+  return parts.length?{text:parts.join(' · '),tight}:null;
 }
-
-/** Single-line plain-text summary of rest gaps and consecutive-duty streak. */
-export function turnaroundWords(t:DutyTurnaround|null|undefined,o:{includeIsolated?:boolean}={}):string{
-  const p=turnaroundParts(t,o);
-  if(!p)return '';
-  return [...(p.tight?['Tight turnaround']:[]),...p.parts].join(' · ');
+export function restNode(t:DutyTurnaround|null|undefined,which:'before'|'after'|'both',cls:string):HTMLElement|null{
+  const w=restWords(t,which);if(!w)return null;
+  return el('small',{class:`turnaround-meta ${w.tight?'tight ':''}${cls}`,'data-turnaround':w.tight?'tight':'normal'},w.tight?icon('clock'):null,el('span',{},w.text));
 }
-
-/** Compact, CSP-clean readout element for phone agenda items and staff swap offer cards. */
-export function turnaroundNode(
-  t:DutyTurnaround|null|undefined,
-  cls='',
-  o:{includeIsolated?:boolean}={},
-):HTMLElement|null{
-  const p=turnaroundParts(t,o);
-  if(!p)return null;
-  const text=[...(p.tight?['Tight turnaround']:[]),...p.parts].join(' · ');
-  return el('small',{
-    class:['turnaround-meta',p.tight?'tight':'',cls].filter(Boolean).join(' '),
-    'data-turnaround':p.tight?'tight':'normal',
-  },p.tight?icon('clock'):null,el('span',{},text));
-}
+/** Home's line until it names its own side with `restNode`. */
+export const turnaroundNode=(t:DutyTurnaround|null|undefined,cls:string)=>t&&(t.rest_before_hours??t.rest_after_hours)!=null?restNode(t,'both',cls):null;
 
 /** Read the next 14 days first, then up to three more 31-day windows together when the caller needs more duties.
  *  Calendar reads belong to the page. */

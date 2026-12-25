@@ -76,7 +76,7 @@ def test_overfilled_session_shows_real_count_and_preserves_short_on_mixed_day(br
         tue = grid.get_by_role('columnheader', name=re.compile(r'^6 Oct 2026'))
 
         # Sun 4 Oct: 7/2 overfilled, clamped 100% bar, explicit screen-reader wording.
-        expect(sun.locator('.wk-cov')).to_have_text('7/2')
+        expect(sun.locator('.wk-cov')).to_have_text('5 over')
         expect(sun).to_have_class(re.compile(r'\bover\b'))
         expect(sun).not_to_have_class(re.compile(r'\bshort\b'))
         expect(sun).to_have_attribute('aria-label', re.compile(r'7 of 2 places filled · overfilled'))
@@ -84,7 +84,7 @@ def test_overfilled_session_shows_real_count_and_preserves_short_on_mixed_day(br
         assert sun.locator('.wk-bar > span').evaluate('n => n.style.width') == '100%'
 
         # Mon 5 Oct: 7/4 mixed day (7/2 + 0/2) stays short (never masked as overfilled or ok), 50% bar.
-        expect(mon.locator('.wk-cov')).to_have_text('7/4')
+        expect(mon.locator('.wk-cov')).to_have_text('2 open')
         expect(mon).to_have_class(re.compile(r'\bshort\b'))
         expect(mon).not_to_have_class(re.compile(r'\bover\b'))
         expect(mon).to_have_attribute('aria-label', re.compile(r'7 of 4 places filled · 2 open places'))
@@ -92,14 +92,14 @@ def test_overfilled_session_shows_real_count_and_preserves_short_on_mixed_day(br
         assert mon.locator('.wk-bar > span').evaluate('n => n.style.width') == '50%'
 
         # Tue 6 Oct: exact 2/2, neither short nor over.
-        expect(tue.locator('.wk-cov')).to_have_text('2/2')
+        expect(tue.locator('.wk-cov').get_by_role('img', name='2 of 2 places filled')).to_be_visible()  # a tick, its count in its name
         expect(tue).not_to_have_class(re.compile(r'\b(short|over)\b'))
         assert tue.locator('.wk-bar > span').evaluate('n => n.style.width') == '100%'
 
-        # Group totals show real uncapped counts and distinct words ('over', 'short', 'filled').
-        expect(grid.locator('.wk-sum .over').filter(has_text='7/2 over')).to_have_count(2)
-        expect(grid.locator('.wk-sum .short').filter(has_text='0/2 short')).to_have_count(1)
-        expect(grid.locator('.wk-sum .ok').filter(has_text='2/2 filled')).to_have_count(1)
+        # Group totals say what is wrong in words, a full day as a tick; the uncapped counts are their names.
+        expect(grid.locator('.wk-sum').get_by_role('img', name='7 of 2 places filled · overfilled').and_(page.get_by_text('5 over', exact=True))).to_have_count(2)
+        expect(grid.locator('.wk-sum').get_by_role('img', name='0 of 2 places filled · 2 open places').and_(page.get_by_text('2 open', exact=True))).to_have_count(1)
+        expect(grid.locator('.wk-sum').get_by_role('img', name='2 of 2 places filled', exact=True)).to_have_count(1)
         assert_legend_matches(page, VIEW)
 
         # 2. Coverage view: overfilled cells show 7/2 with .over + legend entry; mixed-day total stays .short.
@@ -107,11 +107,12 @@ def test_overfilled_session_shows_real_count_and_preserves_short_on_mixed_day(br
         expect(page.locator(f'{VIEW} .coverage-table')).to_be_visible()
         expect(page.locator(f'{VIEW} .cov-cell.over')).to_have_count(2)
         for over in page.locator(f'{VIEW} .cov-cell.over').all():
-            expect(over).to_have_text('Overfilled 7/2')
+            expect(over).to_have_text('Overfilled')
             expect(over).to_have_attribute('aria-label', re.compile(r'7 of 2 places filled · overfilled · Covered'))
         # Mon 5 Oct merges both 08:00 and 13:00 rows into separate rows; the mixed-day cell is 7/4 short in All duties.
         mixed_total = page.locator(f'{VIEW} tr.cov-sum td.cov-total').nth(1)
-        expect(mixed_total.locator('span.short')).to_have_text('7/4')
+        expect(mixed_total.locator('span.short')).to_have_text('2')
+        expect(mixed_total).to_contain_text('7 of 4 places filled · 2 open places')
         assert_legend_matches(page, VIEW, expect_marks=['over', 'full', 'short', 'none'])
 
         # 3. Schedule grid Counts (by duty and by person): uncapped counts, short preserved on mixed day, legend valid.

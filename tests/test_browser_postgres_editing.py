@@ -354,7 +354,7 @@ def test_find_unassigned_duty_while_staffed_duty_is_filtered_out(browser, live_s
         close_popover(page)
         expect(duty_row(page, vacant["id"])).to_be_visible()
         expect(duty_row(page, staffed["id"])).to_have_count(0)
-        duty_row(page, vacant["id"]).locator("td strong").first.click()
+        duty_row(page, vacant["id"]).locator(".swap-duty").first.click()
         expect(page.locator(".wk-session").get_by_text("No people assigned", exact=True)).to_be_visible()
 
 

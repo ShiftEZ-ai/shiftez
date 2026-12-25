@@ -20,12 +20,12 @@ def test_covered_usual_absence_is_covered_with_a_separate_neutral_fact(client_mo
         "double_booking_conflicts:[{person_id:'p',code:'UNAVAILABLE'}],"
         "usual_assignee_unavailability:[{person_id:'p',fully_unavailable:true},"
         "{person_id:'q',fully_unavailable:false}]};"
-        "console.log(JSON.stringify({words:m.usualAbsenceWords(s),"
+        "console.log(JSON.stringify({words:m.usualAbsenceWords(s),brief:m.usualAbsenceWords(s,true),"
         "absent:[...m.absentFrom(s,'draft',[])],"
         "projection:m.coverageText("
         "m.coverageProjection([{status:'covered',required:2,available_eligible:2}],[],true))}));"
     ))
-    assert out == {'words': '1 usual team member away · 1 usual team member away for part of this session',
+    assert out == {'words': '1 usual team member away · 1 usual team member away for part of this session', 'brief': '2 usual away',
                    'absent': [],
                    'projection': 'Covered'}
 

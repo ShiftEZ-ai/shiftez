@@ -152,7 +152,7 @@ def test_planner_week_grid_groups_chips_hover_views_names_and_drag(browser, live
         navigate(page, "planner")
         grid = page.get_by_role("grid", name=re.compile(r"^Sessions grouped by service"))
         expect(grid).to_be_visible()
-        expect(grid.locator(".wk-day").first).to_contain_text("/")  # places filled / needed
+        expect(grid.locator(".wk-day .wk-cov").get_by_role("img", name=re.compile(r"^\d+ of \d+ places filled")).first).to_be_visible()
         toggle = grid.locator(".wk-toggle").first
         toggle.click()
         toggle = page.locator(".wk-toggle").first

@@ -53,10 +53,10 @@ def test_week_and_month_key_every_mark_they_draw(browser, live_server, h):
     marked = marked_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        guarded(page, teams, 'Week', 'Grid', ['team', 'issue:error', 'issue:warning', 'weekend', 'days'])
-        guarded(page, teams, 'Month', 'Grid', ['weekend', 'days', 'issue:error'])
-        guarded(page, marked, 'Week', 'Grid', ['tag:lead', 'clash', 'locked', 'open', 'absent', 'wish', 'issue:error', 'weekend', 'days'])
-        guarded(page, marked, 'Month', 'Grid', ['tag:lead', 'wish', 'issue:error', 'weekend', 'days'])
+        guarded(page, teams, 'Week', 'Grid', ['team', 'issue:error', 'issue:warning', 'weekend'])
+        guarded(page, teams, 'Month', 'Grid', ['weekend', 'issue:error'])
+        guarded(page, marked, 'Week', 'Grid', ['tag:lead', 'clash', 'locked', 'open', 'absent', 'wish', 'issue:error', 'weekend'])
+        guarded(page, marked, 'Month', 'Grid', ['tag:lead', 'wish', 'issue:error', 'weekend'])
     finally:
         context.close()
 
@@ -152,7 +152,7 @@ def test_phone_all_key_stays_open_through_a_same_view_redraw(browser, live_serve
     context, page = sign_in(browser, live_server, 'coordinator', PHONE)
     live_pulse(page, 'publication', moved)  # someone else published: the Schedule redraws in place
     try:
-        open_view(page, marked, 'Week', 'Agenda')
+        open_view(page, marked, 'Week', 'Grid')  # its key has more entries than a phone's line holds
         key = page.locator(f'{ROOT} .view-legend:visible')
         expect(key).to_have_count(1)
         more = key.locator(':scope > .lg-more > button')
@@ -195,7 +195,7 @@ def test_the_session_panel_keys_its_pills_and_team_boxes(browser, live_server, h
         rows = page.locator('tr.dt-open')
         expect(rows.first).to_be_visible()
         for i in range(rows.count()):  # the first session drawn with a team box
-            rows.nth(i).locator('td strong').first.click()
+            rows.nth(i).locator('td[data-col=duty]').click()
             expect(panel).to_be_visible()
             if panel.locator('.team-box').count():
                 break
@@ -210,8 +210,8 @@ def test_the_session_panel_keys_its_pills_and_team_boxes(browser, live_server, h
 
 def test_days_outside_the_draft_are_one_grey_and_keyed(browser, live_server, h):
     """maintenance: a one-week draft (18–24 Oct) in a month with published weeks around it. Every day outside the draft's dates,
-    published (4–17) or not (1–3, 25–31), is the same out-of-range grey with no day numbers and the key's "Outside this
-    rota"; published sessions there are the grey read-only chips keyed "Published, read-only". The Month's band names
+    published (4–17) or not (1–3, 25–31), is the same out-of-range grey with no day numbers. The key says why nothing can be
+    changed there: "Published, read-only" on a published day and its grey chips, "Outside this rota" on any other. The Month's band names
     what it counts ("1 service without sessions")."""
     a, b, _ = h.seed['people']
     for first, last, person in ((4, 11, a), (11, 18, b)):
@@ -221,8 +221,9 @@ def test_days_outside_the_draft_are_one_grey_and_keyed(browser, live_server, h):
     draft = h.shift(draft, *at(19), people=[a], service=1)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        for view in ('Month', 'Week'):
-            guarded(page, draft, view, 'Grid', ['outside', 'ctx'])
+        # The first week is published throughout: its days say so, and nothing there is only outside the rota.
+        for view, marks in (('Month', ['outside', 'ctx']), ('Week', ['ctx'])):
+            guarded(page, draft, view, 'Grid', marks)
             outside = page.locator(f'{ROOT} .wk-head .wk-day.sd-ctx, {ROOT} .mo-wk .wk-day.sd-ctx')
             expect(outside.first).to_be_visible()
             assert outside.locator('.wk-cov').count() == 0  # no day numbers outside the draft, published or not

@@ -479,7 +479,7 @@ def test_schedule_toolbar_controls_do_not_vanish_between_views(browser, live_ser
         navigate(page, 'schedule/people/2026-10-05')
         expect(page.get_by_role('searchbox', name='Search people', exact=True)).to_be_visible()
         navigate(page, 'schedule/year/2026-10-05')
-        expect(page.get_by_role('searchbox', name='Search sessions (not in Year)', exact=True)).to_be_disabled()
+        expect(page.locator('.planner-toolbar').get_by_role('searchbox')).to_have_count(0)  # Year names rotas, not sessions
     finally:
         context.close()
 

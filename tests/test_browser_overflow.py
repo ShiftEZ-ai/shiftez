@@ -163,7 +163,8 @@ OPENED = '.dock-panel, [role=dialog]:visible'
 def open_first_row(page, guard, state):
     """The first item of the list on screen opens (a person, request, tag or rule in its side panel; a record in its
     form): checked with each of its tabs, then closed."""
-    row = page.locator('#main .rule-item .rl-text, #main .dt-body tbody tr.dt-open strong, #main .dt-body .dt-card.dt-open strong').first
+    # Under a day's heading a session's date is kept for screen readers only (data-says): its cell is pressed instead.
+    row = page.locator('#main .rule-item .rl-text, #main .dt-body tbody tr.dt-open :is(strong:not([data-says]), .swap-duty:has(> [data-says])), #main .dt-body .dt-card.dt-open :is(strong:not([data-says]), .swap-duty:has(> [data-says]))').first
     if not row.count() or not row.is_visible():
         return
     row.click()

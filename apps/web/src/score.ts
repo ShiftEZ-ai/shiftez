@@ -42,21 +42,27 @@ export function scoreWhy(score:Row,nameOf:(personId:string)=>string,openShift?:(
   const value=shownScore(score),n=blockingOf(score);
   if(value==null)return [el('div',{class:'popover-head score-head'},el('div',{},el('strong',{},'Schedule score n/a'),el('small',{},score.gate?.message||'Nothing to score yet')))];
   const head=el('div',{class:'popover-head score-head'},el('div',{},el('strong',{},`Schedule score ${value} / 100`),
-    el('small',{},[n?`${mustWords(n)}: not publishable until fixed`:'',value>=100?'Nothing lost: every scored part is at its best':'Lost points below add up to '+(100-value).toFixed(1)].filter(Boolean).join(' · '))));
+    n?el('small',{class:'score-gate'},`${mustWords(n)} before it can be published`):''));
   const bars=el('div',{class:'popover-section score-bars'},...parts.map(([name,c])=>el('div',{class:'score-bar'},
     el('span',{class:'score-bar-label'},COMPONENT_LABELS[name]||name),
     el('meter',{min:'0',max:'1',low:'0.6',high:'0.85',optimum:'1',value:String(c.value),'aria-label':`${COMPONENT_LABELS[name]} ${Math.round(c.value*100)}%`}),
     el('small',{class:'muted'},c.lost?`−${Math.round(c.lost*10)/10} pts`:'—'))));
   // The cap is not a lost point of the number shown (blocking issues are said in the head), so its line is left out.
   const lines:Row[]=(score.why||[]).filter((w:Row)=>w.component!=='gate'||score.uncapped_score==null);
-  const why=el('div',{class:'popover-section'},el('span',{class:'popover-label'},'Why this score'),lines.length?el('ul',{class:'menu-list score-why'},...lines.map(w=>{
-    const text=el('span',{class:'issue-text'},el('strong',{},'−'+w.points.toFixed(1)+' · '+(COMPONENT_LABELS[w.component]||w.component)),el('small',{},w.text));
+  // Each part's points stand beside its bar: a reason says its own only when that part has several, or has no bar.
+  const points=(w:Row)=>lines.filter(x=>x.component===w.component).length>1||!parts.some(([name])=>name===w.component)?` · −${w.points.toFixed(1)}`:'';
+  const why=el('div',{class:'popover-section'},el('span',{class:'popover-label'},'Why this score'),lines.length?el('ul',{class:'menu-list score-why'},...lines.map((w,i)=>{
+    // Reasons of one part in a row name it once; a reader hears it with each.
+    const part=COMPONENT_LABELS[w.component]||w.component,again=lines[i-1]?.component===w.component;
+    const text=el('span',{class:'issue-text'},el('strong',{},el('span',{class:again?'sr-only':''},part+(again?' · ':'')),again?points(w).replace(' · ',''):points(w)),el('small',{},w.text));
     if(!w.shift_id||!openShift)return el('li',{class:'score-line'},text);
-    const row=el('button',{type:'button',class:'menu-item issue-item'},text,el('span',{class:'hint'},'Open'));row.addEventListener('click',()=>openShift(w.shift_id));
+    const row=el('button',{type:'button',class:'menu-item issue-item'},text,el('span',{class:'sr-only'},'Open'),icon('chevronRight'));row.addEventListener('click',()=>openShift(w.shift_id));
     return el('li',{},row);
   })):emptyLine('Nothing lost. Every scored part is at its best.'));
   // A save's reply carries only these five (serialization.score_summary).
-  const people=Object.entries((score.people||{}) as Record<string,Row>).filter(([,p])=>p.issues?.length).sort((a,b)=>a[1].score-b[1].score).slice(0,5);
+  // Someone whose every reason stands in the list above is not named a second time.
+  const told=new Set(lines.map(w=>w.text));
+  const people=Object.entries((score.people||{}) as Record<string,Row>).filter(([,p])=>p.issues?.some((i:Row)=>!told.has(i.text))).sort((a,b)=>a[1].score-b[1].score).slice(0,5);
   const who=people.length?el('div',{class:'popover-section'},el('span',{class:'popover-label'},'People most affected'),
     el('ul',{class:'menu-list'},...people.map(([pid,p])=>el('li',{class:'score-line'},el('span',{class:'issue-text'},el('strong',{},`${nameOf(pid)} · ${p.score}`),el('small',{},p.issues.map((i:Row)=>i.text.split(' · ').slice(1).join(' · ')||i.text).join('; '))))))):null;
   // At 100 the head already says nothing was lost: no empty "Why this score" list under it.

@@ -32,6 +32,15 @@ def key(page):
     return page.locator(LEGEND).filter(visible=True)
 
 
+def rows_name_their_colours(page, *names, kind='t'):
+    """Each duty's (or service's, `kind` s) name stands on the page in its own colour, so the key counts it as said there
+    and does not list it."""
+    expect(page.locator(LEGEND)).to_have_attribute('data-lg-said', re.compile(r'(\S*:(?:c:)?%s:.*){%d}' % (kind, len(names))))
+    for name in names:
+        expect(page.locator('#schedule-view').get_by_text(name).filter(visible=True).first).to_be_visible()
+        expect(page.locator(LEGEND)).not_to_contain_text(name)
+
+
 def colour_by(page, label):
     view_settings(page.locator('.planner-toolbar'), 'Colour by').get_by_role('radiogroup', name='Colour by', exact=True).get_by_role(
         'radio', name=label, exact=True).click()
@@ -52,47 +61,38 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
         navigate(page, 'planner')
-        if viewport:  # phones open the day list: its key names the duty colours it paints
-            with legend_entries(page, LEGEND) as entries:
-                for text in ('Clinical review session', 'Night cover'):
-                    expect(entries.filter(has_text=text)).to_have_count(1)
-                expect(entries.filter(has_text='Unused duty')).to_have_count(0)
+        if viewport:  # phones open the day list: each duty is named in its colour
+            rows_name_their_colours(page, 'Clinical review session', 'Night cover')
             pick_calendar_layout(page, 'Grid')
         legend = key(page)
         expect(legend).to_have_count(1)
         with legend_entries(page, LEGEND) as entries:
-            # A row name does not explain its colour: every drawn hue keeps its key entry.
-            for text in ('Team lead', 'Clinical review session', 'Night cover'):
-                expect(entries.filter(has_text=text)).to_have_count(1)
+            expect(entries.filter(has_text='Team lead')).to_have_count(1)
             expect(entries.locator('abbr.wk-tag.lead')).to_have_text('TL')  # the same tag as on the chip
             for text in ('Unused duty', 'Overtime', 'Trainee', 'Breaks a rule'):
                 expect(entries.filter(has_text=text)).to_have_count(0)
+        rows_name_their_colours(page, 'Clinical review session', 'Night cover')
         expect(page.locator('.wk-grid .pchip abbr.wk-tag.lead')).to_have_text('TL')
-        # Filter to one duty type: only its colour, and no team lead mark.
+        # Filter to one duty type: its row names its colour and no team lead is drawn, so no key is left. Each day says
+        # that its numbers are filtered.
         duty_filter(page, 'Clinical review session')
-        with legend_entries(page, LEGEND) as entries:
-            expect(entries.filter(has_text='filtered')).to_have_count(1)
-            expect(entries.filter(has_text='Team lead')).to_have_count(0)
-        # Weekend columns remain drawn even when no duty matches the filter.
+        expect(legend).to_have_count(0)
+        rows_name_their_colours(page, 'Clinical review session')
+        expect(page.locator('.wk-grid .wk-head').get_by_role('columnheader', name=re.compile('filtered'))).not_to_have_count(0)
+        # Weekend columns remain drawn even when no duty matches the filter; a weekend's shading says itself (its column
+        # is headed Sat or Sun), so nothing is left for the key and it takes no room.
         duty_filter(page, 'Unused duty')
-        with legend_entries(page, LEGEND) as entries:
-            expect(entries.filter(has_text='Weekend')).to_have_count(1)
-            for text in ('Clinical review session', 'Night cover', 'Unused duty', 'Team lead'):
-                expect(entries.filter(has_text=text)).to_have_count(0)
-            swatch = entries.locator('.lg-swatch.lg-weekend')
-            expect(swatch).to_have_count(1)
-            swatch_rgb = swatch.evaluate(
-                "n => (getComputedStyle(n).backgroundColor.match(/\\d+/g) || []).slice(0, 3).map(Number)"
-            )
-            weekend_rgb, weekday_rgb = page.evaluate("""() => {
-                const parse = n => (getComputedStyle(n).backgroundColor.match(/\\d+/g) || []).slice(0, 3).map(Number);
-                return [
-                    parse(document.querySelector('.wk-grid .wk-day.weekend:not(.today):not(.sd-ctx)')),
-                    parse(document.querySelector('.wk-grid .wk-day:not(.weekend):not(.today):not(.sd-ctx)')),
-                ];
-            }""")
-            assert len(swatch_rgb) == 3 and swatch_rgb == weekend_rgb, (scheme, swatch_rgb, weekend_rgb)
-            assert max(abs(a - b) for a, b in zip(weekend_rgb, weekday_rgb)) >= 15, (scheme, weekend_rgb, weekday_rgb)
+        expect(page.locator('.wk-grid .pchip')).to_have_count(0)
+        expect(legend).to_have_count(0)
+        assert 'weekend' in page.locator(LEGEND).get_attribute('data-lg-said')
+        weekend_rgb, weekday_rgb = page.evaluate("""() => {
+            const parse = n => (getComputedStyle(n).backgroundColor.match(/\\d+/g) || []).slice(0, 3).map(Number);
+            return [
+                parse(document.querySelector('.wk-grid .wk-day.weekend:not(.today):not(.sd-ctx)')),
+                parse(document.querySelector('.wk-grid .wk-day:not(.weekend):not(.today):not(.sd-ctx)')),
+            ];
+        }""")
+        assert max(abs(a - b) for a, b in zip(weekend_rgb, weekday_rgb)) >= 15, (scheme, weekend_rgb, weekday_rgb)
         expect(view_settings(page.locator('.planner-toolbar'))).to_be_visible()
         close_popover(page)
         duty_filter(page, 'Any')
@@ -100,9 +100,8 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
             expect(entries.filter(has_text='Team lead')).to_have_count(1)
         # Colour by service, then rank: the key follows the drawn hue even when a group names it too.
         colour_by(page, 'Service')
-        with legend_entries(page, LEGEND) as entries:
-            expect(entries.filter(has_text='Continuity clinic')).to_have_count(1)
-            expect(entries.filter(has_text='Clinical review session')).to_have_count(0)
+        rows_name_their_colours(page, 'Continuity clinic', kind='s')
+        expect(key(page)).not_to_contain_text('Clinical review session')
         colour_by(page, 'Rank')
         with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Demo practitioners')).to_have_count(1)
@@ -150,12 +149,11 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
         colour_by(page, 'Duty type')
         expect(page.locator('.people-grid .tod-code')).to_have_count(0)
         pick_view(page, 'Coverage')
-        with legend_entries(page, LEGEND) as entries:
-            for text in ('Clinical review session', 'No session'):
-                expect(entries.filter(has_text=text)).to_have_count(1)
+        rows_name_their_colours(page, 'Clinical review session', 'Night cover')
+        expect(page.locator(LEGEND)).to_have_attribute('data-lg-said', re.compile(r':none\b'))  # an empty cell is no session
         duty_filter(page, 'Night cover')
-        with legend_entries(page, LEGEND) as entries:
-            expect(entries.filter(has_text='Clinical review session')).to_have_count(0)
+        rows_name_their_colours(page, 'Night cover')
+        expect(page.locator('#schedule-view')).not_to_contain_text('Clinical review session')
         assert not errors
     finally:
         context.close()
@@ -167,13 +165,9 @@ def test_empty_planner_has_no_legend(browser, live_server, h):
     try:
         navigate(page, 'planner')
         expect(page.locator('.wk-grid')).to_be_visible()
-        # An empty grid still shades its weekend columns, and every shading on screen has its key entry (as the filtered
-        # grid above, with no duty drawn): only that entry, no duty colour, mark or day numbers.
-        legend = key(page)
-        expect(legend).to_have_count(1)
-        with legend_entries(page, LEGEND) as entries:
-            expect(entries).to_have_count(1)
-            expect(entries.filter(has_text='Weekend')).to_have_count(1)
+        # An empty grid draws only its weekend columns, which say themselves: no key.
+        expect(page.locator(LEGEND)).to_have_attribute('data-lg-said', re.compile('weekend'))
+        expect(key(page)).to_have_count(0)
         expect(view_settings(page.locator('.planner-toolbar'))).to_be_visible()
     finally:
         context.close()
@@ -188,11 +182,11 @@ def test_published_rota_and_team_calendar_keys_name_the_team_lead(browser, live_
         # Published sessions on the schedule (no draft): the week's key.
         navigate(page, 'schedule/week/2026-10-04?edit=none')
         if viewport:
-            expect(key(page)).to_contain_text('Night cover')
+            rows_name_their_colours(page, 'Clinical review session', 'Night cover')
             pick_calendar_layout(page, 'Grid')
         expect(key(page)).to_contain_text('Team lead')
         expect(key(page).locator('abbr.wk-tag.lead')).to_have_text('TL')
-        expect(key(page)).to_contain_text('Clinical review session')
+        rows_name_their_colours(page, 'Clinical review session', 'Night cover')
         show_names(page, 'code')
         chip = page.locator('.wk-grid button.pchip').filter(has=page.locator('.pchip-name')).filter(
             has_text=re.compile(r'.')).and_(page.get_by_role('button', name=re.compile(r'^Staff 01\(test\),')))
@@ -271,20 +265,24 @@ def test_score_trend_never_draws_a_score_in_the_running_blue(browser, live_serve
         context.close()
 
 
-def test_schedule_key_day_numbers_sample_reads_as_example(browser, live_server, h):
-    """S-36: the Week key's day-numbers sample is visibly marked as an example (never bare '3/4' next to a live
-    service name) and passes the shared legend guard."""
-    two_duties(h)
+def test_a_day_says_how_full_it_is_without_a_key(browser, live_server, h):
+    """S-36: a day's fullness is a tick or a few words ("1 open"), never a bare "3/4" that a key must explain; the count
+    of places is its name and tip. With no number of places to fill, it says "1 session", never a bare "1"."""
+    w = two_duties(h)
+    free = h.configure('assignment_types', {'name': 'No places set', 'starts_on': '2020-01-01', 'definition': {
+        'colour': 'amber', 'requirements': [{'minimum': 0, 'maximum': 2}]}})['record']['id']
+    w = h.shift(w, '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', typ=free, people=[])['workspace']
+    h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, 'planner')
         assert_legend_matches(page, '#schedule-view')
-        with legend_entries(page, LEGEND) as entries:
-            day_entry = entries.filter(has_text='Day numbers')
-            expect(day_entry).to_have_count(1)
-            expect(day_entry).to_contain_text('(example)')
-            sample = day_entry.locator('.lg-sample')
-            expect(sample).to_have_count(1)
-            expect(sample).to_have_text(re.compile(r'^e\.g\. '))
+        head = page.locator('.wk-grid .wk-head')
+        gap = head.get_by_role('img', name=re.compile(r'1 open place'))
+        expect(gap).to_have_count(1)
+        expect(gap).to_have_text('1 open')
+        expect(head).not_to_contain_text(re.compile(r'\d+/\d+'))
+        expect(head.get_by_role('img', name='1 session', exact=True)).to_have_text('1 session')
+        expect(key(page)).not_to_contain_text('Day numbers')
     finally:
         context.close()

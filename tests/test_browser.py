@@ -963,7 +963,8 @@ def session_row(page, text=""):
 
 def open_session(page, text=""):
     """The session panel opens from the session's row in the List view (one session panel for every view, S-09)."""
-    session_row(page, text).locator("td strong").first.click()
+    # Under a day's heading the row keeps its date for screen readers only: press what is seen, the cell with its times.
+    session_row(page, text).locator(".swap-duty, td strong").first.click()
     expect(page.locator(".wk-panel .wk-session")).to_be_visible()
 
 
@@ -1085,10 +1086,23 @@ def press_escape(page):
     page.keyboard.press("Escape")
 
 
+def unfold(page):
+    """A phone's Schedule keeps Search and its tools behind one button: open it (nothing to do elsewhere)."""
+    folds = page.locator('#main .dt-toolbar.folds > .dt-fold')
+    for i in range(folds.count()):
+        if folds.nth(i).get_attribute('aria-expanded') == 'false':
+            folds.nth(i).click()
+
+
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
     button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])")))
+    # A phone's Schedule folds its tools behind one button (DESIGN.md): open that row first, as a person does.
+    fold = scope.locator('button.dt-fold[aria-expanded="false"]').and_(scope.get_by_role("button", name=re.compile("^(Search, v|V)iew and filters")))
+    expect(button.or_(fold).first).to_be_visible()
+    if not button.count() and fold.count():
+        fold.click()
     if button.get_attribute("aria-expanded") != "true":
         button.click()
     panel = page.get_by_role("dialog", name=name, exact=True)

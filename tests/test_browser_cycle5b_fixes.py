@@ -75,7 +75,7 @@ def test_a_skill_shortfall_is_an_open_place_in_the_grid_counts(browser, live_ser
         page.route(re.compile(r'.*/api/workspaces/' + w['id'] + r'(\?.*)?$'), places)
         navigate(page, f"schedule/week/{w['starts_on']}?edit={w['id']}")
         pick_view(page, 'Coverage')
-        cell = page.locator('.cov-cell').filter(has_text='1/2')
+        cell = page.locator('.cov-cell[aria-label*="1 of 2 places filled"]')
         expect(cell).to_have_count(1)
         expect(page.locator('.cov-cell.full')).to_have_count(0)
     finally:

@@ -30,6 +30,7 @@ def test_a_give_away_is_accepted_and_confirmed_in_requests(browser, live_server,
         main.get_by_role('button', name=re.compile(r'^Accept duty:')).click()
         dialog = page.get_by_role('dialog', name='Accept duty')
         expect(dialog).to_contain_text('give nothing in return')
+        expect(dialog.locator('.turnaround-meta')).to_have_text(re.compile(r'hours? of rest|No duty just before or after it'))
         no_horizontal_scroll(page)
         dialog.get_by_label('Reason', exact=True).fill('Happy to cover')
         dialog.get_by_role('button', name='Accept duty', exact=True).click()

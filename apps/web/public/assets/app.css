@@ -176,7 +176,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer, the Account menu's scrolling rows): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py
    measures every ring). Each selector stays at most two classes or attributes: :is() takes its most specific one. */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.sd-bar,.sd-yday,.sd-rota,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -1110,14 +1110,16 @@ button.health-pill:hover{filter:brightness(.97)}
 
 .coverage-table th[scope=row]{white-space:normal;padding-block:var(--space-1-5);line-height:1.35;color:var(--ink);font-size:var(--text-sm);background:var(--surface);position:static}
 .coverage-table thead th:not(:first-child){text-align:center}
+.coverage-table thead th:not(:first-child,.cov-total){width:10%}  /* the days are one width, a gap or none */
 .coverage-table td{padding:calc(var(--space-1-5) - var(--space-px));text-align:center}
 .coverage-table :is(th,td).weekend{background:var(--wkend)}
 /* Rows of one duty read as a group: the hairline only above its first row; the later rows indent under its dot. */
 .coverage-table tbody tr:has(+tr.cov-again){border-bottom-color:transparent}
 /* A gap is the only filled cell and leads with its words ("1 open"); a covered one is a tick and its count on the page. */
 .cov-cell{display:flex;flex-wrap:wrap;align-items:center;align-content:center;justify-content:center;gap:0 var(--space-1);width:100%;min-width:64px;min-height:36px;padding:var(--space-0-5) var(--space-1);border:1px solid transparent;border-radius:var(--r-sm);background:transparent;font-size:var(--text-xs);line-height:1.25;font-variant-numeric:tabular-nums;color:var(--muted)}
-.cov-cell>strong{flex:1 0 100%;font-weight:700}
-.cov-cell>.icon{width:12px;height:12px;color:var(--ok-text)}
+.cov-cell>strong{font-weight:700}.cov-cell>span:not(.cov-ring,.iss-mark){flex:1 0 100%}
+.cov-cell>.icon{width:14px;height:14px;color:var(--ok-text)}
+.cov-ring{display:block;width:9px;height:9px;border:1.5px solid var(--muted);border-radius:var(--r-full)}
 .cov-cell.short{background:var(--warn-soft);color:var(--warn-text);border-color:var(--warn)}
 .cov-cell.advisory{color:var(--warn-text);border-color:var(--warn-line)}
 .cov-cell.over{color:var(--info-text);border-color:var(--info-line)}
@@ -1412,7 +1414,9 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
 .wk-day{display:flex;flex-direction:column;gap:calc(var(--space-1-5) - var(--space-px));padding:var(--space-2) var(--space-2-5);cursor:help}
 .wk-day-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-1-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}  /* a narrow column (a docked panel open) wraps whole values, never cuts "28/30" */
 .wk-day-top>span:not(.wk-cov){color:var(--muted)}
-.wk-cov{margin-left:auto;font-family:var(--mono);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted);white-space:nowrap}
+.wk-cov{margin-left:auto;font-size:var(--text-2xs);color:var(--muted);white-space:nowrap}
+/* How full a day is (planner_week.ts fullness): a quiet tick, words only for what is missing. */
+:is(.wk-cov,.wk-sum) .icon{display:block;width:14px;height:14px;color:var(--ok-text)}
 /* A day column too narrow for "Sun 29  Published" (a side panel open) drops the word: the grey day and the key say it. */
 .wk-head>.wk-day{container-type:inline-size}
 @container (width < 132px){.sd-ctx .wk-cov{display:none}}
@@ -1444,8 +1448,8 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
 .wk-swatch{width:9px;height:9px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);background:var(--duty);flex:none}
 .wk-count{margin-left:auto;font-size:var(--text-2xs);color:var(--muted);font-family:var(--mono)}
 .wk-sum{display:flex;align-items:center;padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted)}
-.wk-sum b{font-family:var(--mono);font-weight:600}
-.wk-sum .ok b{color:var(--ok-text)}.wk-sum .short b,.wk-sum .short{color:var(--warn-text)}.wk-sum .over b,.wk-sum .over{color:var(--info-text)}
+.wk-cell.wk-sum{justify-content:center}.wk-sum :is(.short,.over){font-weight:600}.wk-sum .short{color:var(--warn-text)}.wk-sum .over{color:var(--info-text)}
+.wk-group-head:has(>.wk-shared){flex-wrap:wrap}.wk-shared{order:1;flex:1 0 100%;padding-left:calc(var(--space-5) + var(--space-px));font-size:var(--text-2xs);color:var(--muted)}.wk-shared>*+*::before{content:' · '}
 .wk-none{color:var(--muted)}
 .wk-rowhead{display:flex;flex-flow:row wrap;align-items:flex-start;justify-content:flex-start;gap:var(--space-px) var(--space-1-5);padding:var(--space-1-5) var(--space-2-5) var(--space-1-5) calc(var(--space-7) + var(--space-0-5));position:sticky;left:0;z-index:2;background:var(--surface);cursor:help;min-width:0}
 .wk-rowhead>span,.wk-rowhead-in>span{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--duty-ink)}
@@ -1537,13 +1541,13 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* Its words end in … inside the dashed box, never over the marker or the selection box beside it. */
 .pchip.gap{overflow:hidden;text-overflow:ellipsis}
 .pchip.gap>.pchip-text{flex:1 1 auto;white-space:nowrap}
-/* An open-place chip steps down from "+ 1 open place" to "+1 open" to "+1" by its own content width (container "gap"),
-   so narrow cells (beside a docked panel, an issue marker or a Month column) never clip the word to "+1 op…".
+/* An open-place chip says "+1 open" everywhere on screen, and "+1" where its own content width (container "gap") is short of
+   that, so narrow cells (beside a docked panel, an issue marker or a Month column) never clip the word to "+1 op…".
    The full wording stays in the button's accessible name, hover card, tip and textContent; paper keeps the full text. */
 .wk-cell .pchip.gap{container:gap/inline-size}
 .export-body .wk-cell .pchip.gap{container-type:normal}
 .pchip.gap>:is(.gap-short,.gap-count)::before{content:attr(data-label);content:attr(data-label) / ""}
-@container gap (width < 112px){.pchip.gap>.gap-full{display:none}.pchip.gap>.gap-short{display:block}}
+@media screen{.pchip.gap:where(:not(.export-body *))>.gap-full{display:none}.pchip.gap:where(:not(.export-body *))>.gap-short{display:block}}
 @container gap (width < 60px){.pchip.gap>.gap-full,.pchip.gap>.gap-short{display:none}.pchip.gap>.gap-count{display:block;text-align:center}}
 .pchip.empty{background:transparent;color:var(--muted);font-style:italic}
 .pchip.closed{background:var(--sub);color:var(--muted);font-weight:500}
@@ -2574,6 +2578,7 @@ button.tag-ref:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .wk-more:hover{background:var(--sub)}
 .wk-rowhead{padding-right:var(--space-7)}
 @media (hover:none){.wk-more{opacity:1}}
+@media (hover:hover){.wk-grid[data-fits] .wk-rowhead:not(:hover,:focus-within) .iss-mark:not([aria-expanded=true]){opacity:0}}  /* its gap already stands on the day and on the open place */
 .wk-shortcuts{border:1px solid var(--line);border-radius:var(--r);padding:var(--space-1);margin-bottom:var(--space-3)}
 .wk-shortcuts .menu-item{width:100%}
 @media print{.wk-more{display:none}}
@@ -2702,6 +2707,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar .planner-bar>:is(.icon-button,.auto-button,.button:not(.g-scope)){order:6}
   .topbar .planner-bar>.actions{order:7;flex:0 1 auto;min-width:0;max-width:100%;justify-content:flex-end;flex-wrap:wrap;gap:var(--space-1)}
   .topbar .planner-bar>.actions>.health-pill{max-width:100%;height:auto;min-height:28px;white-space:normal}
+  .topbar .planner-bar>.actions>.why-unavailable{position:absolute;width:1px;height:1px;min-width:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}  /* the footer's own mark says it; one row of buttons */
   .topbar .planner-bar .button{min-height:34px}
   .topbar .planner-bar>.actions .button{padding-inline:var(--space-2-5);font-size:var(--text-sm)}
   .topbar .planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -2709,6 +2715,9 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   /* No draft open (staff, auditors, the published rota): nothing for row 2, so the tools stay on row 1 by the title. */
   .topbar.has-planner:not(:has(.rota-switcher,.rota-status))::after{display:none}
   .topbar .planner-bar:not(:has(.rota-switcher))>.icon-button{order:2}
+  /* No rota open: its name, status and steps are not there, so the page's name and its few actions share the first row. */
+  .topbar.has-planner:not(:has(.rota-status))::after{display:none}
+  .topbar .planner-bar:not(:has(.rota-status))>:is(.icon-button,.button,.actions){order:2}
 }
 @container work (max-width:480px){
   /* Phone top bar with Add session in .actions: tighten outer padding and gaps so row 2 stays one compact row at 390px. */
@@ -2720,7 +2729,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .cov-name{display:flex;align-items:baseline;gap:var(--space-1-5);min-width:0;font-weight:600}.cov-name>.lane-dot{flex:none}
 .cov-sub{font-size:var(--text-2xs);color:var(--muted);font-weight:400;margin-left:var(--space-3-5);font-variant-numeric:tabular-nums}
 .cov-total{text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink-2)}
-.cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}.cov-total .ok{color:var(--ink-2)}.cov-total small{display:block;font-size:var(--text-2xs)}
+.cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}
 .cov-sum th,.cov-sum td{border-top:2px solid var(--line);background:var(--subtle)}
 .pg-cell .pg-chip{height:auto;min-height:22px;padding:var(--space-0-5);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;width:100%}
 .pg-chip b{font-size:var(--text-2xs)}.pg-chip-time{font-family:var(--mono);font-size:var(--text-3xs);font-weight:500}
@@ -2914,7 +2923,16 @@ th:hover>.dt-resize::after{background:var(--control-line)}
    (after the checkbox) pinned while the rest scrolls sideways. */
 .dt-clip{display:block;max-width:32ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* The Schedule's List: a long duty, place or service gives way so the people on it stay in view (a resized column wins). */
-@media screen{[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:min(26ch,15vw)}[data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:min(220px,18vw)}.lane-name>.truncate{min-width:0}
+@media screen{/* The Schedule List: the table shares its width by what each column holds. A long duty, place or clinic takes the room that
+   it needs up to a third of a line, then a second line; people take what is left, wrapping before they are out of view. */
+[data-table=planner-list] .dt-table td:is([data-col=duty],[data-col=place],[data-col=service]):not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){width:max-content;max-width:min(36ch,18vw);white-space:normal;overflow-wrap:break-word}
+[data-table=planner-list] .dt-table td[data-col=place]:not(.dt-sized,.dt-wrap)>.dt-clip{max-width:min(24ch,13vw)}
+[data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pill-list{flex-wrap:wrap}
+@media(max-width:1200px){[data-table=planner-list] .dt-table td:is([data-col=duty],[data-col=service]):not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:14vw}
+  [data-table=planner-list] .dt-table td[data-col=place]:not(.dt-sized,.dt-wrap)>.dt-clip{max-width:11vw}
+  [data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:15vw}}
+[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>.lane-name>.truncate{white-space:normal;overflow:visible}
+[data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:min(220px,18vw)}.lane-name>.truncate{min-width:0}
 .dt-card-props .lane-name>.truncate{white-space:normal}}  /* a card has the room: its duty wraps, whole */
 .dt-table .person-cell strong{white-space:nowrap}
 .dt-table .dt-check{min-width:var(--dt-check-w,36px);max-width:var(--dt-check-w,36px)}
@@ -3086,6 +3104,11 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .health-list li>div{min-width:0;flex:1 1 200px}
 }
 .lane-name{display:inline-flex;align-items:center;gap:var(--space-1-5);font-weight:600}
+/* A list says a thing once: the day its heading already says, and a value the row above has (table_view.ts `once`). Both
+   stay for a screen reader; a repeated value shows while its row is hovered or in use. */
+.dt-table[data-group=when] [data-says=when]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.dt-again>*{opacity:0}tr:is(:hover,:focus-within,.selected)>.dt-again>*{opacity:1}
+.dt-ok{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--muted)}.dt-ok>.icon{width:14px;height:14px;color:var(--ok-text)}
 .pchip-lite{display:inline-flex;padding:var(--space-px) var(--space-2);border-radius:var(--r-sm);background:var(--duty-bg);color:var(--duty-ink);font-size:var(--text-xs);font-weight:600}
 
 /* Collection views: view picker, cards and board */
@@ -3276,6 +3299,18 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .dt-toolbar>.wk-nav,.dt-toolbar>.dt-period{flex:1 0 100%}
   .dt-toolbar>.dt-search-wrap{flex:1 1 100%;max-width:none}
   .dt-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  /* The Schedule's tools on a phone: the dates and one button; Search and the tools open under them. */
+  .dt-toolbar.folds{flex-wrap:wrap;column-gap:var(--space-0-5);padding-bottom:var(--space-2)}
+  .dt-toolbar.folds>.wk-nav{flex:1 1 calc(100% - 50px);min-width:0}  /* with its button it fills the first row, so an opened tool never joins it and squeezes the dates */
+  .dt-toolbar.folds>.wk-nav strong{flex:0 1 auto;white-space:normal;overflow:visible;line-height:1.2;text-align:center}  /* long dates take two lines beside Today, never an ellipsis */
+  .dt-toolbar.folds>.wk-nav>button{flex:none}
+  .dt-toolbar.folds>.wk-nav>button:disabled{display:none}  /* Today, when it is already shown */
+  .dt-toolbar.folds>.dt-fold{position:relative;flex:none}
+  .dt-toolbar.folds>.dt-fold[aria-expanded=true]{background:var(--accent-soft);color:var(--accent-text)}
+  .dt-toolbar.folds>.dt-fold>.dt-tool-count{position:absolute;top:2px;right:2px}
+  .dt-toolbar.folds>.dt-fold>.dt-tool-count:empty{display:none}
+  .dt-toolbar.folds:not(.find-open)>.dt-search-wrap,.dt-toolbar.folds:not(.tools-open)>.dt-tool{display:none}
+  .dt-toolbar.folds.tools-open>.dt-saved{flex:1 1 40%}
   /* An icon-only tool in use says so by shape, not colour alone: Filter by its count, the others by a dot. */
   .dt-toolbar .dt-tool.on:not(.dt-saved){position:relative}
   .dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{content:'';position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:currentColor}
@@ -3676,6 +3711,7 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-none{margin:0;padding:var(--space-2) var(--space-3);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);width:100%;padding:var(--space-2-5) var(--space-3);border:1px dashed var(--control-line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);text-align:left;cursor:pointer}
 .ag-gap:hover{background:var(--hover)}
+.ag-past{border-style:solid;border-color:var(--line)}.ag-past>small{white-space:nowrap}
 /* Planner on phones: open places on the session, and adding a session to that day from its header */
 .ag-what{flex:1}
 .ag-open{flex:none;align-self:center;padding:var(--space-px) calc(var(--space-2) - var(--space-px));border:1px dashed var(--warn);border-radius:var(--radius-full);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;color:var(--warn-text);background:var(--warn-soft)}
@@ -3720,6 +3756,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .score-bar meter{width:100%;height:8px}
 .score-bar small{min-width:4.6em;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
 .score-why{max-height:40vh;overflow:auto;padding:0}.menu-list:has(>.score-line){padding:0}
+.score-why .issue-item{flex-wrap:nowrap;justify-content:space-between}.score-why .issue-item>.icon{flex:none;align-self:center;width:14px;height:14px;color:var(--muted)}
 .score-line{padding:var(--space-1-5) var(--space-2)}
 .score-line .issue-text,.score-why .issue-text{display:flex;flex-direction:column;min-width:0}
 .score-line small,.score-why small{color:var(--muted)}
@@ -3958,6 +3995,7 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:var(--space-1-5)}
 .rk-pin-btn svg{width:14px;height:14px}
 .wk-group-head{display:flex;align-items:center}
 .wk-group-head>.wk-toggle{flex:1;min-width:0}
+.wk-group-head:has(>.iss-mark){flex-wrap:wrap}.wk-group-head:has(>.iss-mark)>.wk-toggle{flex:1 0 100%}.wk-group-head>.iss-mark{margin-left:calc(var(--space-5) + var(--space-px))}  /* a folded group's issues stand under its name, never in its room */
 .wk-group-head:hover .rk-pin-btn,.wk-group-head:focus-within .rk-pin-btn{opacity:1}
 @media (hover:none){.rk-pin-btn{opacity:1}}
 .rule-on-planner svg{width:16px;height:16px}
@@ -4382,6 +4420,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
   .app-footer .pill-extra,.app-footer .footer-meta,.app-footer .footer-total:not(:first-child){display:none}
   .app-footer .health-pill{padding:0 var(--space-2)}
 }
+/* The one pill that says why Submit is closed keeps its words, where they fit beside the counts. */
+@container work (min-width:380px) and (max-width:720px){.app-footer .health-pill[data-check-request]>.label{position:static;width:auto;height:auto;clip-path:none}}
 @media print{.app-footer{display:none!important}}
 
 /* Home ------------------------------------------------------------------------------------------------------------
@@ -4726,7 +4766,17 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sd-year{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-2-5)}
 .sd-ym{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);padding:var(--space-2-5) var(--space-3) var(--space-3);content-visibility:auto;contain-intrinsic-size:auto 210px}
 .sd-ym-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);margin-bottom:var(--space-1-5)}
-.sd-ym-head h2{margin:0;font-size:var(--text-sm);font-weight:650}
+.sd-ym-head h2{margin:0;font-size:var(--text-sm);font-weight:650}.sd-ym-head h2 .muted{font-weight:500}
+/* The rotas of a month, each opening it; a month without one offers to plan it. Two at most, so the months stay in line. */
+.sd-rotas{display:flex;flex-direction:column;min-height:26px;margin-bottom:var(--space-1-5);font-size:var(--text-xs)}
+.sd-rotas.none{min-height:0;margin:0}
+.sd-ym-head .sd-later{align-self:center;width:26px;height:26px;margin-block:calc(-1*var(--space-1-5));color:var(--muted)}
+.sd-rotas>small{padding:var(--space-1) 0;font-size:inherit}
+.sd-rota{display:flex;align-items:center;gap:var(--space-1-5);min-width:0;width:100%;min-height:26px;padding:0;border:0;border-radius:var(--r-sm);background:none;color:var(--ink);font:inherit;font-weight:600;text-align:left}
+.sd-rota>small{flex:none;margin-left:auto;font-size:inherit;font-weight:500;color:var(--muted)}
+button.sd-rota{cursor:pointer}button.sd-rota:hover{background:var(--hover)}
+.sd-rota.plan{color:var(--accent-text)}.sd-rota.plan .icon{width:14px;height:14px}
+.sd-cal.is-year>.sd-panel{top:0}  /* the page's own box scrolls here: level with the first months */
 .sd-yd{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:var(--space-px);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted);text-align:center}
 .sd-yd .sd-yday{min-height:28px;padding:var(--space-0-5) 0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--ink-2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-0-5);cursor:pointer;font:inherit;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);line-height:1}
 .sd-yd .sd-yday .sd-dot{width:7px;height:7px}
@@ -4747,24 +4797,28 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sd-tl .wk-rowhead{display:flex;flex-direction:column;justify-content:center;padding:var(--space-1-5) var(--space-3);border-bottom:1px solid var(--line-soft);min-width:0}
 .sd-axis{display:grid;grid-template-columns:repeat(var(--ticks,12),minmax(0,1fr));font-family:var(--mono);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted)}
 .sd-axis span{padding:var(--space-2) var(--space-1-5);border-left:1px solid var(--line-soft)}
-.sd-track{--lane-h:46px;position:relative;min-height:calc(var(--lanes,1)*var(--lane-h) + 6px);border-bottom:1px solid var(--line-soft);background-image:repeating-linear-gradient(90deg,var(--line-soft) 0 1px,transparent 1px calc(100% / var(--ticks,12)))}
-.sd-track.overlay{--lane-h:50px}
-.sd-bar{position:absolute;top:calc(6px + var(--lane,0)*var(--lane-h,46px));height:40px;display:flex;align-items:center;gap:var(--space-1-5);padding:0 var(--space-2);border:1px solid transparent;border-radius:var(--r-sm);background:var(--duty-bg);color:var(--duty-ink);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
-.sd-bar.draft{background:var(--surface);border:1.5px dashed var(--duty)}
-.sd-bar.half{top:calc(4px + var(--lane,0)*var(--lane-h,50px));height:21px}
-.sd-bar.half.lower{top:calc(27px + var(--lane,0)*var(--lane-h,50px))}
-.sd-bar.cancelled{background:var(--sub);color:var(--muted);text-decoration:line-through}  /* DL-069 */
-.sd-bar.draft.cancelled{border-color:var(--muted)}
-.sd-bar time{font-family:var(--mono);font-weight:500;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);min-width:0;overflow:hidden;text-overflow:ellipsis}.sd-bar>.badge{flex:none}
-.sd-words{display:flex;flex-direction:column;flex:1 1 0;min-width:0;line-height:1.3}.sd-words>:is(time,.truncate){max-width:100%}
-.sd-bar.runs-on{overflow:visible}.sd-bar.runs-on>.sd-words{flex:none;max-width:calc((100% + var(--space-4))*var(--room) - var(--space-4))}  /* the bar's whole width times its room, less its padding */
-.sd-bar.half>.sd-words>time{order:-1}.sd-bar.half>.sd-words{flex-direction:row;align-items:center;gap:var(--space-1-5)}.sd-bar.half>.sd-words>.truncate{flex:1 1 0}  /* one line in half a lane: the name gives way first */
-/* Now, behind the bars: it shows between them, so no word is struck through. */
-.sd-now{position:absolute;inset-block:0;width:2px;transform:translateX(-50%);background:var(--accent);pointer-events:none}
+.sd-track{--lane-h:50px;--strip-h:8px;container-type:inline-size;position:relative;min-height:calc(var(--lanes,1)*var(--lane-h) + 8px);border-bottom:1px solid var(--line-soft);background-image:repeating-linear-gradient(90deg,var(--line-soft) 0 1px,transparent 1px calc(100% / var(--ticks,12)))}
+.sd-track.overlay{--lane-h:58px;--strip-h:6px}
+/* A session of the Day: a strip on the axis (when) over its caption (what and who, then the times). The caption takes the
+   room dayLanes gave it, never more, so it cannot meet the next one; the whole block opens the session. */
+.sd-bar{position:absolute;left:calc(var(--at,0)*1% + 3px);top:calc(6px + var(--lane,0)*var(--lane-h,50px));width:max-content;min-width:calc((var(--strip-at,0) + var(--strip,0))*1% - 6px);max-width:calc(var(--room,100)*1% - 6px);height:44px;display:flex;align-items:center;gap:var(--space-1-5);padding:calc(var(--strip-h) + var(--space-px)) var(--space-1) 0;border:0;border-radius:calc(var(--strip-h) / 2);background:none;color:var(--ink);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
+.sd-bar:hover{background:var(--hover)}
+.sd-span{position:absolute;top:0;left:calc(var(--strip-at,0)*1cqi);width:calc(var(--strip,0)*1cqi - 6px);min-width:var(--space-1-5);height:var(--strip-h);border-radius:var(--r-full);background:var(--duty)}
+.sd-bar.draft>.sd-span{background:var(--duty-bg);border:1.5px dashed var(--duty)}
+.sd-bar.half{top:calc(4px + var(--lane,0)*var(--lane-h,58px));height:25px}
+.sd-bar.half.lower{top:calc(31px + var(--lane,0)*var(--lane-h,58px))}
+.sd-bar.cancelled{color:var(--muted);text-decoration:line-through}  /* DL-069 */
+.sd-bar.cancelled>.sd-span{background:var(--control-line)}
+.sd-bar.draft.cancelled>.sd-span{background:var(--surface);border-color:var(--muted)}
+.sd-bar time{font-family:var(--mono);font-weight:500;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis}.sd-bar>.badge{flex:none}
+.sd-words{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;line-height:1.3;background:var(--surface)}.sd-words>:is(time,.truncate){max-width:100%}.sd-bar:hover>.sd-words{background:none}
+.sd-words .sd-part[data-part=people]{font-weight:500;color:var(--ink-2)}
+.sd-bar.half>.sd-words>time{order:-1}.sd-bar.half>.sd-words{flex-direction:row;align-items:center;gap:var(--space-1-5)}.sd-bar.half>.sd-words>.truncate{flex:0 1 auto}  /* one line in half a lane: the name gives way first */
+.sd-now{position:absolute;inset-block:0;z-index:1;width:2px;transform:translateX(-50%);background:var(--accent);pointer-events:none}.sd-bar>:not(.sd-span){position:relative;z-index:2}  /* it crosses the strips of who is on, never a caption */
 .sd-axis>.sd-now{top:auto;bottom:0;width:8px;height:8px;padding:0;border:0;border-radius:var(--r-full)}
 .sd-now-key{display:inline-block;width:2px;height:12px;background:var(--accent)}
 .sd-bar .badge{margin-left:auto;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);padding:0 var(--space-1-5)}
-.sd-bar.key{position:static;display:inline-block;height:12px;width:22px;padding:0}
+.sd-bar.key{position:static;display:inline-block;height:8px;width:22px;min-width:0;padding:0;border-radius:var(--r-full);background:var(--duty)}.sd-bar.key.draft{background:var(--duty-bg);border:1.5px dashed var(--duty)}.sd-bar.key.cancelled{background:var(--control-line)}
 /* Layers inside the View popover. */
 .sd-layer{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-1) var(--space-2);border-radius:var(--r-sm);font-size:var(--text-sm)}
 label.sd-layer:hover{background:var(--accent-soft);outline:2px solid var(--accent);outline-offset:-2px}  /* as a row of the Drafts list */
@@ -4968,6 +5022,13 @@ b.tl-more{color:var(--accent-text)}
 .rc-num-unit{font-size:var(--text-xs);white-space:nowrap;flex:none}
 .rc-number-edit-row{display:flex;align-items:center;gap:var(--space-1-5)}
 .rc-number-edit-row input{flex:1;min-width:0}
+.dt-card-head:has(.ses-card){align-items:center;margin-block:calc(-1*var(--space-2))}  /* the menu's touch target opens no gap under the name */
+.ses-card{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1) var(--space-2);padding-block:var(--space-2);font-weight:600}.ses-card .lane-name{align-items:baseline}
+/* A long name or state wraps inside its card; the state goes under the name where both do not fit. */
+.ses-card>*,.ses-card-facts>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.ses-card :is(.truncate,.badge){white-space:normal}.ses-card .badge{text-align:start}
+:is(td[data-col=people],.ses-card-facts) .ses-away{margin-inline-start:var(--space-1-5);white-space:nowrap}
+.ses-card-facts{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1-5)}
 .dt-card-compact .dt-card-line{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);padding:var(--space-0-5) 0 0 0}
 .rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-2)}.rc-crumb h2{margin:0;font-size:calc((var(--text-lg) + var(--text-xl)) / 2);min-width:0;overflow-wrap:anywhere}
 .rc-summary{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;margin:0 0 var(--space-3)}
@@ -6767,6 +6828,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .wk-row.mo-none>.mo-none-cell{grid-column:1/-1;padding:var(--space-2) var(--space-3);color:var(--muted);font-size:var(--text-xs)}
 /* Orientation in tall rows (a supervisor with many trainees): the group head sticks under the day header, and each row's
    duty · time · place sticks under both while its row scrolls by (real heights from planner_week.ts stickTops). */
+.wk-grid:not(.compact) .wk-rowhead-in>small{order:1;flex:1 0 100%}.wk-rowhead-in:has(>.iss-mark)>.clamp-2{flex:0 1 auto;max-width:calc(100% - var(--space-8))}
 .wk-rowhead-in{display:flex;flex-flow:row wrap;align-items:baseline;gap:var(--space-px) var(--space-1-5);min-width:0;position:sticky;top:calc(var(--wk-head-h,56px) + var(--wk-group-h,0px))}
 .wk-grid>.wk-head>*{z-index:5}
 .wk-grid>.wk-head>.wk-corner{z-index:6}
@@ -7514,7 +7576,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   /* The Schedule: a day of the Year, a group's heading, a run of empty days and a Coverage cell are 44 px tall. A duty on a
      person's day is a 44 px square, so the days are wide enough for one and the grid scrolls sideways a little sooner;
      two duties on a day stack, never sharing a target. */
-  :root :is(.sd-yday,.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
+  :root :is(.sd-yday,button.sd-rota,.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
   :root .ag-gap{align-items:center}
   /* Where is everyone: a stretch keeps its look and takes the row's height (48 px) as its target; a stretch of a few days
      is narrower than 44 px, so its card also lists the ones folded into it. */
@@ -7545,8 +7607,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .dt-table:has(.dt-check-hit):not(:has(.dt-check-head)){--dt-check-w:var(--target)}
   :root .dt-table .dt-check:has(.dt-check-hit){padding:0;text-align:left}
   :root .dt-table .dt-group>td:not(.dt-check):has(>.dt-check-hit){padding-left:0}
-  /* The one-line legend reserves the whole overflow target while retaining the painted pill. */
-  :root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}
+  /* The one-line legend reserves the whole overflow target while retaining the painted pill, and stands 1px off the
+     footer under it, whose edge takes the tap of the target's last pixel. */
+  :root .view-legend{min-height:calc(var(--target) + 2px);padding-block:0 var(--space-px)}
   /* Its target also takes half the 14px gap before it (the mark stays put): a touch at its left edge would otherwise be
      given to the row head under the key stuck to the window's foot, and land on the key's background. */
   :root .view-legend .lg-more>.pill-more{min-width:calc(var(--target) + 7px);height:var(--target);margin-block:0;margin-inline-start:calc(var(--space-px) - var(--space-2));padding-inline-start:calc(var(--space-2) - var(--space-px));border-radius:0}

@@ -93,10 +93,10 @@ def test_agenda_compute_and_format_normal_tight_and_streak_without_mutation(clie
     ];
     const before = JSON.stringify(duties);
     const map = agenda.computeDutyTurnarounds(duties, 'Europe/Berlin', 12);
-    const normalNode = agenda.turnaroundNode(map.get('a1'), 'home-duty-turnaround');
-    const tightNode = agenda.turnaroundNode(map.get('a2'), 'home-duty-turnaround');
-    const isolatedAgenda = agenda.turnaroundNode({rest_before_hours: null, rest_after_hours: null, consecutive_duty_days: 1, tight_turnaround: false});
-    const isolatedSwap = agenda.turnaroundNode({rest_before_hours: null, rest_after_hours: null, consecutive_duty_days: 1, tight_turnaround: false}, 'request-turnaround', {includeIsolated: true});
+    const normalNode = agenda.restNode(map.get('a1'), 'both', 'request-turnaround');
+    const tightNode = agenda.restNode(map.get('a2'), 'both', 'request-turnaround');
+    const isolatedAgenda = agenda.restNode({rest_before_hours: null, rest_after_hours: null, consecutive_duty_days: 1, tight_turnaround: false}, 'before', 'ag-turnaround');
+    const isolatedSwap = agenda.restNode({rest_before_hours: null, rest_after_hours: null, consecutive_duty_days: 1, tight_turnaround: false}, 'both', 'request-turnaround');
     return {
       unchanged: JSON.stringify(duties) === before,
       a1: map.get('a1'),
@@ -120,15 +120,15 @@ def test_agenda_compute_and_format_normal_tight_and_streak_without_mutation(clie
     assert got['a2'] == {'rest_before_hours': 16, 'rest_after_hours': 11.5, 'consecutive_duty_days': 3, 'tight_turnaround': True}
     assert got['a3'] == {'rest_before_hours': 11.5, 'rest_after_hours': 64.5, 'consecutive_duty_days': 3, 'tight_turnaround': True}
     assert got['a4'] == {'rest_before_hours': 64.5, 'rest_after_hours': None, 'consecutive_duty_days': 1, 'tight_turnaround': False}
-    assert got['normalText'] == '16 h after · 3 days in a row'
+    assert got['normalText'] == '16 hours of rest after it · 3 days in a row with a duty'
     assert 'turnaround-meta' in got['normalClass'] and 'tight' not in got['normalClass']
     assert got['normalIconCount'] == 0
-    assert got['tightText'] == 'Tight turnaround · 16 h before · 11.5 h after · 3 days in a row'
+    assert got['tightText'] == '16 hours of rest before this · Only 11.5 hours of rest after it · 3 days in a row with a duty'
     assert 'turnaround-meta' in got['tightClass'] and 'tight' in got['tightClass']
     assert got['tightAttr'] == 'tight'
     assert got['tightIconCount'] == 1
     assert got['isolatedAgendaNull'] is True
-    assert got['isolatedSwapText'] == 'No adjacent duties · 1 day'
+    assert got['isolatedSwapText'] == 'No duty just before or after it'
 
 
 def test_upcoming_preserves_server_turnaround_and_computes_fallback_across_same_day_and_lookahead(client_modules):
@@ -222,27 +222,26 @@ def test_phone_schedule_agenda_items_show_turnaround_only_for_own_active_duties(
     };
     """
     got = run_node(client_modules, body)
-    assert 'Tight turnaround · 11.5 h before · 2 days in a row' in got['ownText']
-    assert 'Tight turnaround' not in got['colText']
-    assert 'before' not in got['colText']
+    assert 'Only 11.5 hours of rest before this' in got['ownText']
+    assert 'rest' not in got['colText']
     assert 'days in a row' not in got['colText']
 
 
 def test_swap_card_turnaround_renders_viewer_gaps_and_omits_when_absent(client_modules):
     body = """
-    const tight = agenda.turnaroundNode({
+    const tight = agenda.restNode({
       rest_before_hours: 11.5,
       rest_after_hours: 16.5,
       consecutive_duty_days: 4,
       tight_turnaround: true,
-    }, 'request-turnaround', {includeIsolated: true});
-    const normal = agenda.turnaroundNode({
+    }, 'both', 'request-turnaround');
+    const normal = agenda.restNode({
       rest_before_hours: 24,
       rest_after_hours: 24,
       consecutive_duty_days: 2,
       tight_turnaround: false,
-    }, 'request-turnaround', {includeIsolated: true});
-    const absent = agenda.turnaroundNode(null, 'request-turnaround', {includeIsolated: true});
+    }, 'both', 'request-turnaround');
+    const absent = agenda.restNode(null, 'both', 'request-turnaround');
     return {
       tightText: tight ? tight.textContent : '',
       tightClass: tight ? tight.className : '',
@@ -252,11 +251,35 @@ def test_swap_card_turnaround_renders_viewer_gaps_and_omits_when_absent(client_m
     };
     """
     got = run_node(client_modules, body)
-    assert got['tightText'] == 'Tight turnaround · 11.5 h before · 16.5 h after · 4 days in a row'
+    assert got['tightText'] == 'Only 11.5 hours of rest before this · 16.5 hours of rest after it · 4 days in a row with a duty'
     assert 'request-turnaround' in got['tightClass'] and 'tight' in got['tightClass']
-    assert got['normalText'] == '24 h before · 24 h after · 2 days in a row'
+    assert got['normalText'] == '24 hours of rest before this · 24 hours of rest after it'
     assert 'request-turnaround' in got['normalClass'] and 'tight' not in got['normalClass']
     assert got['absentIsNull'] is True
+
+
+def test_one_gap_is_said_in_a_list_and_a_short_one_always(client_modules):
+    body = """
+    const t = (before, after, tight = false, days = 1) => ({rest_before_hours: before, rest_after_hours: after, consecutive_duty_days: days, tight_turnaround: tight});
+    return [
+      agenda.restWords(t(43, 16, false, 3), 'before'),
+      agenda.restWords(t(43, 16), 'after'),
+      agenda.restWords(t(43, 11.5, true), 'before'),   // the other gap is short: a list says it too
+      agenda.restWords(t(null, 40), 'before'),
+      agenda.restWords(t(14.5, 40, true), 'both'),     // the department's own limit is above 12 hours
+      agenda.restWords(t(1, null, true), 'before'),
+      agenda.restWords(null),
+    ];
+    """
+    assert run_node(client_modules, body) == [
+        {'text': '43 hours of rest before this · 3 days in a row with a duty', 'tight': False},
+        {'text': '16 hours of rest after it', 'tight': False},
+        {'text': '43 hours of rest before this · Only 11.5 hours of rest after it', 'tight': True},
+        None,
+        {'text': 'Only 14.5 hours of rest before this · 40 hours of rest after it', 'tight': True},
+        {'text': 'Only 1 hour of rest before this', 'tight': True},
+        None,
+    ]
 
 
 def test_turnaround_css_contract_uses_tokens_even_icons_and_no_legend_guard_prefix():

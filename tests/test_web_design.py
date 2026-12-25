@@ -62,7 +62,7 @@ def test_the_phone_touch_block_covers_checkboxes_radios_and_the_legend_more():
     block = block[:block.index('\n}\n')]
     for rule in (':root label:has(>input:is([type=checkbox],[type=radio])):not(.wk-check-hit){min-width:var(--target);min-height:var(--target)}',
                  ':root .dt-check-hit{display:inline-grid;width:var(--target);height:var(--target);place-items:center;vertical-align:middle;cursor:pointer}',
-                 ':root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}',
+                 ':root .view-legend{min-height:calc(var(--target) + 2px);padding-block:0 var(--space-px)}',
                  ':root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}',
                  ':root .rt-row{grid-template-columns:repeat(3,var(--target)) minmax(0,1fr);column-gap:0}',
                  ':root :is(.dt-card,.dt-table td) .link-button.person-link:not(.pchip){min-height:var(--target)}',

@@ -154,12 +154,12 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
         both_cell = page.locator(f'[data-session="{s_both["id"]}"]')
         expect(both_cell).to_contain_text('Mandatory headcount gap | Mandatory qualification gap')
         # Its open place says the headcount gap already: only the other gap is seen in words, with the full state in its tip.
-        seen = both_cell.locator('.wk-coverage-state').filter(has_text='Role gap')  # beside the usual team's own line
-        expect(seen.locator('[aria-hidden]')).to_have_text('Role gap')
-        expect(seen).to_have_attribute('data-tip', 'Mandatory headcount gap | Mandatory qualification gap')
+        seen = both_cell.locator('.wk-coverage-state')
+        expect(seen.locator('[aria-hidden]')).to_have_text('Role gap · 1 usual away')
+        expect(seen).to_have_attribute('data-tip', 'Mandatory headcount gap | Mandatory qualification gap · 1 usual team member away')
         # Nobody is on this one: its one marker stands beside its open place.
         empty_cell = page.locator(f'[data-session="{s_empty["id"]}"]')
-        expect(empty_cell.locator('.wk-coverage-state [aria-hidden]')).to_have_text('Role gap')
+        expect(empty_cell.locator('.wk-coverage-state [aria-hidden]')).to_have_text('Role gap · 1 usual away')
         expect(empty_cell.locator('.iss-mark')).to_have_count(1)
         expect(empty_cell.locator('.wk-open-row > .iss-mark')).to_have_count(1)
 
@@ -170,7 +170,7 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
         expect(adv_cell).to_contain_text('Advisory gap')
 
         # Session details panel for covered replacement shows absence fact + Covered cleanly.
-        replaced_cell.click()
+        replaced_cell.locator('.wk-coverage-state').click()  # beside the person's pill, which opens the session at that person
         sel_panel = page.locator('.rk-panel')
         sel_panel.get_by_role('button', name='Open session', exact=True).click()
         panel = page.locator('.side-panel:not([hidden]), .dock-panel').last
@@ -191,6 +191,11 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
             expect(row).to_contain_text(expected_status)
             if expect_away:
                 expect(row).to_contain_text('1 usual team member away')
+
+        # On the page a gap is said in the words Week and Coverage use; the full state is read out and is its tip.
+        gap_badge = page.locator(f'tr[data-session="{s_both["id"]}"] td[data-col="status"] .badge')
+        expect(gap_badge.locator('[aria-hidden]')).to_have_text(re.compile(r'^\d+ open · Role gap$'))
+        expect(gap_badge).to_have_attribute('data-tip', 'Mandatory headcount gap | Mandatory qualification gap')
 
         dialog, _ = open_export(page)
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()

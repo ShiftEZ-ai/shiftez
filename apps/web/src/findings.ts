@@ -29,10 +29,13 @@ export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:
 export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||String(f.message||'');
 export type ReasonLine={finding:Row;text:string};
 /** Every reason once, in the server's order; the same words of several rules or periods say how often. */
+const linesOf=new WeakMap<object,ReasonLine[]>();  // a list draws them again on every key: worked out once for each answer
 export function reasonLines(c:Row):ReasonLine[]{
+  const held=linesOf.get(c.findings);if(held)return held;
   const by=new Map<string,Row[]>();
   for(const f of c.findings as Row[]){const words=sayFinding(f);by.set(words,[...(by.get(words)||[]),f]);}
-  return [...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
+  const lines=[...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
+  linesOf.set(c.findings,lines);return lines;
 }
 /** Advice the server found but did not send (past its limit; what blocks is always sent). */
 export const reasonsCut=(c:Row)=>Math.max(0,Number(c.findings_total||0)-(c.findings as Row[]).length);

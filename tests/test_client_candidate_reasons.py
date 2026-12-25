@@ -33,6 +33,16 @@ assert.equal(row.querySelector('form').querySelector('input').getAttribute('aria
 """)
 
 
+def test_who_may_break_rules_reads_all_that_block_and_opens_the_other_advice(client_modules):
+    run_dom(client_modules, SETUP + r"""
+const block=Array.from({length:20},(_,i)=>rule('B_'+i,'Limit '+i)),advice=Array.from({length:20},(_,i)=>rule('A_'+i,'Advice '+i,'warning'));
+const {list}=show([person('A','blocked',[...block,...advice],{override_allowed:true})]),row=list.querySelector('.wk-blocked').querySelectorAll('li')[0];
+const words=row.querySelector('.wk-blocked-also').querySelectorAll('small').map(n=>n.textContent);
+assert.deepEqual(words,[...block.slice(1).map(b=>'Also: '+b.message),'Warning: Advice 0','Warning: Advice 1']);
+assert.equal(row.querySelector('.pill-more').getAttribute('aria-label'),'18 more reasons for Person A: show all 40');
+""")
+
+
 def test_the_same_words_of_several_rules_are_said_once_with_how_often(client_modules):
     run_dom(client_modules, SETUP + r"""
 const twice=[rule('X_ONE','Too many hours.','error','r1'),rule('X_ONE','Too many hours.','error','r2')];
@@ -93,8 +103,8 @@ assert.equal(name(cut),'138 more warnings for Person B: show 100 of 140');
 assert.equal(findings.cutWords(findings.reasonsCut(cut)),'40 more, not listed here. The rota’s check lists them once this is saved.');
 // The same for who may break a rule: what blocks in words, then how much advice is not listed.
 const {list}=show([person('C','blocked',[rule('X_ONE','First limit'),...advice(1)],{override_allowed:true,findings_total:42})]);
-assert.deepEqual(list.querySelector('.wk-blocked-also').querySelectorAll('small').map(n=>n.textContent),
-  ['Warning: Advice 0','Warnings: 40 more, not listed here. The rota’s check lists them once this is saved.']);
+assert.deepEqual(list.querySelector('.wk-blocked-also').querySelectorAll('small').map(n=>n.textContent),['Warning: Advice 0']);
+assert.equal(list.querySelector('.wk-blocked').querySelector('.pill-more').getAttribute('aria-label'),'40 more reasons for Person C: show 2 of 42');
 """)
 
 

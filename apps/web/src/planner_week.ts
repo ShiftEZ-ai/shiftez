@@ -27,7 +27,7 @@ import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
-import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,cutWords,warningLines,moreReasons} from './findings.js';
+import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
 import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
 import {wishWords} from './wishes.js';
@@ -2361,13 +2361,18 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
             const reasons=reasonLines(c),offered=f.kind!=='NOT ELIGIBLE'&&breakable(c),alsoId=`wk-also-${++alsoSerial}`;
             // The heading says the first reason; it stands here again only to say it holds more than once.
             const more=reasons[0]&&reasons[0].text!==say(f)?reasons:reasons.slice(1);
-            const also=!more.length&&!reasonsCut(c)?'':offered?el('span',{class:'wk-blocked-also',id:alsoId},...more.map(r=>el('small',{},r===reasons[0]?r.text:`${r.finding.severity==='warning'?'Warning':'Also'}: ${r.text}`)),...(reasonsCut(c)?[el('small',{},`Warnings: ${cutWords(reasonsCut(c))}`)]:[])):moreReasons(c,1,nameOf(c));
-            if(offered)anyway.setAttribute('aria-describedby',more.length?`${id} ${alsoId}`:id);
+            // What blocks is all in words; of the advice up to three, else two and "+N more".
+            const advice=more.filter(r=>r.finding.severity==='warning'),hidden=advice.length+reasonsCut(c)>3?Math.max(0,advice.length-2)+reasonsCut(c):0;
+            const words=[...more.filter(r=>r.finding.severity!=='warning'),...advice.slice(0,hidden?2:3)];
+            const said=offered&&words.length?el('span',{class:'wk-blocked-also',id:alsoId},...words.map(r=>el('small',{},r===reasons[0]?r.text:`${r.finding.severity==='warning'?'Warning':'Also'}: ${r.text}`))):null;
+            if(said&&words.length>8){said.classList.add('long');said.style.setProperty('--lines',String(words.length));}
+            const also=!more.length&&!reasonsCut(c)?[]:offered?[said,hidden?moreReasons(c,reasons.length+reasonsCut(c)-hidden,nameOf(c)):null]:[moreReasons(c,1,nameOf(c))];
+            if(offered)anyway.setAttribute('aria-describedby',said?`${id} ${alsoId}`:id);
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
               // The heading says the first reason, once for everyone under it (.wk-blocked-cause).
               // Where a rule can be broken, every other reason stands here in words, before the button (#4645); where
               // nothing can be broken, a "+N" opens them.
-              also),
+              ...also),
               f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)?anyway:null);})));}),
         blocked.length>(q?100:60)?el('p',{class:'muted'},`Search to see the other ${blocked.length-(q?100:60)}.`):''):'',
       '');

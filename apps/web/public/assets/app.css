@@ -1674,7 +1674,10 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .wk-override input{flex:1;min-width:0}
 .wk-override-error{flex-basis:100%;margin:0;font-size:var(--text-xs);color:var(--err-text)}.wk-override-error:empty{display:none}
 .wk-blocked-text{display:flex;flex-direction:column;gap:var(--space-0-5);flex:1;min-width:0}
+/* A long list of reasons outside the view is laid out when it comes near (150 people on a slow phone); it stays in the
+   page for a screen reader and for Find. `--lines`: how many there are, so the page keeps about its height. */
 .wk-blocked-text>.wk-blocked-also{flex-direction:column;align-items:flex-start;gap:var(--space-0-5)}
+.wk-blocked-also.long{content-visibility:auto;contain-intrinsic-block-size:auto calc(var(--lines,9) * 1.6 * var(--text-xs))}
 .wk-blocked-text>span{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap}
 .wk-blocked-text strong{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .wk-blocked-text>.wk-blocked-also small{color:var(--ink-2)}
